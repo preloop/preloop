@@ -900,27 +900,35 @@ async def _reconcile(
     if not crud_flow_feedback.finish_active(db, thread):
         crud_flow_feedback.update(db, thread_id, token, changes={}, now=now)
         return
+    prior_execution = crud_flow_execution.get(db, id=thread.latest_execution_id)
     launch_failed = False
-    if completed_repair:
-        finished = crud_flow_execution.get(db, id=thread.latest_execution_id)
-        launch_failed = finished is not None and launch_never_started(finished)
-        if launch_failed:
-            # No model work was spent, so the turn is given back.
+    if prior_execution is not None and sessionless_retry(prior_execution):
+        # Keep the original request pending. Only a launch that never reached
+        # a runtime can retry automatically with backoff. A failed runtime may
+        # have performed writes even if it never saved its CLI session.
+        crud_flow_feedback.release_consumed(db, thread.id, prior_execution.id)
+        if completed_repair:
+            if not launch_never_started(prior_execution):
+                crud_flow_feedback.update(
+                    db,
+                    thread_id,
+                    token,
+                    changes=await _notice_changes(
+                        db,
+                        provider,
+                        thread,
+                        {"state": "stopped", "stop_reason": "repair_runtime_failed"},
+                    ),
+                    now=now,
+                )
+                return
+            launch_failed = True
             thread.turns = max(0, thread.turns - 1)
-        # The agent never ran, so an unchanged head is not a failed repair.
-        if finished is None or not sessionless_retry(finished):
-            thread.no_progress = (
-                thread.no_progress + 1 if thread.head_sha == state.head_sha else 0
-            )
-    # Only reopen receipts for a launch that qualifies for the retry backoff.
-    # A runtime can fail during checkout without ever saving a CLI session.
-    # Replaying those receipts would spend every turn on the same feedback.
-    if thread.active_execution_id is None:
-        failed = crud_flow_execution.get(db, id=thread.latest_execution_id)
-        if failed is not None and launch_never_started(failed):
-            crud_flow_feedback.release_consumed(db, thread.id, failed.id)
+    elif completed_repair:
+        thread.no_progress = (
+            thread.no_progress + 1 if thread.head_sha == state.head_sha else 0
+        )
     if completed_execution:
-        prior_execution = crud_flow_execution.get(db, id=thread.latest_execution_id)
         # Explicit adoption authorizes continuing this historical publication,
         # including one published before its source execution was cancelled.
         # That permission never extends to a later cancelled repair.

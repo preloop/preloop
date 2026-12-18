@@ -207,8 +207,19 @@ async def test_github_reviewer_progress_and_failed_status_are_not_repairs() -> N
             "body": "Cover empty input",
         }
     )
+    reviews.extend(
+        [
+            {"id": 9, "user": bot, "state": "COMMENTED", "body": "Review in progress…"},
+            {
+                "id": 10,
+                "user": bot,
+                "state": "COMMENTED",
+                "body": "Review in progress… Please check the missing return.",
+            },
+        ]
+    )
     state = await provider.read()
-    assert [item["payload"]["id"] for item in state.feedback] == ["5"]
+    assert [item["payload"]["id"] for item in state.feedback] == ["5", "10"]
     reviews.append(
         {
             "id": 6,
@@ -218,7 +229,7 @@ async def test_github_reviewer_progress_and_failed_status_are_not_repairs() -> N
         }
     )
     state = await provider.read()
-    assert {item["payload"]["id"] for item in state.feedback} == {"5", "6"}
+    assert {item["payload"]["id"] for item in state.feedback} == {"5", "6", "10"}
 
 
 @pytest.mark.asyncio
@@ -1512,6 +1523,34 @@ def bitbucket_fixture(
         ),
         paths,
     )
+
+
+@pytest.mark.asyncio
+async def test_bitbucket_preloop_execution_status_blocks_without_triggering_repair() -> (
+    None
+):
+    provider, _ = bitbucket_fixture(approved=True, comments=[])
+    provider.thread.policy["required_checks"] = ["preloop"]
+    original = provider.client._request.side_effect
+    status = {
+        "key": "preloop",
+        "state": "FAILED",
+        "url": "https://example.com/console/flows/executions/abc",
+    }
+
+    async def request(method: str, path: str, params: Any = None) -> Any:
+        if "/statuses" in path:
+            return SimpleNamespace(json=lambda: {"values": [status]})
+        return await original(method, path, params)
+
+    provider.client._request.side_effect = request
+    state = await provider.read()
+    assert not state.checks_pending and not state.checks_passed
+    assert state.feedback == []
+
+    status["url"] = "https://ci.example.com/build/42"
+    state = await provider.read()
+    assert [item["kind"] for item in state.feedback] == ["ci"]
 
 
 @pytest.mark.asyncio

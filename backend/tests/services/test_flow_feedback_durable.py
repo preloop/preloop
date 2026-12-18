@@ -2570,7 +2570,11 @@ async def test_started_repair_without_checkpoint_does_not_repeat_same_review(
 
     review = event("human-review")
     provider = SimpleNamespace(
-        read=AsyncMock(return_value=FeedbackState("head", feedback=[review]))
+        read=AsyncMock(
+            return_value=FeedbackState(
+                "head", checks_passed=True, reviews_passed=True, feedback=[review]
+            )
+        )
     )
     with (
         Session(database) as db,
@@ -2606,4 +2610,12 @@ async def test_started_repair_without_checkpoint_does_not_repeat_same_review(
         db.refresh(thread)
         assert thread.active_execution_id is None
         assert thread.turns == 1
+        assert thread.state == "stopped"
+        assert thread.stop_reason == "repair_runtime_failed"
+        assert [r.event_key for r in crud_flow_feedback.pending(db, thread.id)] == [
+            "human-review"
+        ]
+        db.refresh(repair)
+        assert repair.result["continuation"]["stop_reason"] == "repair_runtime_failed"
+        assert repair.result["continuation"]["pending_feedback"] == 1
         dispatch.assert_awaited_once()

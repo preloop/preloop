@@ -249,6 +249,24 @@ def receipt(
     }
 
 
+def _repairable_statuses(
+    failed: list[dict[str, Any]], sha: str
+) -> list[dict[str, Any]]:
+    """Exclude Preloop's own statuses after classifying readiness on all checks.
+
+    GitHub uses context. Bitbucket status keys are normalized into name.
+    An unrelated build called preloop still warrants a repair.
+    """
+    return [
+        receipt("ci", item, head_sha=sha)
+        for item in failed
+        if not (
+            (item.get("context") or item.get("name")) == "preloop"
+            and "/console/flows/executions/" in (item.get("target_url") or "")
+        )
+    ]
+
+
 def check_diagnostic(obj: dict[str, Any]) -> str | None:
     """Bounded failing-check evidence: a GitLab job trace or GitHub check output."""
     if obj.get("trace"):
@@ -1018,16 +1036,7 @@ class FeedbackProvider:
             "review",
             sha,
         )
-        # A red reviewer status still gates readiness. Repairing the branch
-        # cannot fix the reviewer itself. Keep unrelated checks named preloop.
-        state.feedback += [
-            receipt("ci", item, head_sha=sha)
-            for item in failed
-            if not (
-                item.get("context") == "preloop"
-                and "/console/flows/executions/" in (item.get("target_url") or "")
-            )
-        ]
+        state.feedback += _repairable_statuses(failed, sha)
         if requirements_unknown:
             state.checks_passed = False
             state.reviews_passed = False
@@ -1273,7 +1282,7 @@ class FeedbackProvider:
             ]
             state.feedback.extend(self._comments(actionable_comments, kind, sha))
 
-        state.feedback += [receipt("ci", item, head_sha=sha) for item in failed]
+        state.feedback += _repairable_statuses(failed, sha)
         current = await get(base)
         apply_terminal(state, bitbucket_terminal(current))
         current_sha = await canonical_bitbucket_head(

@@ -409,7 +409,8 @@ def test_receipt_repository_keeps_numeric_id_without_resolved_path():
 
 
 @pytest.mark.asyncio
-async def test_progress_review_cannot_publish_or_edit_pr() -> None:
+@pytest.mark.parametrize("body", ["Starting review", "Review in progress…"])
+async def test_progress_review_cannot_publish_or_edit_pr(body: str) -> None:
     tracker = _github_tracker()
     target = {
         "pr_number": "7",
@@ -434,7 +435,7 @@ async def test_progress_review_cannot_publish_or_edit_pr() -> None:
             tracker,
             "run",
             review_action="comment",
-            review_body="Starting review",
+            review_body=body,
             review_comments=[],
             title="Existing",
             state="open",
