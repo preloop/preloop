@@ -5718,13 +5718,15 @@ export async function getAIModelsOverview(
 }
 
 export async function getAIModelsFailureCounts(
-  params: GatewayUsageSummaryParams
+  params: GatewayUsageSummaryParams,
+  onFallback?: (overview: AIModelsOverviewResponse) => void
 ): Promise<Record<string, number>> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/ai-models/overview/failure-counts${buildGatewayUsageQuery(params)}`
   );
   if (response.status === 404) {
     const overview = await getAIModelsOverview(params);
+    onFallback?.(overview);
     return Object.fromEntries(
       overview.models.flatMap(({ ai_model_id, failed_requests_since }) =>
         typeof failed_requests_since === 'number'
@@ -5769,7 +5771,10 @@ export async function getAIModelGatewayUsageSummary(
     `${REST_API_PREFIX}/ai-models/${modelId}/summary${buildGatewayUsageQuery(params)}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch AI model usage summary');
+    throw new ApiError(
+      'Failed to fetch AI model usage summary',
+      response.status
+    );
   }
   return response.json();
 }
@@ -5871,7 +5876,10 @@ export async function getAIModelGatewayUsageSearch(
     `${REST_API_PREFIX}/ai-models/${modelId}/interactions${buildGatewayUsageQuery(params)}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch AI model interactions');
+    throw new ApiError(
+      'Failed to fetch AI model interactions',
+      response.status
+    );
   }
   return response.json();
 }

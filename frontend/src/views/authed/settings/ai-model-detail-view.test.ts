@@ -37,10 +37,16 @@ describe('AIModelDetailView', () => {
   let sessionsGate: Promise<void> | null = null;
   let summaryGate: Promise<void> | null = null;
   let sessionsFail = false;
+  let permissions: string[] | null;
+  let summaryWithheld: boolean | undefined;
+  let hitWithheld: boolean | undefined;
   let ownerFlowBody: any;
   let ownerFlowWrites: any[];
 
   beforeEach(() => {
+    permissions = null;
+    summaryWithheld = undefined;
+    hitWithheld = undefined;
     ownerFlowBody = {
       applicable: false,
       enabled: false,
@@ -252,6 +258,7 @@ describe('AIModelDetailView', () => {
                 total_tokens: 8500,
               },
               estimated_cost: 1.42,
+              cost_withheld: summaryWithheld,
               requests_by_day: [
                 {
                   date: '2026-03-08',
@@ -355,6 +362,7 @@ describe('AIModelDetailView', () => {
                   runtime_principal_id: 'execution-1',
                   runtime_principal_name: 'Triage Assistant',
                   estimated_cost: 0.12,
+                  cost_withheld: hitWithheld,
                   token_usage: {
                     prompt_tokens: 300,
                     completion_tokens: 95,
@@ -436,6 +444,7 @@ describe('AIModelDetailView', () => {
             JSON.stringify({
               email: 'test@preloop.ai',
               username: 'test',
+              permissions,
             }),
             {
               status: 200,
@@ -498,6 +507,51 @@ describe('AIModelDetailView', () => {
     connectStub.restore();
     subscribeStub.restore();
     localStorage.clear();
+  });
+
+  it('keeps interaction text and counters when an old reply lacks a cost decision', async () => {
+    permissions = ['view_ai_models'];
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    await waitUntil(() => !!el['interactions']);
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.interaction-excerpt')?.textContent).to.contain(
+      'Summarize'
+    );
+    expect(root.querySelector('.interaction-row')?.textContent).to.contain(
+      '395 tokens'
+    );
+    expect(root.querySelectorAll('[title="Spend withheld"]').length).to.equal(
+      4
+    );
+    for (const value of ['$1.42', '$0.51', '$0.12']) {
+      expect(root.innerHTML).not.to.contain(value);
+    }
+  });
+
+  it('applies either model veto across already loaded daily and search amounts', async () => {
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    await waitUntil(() => !!el['interactions']);
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('$1.42');
+    hitWithheld = true;
+    await el['loadInteractions']();
+    await el.updateComplete;
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$1.42');
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$0.51');
+    hitWithheld = false;
+    summaryWithheld = true;
+    await el['loadData']({ preserveLoadingState: true });
+    await waitUntil(() => !el['interactionsLoading']);
+    await el.updateComplete;
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$0.12');
+    expect(
+      el.shadowRoot!.querySelectorAll('[title="Spend withheld"]').length
+    ).to.equal(4);
   });
 
   it('shows executor eligibility and the opt-in remediation in Details', async () => {

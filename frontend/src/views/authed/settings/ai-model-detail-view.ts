@@ -9,6 +9,11 @@ import { formatCount, formatCountExact } from '../../../utils/count-format';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
 import { formatUsd, formatUsdExact } from '../../../utils/money';
+import {
+  canReadModelSpend,
+  modelSpendRefused,
+  renderModelSpend,
+} from '../../../utils/model-spend';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
@@ -57,6 +62,8 @@ import {
   extractErrorMessage,
   fetchAIModelPricingFromProvider,
   fetchWithAuth,
+  ApiError,
+  onApiCachesInvalidated,
   getAIModel,
   getAIModelPricing,
   getAIModelGatewayUsageSearch,
@@ -80,8 +87,6 @@ import type {
   AIModelGatewayUsageSummaryResponse,
   AIModelRuntimeSessionListResponse,
   AIModelUsedByResponse,
-  GatewayUsageByDay,
-  GatewayUsageSearchResultItem,
   RuntimeSessionSummary,
 } from '../../../types';
 import { unifiedWebSocketManager } from '../../../services/unified-websocket-manager';
@@ -178,6 +183,16 @@ export class AIModelDetailView extends LitElement {
 
   @state()
   private summary: AIModelGatewayUsageSummaryResponse | null = null;
+  @state() private spendWithheld = true;
+  private unsubscribeModelUsage?: () => void;
+
+  private resetModelUsage(): void {
+    ++this.loadGeneration;
+    ++this.interactionsRequestId;
+    this.spendWithheld = true;
+    this.summary = null;
+    this.interactions = null;
+  }
 
   /**
    * Failures this account has acknowledged, read with the same call the
@@ -795,6 +810,13 @@ export class AIModelDetailView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this.connectRealtime();
+    this.unsubscribeModelUsage = onApiCachesInvalidated(() => {
+      this.resetModelUsage();
+      queueMicrotask(() => {
+        if (this.isConnected && localStorage.getItem('accessToken'))
+          void this.loadData({ preserveLoadingState: true });
+      });
+    });
     // The attention list links here with ?pricing=edit, so "Set price" lands
     // on the form rather than on a page with a form somewhere down it.
     this.pendingPricingEdit =
@@ -810,8 +832,9 @@ export class AIModelDetailView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    ++this.loadGeneration;
-    ++this.interactionsRequestId;
+    this.unsubscribeModelUsage?.();
+    this.resetModelUsage();
+    this.initialized = false;
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
@@ -917,9 +940,14 @@ export class AIModelDetailView extends LitElement {
     this.refreshInFlight = true;
     this.lastLoadStartedAt = Date.now();
     const generation = ++this.loadGeneration;
+    ++this.interactionsRequestId;
     const modelId = this.modelId;
     const isCurrent = () =>
       generation === this.loadGeneration && modelId === this.modelId;
+    const permission = canReadModelSpend().then((allowed) => {
+      if (!allowed && isCurrent()) this.spendWithheld = true;
+      return allowed;
+    });
     if (this.model?.id !== modelId) {
       this.summary = null;
       this.sessions = null;
@@ -980,12 +1008,22 @@ export class AIModelDetailView extends LitElement {
     try {
       const params = this.buildSummaryParams();
       const summaryLoaded = getAIModelGatewayUsageSummary(this.modelId, params)
-        .then((summary) => {
-          if (isCurrent()) this.summary = summary;
+        .then(async (summary) => {
+          const refused = modelSpendRefused(summary, [
+            ...(summary.requests_by_day ?? []),
+            ...(summary.usage_by_session ?? []),
+          ]);
+          const allowed = !refused && (await permission);
+          if (!isCurrent()) return;
+          // A newly authorized summary cannot revive an earlier search page.
+          if (this.spendWithheld && allowed) this.interactions = null;
+          this.spendWithheld = !allowed;
+          this.summary = summary;
         })
         .catch((error: unknown) => {
           if (!isCurrent()) return;
           this.summary = null;
+          this.spendWithheld = true;
           this.error =
             error instanceof Error
               ? error.message
@@ -1081,13 +1119,8 @@ export class AIModelDetailView extends LitElement {
    * inbox use, and keyed by the alias the gateway records on every request so
    * a marker made here is the marker they read.
    *
-   * The model-scoped summary carries no unpriced count and this page will not
-   * pull the account-wide overview for one model (that is the request that
-   * emptied the connection pool on 2026-09-03), so "unpriced" is read from the
-   * data the page already has: either no price is in force, or a non-zero
-   * price is in force and the window still recorded no cost, which is the
-   * model priced after the fact with "Apply to past usage" not yet run. A
-   * price of zero is the zero-priced question, not this one, and is left out.
+   * New summaries report unpriced usage independently. For older replies
+   * only infer it from a visible, known amount or a missing tariff.
    */
   private get unpricedState(): UnpricedAttentionState {
     const gatewayAlias = this.getGatewayConfig()?.model_alias;
@@ -1105,6 +1138,8 @@ export class AIModelDetailView extends LitElement {
 
   /** Requests in the window that carry no cost, by the rule above. */
   private unpricedRequestsInWindow(): number {
+    if (typeof this.summary?.unpriced_request_count === 'number')
+      return this.summary.unpriced_request_count;
     const requests = this.summary?.total_requests || 0;
     if (requests <= 0) return 0;
     // Before the price loads (or when that request failed) the page says
@@ -1120,7 +1155,9 @@ export class AIModelDetailView extends LitElement {
       price.request_price,
     ].some((value) => typeof value === 'number' && value > 0);
     if (!priced) return 0;
-    return this.summary?.estimated_cost ? 0 : requests;
+    return !this.spendWithheld && this.summary?.estimated_cost === 0
+      ? requests
+      : 0;
   }
 
   /**
@@ -1133,18 +1170,33 @@ export class AIModelDetailView extends LitElement {
     if (!this.modelId || state.status !== 'failing' || !state.markerFailureAt) {
       return;
     }
+    const generation = this.loadGeneration;
     try {
       const split = await getAIModelGatewayUsageSummary(this.modelId, {
         ...this.buildSummaryParams(),
         failedSince: state.markerFailureAt,
       });
+      if (generation !== this.loadGeneration) return;
+      if (
+        modelSpendRefused(split, [
+          ...(split.requests_by_day ?? []),
+          ...(split.usage_by_session ?? []),
+        ])
+      )
+        this.spendWithheld = true;
       if (typeof split.failed_requests_since === 'number' && this.summary) {
         this.summary = {
           ...this.summary,
           failed_requests_since: split.failed_requests_since,
         };
       }
-    } catch {
+    } catch (error) {
+      if (
+        generation === this.loadGeneration &&
+        error instanceof ApiError &&
+        [401, 403].includes(error.status)
+      )
+        this.spendWithheld = true;
       // The page still says Attention; it just cannot add "N failed since".
     }
   }
@@ -1552,14 +1604,22 @@ export class AIModelDetailView extends LitElement {
     this.interactionsLoading = true;
 
     try {
+      const permission = canReadModelSpend().then((allowed) => {
+        if (!allowed && request === this.interactionsRequestId)
+          this.spendWithheld = true;
+        return allowed;
+      });
       const results = await getAIModelGatewayUsageSearch(this.modelId, {
         ...this.buildSummaryParams(),
         query: this.interactionQuery.trim() || undefined,
         limit: 10,
       });
+      const refused =
+        modelSpendRefused(results, results.items) || !(await permission);
       if (request !== this.interactionsRequestId) {
         return;
       }
+      if (refused) this.spendWithheld = true;
       this.interactions = results;
       this.interactionsError = null;
     } catch (error) {
@@ -1567,6 +1627,8 @@ export class AIModelDetailView extends LitElement {
       if (request !== this.interactionsRequestId) {
         return;
       }
+      if (error instanceof ApiError && [401, 403].includes(error.status))
+        this.spendWithheld = true;
       this.interactionsError =
         error instanceof Error
           ? error.message
@@ -2369,7 +2431,9 @@ export class AIModelDetailView extends LitElement {
     return `${days} days · ${this.formatDate(this.summary.period_start)} to ${this.formatDate(this.summary.period_end)}`;
   }
 
-  private renderDailyUsage(days: GatewayUsageByDay[]) {
+  private renderDailyUsage(
+    days: AIModelGatewayUsageSummaryResponse['requests_by_day']
+  ) {
     if (days.length === 0) {
       return html`
         <div class="empty-state">
@@ -2397,7 +2461,7 @@ export class AIModelDetailView extends LitElement {
                 ${this.formatNumber(day.request_count)} req
               </div>
               <div class="cell-numeric">
-                ${html`<span title=${formatUsdExact(day.estimated_cost)}>${formatUsd(day.estimated_cost)}</span>`}
+                ${renderModelSpend(day.estimated_cost, this.spendWithheld)}
               </div>
             </div>
           `
@@ -2476,7 +2540,9 @@ export class AIModelDetailView extends LitElement {
     `;
   }
 
-  private renderInteraction(item: GatewayUsageSearchResultItem) {
+  private renderInteraction(
+    item: AIModelGatewayUsageSearchResponse['items'][number]
+  ) {
     return html`
       <div class="interaction-row">
         <div class="interaction-header">
@@ -2515,7 +2581,7 @@ export class AIModelDetailView extends LitElement {
         <div class="interaction-excerpt">${item.excerpt}</div>
         <div class="interaction-meta">
           ${this.formatNumber(item.token_usage.total_tokens)} tokens ·
-          ${html`<span title=${formatUsdExact(item.estimated_cost)}>${formatUsd(item.estimated_cost)}</span>`}
+          ${renderModelSpend(item.estimated_cost, this.spendWithheld)}
           ${item.flow_name ? html` · ${item.flow_name}` : ''}
           ${
             item.runtime_principal_name
@@ -2899,9 +2965,7 @@ export class AIModelDetailView extends LitElement {
           )}
           ${this.renderStat(
             '$ est.',
-            html`<span title=${formatUsdExact(this.summary.estimated_cost)}
-              >${formatUsd(this.summary.estimated_cost)}</span
-            >`,
+            renderModelSpend(this.summary.estimated_cost, this.spendWithheld),
             `${this.formatPercent(this.summary.successful_requests, this.summary.total_requests)} success rate`
           )}
           ${this.renderStat(

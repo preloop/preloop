@@ -5,6 +5,12 @@ import {
 } from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
 import { isHistoryUnavailable } from '../../utils/history-window';
+import {
+  canReadModelSpend,
+  knownModelSpend,
+  modelSpendRefused,
+  withoutModelSpend,
+} from '../../utils/model-spend';
 import { clearOnboardingStep } from '../../utils/cli-install';
 import {
   beginOverviewLoad,
@@ -335,8 +341,16 @@ type OverviewToolUsage = Pick<
 
 type OverviewInventoryUsage = Pick<
   AccountGatewayUsageSummaryResponse,
-  'usage_by_model' | 'usage_by_flow' | 'tool_invocations_truncated'
+  'usage_by_flow' | 'tool_invocations_truncated'
 > & {
+  usage_by_model?: Array<
+    Omit<
+      AccountGatewayUsageSummaryResponse['usage_by_model'][number],
+      'estimated_cost'
+    > & {
+      estimated_cost: number | null;
+    }
+  >;
   usage_by_tool?: OverviewToolUsage[];
 };
 
@@ -623,6 +637,10 @@ export class DashboardView extends AuthedElement {
   @state() private fetchingAgentUsage = false;
   @state() private gatewayUsageRange: string | null = null;
   @state() private modelUsageRange: string | null = null;
+  @state() private modelSpendWithheld = true;
+  @state() private modelBreakdown: 'pending' | 'allowed' | 'denied' = 'pending';
+  private modelUsageRequest = 0;
+  private modelBreakdownRequest = 0;
   /** The window before `gatewayTimeRange`, for the Usage card's delta. */
   @state()
   private priorGatewaySummary: AccountGatewayUsageSummaryResponse | null = null;
@@ -1857,6 +1875,13 @@ export class DashboardView extends AuthedElement {
       this.ownerEmail = '';
       ++this.ownerRequest;
       this.snapshots = {};
+      ++this.modelUsageRequest;
+      ++this.modelBreakdownRequest;
+      this.fetchingModelUsage = false;
+      this.modelSpendWithheld = true;
+      this.modelBreakdown = 'pending';
+      this.aiModelOverview = [];
+      this.modelUsageRange = null;
       const previous = this.snapshotScope;
       // The API first finishes dropping its coalesced profile. A token refresh
       // can then resume this view's cache if the verified owner still agrees.
@@ -1868,6 +1893,11 @@ export class DashboardView extends AuthedElement {
         return before && after?.owner === before.owner ? after : null;
       });
       void this.restoreOverviewSnapshots();
+      const scope = this.snapshotScope;
+      void scope.then((identity) => {
+        if (identity && this.isConnected && this.snapshotScope === scope)
+          void this.fetchModelUsage(this.getGatewayStartDate());
+      });
     });
     void this.fetchDashboardData();
     void this.restoreOverviewSnapshots();
@@ -1948,6 +1978,9 @@ export class DashboardView extends AuthedElement {
     this.cancelAttentionPreload();
     this.overviewLoad?.close();
     ++this.dashboardLoadGeneration;
+    ++this.modelUsageRequest;
+    this.modelSpendWithheld = true;
+    this.modelBreakdown = 'pending';
     ++this.rangeRevision;
     this.rangeHeadline = null;
     this.snapshots = {};
@@ -3891,6 +3924,7 @@ export class DashboardView extends AuthedElement {
     range: string = this.gatewayTimeRange
   ): Promise<void> {
     const revision = this.rangeRevision;
+    const request = ++this.modelBreakdownRequest;
     this.fetchingUsageBreakdown = true;
     try {
       const detailed = await getAccountGatewayUsageSummary({
@@ -3901,12 +3935,14 @@ export class DashboardView extends AuthedElement {
       });
       if (
         !detailed ||
+        request !== this.modelBreakdownRequest ||
         !this.isConnected ||
         revision !== this.rangeRevision ||
         range !== this.gatewayTimeRange
       ) {
         return;
       }
+      this.modelBreakdown = 'allowed';
       this.gatewaySummary = detailed;
       this.gatewayUsageRange = range;
       const {
@@ -3918,7 +3954,7 @@ export class DashboardView extends AuthedElement {
       this.saveSnapshot(
         'usage',
         {
-          usage_by_model,
+          usage_by_model: usage_by_model?.map(withoutModelSpend),
           usage_by_flow,
           usage_by_tool: usage_by_tool?.map(
             ({ tool_name, invocation_count, failed_invocations }) => ({
@@ -3934,10 +3970,13 @@ export class DashboardView extends AuthedElement {
       );
     } catch (error) {
       if (
+        request === this.modelBreakdownRequest &&
         revision === this.rangeRevision &&
         (overviewSnapshotDenied(error) ||
           !hasPermission(this.permissions, 'view_cost'))
       ) {
+        if (error instanceof ApiError && [401, 403].includes(error.status))
+          this.modelBreakdown = 'denied';
         this.saveSnapshot('usage', null, range, gatewayStartDate);
         if (this.gatewayUsageRange === range) this.gatewayUsageRange = null;
       }
@@ -3991,37 +4030,45 @@ export class DashboardView extends AuthedElement {
   ): Promise<void> {
     const revision = this.rangeRevision;
     this.fetchingModelUsage = true;
+    const request = ++this.modelUsageRequest;
+    const permission = canReadModelSpend().then((allowed) => {
+      if (!allowed && request === this.modelUsageRequest)
+        this.modelSpendWithheld = true;
+      return allowed;
+    });
     try {
       const overview = await getAIModelsUsageOverview({
         startDate: gatewayStartDate,
       });
+      const refused =
+        modelSpendRefused(overview, overview.models) || !(await permission);
       if (
-        overview?.models &&
+        request === this.modelUsageRequest &&
         this.isConnected &&
         revision === this.rangeRevision &&
         range === this.gatewayTimeRange
       ) {
-        this.aiModelOverview = overview.models;
+        this.modelSpendWithheld = refused;
+        const counters = overview.models.map(withoutModelSpend);
+        this.aiModelOverview = refused ? counters : overview.models;
         this.modelUsageRange = range;
-        this.saveSnapshot(
-          'modelUsage',
-          overview.models,
-          range,
-          gatewayStartDate
-        );
+        this.saveSnapshot('modelUsage', counters, range, gatewayStartDate);
       }
     } catch (error) {
       if (
+        request === this.modelUsageRequest &&
         revision === this.rangeRevision &&
         (overviewSnapshotDenied(error) ||
           !hasPermission(this.permissions, 'view_ai_models'))
       ) {
+        this.modelSpendWithheld = true;
+        this.aiModelOverview = [];
         this.saveSnapshot('modelUsage', null, range, gatewayStartDate);
         if (this.modelUsageRange === range) this.modelUsageRange = null;
       }
       console.error('Failed to load model usage for the Inventory', error);
     } finally {
-      this.fetchingModelUsage = false;
+      if (request === this.modelUsageRequest) this.fetchingModelUsage = false;
     }
   }
 
@@ -5281,6 +5328,11 @@ export class DashboardView extends AuthedElement {
       modelUsage.map((item) => [item.ai_model_id, item])
     );
     const knownModelIds = new Set(models.map((model) => model.id));
+    const withheld =
+      this.modelSpendWithheld ||
+      this.modelBreakdown === 'denied' ||
+      !hasPermission(this.permissions, 'view_cost') ||
+      this.modelUsageRange !== this.gatewayTimeRange;
 
     const rows: InventoryModelRow[] = models.map((model) => {
       const used = overview.get(model.id);
@@ -5291,7 +5343,8 @@ export class DashboardView extends AuthedElement {
         requests: used?.total_requests ?? 0,
         tokens: used?.token_usage?.total_tokens ?? 0,
         tokenUsage: used?.token_usage ?? null,
-        cost: used?.estimated_cost ?? 0,
+        cost: withheld ? null : knownModelSpend(used),
+        costWithheld: withheld,
       };
     });
 
@@ -5312,7 +5365,13 @@ export class DashboardView extends AuthedElement {
         requests: model.request_count || 0,
         tokens: model.token_usage?.total_tokens || 0,
         tokenUsage: model.token_usage || null,
-        cost: model.estimated_cost || 0,
+        cost:
+          withheld ||
+          this.modelBreakdown !== 'allowed' ||
+          this.gatewayUsageRange !== this.gatewayTimeRange
+            ? null
+            : knownModelSpend(model),
+        costWithheld: withheld,
       });
     }
     return rows;

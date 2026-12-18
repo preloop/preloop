@@ -65,6 +65,7 @@ describe('DashboardView', () => {
   let breakdownGate: Promise<void> | null;
   let agentUsageGate: Promise<void> | null;
   let breakdownCalls = 0;
+  let denyModelBreakdown = false;
   let pulseGate: Promise<void> | null;
   let pulseStatus: number;
   let profileAccount: string;
@@ -105,6 +106,7 @@ describe('DashboardView', () => {
     breakdownGate = null;
     agentUsageGate = null;
     breakdownCalls = 0;
+    denyModelBreakdown = false;
     pulseGate = null;
     pulseStatus = 200;
     profileAccount = 'overview-account';
@@ -523,6 +525,8 @@ describe('DashboardView', () => {
           }
           if (url.includes('include_breakdown=true')) {
             breakdownCalls += 1;
+            if (denyModelBreakdown && url.includes('breakdown=models'))
+              return new Response('', { status: 403 });
             if (breakdownGate) {
               await breakdownGate;
             }
@@ -2926,6 +2930,52 @@ describe('DashboardView', () => {
       expect(cell.querySelector('[slot="content"]').textContent).to.contain(
         '$2.34 without subscriptions'
       );
+    });
+
+    it('keeps model counts but no legacy spend without the current grant', async () => {
+      mePermissions = ['view_ai_models'];
+      const element = await mountLoaded();
+      expect(element['inventoryModelRows'][0]).to.include({
+        requests: 10,
+        tokens: 1000,
+        cost: null,
+        costWithheld: true,
+      });
+    });
+
+    it('hides legacy model spend after a breakdown refusal', async () => {
+      const element = await mountLoaded();
+      expect(element['inventoryModelRows'][0].cost).to.equal(5.5);
+      denyModelBreakdown = true;
+      await element['fetchGatewayBreakdown'](element['getGatewayStartDate']());
+      expect(element['inventoryModelRows'][0]).to.include({
+        requests: 10,
+        cost: null,
+        costWithheld: true,
+      });
+    });
+
+    it('drops both configured and alias spend on a later model refusal', async () => {
+      const element = await mountLoaded();
+      expect(element['inventoryModelRows'][0].cost).to.equal(5.5);
+      const summary = element['gatewaySummary']!;
+      element['gatewaySummary'] = {
+        ...summary,
+        usage_by_model: [
+          {
+            ...summary.usage_by_model[0],
+            ai_model_id: 'retired',
+            model_alias: 'retired',
+            estimated_cost: 9.99,
+          },
+        ],
+      };
+      aiModelsOverviewResponse.cost_withheld = true;
+      await element['fetchModelUsage'](element['getGatewayStartDate']());
+      const rows = element['inventoryModelRows'];
+      expect(rows).to.have.length(2);
+      expect(rows.map((row) => row.cost)).to.eql([null, null]);
+      expect(rows[0].requests).to.equal(10);
     });
 
     it('reads each tab from a fetch the page already made', async () => {
