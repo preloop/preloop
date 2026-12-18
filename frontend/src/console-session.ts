@@ -4,7 +4,11 @@
  * owns it; routed leaves read it before they connect (never from a URL).
  */
 import type { ConsoleReadCache } from './console-read-cache';
-import { currentUserProfile, type UserProfile } from './api';
+import {
+  currentUserProfile,
+  onApiCachesInvalidated,
+  type UserProfile,
+} from './api';
 import { getConsoleReaderIdentity } from './utils/console-auth-identity';
 
 export interface ConsoleSession {
@@ -19,21 +23,75 @@ export interface ConsoleSession {
 let current: ConsoleSession | null = null;
 let readerLogin: string | null = null;
 
+// A Classic frame can have a verified reader without a preference cache.
+// Keep the identity and the requirement for an allow-list through withdrawal,
+// never the old grants. A remounted shell can still see the cached reply.
+let frameReader: {
+  login: string | null;
+  member: string;
+  account: string;
+  person: string;
+  requiresList: boolean;
+} | null = null;
+
+// A detached shell can reopen in the same document. Only keep its reader
+// until sign-out or a new login. The mounted shell handles resets itself.
+let stopWatchingReset: (() => void) | undefined;
+
+export function setConsoleReader(profile: UserProfile | null): void {
+  if (!profile) {
+    frameReader = null;
+    return;
+  }
+  frameReader ??= {
+    login: getConsoleReaderIdentity(),
+    member: profile.id,
+    account: profile.account_id,
+    person: profile.person_id ?? profile.id,
+    requiresList: false,
+  };
+  if (Array.isArray(profile.permissions)) frameReader.requiresList = true;
+}
+
+/** Only a verified login can retain its page through a transient error. */
+export function hasCurrentConsoleLogin(): boolean {
+  return (
+    !!frameReader?.login && frameReader.login === getConsoleReaderIdentity()
+  );
+}
+
+/** Only explicit OSS null can stand in for a list, and only before RBAC is known. */
+export function acceptsConsoleProfile(profile: UserProfile): boolean {
+  const permissions = profile.permissions;
+  if (
+    permissions !== null &&
+    (!Array.isArray(permissions) ||
+      !permissions.every((p) => typeof p === 'string' && p.trim().length > 0))
+  )
+    return false;
+  return (
+    !frameReader ||
+    (hasCurrentConsoleLogin() &&
+      frameReader.member === profile.id &&
+      frameReader.account === profile.account_id &&
+      frameReader.person === (profile.person_id ?? profile.id) &&
+      (!frameReader.requiresList || permissions != null))
+  );
+}
+
 /** A profile may narrow a frame, but cannot belong to another reader.
  * Older Classic servers can supply a profile without a preferences frame. */
 export function matchesConsoleReader(profile: UserProfile): boolean {
-  if (!profile?.id || profile.enroll_only || currentUserProfile() !== profile)
-    return false;
-  const permissions = profile.permissions;
   if (
-    permissions != null &&
-    (!Array.isArray(permissions) ||
-      !permissions.every((p) => typeof p === 'string'))
+    !profile?.id ||
+    profile.enroll_only ||
+    currentUserProfile() !== profile ||
+    !acceptsConsoleProfile(profile)
   )
     return false;
   if (!current) return true;
-  // An omitted field on a known RBAC frame cannot switch it to OSS.
-  if (current.permissions !== null && permissions == null) return false;
+  // A known RBAC session cannot switch to OSS on a null reply.
+  if (current.permissions !== null && profile.permissions == null) return false;
   const { scope } = current.cache;
   return (
     !current.cache.disposed &&
@@ -74,8 +132,19 @@ let settle: (() => void) | null = null;
 
 /** The shell starts resolving identity and the frame choice. */
 export function beginConsoleSession(): void {
+  stopWatchingReset?.();
+  stopWatchingReset = undefined;
   if (resolving) return;
   resolving = new Promise((resolve) => (settle = resolve));
+}
+
+/** Dispose scoped data while keeping the login's permission shape. */
+export function endConsoleSession(): void {
+  stopWatchingReset ??= onApiCachesInvalidated((reason) => {
+    if (reason !== 'refresh') frameReader = null;
+  });
+  setConsoleSession(null);
+  settleConsoleSession();
 }
 
 /** The shell's first resolution finished (with or without a session). */

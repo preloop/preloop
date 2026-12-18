@@ -1297,7 +1297,7 @@ def _unregister_proxied_tools(
     },
 )
 @permission_checked
-async def update_reviewed_mcp_server(
+def update_reviewed_mcp_server(
     server_id: UUID,
     server_update: ReviewedMCPServerUpdate,
     impact_revision: str | None = None,
@@ -1306,7 +1306,7 @@ async def update_reviewed_mcp_server(
 ) -> MCPServerResponse:
     """Save only against the reviewed configuration and affected callers."""
     # Keep the stricter body intact and enter the same decorated operation.
-    updated: MCPServerResponse = await update_mcp_server(
+    updated: MCPServerResponse = update_mcp_server(
         server_id=server_id,
         server_update=server_update,
         impact_revision=impact_revision,
@@ -1349,7 +1349,7 @@ def _lock_server_for_edit(
 
 @router.put("/mcp-servers/{server_id}", response_model=MCPServerResponse)
 @require_permission("edit_mcp_servers")
-async def update_mcp_server(
+def update_mcp_server(
     server_id: UUID,
     server_update: MCPServerUpdate,
     impact_revision: str | None = None,
@@ -1375,10 +1375,8 @@ async def update_mcp_server(
         from .upstream_connections import interactive
 
         interactive(current_user)
-    server = await run_db_off_loop(
-        lambda: _lock_server_for_edit(
-            db, current_user, server_id, impact_revision=impact_revision
-        )
+    server = _lock_server_for_edit(
+        db, current_user, server_id, impact_revision=impact_revision
     )
     if reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
         raise HTTPException(
@@ -1392,7 +1390,7 @@ async def update_mcp_server(
     ):
         from .upstream_connections import require_admin
 
-        await run_db_off_loop(lambda: require_admin(db, current_user))
+        require_admin(db, current_user)
     # Update fields
     update_data = server_update.model_dump(exclude_unset=True)
     if impact_revision is not None:
@@ -1414,9 +1412,7 @@ async def update_mcp_server(
     if review is not None:
         from .upstream_connections import preview_mode_change
 
-        current = await run_db_off_loop(
-            lambda: preview_mode_change(server_id, current_user, db)
-        )
+        current = preview_mode_change(server_id, current_user, db)
         if current["review"] != review:
             raise HTTPException(409, "Affected callers changed. Review them again.")
     try:
@@ -1449,7 +1445,9 @@ async def update_mcp_server(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(invalid),
             ) from None
-        await _evict_mcp_client(server_id)
+        # Both PUTs keep the session on one worker. The client pool and tool
+        # registry belong to the request loop and need only detached values.
+        from_thread.run(_evict_mcp_client, server_id)
 
         log_config_change(
             db,
@@ -1470,8 +1468,11 @@ async def update_mcp_server(
         # owns: recompute shadowing and drop wrappers for retired names.
         recompute_and_audit(db, str(current_user.account_id), current_user)
         if old_snapshot["tool_prefix"] != server.tool_prefix:
-            _unregister_proxied_tools(
-                str(current_user.account_id), server_id, old_exposed
+            from_thread.run_sync(
+                _unregister_proxied_tools,
+                str(current_user.account_id),
+                server_id,
+                old_exposed,
             )
 
         logger.info(

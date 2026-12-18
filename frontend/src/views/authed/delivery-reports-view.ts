@@ -37,7 +37,7 @@ import {
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
-import { ClassicReportAccess, DeliveryPage } from './delivery-report-access';
+import { ReportAccess, DeliveryPage } from './delivery-report-access';
 import { reportPriceReadable, visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
@@ -95,7 +95,7 @@ export function reportSpend(row: DeliveryReportRow): TemplateResult {
  */
 @customElement('delivery-reports-view')
 export class DeliveryReportsView extends LitElement {
-  private access?: ClassicReportAccess;
+  private access?: ReportAccess;
   private reports?: DeliveryWeeks;
   static styles = [
     reportStyles,
@@ -275,13 +275,14 @@ export class DeliveryReportsView extends LitElement {
           this.narrow = this.media.matches;
           this.media.addEventListener?.('change', this.onMedia);
         }
-        this.access = new ClassicReportAccess(() => {
-          this.clearReport();
-          this.permissionError = new PermissionError(
-            'Report access changed.',
-            'view_flows'
-          );
-        });
+        this.access = new ReportAccess(
+          this,
+          () => this.withhold(),
+          (error) => {
+            this.clearReport();
+            this.permissionError = error;
+          }
+        );
         void this.load();
       }
     );
@@ -303,68 +304,71 @@ export class DeliveryReportsView extends LitElement {
     return new Date(Date.now() - days * 86400000).toISOString();
   }
 
+  private withhold(): void {
+    this.rows = this.rows.map((row) => visibleDeliveryReport(row, false));
+  }
+
   private clearReport(): void {
     this.rows = [];
     this.failing = [];
-    this.total = 0;
+    this.total = this.offset = 0;
+    this.project = this.search = '';
+    this.range = '30';
+    this.loading = false;
   }
 
   async load(): Promise<void> {
-    const access = this.access;
-    if (!access?.current) return;
-    const current = access.begin();
-    this.clearReport();
-    this.permissionError = null;
+    if (!this.access?.active) return;
     this.loading = true;
     this.error = null;
-    try {
-      await access.resolve(current);
-      if (!current()) return;
-      if (!access.can('view_flows'))
-        throw new PermissionError(
-          'Report access is unavailable.',
-          'view_flows'
-        );
-      const page = await listDeliveryReports({
-        limit: PAGE_SIZE,
-        offset: this.offset,
-        since: this.since(),
-      });
-      if (!current() || !access.can('view_flows')) return;
-      this.rows = page.items.map((row) =>
-        visibleDeliveryReport(row, access.can('view_cost'))
-      );
-      this.total = page.total;
-      this.failing = page.failing_flows ?? [];
-    } catch (error) {
-      if (!current()) return;
-      if (error instanceof PermissionError) {
-        this.permissionError = error;
-      } else {
-        this.error = 'Could not load delivery reports.';
+    this.permissionError = null;
+    await this.access.read(
+      (signal) =>
+        listDeliveryReports(
+          {
+            limit: PAGE_SIZE,
+            offset: this.offset,
+            since: this.since(),
+          },
+          signal
+        ),
+      (page, priced) => {
+        this.rows = page.items.map((row) => visibleDeliveryReport(row, priced));
+        this.total = page.total;
+        this.failing = page.failing_flows ?? [];
+        this.loading = false;
+      },
+      (error) => {
+        this.loading = false;
+        if (error instanceof PermissionError) {
+          if (error.requiredPermission === 'view_cost' && this.rows.length) {
+            this.withhold();
+            return;
+          }
+          this.clearReport();
+          this.permissionError = error;
+        } else {
+          this.error = 'Could not load delivery reports.';
+        }
       }
-    } finally {
-      if (current()) this.loading = false;
-    }
+    );
   }
 
   private visibleRows(): DeliveryReportRow[] {
     const needle = this.search.trim().toLowerCase();
-    return this.rows
-      .map((row) => visibleDeliveryReport(row, !!this.access?.can('view_cost')))
-      .filter((row) => {
-        if (this.project && !row.projects.includes(this.project)) return false;
-        if (!needle) return true;
-        const haystack = [
-          runLabel(row.window, row.started_at),
-          periodLabel(row.window),
-          row.flow_name ?? '',
-          ...row.projects,
-        ]
-          .join(' ')
-          .toLowerCase();
-        return haystack.includes(needle);
-      });
+    return this.rows.filter((row) => {
+      if (this.project && !row.projects.includes(this.project)) return false;
+      if (!needle) return true;
+      const haystack = [
+        runLabel(row.window, row.started_at),
+        periodLabel(row.window),
+        row.flow_name ?? '',
+        ...row.projects,
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(needle);
+    });
   }
 
   private setViewMode(mode: ViewMode): void {
@@ -493,7 +497,10 @@ export class DeliveryReportsView extends LitElement {
     if (this.error) {
       return html`<div class="empty" role="alert">${this.error}</div>`;
     }
-    const rows = this.visibleRows();
+    const priced = !this.loading && !!this.access?.can('view_cost');
+    const rows = this.visibleRows().map((row) =>
+      visibleDeliveryReport(row, priced)
+    );
     if (rows.length === 0) {
       return html`<div class="empty">
         ${
