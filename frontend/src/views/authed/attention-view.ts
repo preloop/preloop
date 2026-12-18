@@ -37,6 +37,7 @@ import '../../components/attribution-line.ts';
 import '../../components/budget-limits-dialog.ts';
 import '../../components/spend-outlier-settings-dialog.ts';
 import '../../components/view-header.ts';
+import '../../components/policy-proposals';
 
 import {
   AuthedElement,
@@ -149,6 +150,7 @@ export class AttentionView extends AuthedElement {
   @state() private approvingBaselineExtensions = false;
   @state() private extensionItems: PreparedExtensionAttentionItem[] = [];
   @state() private deliveryReports: DeliveryReportAttention[] = [];
+  @state() private policyProposals: AttentionInputs['policyProposals'] = [];
   @state() private policyNotices: AttentionPolicyNotice[] = [];
   @state() private classifierStatus: AttentionClassifierStatus[] = [];
   @state() private policyBlocks: AttentionPolicyBlock[] = [];
@@ -767,6 +769,7 @@ export class AttentionView extends AuthedElement {
     this.permissionsRequest = null;
     this.permissionsLoading = false;
     this.permissionsReady = false;
+    this.policyProposals = [];
     this.permissions = null;
     this.permissionsError = null;
     this.refreshQueued = false;
@@ -926,6 +929,7 @@ export class AttentionView extends AuthedElement {
     this.usageSummary = inputs.usageSummary || null;
     this.priceOverrides = inputs.priceOverrides || [];
     this.mcpFindings = inputs.mcpFindings || [];
+    this.policyProposals = inputs.policyProposals;
     this.policyNotices = inputs.policyNotices || [];
     this.classifierStatus = inputs.classifierStatus || [];
     this.policyBlocks = inputs.policyBlocks || [];
@@ -968,6 +972,11 @@ export class AttentionView extends AuthedElement {
       usageSummary: this.usageSummary,
       priceOverrides: this.priceOverrides,
       mcpFindings: this.mcpFindings,
+      policyProposals:
+        this.permissionsReady &&
+        hasPermission(this.permissions, 'manage_policies')
+          ? this.policyProposals
+          : [],
       policyNotices: this.policyNotices,
       classifierStatus: this.classifierStatus,
       policyBlocks: this.policyBlocks,
@@ -1643,9 +1652,17 @@ export class AttentionView extends AuthedElement {
           this.renderLane(
             lane,
             (item) =>
-              item.approval?.humanItem
-                ? this.renderHumanRow(item)
-                : this.renderRow(item, lane.total),
+              item.policyProposal
+                ? html`<policy-proposals
+                    class="attention-row ${this.highlightedId === item.id ? 'highlighted' : ''}"
+                    .expanded=${this.rowOverrides[item.id] === true}
+                    data-item-id=${item.id}
+                    .proposal=${item.policyProposal}
+                    @policy-decided=${() => void this.fetchAll()}
+                  ></policy-proposals>`
+                : item.approval?.humanItem
+                  ? this.renderHumanRow(item)
+                  : this.renderRow(item, lane.total),
             (item) => item.id
           )
         )}

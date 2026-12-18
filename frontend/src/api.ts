@@ -10970,6 +10970,9 @@ export interface PolicyExampleCheck {
 export interface PolicyToolMatch {
   /** Risk if a scoped generated decision is revised to Allow. */
   allow_warning?: string | null;
+  enabled?: boolean;
+  shadowed?: boolean;
+  conditional?: boolean;
   server: string;
   tool: string;
   action: string;

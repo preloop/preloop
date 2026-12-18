@@ -154,7 +154,10 @@ def class_actions(prompt: str, server: str = "") -> dict[str, Action]:
     if server:
         label = re.escape(server.lower())
         text = re.sub(
-            rf"^(?:on|for|in) {label}[,:]? | (?:on|for|in) {label}$", "", text
+            rf"^(?:on|for|in) {label}[,:]? |"
+            rf" (?:on|for|in) {label}(?=$|[,;.]| and | but )",
+            "",
+            text,
         )
     if re.fullmatch(rf"(?:allow|permit|grant) (?:both |all )?{_BOTH}", text):
         return {"read": "allow", "write": "allow"}
@@ -167,6 +170,7 @@ def class_actions(prompt: str, server: str = "") -> dict[str, Action]:
         clause = re.sub(
             r"^(.+) (?:needs?|requires?) approval$", r"require approval for \1", clause
         )
+        clause = re.sub(r"^(.+) (?:is |are )?allowed$", r"allow \1", clause)
         match = re.fullmatch(
             r"(allow|deny|block|(?:require|ask for) approval (?:for|on)) "
             r"(?:(?:only|all|the) )*"

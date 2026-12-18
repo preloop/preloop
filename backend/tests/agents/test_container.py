@@ -2255,6 +2255,36 @@ class TestResumeRebasePreservesReviewedHistory:
         self._identity(clone)
         return remote, work, clone, reviewed
 
+    async def test_resume_checkout_reuses_published_branch(
+        self, container_executor: ContainerAgentExecutor, tmp_path: pathlib.Path
+    ) -> None:
+        _, _, clone, reviewed = self._reviewed_pr(tmp_path)
+        trigger = {"_resume": {"execution_id": "prior", "source_branch": self.BRANCH}}
+        context = {"trigger_event_data": trigger}
+        source, target, sha, *_ = container_executor._resolve_git_branch_plan(
+            context, {"source_branch": "main"}
+        )
+        shell = container_executor._build_git_branch_setup_shell(
+            full_path=str(clone),
+            source_branch=source,
+            target_branch=target,
+            commit_sha=sha,
+            trigger_data=trigger,
+            execution_context=context,
+        ).replace("cd /workspace", "cd ..")
+        result = self._bash(shell, tmp_path)
+        assert result.returncode == 0, result.stderr
+        assert self._git(clone, "branch", "--show-current") == self.BRANCH
+        assert self._git(clone, "rev-parse", "HEAD") == reviewed
+        assert self._git(clone, "rev-parse", "@{upstream}") == reviewed
+
+        # A stale or wrong checkout must never manufacture a replacement branch.
+        self._git(clone, "checkout", "main")
+        self._git(clone, "branch", "-D", self.BRANCH)
+        self._git(clone, "branch", "-dr", f"origin/{self.BRANCH}")
+        assert self._bash(shell, tmp_path).returncode != 0
+        assert self._git(clone, "branch", "--show-current") == "main"
+
     def _shells(
         self,
         container_executor,

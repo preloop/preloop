@@ -758,6 +758,7 @@ export class PolicyGenerateDialog extends LitElement {
                   The generated policy matches the current export. Nothing to
                   save.
                 </sl-alert>
+                ${toolMatchPreview(this._matches)}
               `
             : ''
         }
@@ -770,6 +771,7 @@ export class PolicyGenerateDialog extends LitElement {
                   data-testid="generate-already"
                 >
                   <h4>This is already the case</h4>
+                  ${toolMatchPreview(this._matches)}
                   <ul class="plain">
                     ${this._already.map((s) => html`<li>${s}</li>`)}
                   </ul>
@@ -1186,6 +1188,7 @@ export class PolicyGenerateDialog extends LitElement {
       const result = await this._requestPolicy(review.signal);
       if (!this._isCurrent(review)) return;
       if (result.already) {
+        this._matches = result.tool_matches ?? [];
         this._warnings = result.warnings || [];
         // The server compared the proposal with the current rules: nothing
         // changes, so there is nothing to save.

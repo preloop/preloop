@@ -6,41 +6,15 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { fetchWithAuth } from '../api';
-import { REST_API_PREFIX } from '../api-path';
+import {
+  policyProposalsEndpoint as endpoint,
+  type PolicyProposal as Proposal,
+} from '../policy-proposals-api';
 import { type ConsoleReadCache, SectionRefused } from '../console-read-cache';
 import { formatFutureRelativeTime, formatRelativeTime } from '../utils/date';
 import { confirmDialog, showToast } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
-interface Proposal {
-  kind: 'policy_change';
-  id: string;
-  proposer: Record<string, string>;
-  expires_at: string;
-  status: string;
-  summary: {
-    added: number;
-    changed: number;
-    removed: number;
-    loosens: boolean;
-  };
-  diff: {
-    changes: Array<{ path: string; old_value: unknown; new_value: unknown }>;
-  };
-  checks: {
-    schema: string;
-    examples: Array<{ label: string; before: string; after: string }>;
-    warnings: string[];
-  };
-  simulation: {
-    days: number;
-    sampled: number;
-    compared: number;
-    changed: number;
-  };
-}
-
-const endpoint = REST_API_PREFIX + '/policies/proposals';
 const unavailable = 'This policy proposal is unavailable.';
 const denied =
   'You cannot review policy changes here. An account admin can check your access.';
@@ -71,6 +45,10 @@ export function policyReviews(
 /** Policy reviews never participate in tool-call bulk actions. */
 @customElement('policy-proposals')
 export class PolicyProposals extends LitElement {
+  /** The attention inbox supplies one review and owns its refresh cycle. */
+  @property({ attribute: false }) proposal?: Proposal;
+  @property({ type: Boolean }) expanded = false;
+  @state() private finalStatus = '';
   @property({ attribute: false }) cache?: ConsoleReadCache;
   @property({ attribute: false }) focusId = new URLSearchParams(
     location.search
@@ -172,7 +150,12 @@ export class PolicyProposals extends LitElement {
   protected updated(): void {
     this.toggleAttribute(
       'visible',
-      Boolean(this.error || this.rows.length || (this.cache && this.loading))
+      Boolean(
+        this.proposal ||
+        this.error ||
+        this.rows.length ||
+        (this.cache && this.loading)
+      )
     );
   }
 
@@ -180,7 +163,7 @@ export class PolicyProposals extends LitElement {
     super.connectedCallback();
     this.lifetime = new AbortController();
     this.unsubscribe = this.cache?.onDispose(() => this.reset());
-    void this.load();
+    if (!this.proposal) void this.load();
   }
 
   disconnectedCallback(): void {
@@ -289,7 +272,7 @@ export class PolicyProposals extends LitElement {
     try {
       if (
         !(await confirmDialog({
-          signal: this.cache ? signal : undefined,
+          signal: this.cache || this.proposal ? signal : undefined,
           consoleForm: !!this.cache,
           returnFocusOnCancel: trigger,
           title: label + ' this policy change?',
@@ -306,7 +289,11 @@ export class PolicyProposals extends LitElement {
       )
         return;
       // A confirmation can outlive the account or the review surface.
-      if (signal.aborted || !this.isConnected || !this.rows.includes(row))
+      if (
+        signal.aborted ||
+        !this.isConnected ||
+        (this.proposal ? this.proposal !== row : !this.rows.includes(row))
+      )
         return;
       this.busy = true;
       this.cache?.invalidate(endpoint);
@@ -338,10 +325,12 @@ export class PolicyProposals extends LitElement {
           typeof body.detail === 'string'
             ? body.detail
             : 'Could not record this decision.';
-        if (response.status === 409 && !response.headers.has('Retry-After'))
+        if (response.status === 409 && !response.headers.has('Retry-After')) {
+          if (this.proposal) this.finalStatus = 'Conflict';
           this.rows = this.rows.map((r) =>
             r === row ? { ...row, status: 'Conflict' } : r
           );
+        }
         return;
       }
       this.rows = this.rows.filter((r) => r !== row);
@@ -350,6 +339,10 @@ export class PolicyProposals extends LitElement {
         apply ? 'Policy change applied' : 'Policy change declined',
         'success'
       );
+      if (this.proposal) {
+        this.finalStatus = apply ? 'Applied' : 'Declined';
+        this.dispatchEvent(new CustomEvent('policy-decided'));
+      }
       if (apply) this.dispatchEvent(new CustomEvent('policy-applied'));
     } catch {
       if (signal.aborted) return;
@@ -366,7 +359,8 @@ export class PolicyProposals extends LitElement {
 
   private review(row: Proposal): unknown {
     const { summary, simulation, checks } = row;
-    const pending = row.status === 'pending';
+    const status = this.finalStatus || row.status;
+    const pending = status === 'pending';
     const principal = row.proposer.managed_agent_id
       ? 'Managed agent'
       : row.proposer.oauth_client_id
@@ -379,7 +373,7 @@ export class PolicyProposals extends LitElement {
       row.proposer.oauth_client_id ||
       row.proposer.api_key_id ||
       row.proposer.user_id;
-    return html`<details ?open=${row.id === this.focusId}>
+    return html`<details ?open=${this.expanded || row.id === this.focusId}>
       <summary>
         <strong>Policy change</strong>
         ${summary.loosens ? html`<sl-badge class="chip" pill variant="warning">May loosen access</sl-badge>` : nothing}
@@ -389,7 +383,7 @@ export class PolicyProposals extends LitElement {
         >
         <div class="meta">
           ${principal} ${identity?.slice(0, 8)} ·
-          ${pending ? html`<span title=${row.expires_at}>Expires ${formatFutureRelativeTime(row.expires_at)}</span>` : row.status}
+          ${pending ? html`<span title=${row.expires_at}>Expires ${formatFutureRelativeTime(row.expires_at)}</span>` : status}
         </div>
       </summary>
       ${row.diff.changes.map(
@@ -461,16 +455,18 @@ export class PolicyProposals extends LitElement {
         : nothing
     }
     ${
-      this.rows.length
-        ? html`<sl-card
-            >${repeat(
-              this.rows,
-              (row) => row.id,
-              (row) => this.review(row)
-            )}
-            ${this.more && !this.retry ? html`<sl-button ?disabled=${this.loading || this.busy} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card
-          >`
-        : nothing
+      this.proposal
+        ? this.review(this.proposal)
+        : this.rows.length
+          ? html`<sl-card
+              >${repeat(
+                this.rows,
+                (row) => row.id,
+                (row) => this.review(row)
+              )}
+              ${this.more && !this.retry ? html`<sl-button ?disabled=${this.loading || this.busy} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card
+            >`
+          : nothing
     }`;
   }
 }

@@ -41,6 +41,7 @@ import {
   fetchWithAuth,
   DuplicateAccessRuleError,
   type AccessRule,
+  type GeneratedPolicy,
   type RecentToolCall,
   type ModelIORule,
 } from '../../api';
@@ -328,7 +329,7 @@ export class ToolRulePage extends LitElement {
   private baseline = '';
   private duplicate?: DuplicateAccessRuleError;
   @state() private classifiers: string[] = [];
-  @state() private generatedYaml = '';
+  @state() private generated?: GeneratedPolicy;
 
   private beforeUnload = (event: BeforeUnloadEvent): void => {
     event.preventDefault();
@@ -512,7 +513,7 @@ export class ToolRulePage extends LitElement {
     this.busy = false;
     this.baseline = '';
     this.storedModel = undefined;
-    this.generatedYaml = '';
+    this.generated = undefined;
     this.duplicate = undefined;
     this.search = '';
     this.server = this.params.get('server') || '';
@@ -1015,7 +1016,7 @@ export class ToolRulePage extends LitElement {
     this.busy = false;
     this.duplicate = undefined;
     if (change.keys || change.words !== undefined || change.target) {
-      this.generatedYaml = '';
+      this.generated = undefined;
       change.proposed = undefined;
       change.proposedAction = undefined;
       change.proposedWorkflow = undefined;
@@ -1367,7 +1368,7 @@ export class ToolRulePage extends LitElement {
       checks: [],
       warnings: [],
     });
-    this.generatedYaml = '';
+    this.generated = undefined;
     const version = ++this.proposalVersion;
     this.busy = true;
     this.error = '';
@@ -1390,18 +1391,21 @@ export class ToolRulePage extends LitElement {
             .map((rule) => ({ rule, tool: c.tool, server: c.server }))
         ) || [];
       const first = changes[0];
+      // Coverage includes unchanged tools and earlier conditional decisions.
+      // Only the single new rule can become an edit in this writer.
+      const match = result.tool_matches?.find(
+        (m) =>
+          m.server === tool.source_name &&
+          m.tool === tool.name &&
+          m.action === first?.rule.action
+      );
       if (
         changes.length !== 1 ||
         result.changes?.length !== 1 ||
         result.already?.length ||
-        (result.tool_matches && result.tool_matches.length !== 1) ||
+        (result.tool_matches && !match) ||
+        result.tool_matches?.some((m) => m.server !== tool.source_name) ||
         !first.rule.expression?.trim() ||
-        result.tool_matches?.some(
-          (m) =>
-            m.tool !== tool.name ||
-            m.server !== tool.source_name ||
-            m.action !== first.rule.action
-        ) ||
         first.tool !== tool.name ||
         first.server !== tool.source_name ||
         !isToolDecision(first.rule.action as Decision)
@@ -1411,8 +1415,7 @@ export class ToolRulePage extends LitElement {
             'Describe a single additional rule for this tool.'
         );
       const rule = first.rule;
-      const match = result.tool_matches?.[0];
-      this.generatedYaml = result.yaml;
+      this.generated = result;
       this.patch({
         warnings: result.warnings,
         proposed: rule.expression ?? '',
@@ -2244,14 +2247,15 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                       ? html`<p>
                             ${ruleWords(d.proposed)} → ${this.decisionLabel}
                           </p>
-                          ${d.proposedAction && this.revisedGeneration ? html`<p class="warning">The examples and YAML below describe the original ${ruleActionLabel(d.proposedAction)} decision. Check the revised decision before saving.</p>` : nothing}
+                          ${d.proposedAction && this.revisedGeneration ? html`<p class="warning">The preview, examples and YAML below describe the original ${ruleActionLabel(d.proposedAction)} decision. Check the revised decision before saving.</p>` : nothing}
                           ${d.warnings?.map((w) => html`<p class="warning">${w}</p>`)}
+                          ${toolMatchPreview(this.generated?.tool_matches ?? [])}
                           ${d.checks?.length ? html`<h3>Checked against</h3>` : nothing}
                           ${
-                            this.generatedYaml
+                            this.generated?.yaml
                               ? html`<details>
                                   <summary>Full generated YAML</summary>
-                                  <pre tabindex="0">${this.generatedYaml}</pre>
+                                  <pre tabindex="0">${this.generated.yaml}</pre>
                                 </details>`
                               : html`<p class="help">
                                   Draft and check again to view the generated
@@ -2557,6 +2561,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 server: serverName(tool),
                 tool: tool.name,
                 action: d.action,
+                conditional: d.proposed.trim().toLowerCase() !== 'true',
                 write_warning: d.action === 'allow' ? risk : null,
               },
             ])
