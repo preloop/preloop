@@ -4,7 +4,12 @@ import sinon from 'sinon';
 import './agent-detail-view.ts';
 import type { UpstreamConnections } from '../../components/upstream-connections';
 import type { AgentDetailView } from './agent-detail-view';
-import { invalidateApiCaches } from '../../api';
+import { invalidateApiCaches, invalidateUserProfileCache } from '../../api';
+import {
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  writeConsoleSnapshot,
+} from '../../utils/console-snapshot';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -45,6 +50,12 @@ describe('AgentDetailView', () => {
     fetchStub = sinon.stub(window, 'fetch');
     defaultFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/v1/auth/users/me')
+        return Response.json({
+          id: 'member',
+          account_id: 'example',
+          permissions: null,
+        });
 
       if (url.endsWith('/credentials')) return new Response('[]');
 
@@ -2006,6 +2017,50 @@ describe('AgentDetailView', () => {
       return element;
     }
 
+    it('keeps money out of a cold detail on a failed profile read', async () => {
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          String(input) === '/api/v1/auth/users/me'
+            ? new Response('{}', { status: 503 })
+            : defaultFetch(input, init)
+      );
+      const element = await mount();
+      await waitUntil(() => !element['spendLoading']);
+      await element['loadUsageByModel'](true);
+      expect(element['agent']?.estimated_cost).to.equal(null);
+      expect(element['aggregate']).to.equal(null);
+      expect(element['usageByModel']).to.be.empty;
+      expect(
+        element.shadowRoot!.querySelector('.strip-value')!.textContent
+      ).not.to.contain('$');
+    });
+
+    it('removes old agent money from detail without a frame on profile revocation', async () => {
+      const element = await mount();
+      await waitUntil(() => !element['spendLoading']);
+      expect(element.shadowRoot!.textContent).to.contain('$0.57');
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) =>
+          String(input) === '/api/v1/auth/users/me'
+            ? Response.json({
+                id: 'member',
+                account_id: 'example',
+                permissions: ['view_agents'],
+              })
+            : defaultFetch(input, init)
+      );
+      invalidateApiCaches('refresh');
+      await element.updateComplete;
+      expect(element.shadowRoot!.textContent).not.to.contain('$0.57');
+      await element['loadSpend']();
+      await element['loadUsageByModel'](true);
+      await element.updateComplete;
+      expect(element.shadowRoot!.textContent).to.contain('Withheld');
+      expect(element['aggregate']).to.equal(null);
+      expect(element['usageByModel']).to.be.empty;
+      expect(element['agent']?.estimated_cost).to.equal(null);
+    });
+
     it('never infers free model use from a missing row or incomplete coverage', async () => {
       const element = await mount();
       const view = element as any;
@@ -2446,6 +2501,191 @@ describe('AgentDetailView', () => {
       ).to.equal(false);
     });
 
+    it('evicts the selected session and rejects an outstanding page on a header veto', async () => {
+      const element = await mount();
+      await waitUntil(() => element['sessions'].length === 1);
+      const observer = element.shadowRoot!.querySelector(
+        'preloop-session-observer'
+      )!;
+      observer.dispatchEvent(
+        new CustomEvent('session-selected', {
+          detail: { sessionId: 'runtime-session-2' },
+        })
+      );
+      element['activityByServer'] = [
+        {
+          server_name: 'example',
+          call_count: 1,
+          successful_calls: 1,
+          failed_calls: 0,
+          last_activity_at: null,
+        },
+      ];
+      element['activityByTool'] = [
+        { ...element['activityByServer'][0], tool_name: 'sample' },
+      ];
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => (release = resolve));
+      let started = false;
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await defaultFetch(input, init);
+          const include = new URL(
+            String(input),
+            location.origin
+          ).searchParams.get('include');
+          if (include === 'sessions') {
+            started = true;
+            await pending;
+          }
+          if (include !== '') return response;
+          return Response.json({
+            ...(await response.json()),
+            sessions_withheld: true,
+          });
+        }
+      );
+      const more = element['loadSessions']({ more: true });
+      await waitUntil(() => started);
+      try {
+        await element['loadData'](true);
+        await element.updateComplete;
+        expect(element['sessions']).to.be.empty;
+        expect(element['sessionTotal']).to.equal(null);
+        expect(element['selectedSessionId']).to.equal(null);
+        expect(new URL(location.href).searchParams.has('session')).to.be.false;
+        expect(element['activityByServer']).to.be.empty;
+        expect(element['activityByTool']).to.be.empty;
+        expect(observer.isConnected).to.be.false;
+        expect(element['aggregate']?.estimated_cost).to.equal(0.57);
+      } finally {
+        release();
+      }
+      await more;
+      expect(element['sessions']).to.be.empty;
+      expect(element['sessionsLoadingMore']).to.be.false;
+    });
+
+    for (const denial of [
+      'empty',
+      'omitted',
+      'masked',
+      'profile',
+      'cost',
+      'sessions',
+    ]) {
+      it(`discards stale session prices past row 100 on ${denial} refresh`, async () => {
+        let refused = false;
+        fetchStub.callsFake(
+          async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = new URL(String(input), location.origin);
+            if (
+              url.pathname === '/api/v1/auth/users/me' &&
+              refused &&
+              denial === 'profile'
+            )
+              return Response.json({
+                id: 'member',
+                account_id: 'example',
+                permissions: ['view_agents', 'view_runtime_sessions'],
+              });
+            if (url.searchParams.get('include') !== 'sessions')
+              return defaultFetch(input, init);
+            const agent = {
+              id: 'agent-1',
+              cost_withheld: refused && denial === 'cost',
+            };
+            if (refused && denial === 'sessions')
+              return Response.json({
+                agent,
+                sessions: [],
+                session_total: null,
+                sessions_withheld: true,
+              });
+            if (refused && denial === 'empty')
+              return Response.json({
+                agent,
+                sessions: [],
+                session_total: null,
+              });
+            if (refused && denial === 'omitted')
+              return Response.json({ agent });
+            const offset = Number(url.searchParams.get('session_offset'));
+            const limit = Number(url.searchParams.get('session_limit'));
+            const sessions = Array.from({ length: limit }, (_, i) => ({
+              id: 's-' + (offset + i),
+              estimated_cost: 12.34,
+              cost_is_known: true,
+              cost_withheld: refused && denial === 'masked',
+              optimization_potential_savings_usd: 2.34,
+              total_requests: 3,
+              token_usage: { total_tokens: 876 },
+            }));
+            return Response.json({ agent, sessions, session_total: 150 });
+          }
+        );
+        const element = await mount();
+        await waitUntil(() => element['sessions'].length === 20);
+        for (let i = 0; i < 5; i++)
+          await element['loadSessions']({ more: true });
+        expect(element['sessions'][119].estimated_cost).to.equal(12.34);
+        refused = true;
+        invalidateUserProfileCache();
+        await element['loadSessions']({ refresh: true });
+        expect(element['sessionsError']).to.equal(null);
+        if (
+          denial === 'empty' ||
+          denial === 'omitted' ||
+          denial === 'sessions'
+        ) {
+          expect(element['sessions']).to.be.empty;
+          expect(element['sessionTotal']).to.equal(null);
+          if (denial !== 'sessions') {
+            refused = false;
+            await element['loadSessions']({ refresh: true });
+            expect(element['sessions']).to.have.length(20);
+          }
+        } else {
+          expect(element['sessions']).to.have.length(120);
+          expect(element['sessions'][119].total_requests).to.equal(3);
+          expect(element['sessionTotal']).to.equal(150);
+          for (const session of element['sessions']) {
+            expect(session.estimated_cost).to.equal(null);
+            expect(session.cost_is_known).to.be.false;
+            expect(session.optimization_potential_savings_usd).to.equal(null);
+          }
+        }
+      });
+    }
+
+    it('clears both list versions on a detail veto despite current cost permission', async () => {
+      const element = await mount();
+      const scope = await getConsoleSnapshotScope();
+      for (const version of ['v1', 'v2'])
+        writeConsoleSnapshot(scope, 'agents-list-' + version + ':all', {
+          items: [element['agent']],
+        });
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const response = await defaultFetch(input, init);
+          if (!String(input).includes('include=aggregate')) return response;
+          const data = await response.json();
+          data.agent.cost_withheld = true;
+          return Response.json(data);
+        }
+      );
+      await element['loadSpend']();
+      await element['loadSessions']({ refresh: true });
+      await element['loadUsageByModel'](true);
+      expect(element['sessions'][0].estimated_cost).to.equal(null);
+      expect(element['aggregate']).to.equal(null);
+      expect(element['usageByModel']).to.be.empty;
+      for (const version of ['v1', 'v2'])
+        expect(
+          readConsoleSnapshot(scope, 'agents-list-' + version + ':all')
+        ).to.equal(null);
+    });
+
     it('keeps rows past the first 100 when a refresh lands', async () => {
       sessionsServer(150);
       const element = await mount();
@@ -2510,6 +2750,19 @@ describe('AgentDetailView', () => {
       const more = (element as any).loadSessions({ more: true });
       await Promise.all([refresh, more]);
       expect((element as any).sessions).to.have.length(40);
+    });
+
+    it('withdraws old prices when both profile and session refresh fail', async () => {
+      const element = await mount();
+      await waitUntil(
+        () => element['sessions'].length === 1 && !!element['aggregate']
+      );
+      invalidateUserProfileCache();
+      fetchStub.callsFake(async () => new Response('{}', { status: 503 }));
+      await element['loadSessions']({ refresh: true });
+      expect(element['sessions']).to.be.empty;
+      expect(element['aggregate']).to.equal(null);
+      expect(element['agent']?.estimated_cost).to.equal(null);
     });
 
     it('keeps the list and says so when a session read fails', async () => {
