@@ -163,6 +163,7 @@ class RuntimeSessionExplorerService:
         active_within_minutes: Optional[int] = None,
         has_artifacts: Optional[str] = None,
         owner_user_id: Optional[str] = None,
+        include_source_only: bool = False,
         include_related: bool = False,
         include_opening_prompts: bool = True,
         session_ids: Optional[list[str]] = None,
@@ -183,6 +184,7 @@ class RuntimeSessionExplorerService:
             end_date=end_date,
             history_window=history_window,
         )
+        owner = UUID(owner_user_id) if owner_user_id else None
         results = crud_runtime_session.list_account_sessions(
             self.db,
             account_id=str(account.id),
@@ -196,6 +198,8 @@ class RuntimeSessionExplorerService:
             offset=offset,
             sort=sort,
             principals=principals,
+            owner_user_id=owner,
+            include_source_only=include_source_only,
             source_types=source_types,
             alias=alias,
             parent_session_id=parent_session_id,
@@ -229,6 +233,7 @@ class RuntimeSessionExplorerService:
                 account=account,
                 items=items,
                 history=history_window,
+                owner_user_id=owner,
                 include_opening_prompts=include_opening_prompts,
                 start_date=start_date,
                 end_date=end_date,
@@ -276,6 +281,7 @@ class RuntimeSessionExplorerService:
         account: Account,
         items: list[RuntimeSessionSummary],
         history: AnalyticsHistoryWindow | None = None,
+        owner_user_id: UUID | None = None,
         include_opening_prompts: bool = True,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
@@ -294,6 +300,7 @@ class RuntimeSessionExplorerService:
             self.db,
             account_id=str(account.id),
             session_ids=[item.id for item in items],
+            owner_user_id=owner_user_id,
             since=history.cutoff,
         )
         own = {item.id for item in items}
@@ -304,6 +311,7 @@ class RuntimeSessionExplorerService:
             self.db,
             account_id=str(account.id),
             session_ids=ids,
+            owner_user_id=owner_user_id,
             limit=500,
             prompt_since=history.cutoff,
             include_opening_prompts=include_opening_prompts,

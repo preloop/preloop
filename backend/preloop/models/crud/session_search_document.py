@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Literal, Optional, Sequence, Tuple
+from uuid import UUID
 
 from sqlalchemy import (
     Float,
@@ -279,6 +280,7 @@ class SessionSearchFilters:
     session_has_artifacts: Optional[str] = None
     session_workspace_id: Optional[str] = None
     withhold_gateway_cost: bool = False
+    owner_user_id: UUID | None = None
 
 
 def _gateway_text() -> Any:
@@ -1030,6 +1032,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
             for value in (
                 active.session_ids,
                 active.session_principals,
+                active.owner_user_id,
                 active.session_source_types,
                 active.session_source_type,
                 active.session_status,
@@ -1046,6 +1049,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                         account_id=account_id,
                         session_ids=active.session_ids,
                         principals=active.session_principals,
+                        owner_user_id=active.owner_user_id,
                         source_types=active.session_source_types,
                         source_type=active.session_source_type,
                         status=active.session_status,
@@ -1257,6 +1261,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                     account_id=account_id,
                     session_ids=active.session_ids,
                     principals=active.session_principals,
+                    owner_user_id=active.owner_user_id,
                     source_types=active.session_source_types,
                     source_type=active.session_source_type,
                     status=active.session_status,
