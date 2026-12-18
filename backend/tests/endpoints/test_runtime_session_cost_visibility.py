@@ -750,6 +750,9 @@ def test_missing_price_without_tokens(
         assert result["failed_requests"] == 1
         assert result["estimated_cost"] is None
         assert not result["cost_is_known"]
+    (split,) = client.get(f"{BASE}/{row.id}").json()["usage_by_model"]
+    assert split["estimated_cost"] is None
+    assert split["unpriced_request_count"] == 0
 
 
 @pytest.mark.parametrize("allowed", [True, False])
@@ -924,3 +927,45 @@ def test_overlapping_gateway_excerpt(
     assert result["results"][0]["runtime_session_id"] == str(
         rows[-1].runtime_session_id
     )
+
+
+@pytest.mark.parametrize(
+    ("prices", "subtotal", "complete"),
+    [
+        ([None], None, None),
+        ([None, None], None, None),
+        ([0.0], 0.0, 0.0),
+        ([2.5, None], 2.5, None),
+        ([2.5, 1.0], 3.5, 3.5),
+    ],
+)
+def test_model_and_session_subtotals(
+    db_session: Session,
+    test_user: models.User,
+    prices: list[float | None],
+    subtotal: float | None,
+    complete: float | None,
+) -> None:
+    """Compare model totals, session subtotals and legacy gateway defaults."""
+    session = _session(db_session, test_user, "Comparison")
+    for price in prices:
+        _usage(db_session, session, price)
+    grouped = crud.crud_api_usage.get_gateway_usage_by_model
+    account_id = str(test_user.account_id)
+    (legacy,) = grouped(db_session, account_id=account_id)
+    (model,) = grouped(db_session, account_id=account_id, require_complete_cost=True)
+    (scoped,) = grouped(
+        db_session, account_id=account_id, runtime_session_id=str(session.id)
+    )
+    assert legacy["estimated_cost"] == (subtotal if subtotal is not None else 0.0)
+    assert model["estimated_cost"] == complete
+    assert scoped["cost_is_known"] is (subtotal is not None)
+    client = _reader(db_session, test_user)
+    detail = client.get(f"{BASE}/{session.id}").json()
+    (split,) = detail["usage_by_model"]
+    assert split["estimated_cost"] == subtotal
+    assert split["unpriced_request_count"] == prices.count(None)
+    for row in (detail["session"], client.get(BASE).json()["items"][0]):
+        assert row["estimated_cost"] == complete
+        assert row["cost_is_known"] is (complete is not None)
+        assert row["total_requests"] == len(prices)
