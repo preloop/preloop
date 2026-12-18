@@ -7,6 +7,7 @@ import {
   isNewConsole,
   consoleRouteSuffix,
   prepareConsoleFrame,
+  returningToOverview,
 } from '../utils/console-preferences';
 import {
   classicConsoleTarget,
@@ -70,6 +71,10 @@ export function consoleChildRoutes(): Route[] {
       path: '',
       component: 'briefing-view',
       matchesSearch: () => isNewConsole(),
+      // The switch runs the router's draft guard before saving. Keep that
+      // handoff independent of the New Home module and its private reads.
+      action: (_, commands) =>
+        returningToOverview() ? commands.component('route-loading') : undefined,
     },
     { path: '', component: 'dashboard-view' },
     {
@@ -788,6 +793,7 @@ export class LitApp extends LitElement {
             const path = context.pathname.replace(/^\/console\/?|\/$/g, '');
             if (
               path &&
+              context.route.component !== 'session-case-view' &&
               ![
                 'sessions',
                 'start',

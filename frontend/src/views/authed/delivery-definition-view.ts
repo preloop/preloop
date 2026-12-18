@@ -9,6 +9,7 @@ import {
   type BriefingRange,
 } from '../../console-briefing-api';
 import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
+import { ConfirmDialog } from '../../components/confirm-dialog';
 import {
   enterConsolePage,
   focusConsoleHeading,
@@ -25,8 +26,14 @@ import {
   type Kind,
   type Rule,
 } from '../../delivery-definition-api';
+import type {
+  PreventResult,
+  RouterCommands,
+  RouterLocation,
+} from '../../router';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
+import { returningToOverview } from '../../utils/console-preferences';
 import { pageTitle } from '../../utils/page-title';
 import { outputWords } from '../../utils/briefing-format';
 import { mountReports, reportStyles } from './reports-page';
@@ -265,8 +272,37 @@ export class DeliveryDefinitionView extends LitElement {
     );
     focusConsoleHeading(this.renderRoot.querySelector('h1')!);
   }
+
+  /** The frame warning covers agent work. Local edits need their own choice. */
+  async onBeforeLeave(
+    _next: RouterLocation,
+    commands: RouterCommands
+  ): Promise<PreventResult | undefined> {
+    if (!returningToOverview() || !this.draft) return;
+    if (this.saving) return commands.prevent();
+    // The global frame warning may still be closing. Keep this question
+    // with the draft so leaving or losing the page also dismisses it.
+    const dialog = new ConfirmDialog();
+    this.renderRoot.append(dialog);
+    try {
+      const discard = await dialog.ask({
+        title: 'Discard delivery changes?',
+        message: 'Your changes to the delivery definition have not been saved.',
+        cancelLabel: 'Stay',
+        confirmLabel: 'Discard changes',
+        variant: 'danger',
+        consoleForm: true,
+        signal: this.request?.signal,
+      });
+      if (!discard) return commands.prevent();
+    } finally {
+      dialog.remove();
+    }
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.cache = undefined;
     this.request?.abort();
     this.selector?.abort();
     clearTimeout(this.searchTimer);
@@ -325,7 +361,7 @@ export class DeliveryDefinitionView extends LitElement {
   }
 
   private async change(rows: Rule[], save = false): Promise<void> {
-    if (!this.saved?.can_manage || this.saving) return;
+    if (!this.isConnected || !this.saved?.can_manage || this.saving) return;
     this.request?.abort();
     const { signal } = (this.request = new AbortController());
     this.error = this.notice = '';
@@ -408,6 +444,7 @@ export class DeliveryDefinitionView extends LitElement {
     void this.loadChoices(0);
   }
   private async loadChoices(offset: number): Promise<void> {
+    if (!this.isConnected) return;
     clearTimeout(this.searchTimer);
     this.selector?.abort();
     const { signal } = (this.selector = new AbortController());
