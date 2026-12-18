@@ -27,9 +27,11 @@ from preloop.api.endpoints import (
     retention,
     tools,
 )
+from preloop.api.permission_dependencies import permission_routes
 from preloop.config import settings
 from preloop.models import crud, models
 from preloop.models.db.session import get_db_session
+from preloop.models.schemas.mcp_server import ReviewedMCPServerUpdate
 from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
 from preloop.plugins import account_hooks
 from preloop.utils import permissions
@@ -192,6 +194,15 @@ ROUTES = [
         "edit_mcp_servers",
         "crud_mcp_server.get",
         {"name": "Updated"},
+    ),
+    RouteCase(
+        mcp_servers,
+        "update_reviewed_mcp_server",
+        "PUT",
+        "/api/v1/mcp-servers/00000000-0000-0000-0000-000000000001/reviewed",
+        "edit_mcp_servers",
+        "crud_mcp_server.get",
+        {"expected_grant_revision": "00000000-0000-0000-0000-000000000002"},
     ),
     RouteCase(
         mcp_servers,
@@ -704,6 +715,148 @@ def test_route_permission_boundary(
         downstream.assert_called_once()
         # Some handlers translate downstream service exceptions to 500.
         assert response.status_code in {409, 500}, response.text
+
+
+def test_reviewed_edit_uses_server_update_permission_boundary(
+    route_client: TestClient,
+    permission_actor: models.User,
+    db_session: Session,
+    mocker: MockerFixture,
+) -> None:
+    """Keep distinct input validation and pass the typed edit to the protected PUT."""
+    path = "/api/v1/mcp-servers/{server_id}"
+    routes = {(p, f) for p, f, _ in permission_routes(route_client.app)}
+    assert (path, mcp_servers.update_mcp_server) in routes
+    assert (path + "/reviewed", mcp_servers.update_reviewed_mcp_server) in routes
+    server_id, revision = uuid4(), uuid4()
+    url = path.format(server_id=server_id) + "/reviewed"
+    update = mocker.spy(mcp_servers, "update_mcp_server")
+    write = mocker.patch.object(crud.crud_mcp_server, "update")
+    policy = mocker.Mock(return_value=account_hooks.Decision("deny"))
+    account_hooks.register_authorizer(policy)
+
+    for invalid in (
+        {},
+        {"expected_grant_revision": None},
+        {"expected_grant_revision": "invalid"},
+    ):
+        assert route_client.put(url, json=invalid).status_code == 422
+    update.assert_not_called()
+    body = {"expected_grant_revision": str(revision), "name": "Example"}
+    response = route_client.put(url, params={"impact_revision": "inventory"}, json=body)
+    assert response.status_code == 403
+    update.assert_awaited_once_with(
+        server_id=server_id,
+        server_update=ReviewedMCPServerUpdate.model_validate(body),
+        impact_revision="inventory",
+        current_user=permission_actor,
+        db=db_session,
+    )
+    policy.assert_called_once_with(mocker.ANY, "edit_mcp_servers", None)
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("owner", ["current", "other", "lost", "inactive"])
+def test_edit_own_server_requires_current_ownership(
+    reviewed: bool,
+    owner: str,
+    route_client: TestClient,
+    permission_actor: models.User,
+    test_user: models.User,
+    db_session: Session,
+    ee_fallback: None,
+    mocker: MockerFixture,
+) -> None:
+    """An earlier ownership read cannot authorize a different locked owner."""
+    _grant_permission(db_session, permission_actor, "manage_own_mcp_servers")
+    if owner == "inactive":
+        crud.crud_user.update(
+            db_session, db_obj=permission_actor, obj_in={"is_active": False}
+        )
+    current_owner = test_user if owner in {"other", "lost"} else permission_actor
+    servers = crud.crud_mcp_server
+    server = servers.create(
+        db_session,
+        obj_in={
+            "account_id": permission_actor.account_id,
+            "owner_user_id": current_owner.id,
+            "name": "Example",
+            "url": "https://example.com/mcp",
+        },
+    )
+    if owner == "lost":
+        # The unlocked read saw the actor before a concurrent reassignment.
+        earlier = models.MCPServer(id=server.id, owner_user_id=permission_actor.id)
+        lookup = mocker.patch.object(servers, "get", side_effect=[earlier, server])
+    write = mocker.patch.object(
+        servers, "update", side_effect=HTTPException(409, "Update reached")
+    )
+    url = f"/api/v1/mcp-servers/{server.id}"
+    body = {"name": "Updated"}
+    if reviewed:
+        url += "/reviewed"
+        body["expected_grant_revision"] = str(server.grant_revision)
+    response = route_client.put(url, json=body)
+    if owner == "current":
+        assert response.status_code == 409
+        write.assert_called_once_with(
+            db_session,
+            db_obj=server,
+            obj_in={"name": "Updated"},
+            allow_connection_reset=not reviewed,
+        )
+    else:
+        assert response.status_code == 403
+        write.assert_not_called()
+        if owner == "lost":
+            lookup.assert_called_with(
+                db_session,
+                id=server.id,
+                account_id=str(permission_actor.account_id),
+                for_update=True,
+            )
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_edit_locks_inventory_before_server(
+    reviewed: bool,
+    route_client: TestClient,
+    permission_actor: models.User,
+    db_session: Session,
+    mocker: MockerFixture,
+) -> None:
+    """A stale inventory must stop either edit under both locks."""
+    server = crud.crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": permission_actor.account_id,
+            "owner_user_id": permission_actor.id,
+            "name": "Example",
+            "url": "https://example.com/mcp",
+        },
+    )
+    locks = mocker.Mock()
+    locks.attach_mock(mocker.spy(crud.crud_account, "lock_for_update"), "account")
+    locks.attach_mock(mocker.spy(crud.crud_mcp_server, "get"), "server")
+    write = mocker.patch.object(crud.crud_mcp_server, "update")
+    url = f"/api/v1/mcp-servers/{server.id}" + ("/reviewed" if reviewed else "")
+    result = route_client.put(
+        url,
+        params={"impact_revision": "stale"},
+        json={"expected_grant_revision": str(server.grant_revision)},
+    )
+    assert result.status_code == 409
+    assert locks.mock_calls == [
+        mocker.call.account(db_session, account_id=permission_actor.account_id),
+        mocker.call.server(
+            db_session,
+            id=server.id,
+            account_id=str(permission_actor.account_id),
+            for_update=True,
+        ),
+    ]
+    write.assert_not_called()
 
 
 @pytest.mark.parametrize("bound_owner", [False, True])

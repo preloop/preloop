@@ -4,14 +4,24 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { visibleEvent, visibleExecution } from './execution-cost';
+import {
+  visibleDeliveryReport,
+  visibleEvent,
+  visibleExecution,
+} from './execution-cost';
+import { detail as reportDetail } from './test-delivery-report';
 import './flow-execution-view';
 import './flow-executions-view';
 import type { FlowExecutionView } from './flow-execution-view';
 import type { FlowExecutionsView } from './flow-executions-view';
 
 describe('execution cost access', () => {
+  const originalTitle = document.title;
   const full = ['view_flows', 'view_cost'];
   const run = {
     id: 'run',
@@ -41,9 +51,9 @@ describe('execution cost access', () => {
   let profile: () => Promise<Response>;
   let element: FlowExecutionView | FlowExecutionsView;
 
-  function session(permissions: string[] | null): void {
+  function session(permissions: string[] | null, enabled = false): void {
     setConsoleSession({
-      enabled: false,
+      enabled,
       permissions,
       cache: new ConsoleReadCache({
         account: 'account',
@@ -99,6 +109,21 @@ describe('execution cost access', () => {
       if (refusedPath && path.endsWith(refusedPath))
         return Response.json({}, { status: 403 });
       if (path.endsWith('/users/me')) return profile();
+      if (path.endsWith('/cases/run/run'))
+        return Response.json({
+          kind: 'run',
+          id: run.id,
+          flow_id: run.flow_id,
+          status: run.status,
+          attempts: [],
+          links: [],
+          publications: [],
+          cost: {
+            metered: true,
+            estimated_cost: run.estimated_cost,
+            spend_href: '/console/spend?flow_execution_id=run',
+          },
+        });
       if (path.endsWith('/executions')) return Response.json([row]);
       if (path.endsWith('/executions/run'))
         return refused ? Response.json({}, { status: 403 }) : detail();
@@ -144,6 +169,8 @@ describe('execution cost access', () => {
   afterEach(() => {
     element?.remove();
     setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    document.title = originalTitle;
     sinon.restore();
     localStorage.clear();
   });
@@ -969,6 +996,115 @@ describe('execution cost access', () => {
       expect(result.spend.cost_usd).to.equal(0);
     });
   }
+
+  const feedback = {
+    thread_id: '00000000-0000-4000-8000-000000000001',
+    state: 'stopped',
+    stop_reason: 'repair_runtime_failed',
+    repair_turns: 2,
+    max_turns: 5,
+    pending_feedback: 1,
+    head_sha: null,
+    expires_at: '2026-01-02T00:00:00',
+  };
+
+  for (const enabled of [false, true]) {
+    for (const allowed of [false, true]) {
+      it(`projects feedback in ${enabled ? 'Run case' : 'Classic'} (cost access=${allowed})`, async () => {
+        setNewConsoleForTest(enabled);
+        session(allowed ? full : ['view_flows'], enabled);
+        history.replaceState({}, '', '?tab=output');
+        evidence = async () =>
+          Response.json({ execution_id: run.id, status: 'expired' });
+        const limited = {
+          continuation: feedback,
+          resume_count: 1,
+          data: { continuation: { ...feedback, estimated_cost: 23 } },
+        };
+        const result = {
+          ...limited,
+          continuation: { ...feedback, estimated_cost: 4.625 },
+        };
+        const event = {
+          type: 'status_update',
+          execution_id: run.id,
+          timestamp: run.end_time,
+          payload: { result },
+        };
+        row.result = result;
+        row.retry_of_execution_id = 'prior';
+        logs = [event];
+        const view = document.createElement(
+          'flow-execution-view'
+        ) as FlowExecutionView;
+        element = view;
+        view.executionId = run.id;
+        document.body.append(view);
+        const output = () =>
+          view.shadowRoot!.querySelector('.output-panel json-tree');
+        await waitUntil(() => !!output() && view['logs'].length === 1);
+        expect(view.shadowRoot!.querySelector('work-case') !== null).to.equal(
+          enabled
+        );
+        expect(output())
+          .to.have.property('data')
+          .that.deep.equals(allowed ? result : limited);
+        expect(view['logs'][0].payload.result).to.deep.equal(
+          allowed ? result : limited
+        );
+        if (allowed) {
+          view['handleWebSocketMessage']({
+            ...event,
+            seq: 1,
+            payload: { cost_withheld: true },
+          });
+          await view.updateComplete;
+          expect(output()).to.have.property('data').that.deep.equals(limited);
+          expect(view['logs'][0].payload.result).to.deep.equal(limited);
+        }
+        view['handleWebSocketMessage']({ ...event, seq: allowed ? 2 : 1 });
+        await view.updateComplete;
+        expect(output()).to.have.property('data').that.deep.equals(limited);
+        expect(view['logs'].at(-1)?.payload.result).to.deep.equal(limited);
+        expect(view['execution']).to.have.property(
+          'retry_of_execution_id',
+          'prior'
+        );
+        await waitUntil(() => view['showReportTab']());
+        view['openReportTab']();
+        await view.updateComplete;
+        expect(view.shadowRoot!.querySelector('execution-report-panel'))
+          .to.have.property('result')
+          .that.deep.equals(limited);
+        expect(result.continuation.estimated_cost).to.equal(4.625);
+      });
+    }
+  }
+
+  it('distinguishes measured zero from refusal and application estimates', () => {
+    const result = { continuation: { ...feedback, estimated_cost: 0 } };
+    expect(visibleExecution({ result }, true).result).to.deep.equal(result);
+    expect(
+      visibleExecution({ result, cost_withheld: true }, true).result
+    ).to.deep.equal({ continuation: feedback });
+    const stored = reportDetail();
+    const report = { ...stored.report, ...result };
+    const copy = visibleDeliveryReport(
+      { ...stored, report, cost_withheld: true },
+      true
+    );
+    expect(copy.report.continuation).to.deep.equal(feedback);
+    expect(report.continuation.estimated_cost).to.equal(0);
+    expect(visibleExecution({ result: [result] }, false).result).to.deep.equal([
+      result,
+    ]);
+    const application = {
+      continuation: { thread_id: 'invoice', state: 'open', estimated_cost: 23 },
+    };
+    expect(
+      visibleExecution({ result: application }, false).result
+    ).to.deep.equal(application);
+  });
 
   for (const access of ['viewer', 'refused', 'allowed']) {
     it(`projects portfolio detail and result-only status for ${access}`, async () => {
