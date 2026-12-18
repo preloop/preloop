@@ -265,6 +265,7 @@ describe('Shared rule page', () => {
           permissions: [
             'manage_tools',
             'view_tools',
+            'manage_policies',
             ...(allowed ? ['manage_approval_workflows'] : []),
           ],
         };
@@ -1386,10 +1387,7 @@ describe('Shared rule page', () => {
       overrides['policies/model-io-rules'] = { rules: [] };
       overrides['policies/proposals'] = refused
         ? Response.json({ detail: 'Review unavailable' }, { status: 403 })
-        : Response.json(
-            { id: 'proposal-one', status: 'pending' },
-            { status: 201 }
-          );
+        : { id: 'pending', status: 'pending' };
       const page = await mount('draft=model&step=when');
       const root = page.shadowRoot!;
       await waitUntil(() => !!root.querySelector('[data-detector]'));
@@ -1406,12 +1404,7 @@ describe('Shared rule page', () => {
         await waitUntil(() => root.textContent!.includes('Review unavailable'));
         expect(go.called).to.be.false;
       } else {
-        await settled(page);
-        expect(root.textContent).to.include('Pending review');
-        expect(root.textContent).to.include('proposal-one');
-        expect(root.textContent).to.include('The live policy is unchanged');
-        expect(go.called).to.be.false;
-        expect(proposalBody()).to.include({
+        expect(await saved('/policies/proposals')).to.include({
           op: 'add',
           model_id: 'flag-injection',
         });

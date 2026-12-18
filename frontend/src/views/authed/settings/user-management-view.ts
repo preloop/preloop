@@ -84,6 +84,7 @@ export class UserManagementView extends LitElement {
       this.newUser = {};
       this.editUser = {};
       this.userRoles = [];
+      this.rolesReady = false;
       this.dialogError = null;
       this.advancedRolesEnabled = false;
       this.isLoading = true;

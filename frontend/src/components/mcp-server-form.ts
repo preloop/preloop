@@ -1050,38 +1050,24 @@ export class MCPServerForm extends LitElement {
             : header));
     let reviewing = false;
     try {
-      if (this.saveReviewed) {
-        if (
-          this.server &&
-          !this.bearerToken.trim() &&
-          ['api_key', 'bearer'].includes(this.authType)
-        )
-          serverData.auth_config = { redacted: true };
-        await this.saveReviewed(serverData);
-        return;
-      }
       if (this.server) {
         const server = this.server;
-        const switching =
-          (server.connection_mode || 'shared') !== this.connectionMode;
-        const reset =
-          server.connection_mode === 'per_member' &&
-          (server.status === 'disabled' ||
-            server.auth_type !== this.authType ||
-            server.url !== this.serverUrl ||
-            (server.transport || 'http-streaming') !== this.transport ||
-            [
-              'issuer',
-              'client_id',
-              'client_secret',
-              'scope',
-              'scopes',
-              'key_name',
-            ].some(
-              (key) =>
-                JSON.stringify(server.auth_config?.[key]) !==
-                JSON.stringify(authConfigObj?.[key])
-            ));
+        if ((server.connection_mode || 'shared') !== this.connectionMode) {
+          const session = localStorage.getItem('accessToken');
+          if (!(await this.confirmModeChange(server.id))) return;
+          if (
+            !this.isConnected ||
+            !this.opened ||
+            this.server !== server ||
+            !this.canManageConnections ||
+            session !== localStorage.getItem('accessToken') ||
+            this.connectionMode !== serverData.connection_mode
+          ) {
+            this.errorMessage =
+              'Connection settings changed. Review them again.';
+            return;
+          }
+        }
         const switchWithOAuth =
           this.server.connection_mode === 'per_member' &&
           this.connectionMode === 'shared' &&

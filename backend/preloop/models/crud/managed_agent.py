@@ -2593,6 +2593,19 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             )
         if name:
             base_query = base_query.order_by(name.exact_first)
+        tool_total = models.AgentUsageTotal
+        last_tool = (
+            select(tool_total.last_request_at)
+            .where(
+                tool_total.account_id == self.model.account_id,
+                tool_total.principal_type == _MCP_USAGE,
+                tool_total.principal_id == cast(self.model.id, String),
+                tool_total.session_id.is_(None),
+            )
+            .correlate(self.model)
+            .scalar_subquery()
+        )
+        last_request = func.greatest(last_gateway, last_tool)
         page = (
             base_query.with_entities(
                 self.model.id,
@@ -2998,9 +3011,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ),
         )
 
-        aggregate["estimated_cost"] = _priced_cost(aggregate)
+        # The setup wizard needs model traffic before tool calls are counted.
         return _with_mcp_usage(
-            aggregate,
+            {**aggregate, "model_requests": aggregate["total_requests"]},
             _mcp_usage(db, account_id, [agent_id], start_date, end_date).get(agent_id),
         )
 

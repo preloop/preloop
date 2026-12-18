@@ -1215,11 +1215,11 @@ def test_member_cannot_change_shared_transport(storage: tuple) -> None:
             )
 
 
-@pytest.mark.parametrize("change", ["assignment", "role"])
+@pytest.mark.parametrize("change", ["assignment", "role", "visibility"])
 def test_dedicated_sign_in_rechecks_binding_after_exchange(
-    storage: tuple, change: str
+    storage: tuple, change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A surviving grant cannot complete a superseded assignment or admin attempt."""
+    """A dedicated callback requires the same visible grant and current authority."""
     from preloop.models import crud
     from preloop.models.crud import upstream_connections as connections
 
@@ -1278,9 +1278,14 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
         assert callback.api_key_id == key.id
         assert callback.assignment_id == snapshot.assignment_id
         if change == "assignment":
+            previous_id = row.id
             assign("unassigned")
-            assert connections.service_assignment_id(db, server, row) is None
+            assert connections.owned(db, server, {"api_key_id": key.id}) is None
             assign("service")
+            row = connections.owned(db, server, {"api_key_id": key.id})
+            assert row is not None and row.id != previous_id
+            binding = connections.service_assignment_id(db, server, row)
+            assert binding and str(binding) != snapshot.assignment_id
             with pytest.raises(OAuthContextError):
                 store.member_setup(
                     db,
@@ -1290,10 +1295,43 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
                     service_id=row.id,
                     assignment_id=snapshot.assignment_id,
                 )
+        elif change == "visibility":
+            monkeypatch.setattr(
+                "preloop.plugins.account_hooks.filter_viewable", lambda *_: []
+            )
         else:
             crud.crud_account.update(
                 db, db_obj=account, obj_in={"primary_user_id": None}
             )
         with pytest.raises(OAuthContextError):
             store.complete(db, callback, {**CONFIG, "access_token": "fixture"})
-        assert row.state == "connecting"
+        assert row.state == ("disconnected" if change == "assignment" else "connecting")
+
+
+def test_creator_loses_server_edit_during_sign_in(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old sign-in cannot reattach credentials after the owner loses access."""
+    from preloop.utils import permissions
+
+    factory, (account_id, user_id, server_id) = storage
+    with factory() as db:
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(db, db_obj=server, obj_in={"owner_user_id": user_id})
+    grants: set[str] = set()
+    monkeypatch.setattr(
+        permissions, "user_holds_permission", lambda db, user, action: action in grants
+    )
+    store = begin(storage)
+    with factory() as db:
+        with pytest.raises(OAuthContextError):
+            consume(store, db)
+        db.rollback()
+        grants.add("manage_own_mcp_servers")
+        callback = consume(store, db)
+        grants.clear()
+        with pytest.raises(OAuthContextError):
+            store.complete(db, callback, {**CONFIG, "access_token": "fixture"})
+        db.rollback()
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        assert not store.config_for_edit(db, server).get("access_token")

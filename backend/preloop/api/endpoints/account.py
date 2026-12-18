@@ -1220,10 +1220,13 @@ def _build_managed_agent_detail_response(
         ),
         aggregate=(
             ManagedAgentUsageAggregate(
-                session_count=aggregate["session_count"],
-                total_requests=aggregate["total_requests"],
-                successful_requests=aggregate["successful_requests"],
-                failed_requests=aggregate["failed_requests"],
+                model_requests=aggregate["model_requests"],
+                session_count=aggregate["session_count"] if aggregate else 0,
+                total_requests=aggregate["total_requests"] if aggregate else 0,
+                successful_requests=aggregate["successful_requests"]
+                if aggregate
+                else 0,
+                failed_requests=aggregate["failed_requests"] if aggregate else 0,
                 token_usage=GatewayTokenUsage.from_row(aggregate),
                 estimated_cost=aggregate["estimated_cost"] if aggregate else 0.0,
                 unpriced_requests=aggregate.get("unpriced_requests", 0)

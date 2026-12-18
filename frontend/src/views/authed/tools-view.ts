@@ -2461,7 +2461,14 @@ export class ToolsView extends LitElement {
       ${this._renderReadPreset(server, needsChoice)}
       <div class="access-actions" ?inert=${this.checkingPreset}>
         ${
-          failed && this.canConfigure(server) && this.can('edit_mcp_servers')
+          failed &&
+          this.canConfigure(server) &&
+          canManageServer(
+            this.permissions,
+            this.currentUser?.id,
+            server,
+            'edit_mcp_servers'
+          )
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
@@ -2476,7 +2483,13 @@ export class ToolsView extends LitElement {
         }
         ${
           failed || !enabled.length
-            ? !this.canConfigure(server) || !this.can('manage_mcp_servers')
+            ? !this.canConfigure(server) ||
+              !canManageServer(
+                this.permissions,
+                this.currentUser?.id,
+                server,
+                'manage_mcp_servers'
+              )
               ? nothing
               : html`<sl-button
                   ?loading=${this.accessSaving}
@@ -2850,7 +2863,12 @@ export class ToolsView extends LitElement {
       reconnecting &&
       saved.status !== 'disabled' &&
       this.canConfigure(saved) &&
-      this.can('manage_mcp_servers')
+      canManageServer(
+        this.permissions,
+        this.currentUser?.id,
+        saved,
+        'manage_mcp_servers'
+      )
     ) {
       this.oauthAlert = null;
       this.oauthRecovery = null;
@@ -2931,7 +2949,17 @@ export class ToolsView extends LitElement {
       // Lists contain public OAuth config only. Fetch redacted credential
       // markers on demand so an edit preserves stored write-only secrets.
       const detail = await getMCPServer(id);
-      if (!this.can('edit_mcp_servers') || !this.canConfigure(detail)) return;
+      if (
+        detail.id?.toLowerCase() !== id.toLowerCase() ||
+        !canManageServer(
+          this.permissions,
+          this.currentUser?.id,
+          detail,
+          'edit_mcp_servers'
+        ) ||
+        !this.canConfigure(detail)
+      )
+        return;
       this._rememberMcpSetupReturn('discovery', detail.id);
       this.editingWithKey = useApiKey;
       this.editingMCPServer = detail;
@@ -4105,6 +4133,7 @@ export class ToolsView extends LitElement {
     return html`
       <tools-editor-component
         .canManageConnections=${this.canManageConnections}
+        .memberId=${this.currentUser?.id}
         .permissions=${this.permissions}
         .matchServerNames=${
           !detail &&
@@ -5322,7 +5351,12 @@ export class ToolsView extends LitElement {
           ${
             this.editingMCPServer &&
             this.canConfigure(this.editingMCPServer) &&
-            this.can('edit_mcp_servers')
+            canManageServer(
+              this.permissions,
+              this.currentUser?.id,
+              this.editingMCPServer,
+              'edit_mcp_servers'
+            )
               ? html`<mcp-server-form
                   .canManageConnections=${this.canManageConnections}
                   .server=${this.editingMCPServer}
@@ -5390,10 +5424,20 @@ export class ToolsView extends LitElement {
                   <strong>Sign-in failed.</strong> ${this.oauthFailure}
                   ${
                     this.oauthRecovery &&
-                    this.can('edit_mcp_servers') &&
+                    canManageServer(
+                      this.permissions,
+                      this.currentUser?.id,
+                      this.mcpServers.find(
+                        (server) =>
+                          server.id.toLowerCase() ===
+                          this.oauthRecovery?.id.toLowerCase()
+                      ),
+                      'edit_mcp_servers'
+                    ) &&
                     !this.mcpServers.some(
                       (server) =>
-                        server.id === this.oauthRecovery?.id &&
+                        server.id.toLowerCase() ===
+                          this.oauthRecovery?.id.toLowerCase() &&
                         !this.canConfigure(server)
                     )
                       ? html`

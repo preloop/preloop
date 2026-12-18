@@ -10109,11 +10109,15 @@ export async function cancelInvitation(
 // ============================================================================
 
 export async function getRoles(
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  includePermissions = false
 ): Promise<import('./types').RoleListResponse> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/roles', {
-    isCurrent,
-  });
+  const response = await fetchWithAuth(
+    REST_API_PREFIX +
+      '/roles' +
+      (includePermissions ? '?include_permissions=true' : ''),
+    { isCurrent }
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
   }

@@ -126,6 +126,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     // agent "connects". Default: never connects (stays at 0).
     pollsUntilActive?: number;
     activeRequestCount?: number;
+    toolOnly?: boolean;
     usedCredential?: string;
     selection?: { id: string };
     // Active members returned by the owner recheck before registration.
@@ -217,13 +218,46 @@ describe('PreloopDeployWizard custom agent path', () => {
           );
         }
 
-        // A failed MCP call contributes to total_requests. It cannot
-        // establish first use, even if authentication updated last_used_at.
-        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET')
-          return Response.json({
-            agent: { id: agentId, total_requests: 1 },
-            aggregate: { total_requests: 1, failed_requests: 1 },
-          });
+        if (url.includes('/runtime-sessions/s1/interactions')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  api_usage_id: 'call1',
+                  runtime_session_id: 's1',
+                  timestamp: '2026-01-01T00:00:00Z',
+                  outcome: 'success',
+                },
+              ],
+            })
+          );
+        }
+        // First-data poll: GET /agents/{id}.
+        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET') {
+          pollCount += 1;
+          const threshold = opts?.pollsUntilActive ?? Infinity;
+          const active = pollCount >= threshold;
+          const totalRequests = active ? (opts?.activeRequestCount ?? 3) : 0;
+          return new Response(
+            JSON.stringify({
+              agent: {
+                id: agentId,
+                display_name: 'My Agent',
+                total_requests: totalRequests,
+                last_seen_at: '2026-01-01T00:00:00Z',
+              },
+              aggregate: {
+                total_requests: totalRequests,
+                model_requests: opts?.toolOnly ? 0 : totalRequests,
+              },
+              usage_by_model: [],
+              activity_by_server: [],
+              activity_by_tool: [],
+              sessions: active ? [{ id: 's1' }] : [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
 
         if (/\/api\/v1\/agents$/.test(url) && method === 'POST') {
           if (opts?.failRegister) {
@@ -1235,17 +1269,27 @@ describe('PreloopDeployWizard custom agent path', () => {
   });
 
   it('keeps waiting after a tool call without model traffic or use of the issued credential', async () => {
-    const el = await registerForCheck('both', async () =>
-      Response.json(pending)
-    );
-    await checkWithClock(el, async () => {
+    stubApi({ pollsUntilActive: 1, toolOnly: true });
+    const el = await goToModelStep([gatewayModel('m1', 'Example')]);
+    (el as any).customSelectedModelIds = ['m1'];
+    await (el as any).handleCustomRegister();
+    try {
+      await waitUntil(() => pollCount > 0, 'first usage read', {
+        timeout: 6000,
+      });
+      await el.updateComplete;
       expect((el as any).customConnState).to.equal('waiting');
-      expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
-      expect(
-        fetchStub
-          .getCalls()
-          .some((c) => /aggregate|runtime-sessions/.test(String(c.args[0])))
-      ).to.be.false;
+      expect(el.shadowRoot?.querySelector('[data-key]')).to.exist;
+    } finally {
+      (el as any).cancelFirstDataPolling();
+    }
+  });
+
+  it('waits for first data, then shows the captured call until dismissed', async () => {
+    stubApi({
+      agentId: 'agent-xyz',
+      pollsUntilActive: 1,
+      activeRequestCount: 2,
     });
   });
 

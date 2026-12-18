@@ -2721,6 +2721,12 @@ export class ConsoleShell extends LitElement {
                                     html`<span class="nav-row">Users</span>`
                                   )
                                 : nothing,
+                              this.features.rbac === true
+                                ? this._renderNavLink(
+                                    '/console/settings/roles',
+                                    html`<span class="nav-row">Roles</span>`
+                                  )
+                                : nothing,
                               this.features.team_management
                                 ? this._renderNavLink(
                                     '/console/settings/teams',

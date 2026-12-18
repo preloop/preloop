@@ -65,7 +65,6 @@ class AssignmentInput(BaseModel):
     mode: Literal["unassigned", "owner", "member", "service"]
     # Omitted by older clients. Explicit null requires an unassigned caller.
     expected_assignment_id: UUID | None = None
-    expected_grant_revision: UUID | None = None
     user_id: UUID | None = None
     token: SecretStr | None = None
 
@@ -295,13 +294,7 @@ def set_assignment(
         db, current_user, principal_id
     ):
         raise HTTPException(404, "Caller unavailable.")
-    if (
-        payload.expected_grant_revision is not None
-        and payload.expected_grant_revision != server.grant_revision
-    ):
-        raise HTTPException(409, "Server settings changed. Review them again.")
-    has_expected_assignment = "expected_assignment_id" in payload.model_fields_set
-    if has_expected_assignment:
+    if "expected_assignment_id" in payload.model_fields_set:
         # server_for_member holds the same server lock through the commit.
         current = get_assignment(kind, principal_id, server, current_user, db)
         if current["id"] != payload.expected_assignment_id:

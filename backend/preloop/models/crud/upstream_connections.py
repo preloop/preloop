@@ -158,20 +158,6 @@ def _agent_bound_key(key: models.ApiKey) -> bool:
     )
 
 
-def _standalone_key(key: models.ApiKey) -> bool:
-    """Exclude bound, review and discovery-only keys from machine grants."""
-    from preloop.api.auth.key_scopes import (
-        is_read_only_review_api_key,
-        mcp_scope_allowed,
-    )
-
-    return (
-        not _agent_bound_key(key)
-        and not is_read_only_review_api_key(key)
-        and mcp_scope_allowed(key.scopes, "mcp:write")
-    )
-
-
 def _personal_key(key: models.ApiKey) -> bool:
     """Only console-bound interactive keys act as a member."""
     return bool(
@@ -209,7 +195,7 @@ def principal(
         key = (
             (keys.with_for_update() if lock else keys).populate_existing().one_or_none()
         )
-        if key and _standalone_key(key):
+        if key and not _agent_bound_key(key):
             return {"api_key_id": key.id}, key.user_id, _personal_key(key)
     raise ConnectionUnavailableError(
         "Machine principal unavailable.", "assignment_required"
@@ -243,30 +229,11 @@ def service_assignment_id(
     """Find the current dedicated binding under the server lifecycle lock."""
     if row.user_id is not None or server.connection_mode != "per_member":
         return None
-    if row.api_key_id is not None:
-        key = (
-            db.query(models.ApiKey)
-            .filter_by(id=row.api_key_id, account_id=server.account_id)
-            .populate_existing()
-            .one_or_none()
-        )
-        if not key or not key.is_valid():
-            return None
-        context = key.context_data or {}
-        runtime = context.get("runtime_principal") or {}
-        if (
-            context.get("managed_agent_id")
-            or (isinstance(runtime, dict) and runtime.get("type") == "managed_agent")
-            or (
-                key.user_id and context.get("interactive_member_id") == str(key.user_id)
-            )
-        ):
-            return None
-    elif (
-        not db.query(models.ManagedAgent.id)
-        .filter_by(id=row.agent_id, account_id=server.account_id)
-        .first()
-    ):
+    try:
+        _, _, personal = principal(db, server, row.agent_id, row.api_key_id)
+    except ConnectionUnavailableError:
+        return None
+    if personal:
         return None
     binding_id: UUID | None = (
         db.query(models.UpstreamAssignment.id)
@@ -814,7 +781,13 @@ def machine_roster(
             )
     if kind != "agent":
         for item in keys:
-            if not _standalone_key(item):
+            context = item.context_data or {}
+            if _agent_bound_key(item):
+                continue
+            if include_bindings and (
+                context.get("read_only_review") is True
+                or not mcp_scope_allowed(item.scopes, "mcp:write")
+            ):
                 continue
             personal = _personal_key(item)
             callers.append(

@@ -123,7 +123,7 @@ describe('MCPServerForm catalog', () => {
       const el = await fixture<MCPServerForm>(
         html`<mcp-server-form
           .canManageConnections=${true}
-          .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: mode }}
+          .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: mode }}
         ></mcp-server-form>`
       );
       (el as any).connectionMode = mode === 'shared' ? 'per_member' : 'shared';
@@ -172,7 +172,7 @@ describe('MCPServerForm catalog', () => {
     const el = await fixture<MCPServerForm>(
       html`<mcp-server-form
         .canManageConnections=${true}
-        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
+        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: 'shared' }}
       ></mcp-server-form>`
     );
     (el as any).connectionMode = 'per_member';
@@ -188,7 +188,7 @@ describe('MCPServerForm catalog', () => {
     const el = await fixture<MCPServerForm>(
       html`<mcp-server-form
         .canManageConnections=${true}
-        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
+        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: 'shared' }}
       ></mcp-server-form>`
     );
     el['connectionMode'] = 'per_member';

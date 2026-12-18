@@ -1180,15 +1180,15 @@ export class PreloopDeployWizard extends LitElement {
         return;
       }
       try {
-        const data = await getManagedAgentCredentialFirstUse(
-          agentId,
-          receipt.credentialId,
-          controller.signal
-        );
-        if (!current()) return;
-        if (data === 'denied') {
-          this.retireSetup();
-          return;
+        let count = 0;
+        if (this.customUsage !== 'mcp') {
+          const detail = await getAccountAgent(agentId, {
+            lightweight: true,
+            include: ['aggregate'],
+          });
+          if (generation !== this.customGeneration) return;
+          // Completed MCP calls can include failures or another credential.
+          count = Number(detail.aggregate?.model_requests) || 0;
         }
         if (Date.now() >= this.customPollDeadline) {
           this.cancelFirstDataPolling();

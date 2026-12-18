@@ -900,11 +900,13 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert browser_observation.down_revision == set_presets.revision
     sign_in_error = script.get_revision("20270221_sign_in_error")
     assert sign_in_error.down_revision == browser_observation.revision
+    server_owners = script.get_revision("20270221_server_owners")
+    assert server_owners.down_revision == sign_in_error.revision
     # protects=per-person console preferences extend the published chain;
     # fails_when=the new revision forks the graph or has the wrong parent;
     # no_claim=revision graph only, PostgreSQL DDL is tested separately.
     console_preference = script.get_revision("20270218_console_preference")
-    assert console_preference.down_revision == sign_in_error.revision
+    assert console_preference.down_revision == server_owners.revision
     repair = script.get_revision("20270218_console_policy_repair")
     assert repair.down_revision == console_preference.revision
     set_repair = script.get_revision("20270219_console_set_repair")
@@ -917,4 +919,6 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert sign_in_repair.down_revision == observation_repair.revision
     flow_index = script.get_revision("20270222_console_flow_index")
     assert flow_index.down_revision == sign_in_repair.revision
-    assert script.get_heads() == [flow_index.revision]
+    owner_repair = script.get_revision("20270222_console_owner_repair")
+    assert owner_repair.down_revision == flow_index.revision
+    assert script.get_heads() == [owner_repair.revision]

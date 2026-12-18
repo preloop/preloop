@@ -302,6 +302,7 @@ export function consoleChildRoutes(): Route[] {
       path: 'settings/subscriptions',
       component: 'subscriptions-view',
     },
+    { path: 'settings/roles', component: 'roles-view' },
     { path: 'settings/users', component: 'user-management-view' },
     // New in the rebuilt People section; the old frame never links here.
     { path: 'settings/roles', component: 'roles-view' },
@@ -839,10 +840,7 @@ export class LitApp extends LitElement {
         // Today's pages, then each again at its path in the new navigation
         // (prepended, so the local wildcard stays last). One parent, one
         // registry: both frames route through the same children.
-        children: [
-          ...inboxRoutes(),
-          ...withConsoleAliases(consoleChildRoutes()),
-        ],
+        children: withConsoleAliases(consoleChildRoutes()),
       },
       // Must stay last: Vaadin Router matches in order, so a catch-all above
       // any real route would swallow it.
