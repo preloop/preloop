@@ -29,6 +29,7 @@ export {
 } from '../../utils/model-rule-options';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { openRuleEditor } from '../../utils/rule-motion';
+import { canReviewToolRule } from '../../utils/rule-authority';
 import { Router } from '../../router';
 import {
   serverCoverage,
@@ -201,6 +202,7 @@ export class PoliciesView extends LitElement {
   @state() private _tools: ToolRuleIndexRow[] = [];
   @state() private _expandedWorkflowRule = '';
   @state() private _approvalPolicies: ApprovalWorkflow[] = [];
+  @state() private _workflowLookupFailed = false;
   @state() private _loading = false;
   @state() private _error: string | null = null;
   @state() private _permissionDenied = false;
@@ -1174,14 +1176,15 @@ export class PoliciesView extends LitElement {
     rule?: ToolAccessRule | null,
     name?: string
   ): void {
+    const toolTarget = !!(rule || name);
     if (
       !this.proposing &&
-      (model ? !this._canManagePolicies : !this._canManageTools)
+      !(toolTarget ? this._canManageTools : this._canManagePolicies)
     ) {
       showToast(
-        model
-          ? 'You need permission to manage policies.'
-          : 'You need permission to manage tools.',
+        toolTarget
+          ? 'You need permission to manage tools.'
+          : 'You need permission to manage policies.',
         'warning'
       );
       return;
@@ -1194,22 +1197,34 @@ export class PoliciesView extends LitElement {
     const back = new URL(location.href);
     back.searchParams.delete('tool');
     back.searchParams.delete('rule');
+    const session = this.coverageSession;
+    const advanced =
+      session &&
+      (this.proposing || model || !canReviewToolRule(session.permissions));
     openRuleEditor(origin, tool, rule?.accessRuleId || undefined, {
       model: model?.id,
-      back: back.pathname + back.search,
+      editor: advanced ? (this.proposing ? 'proposal' : 'advanced') : undefined,
+      back: back.pathname + back.search + back.hash,
     });
   }
 
   private async loadData() {
     this._loading = true;
     this._error = null;
+    this._workflowLookupFailed = false;
 
+    const coverage = this.coverageSession;
     try {
       const [tools, policies, featuresResponse, modelIORules] =
         await Promise.all([
           this._canReadTools ? getToolRules() : [],
           this._canReadWorkflows && this.canReadRouting
-            ? getApprovalWorkflows()
+            ? getApprovalWorkflows().catch((error) => {
+                // Coverage can still show model rules. Classic defaults need
+                // the complete workflow list before the form is usable.
+                if (!coverage) throw error;
+                return null;
+              })
             : [],
           getFeatures(),
           listModelIORules(),
@@ -1217,7 +1232,8 @@ export class PoliciesView extends LitElement {
         ]);
 
       this._tools = tools;
-      this._approvalPolicies = policies;
+      this._workflowLookupFailed = policies === null;
+      this._approvalPolicies = policies ?? [];
       this._features = featuresResponse.features || {};
       if (
         (this._activeTab === 'governance' &&
@@ -3922,12 +3938,22 @@ defaults:
     );
   };
 
+  private get coverageSession(): ConsoleSession | undefined {
+    const session = currentConsoleSession();
+    return session?.enabled &&
+      isNewConsole() &&
+      !this._yamlDirty &&
+      new URLSearchParams(location.search).get('editor') === 'advanced'
+      ? session
+      : undefined;
+  }
+
   private coverageHeader(session: ConsoleSession): unknown {
     const actions = html`
       <sl-menu-item
-        ?disabled=${this._loading || (!this._canManageTools && !this._canManagePolicies)}
-        @click=${(event: Event) => openRuleEditor(event.currentTarget as HTMLElement)}
-        >Add rule</sl-menu-item
+        ?disabled=${this._loading || (!this.proposing && !this._canManagePolicies)}
+        @click=${(event: Event) => this.openEditor(event.currentTarget as HTMLElement, null)}
+        >${this.proposing ? 'Propose rule' : 'Add rule'}</sl-menu-item
       >
       <sl-menu-item ?disabled=${this._isUploading} @click=${this._triggerImport}
         >Import YAML</sl-menu-item
@@ -3951,6 +3977,7 @@ defaults:
           </div>
         </header>
         ${rulesTabs('Rules', session.permissions)}
+        ${this._workflowLookupFailed ? html`<p role="status">Approval workflows are unavailable. Reload to check routing.</p>` : nothing}
       </div>
     </div>`;
   }
@@ -4166,14 +4193,7 @@ defaults:
         required-permission="view_policies"
       ></permission-denied>`;
     }
-    const session = currentConsoleSession();
-    const advanced =
-      session?.enabled &&
-      isNewConsole() &&
-      !this._yamlDirty &&
-      new URLSearchParams(location.search).get('editor') === 'advanced'
-        ? session
-        : undefined;
+    const advanced = this.coverageSession;
     if (advanced?.cache.disposed) return nothing;
     return html`
       ${advanced ? this.coverageHeader(advanced) : this.classicHeader()}

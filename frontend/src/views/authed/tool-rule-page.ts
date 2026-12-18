@@ -178,6 +178,7 @@ export class ToolRulePage extends LitElement {
   private inventory: Tool[] = [];
   private byKey = new Map<string, Tool>();
   @state() private workflows: ApprovalWorkflow[] = [];
+  private workflowsUnavailable = false;
   @state() private createWorkflow = false;
   @state() private features: Record<string, boolean | string[]> = {};
   @state() private catalog = new Map<string, CatalogServer | null>();
@@ -449,7 +450,8 @@ export class ToolRulePage extends LitElement {
         this.params.has('fromCase') ||
         (!this.params.has('model') &&
           !this.params.has('from_activity') &&
-          this.params.get('editor') !== 'advanced'))
+          this.params.get('editor') !== 'advanced' &&
+          !this.params.getAll('intent').includes('propose')))
     ) {
       ++this.loadVersion;
       this.ready = false;
@@ -503,6 +505,7 @@ export class ToolRulePage extends LitElement {
     this.byKey.clear();
     this.catalog.clear();
     this.workflows = [];
+    this.workflowsUnavailable = false;
     this.expandedTool = '';
     this.canSimulate = false;
     this.proposalVersion++;
@@ -562,6 +565,11 @@ export class ToolRulePage extends LitElement {
         features?.features?.rbac === true &&
         hasPermission(profile.permissions, 'view_policies') &&
         !hasPermission(profile.permissions, 'manage_policies');
+      // A proposal link must never become a direct edit after a role change.
+      if (params.getAll('intent').includes('propose') && !this.proposing)
+        throw new Error(
+          'Proposal access changed. Reopen Rules to check your access.'
+        );
       if (this.proposing) this.canWorkflows = false;
       this.canTools = this.proposing
         ? hasPermission(profile.permissions, 'view_tools')
@@ -596,7 +604,7 @@ export class ToolRulePage extends LitElement {
       const allowModelFallback =
         this.proposing && !name && !approvalId && !activityId && !modelId;
       let inventoryFailed = false;
-      const [tools, servers, flows, defaults, request, models] =
+      const [tools, servers, workflowList, defaults, request, models] =
         await Promise.all([
           this.canTools && !modelId
             ? (getTools() as Promise<Tool[]>).catch((error) => {
@@ -614,13 +622,9 @@ export class ToolRulePage extends LitElement {
                 throw error;
               })
             : [],
-          this.proposing &&
-          !hasPermission(profile.permissions, 'view_approvals')
-            ? []
-            : getApprovalWorkflows().catch((error) => {
-                if (this.proposing) return [];
-                throw error;
-              }),
+          hasPermission(profile.permissions, 'view_approvals')
+            ? getApprovalWorkflows().catch(() => null)
+            : null,
           this.canTools && !modelId
             ? getAccountGovernanceDefaults().catch(() => null)
             : null,
@@ -632,6 +636,19 @@ export class ToolRulePage extends LitElement {
             : [],
         ]);
       if (!this.current(version)) return;
+      this.workflowsUnavailable = !Array.isArray(workflowList);
+      const flows: ApprovalWorkflow[] = Array.isArray(workflowList)
+        ? workflowList
+        : [];
+      // Only non-approval model work is independent of this read for direct
+      // writers. Never turn a refused tool link into a different target.
+      if (this.workflowsUnavailable && !this.proposing && this.canTools) {
+        if (name || approvalId || activityId || !this.canModels)
+          throw new Error(
+            'Approval workflows are unavailable. Reopen the rule to try again.'
+          );
+        this.canTools = false;
+      }
       if (inventoryFailed) {
         this.canTools = false;
         this.storageWarning =
@@ -640,6 +657,16 @@ export class ToolRulePage extends LitElement {
       if (modelId && models.filter((m) => m.id === modelId).length !== 1)
         throw new Error('The model rule is no longer available.');
       this.storedModel = models.find((m) => m.id === modelId);
+      if (
+        this.workflowsUnavailable &&
+        !this.proposing &&
+        this.storedModel?.conditions.some(
+          (c) => c.action === 'require_approval'
+        )
+      )
+        throw new Error(
+          'This rule requires approval. Reopen it when you can verify the workflow.'
+        );
       this.workflows = flows;
       this.models = models;
       this.mcpDefault = defaults?.mcp_default ?? null;
@@ -956,9 +983,7 @@ export class ToolRulePage extends LitElement {
             return tool && toolSnapshot(tool);
           })
         : this.storedModel,
-      draft.action === 'require_approval'
-        ? this.workflows.find((flow) => flow.id === draft.workflow)?.name
-        : null,
+      this.workflows.find((flow) => flow.id === draft.workflow)?.name,
     ]);
   }
 
@@ -1096,9 +1121,14 @@ export class ToolRulePage extends LitElement {
       if (!this.model && !isToolDecision(d.action))
         return 'Choose a decision for tool calls.';
       if (
-        d.action === 'require_approval' &&
+        this.storedModel?.approval_workflow &&
+        !uniqueWorkflow(this.workflows, this.storedModel.approval_workflow)
+      )
+        return 'The original workflow is unavailable. Reopen this rule when you can verify it.';
+      if (
         this.sharedWorkflow &&
-        this.workflow?.name !== this.storedModel?.approval_workflow
+        (!this.workflow ||
+          this.workflow.name !== this.storedModel?.approval_workflow)
       )
         return 'This workflow also applies to other conditions. Keep the original workflow.';
       if (d.action === 'require_approval' && !this.workflow)
@@ -1135,6 +1165,9 @@ export class ToolRulePage extends LitElement {
     return !!this.storedModel?.conditions
       .slice(1)
       .some((c) => c.action === 'require_approval');
+  }
+  private get needsWorkflow(): boolean {
+    return this.draft.action === 'require_approval' || this.sharedWorkflow;
   }
   private get invalid(): Step | undefined {
     return steps.find((step) => this.problem(step));
@@ -1425,7 +1458,7 @@ export class ToolRulePage extends LitElement {
       this.retire();
       return false;
     }
-    if (this.proposing && this.model) {
+    if (this.model && (this.proposing || this.storedModel)) {
       const { rules } = await readCurrent<{ rules: ModelIORule[] }>(
         '/policies/model-io-rules'
       );
@@ -1442,8 +1475,11 @@ export class ToolRulePage extends LitElement {
       await checkTools(this.tools);
     }
     if (!this.current(version)) return false;
-    if (!remove && this.draft.action === 'require_approval' && this.workflow)
+    if (!remove && this.needsWorkflow) {
+      if (!this.workflow)
+        throw new ReviewChanged('Choose an approval workflow.');
       await checkWorkflow(this.workflow);
+    }
     return this.current(version);
   }
 
@@ -1459,9 +1495,7 @@ export class ToolRulePage extends LitElement {
         ? 'replace'
         : 'add';
     const workflowId =
-      !remove && d.action === 'require_approval'
-        ? this.workflow?.id
-        : undefined;
+      !remove && this.needsWorkflow ? this.workflow?.id : undefined;
     const target = this.editing ?? this.anchor;
     const body = this.model
       ? {
@@ -2659,6 +2693,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
         <section class="editor">
           <h2 tabindex="-1" data-motion=${active}>${titles[active]}</h2>
           ${this.proposing ? html`<p class="help">A policy manager must approve your proposal in the Inbox before the rule changes.</p>` : nothing}
+          ${this.workflowsUnavailable && this.needsWorkflow && (active === 'decision' || active === 'check') ? html`<p role="status">Approval workflows are unavailable. Check your access before choosing Ask.</p>` : nothing}
           <fieldset ?disabled=${this.saving}>
             ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
           </fieldset>

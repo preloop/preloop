@@ -1,4 +1,5 @@
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
+import { openRuleEditor } from '../utils/rule-motion';
 import './discovery-rule-form';
 import {
   directoryColumns,
@@ -202,6 +203,14 @@ export class RuleDirectory extends LitElement {
   }
   private get canWriteRule(): boolean {
     return canReviewToolRule(this.session.permissions);
+  }
+  private get proposing(): boolean {
+    return (
+      this.kind === 'rules' &&
+      this.features.rbac === true &&
+      this.can('view_policies') &&
+      !this.can('manage_policies')
+    );
   }
   private get manage(): boolean {
     if (this.workflows) return this.can('manage_approval_workflows');
@@ -911,6 +920,19 @@ export class RuleDirectory extends LitElement {
       !this.workflows || this.features.policies_console !== false
     );
   }
+  private proposeRule(event: Event): void {
+    if (!this.proposing || this.session.cache.disposed) return;
+    openRuleEditor(event.currentTarget as HTMLElement, undefined, undefined, {
+      editor: 'proposal',
+    });
+  }
+  private ruleActions(): unknown {
+    return html`<div class="actions">
+      ${this.more()}
+      ${this.proposing ? html`<sl-button size="small" variant="primary" @click=${this.proposeRule}>Propose rule</sl-button>` : nothing}
+      ${this.manage && this.allowed ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy || (this.native && !this.defaults)} @click=${() => (this.native ? this.openNative(false) : this.workflows ? this.editWorkflow('new') : (this.dialog = 'write'))}>${this.native ? 'Change default' : this.workflows ? 'Create workflow' : 'Write a rule'}</sl-button>` : nothing}
+    </div>`;
+  }
   private more(): unknown {
     if (this.workflows && this.features.policies_console === false)
       return nothing;
@@ -1304,10 +1326,10 @@ export class RuleDirectory extends LitElement {
           <div>
             <h1 tabindex="-1">Rules</h1>
             <div class="state" role="status">
-              You need permission to view tools to see the rule list.
+              ${this.proposing ? 'You can propose model rules. Tool rules require access to tools.' : 'You need permission to view tools to see the rule list.'}
             </div>
           </div>
-          ${this.more()}
+          ${this.ruleActions()}
         </header>
         ${this.navigation()} ${reviews}
       </main>`;
@@ -1325,9 +1347,7 @@ export class RuleDirectory extends LitElement {
             ${this.native ? 'See which native calls ask for approval.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
           </div>
         </div>
-        <div class="actions">
-          ${this.more()}${this.manage ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy || (this.native && !this.defaults)} @click=${() => (this.native ? this.openNative(false) : this.workflows ? this.editWorkflow('new') : (this.dialog = 'write'))}>${this.native ? 'Change default' : this.workflows ? 'Create workflow' : 'Write a rule'}</sl-button>` : nothing}
-        </div>
+        ${this.ruleActions()}
       </header>
       ${this.navigation()}
       ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
@@ -1358,7 +1378,7 @@ export class RuleDirectory extends LitElement {
             </details>`
           : nothing
       }
-      ${!this.manage ? html`<small>${this.kind === 'rules' ? 'The rule list is read only.' : 'Read only.'} An account admin can review your access.</small>` : nothing}
+      ${this.proposing ? html`<small>You can propose tool and model rules for a policy manager to review.</small>` : !this.manage ? html`<small>${this.kind === 'rules' ? 'The rule list is read only.' : 'Read only.'} An account admin can review your access.</small>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${
         this.error && !this.dialog
