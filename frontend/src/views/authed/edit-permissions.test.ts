@@ -1,8 +1,14 @@
-import { fixture, expect, waitUntil } from '@open-wc/testing';
+import { fixture, fixtureSync, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import type { LitElement } from 'lit';
-import { getFeatures, getUserProfile, invalidateApiCaches } from '../../api';
-import { signInForTest } from '../../test-helpers/capability-api';
+import { ApiError, getUserProfile, invalidateApiCaches } from '../../api';
+import type { CostAnalyticsSummaryResponse } from '../../types';
+import {
+  mockApi,
+  type MockApi,
+  signInForTest,
+  TEST_PROFILE,
+} from '../../test-helpers/capability-api';
 import '../../components/budget-policy-editor';
 import '../../components/team-budgets-panel';
 import './settings/ai-models-view';
@@ -29,6 +35,65 @@ const pricing = {
   currency: 'USD',
   fetch_supported: false,
 };
+
+function costSummary(): CostAnalyticsSummaryResponse {
+  return {
+    period_start: '2026-01-01T00:00:00Z',
+    period_end: '2026-02-01T00:00:00Z',
+    total_requests: 0,
+    successful_requests: 0,
+    failed_requests: 0,
+    estimated_cost: 0,
+    token_usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+    budget: {
+      monthly_limit_usd: null,
+      soft_limit_usd: null,
+      current_spend_usd: 0,
+      soft_limit_exceeded: false,
+      hard_limit_exceeded: false,
+    },
+    requests_by_day: [],
+    usage_by_model: [],
+    usage_by_flow: [],
+    usage_by_session: [],
+  };
+}
+
+function mockPermissions(permissions: string[] | null | 'unknown'): MockApi {
+  signInForTest();
+  invalidateApiCaches();
+  return mockApi({
+    routes: [
+      {
+        path: '/api/v1/auth/users/me',
+        status: permissions === 'unknown' ? 503 : 200,
+        body: permissions === 'unknown' ? {} : { ...TEST_PROFILE, permissions },
+      },
+      {
+        path: '/api/v1/features',
+        body: {
+          features: {
+            user_management: true,
+            billing: true,
+            model_price_overrides: true,
+            rbac: true,
+          },
+        },
+      },
+      {
+        path: '/api/v1/invitations',
+        body: { invitations: [], total: 0, skip: 0, limit: 100 },
+      },
+      { path: '/api/v1/users/user-example/roles', body: [] },
+      { path: '/api/v1/budget/policies', body: [] },
+      {
+        path: '/api/v1/configuration-capabilities',
+        body: { advanced_budget_administration: false },
+      },
+    ],
+  });
+}
+
 const surfaces = [
   ['budget-policy-editor', 'Add limit'],
   ['team-budgets-panel', 'Add team budget'],
@@ -56,61 +121,43 @@ describe('Edit controls permission states', () => {
         : []),
     ] as const) {
       it(`${tag}: ${state} gates ${label}`, async () => {
-        signInForTest();
-        invalidateApiCaches();
-        let profileRequested = false;
-        sinon.stub(window, 'fetch').callsFake(async (input) => {
-          const url = String(input);
-          const profile = url.includes('/auth/users/me');
-          if (profile) profileRequested = true;
-          const body = profile
-            ? {
-                permissions:
-                  state === 'rbac off' || state === 'explicit readonly'
-                    ? null
-                    : [],
-              }
-            : url.includes('/features')
-              ? {
-                  features: {
-                    user_management: true,
-                    billing: true,
-                    model_price_overrides: true,
-                    rbac: true,
-                  },
-                }
-              : [];
-          return new Response(JSON.stringify(body), {
-            status: profile && state === 'unknown' ? 503 : 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        });
+        const api = mockPermissions(
+          state === 'unknown' ? 'unknown' : state === 'readonly' ? [] : null
+        );
         const prototype = customElements.get(tag)!.prototype;
         for (const method of [
           'load',
+          'loadCopilotConnection',
           'loadData',
           'loadPolicies',
           'loadSubjects',
           'fetchModels',
           'fetchUsers',
           'fetchTeams',
-          'fetchInvitations',
           'fetchRoles',
           'refresh',
         ]) {
           if (typeof prototype[method] === 'function')
             sinon.stub(prototype, method).resolves();
         }
-        const element = await fixture<LitElement>(document.createElement(tag));
+        // Join the controller's request synchronously. A failed profile read
+        // is not cached, so waiting for first paint could start a second one.
+        const element = fixtureSync<LitElement>(document.createElement(tag));
         const view = element as any;
-        await waitUntil(() => profileRequested);
-        // Join the profile read the permission controller started. The mock
-        // records the fetch before the response body has been read.
-        await getUserProfile().catch(() => undefined);
-        if (tag === 'user-management-view') {
+        await getUserProfile().catch((error: unknown) => {
+          if (state !== 'unknown' || !(error instanceof ApiError)) throw error;
+          expect(error.status).to.equal(503);
+        });
+        if (tag === 'user-management-view' || tag === 'team-management-view') {
           // The feature response enables the separate assign_roles check.
-          await getFeatures();
+          await waitUntil(() => view.advancedRolesEnabled);
         }
+        if (tag === 'invitation-management-view') {
+          await waitUntil(() => !view.isLoading);
+        }
+        await element.updateComplete;
+        expect(api.callsTo('/api/v1/auth/users/me').length).to.equal(1);
+        expect(view.editPermissions.loaded).to.equal(state !== 'unknown');
         Object.assign(view, {
           readOnly: state === 'explicit readonly',
           loading: false,
@@ -158,16 +205,7 @@ describe('Edit controls permission states', () => {
             },
           ],
           invitations: [],
-          summary: {
-            total_cost: 0,
-            token_usage: {
-              total_tokens: 0,
-              prompt_tokens: 0,
-              completion_tokens: 0,
-            },
-            total_requests: 0,
-            requests_by_day: [],
-          },
+          summary: costSummary(),
           priceOverridesEnabled: true,
         });
         view.requestUpdate();
@@ -249,19 +287,7 @@ describe('Model mutation permission split', () => {
     it(`grants only ${permission}`, async () => {
       signInForTest();
       invalidateApiCaches();
-      sinon
-        .stub(window, 'fetch')
-        .callsFake(
-          async (input) =>
-            new Response(
-              JSON.stringify(
-                String(input).includes('/auth/users/me')
-                  ? { permissions: [permission] }
-                  : { features: {} }
-              ),
-              { headers: { 'Content-Type': 'application/json' } }
-            )
-        );
+      mockApi({ profile: { ...TEST_PROFILE, permissions: [permission] } });
       const prototype = customElements.get('ai-models-view')!.prototype;
       sinon.stub(prototype, 'fetchModels').resolves();
       const element = await fixture<LitElement>(
@@ -304,31 +330,14 @@ describe('Endpoint permission regression guards', () => {
     ['assign_roles'],
   ]) {
     it(`uses endpoint permissions for ${JSON.stringify(permissions)}`, async () => {
-      signInForTest();
-      invalidateApiCaches();
-      const mutations: string[] = [];
-      sinon.stub(window, 'fetch').callsFake(async (input, init) => {
-        const url = String(input);
-        if (init?.method && init.method !== 'GET') mutations.push(url);
-        const body = url.includes('/auth/users/me')
-          ? { permissions }
-          : url.includes('/features')
-            ? {
-                features: {
-                  model_price_overrides: true,
-                  user_management: true,
-                  billing: true,
-                  rbac: true,
-                },
-              }
-            : [];
-        return new Response(JSON.stringify(body), {
-          headers: { 'Content-Type': 'application/json' },
-        });
-      });
+      const api = mockPermissions(permissions);
+      const mutations = (): string[] =>
+        api.calls
+          .filter((call) => call.method !== 'GET')
+          .map((call) => call.path);
       for (const [tag, methods] of [
         ['ai-model-detail-view', ['loadData']],
-        ['cost-view', ['loadData', 'refresh']],
+        ['cost-view', ['load', 'loadCopilotConnection']],
         ['user-management-view', ['fetchUsers', 'fetchRoles']],
       ] as const) {
         const proto = customElements.get(tag)!.prototype;
@@ -347,7 +356,8 @@ describe('Endpoint permission regression guards', () => {
         () =>
           (detail as any).editPermissions.loaded &&
           (cost as any).editPermissions.loaded &&
-          (users as any).editPermissions.loaded
+          (users as any).editPermissions.loaded &&
+          (users as any).advancedRolesEnabled
       );
       const d = detail as any,
         c = cost as any,
@@ -357,20 +367,29 @@ describe('Endpoint permission regression guards', () => {
       d.model = model;
       d.pricing = pricing;
       expect(d.canEditPrice).to.equal(permissions.includes('edit_ai_models'));
+      c.loading = false;
       c.summary = {
+        ...costSummary(),
         price_catalog: {
           fetched_at: '2020-01-01T00:00:00Z',
-          source: 'Example',
           model_count: 1,
         },
       };
-      const catalog = document.createElement('div');
-      const { render } = await import('lit');
-      render(c.renderCatalogInfo(), catalog);
+      await Promise.all([
+        detail.updateComplete,
+        cost.updateComplete,
+        users.updateComplete,
+      ]);
+      const catalog = cost.shadowRoot!;
+      expect(
+        catalog.querySelector('.metric-grid token-figures')
+      ).to.have.nested.property('usage.total_tokens', 0);
+      expect(api.callsTo('/api/v1/cost/summary').length).to.equal(0);
       expect(!!catalog.querySelector('.catalog-action')).to.equal(
         permissions.includes('edit_ai_models')
       );
       c.openPriceOverrideEditor(null);
+      await cost.updateComplete;
       expect(c.priceDialogOpen).to.equal(
         permissions.includes('edit_ai_models')
       );
@@ -379,13 +398,14 @@ describe('Endpoint permission regression guards', () => {
         await d.savePrice();
         await c.savePriceOverride();
         await c.removeOverride();
-        expect(mutations).to.deep.equal([]);
+        expect(mutations()).to.deep.equal([]);
       }
       await u.openRoleModal({ id: 'user-example', roles: [] });
+      await users.updateComplete;
       expect(u.isRoleModalOpen).to.equal(permissions.includes('assign_roles'));
       if (!permissions.includes('assign_roles')) {
         await u.handleToggleRole('role-example', true);
-        expect(mutations).to.deep.equal([]);
+        expect(mutations()).to.deep.equal([]);
       }
     });
   }
