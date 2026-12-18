@@ -9,10 +9,11 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
  * Check legacy origin flags only by stored ID, never by display name.
  */
 export async function directoryRoles(
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  read = accessRead
 ): Promise<RoleListResponse> {
   const session = currentConsoleSession();
-  const catalogue = await accessRead<RoleListResponse>('/roles', signal);
+  const catalogue = await read<RoleListResponse>('/roles', signal);
   if (
     !session?.enabled ||
     !hasPermission(session.permissions, 'view_users') ||
@@ -29,7 +30,7 @@ export async function directoryRoles(
       throw new DOMException('Scope changed', 'AbortError');
     const query = new URLSearchParams({ limit: '1' });
     for (const id of ids.slice(i, i + 50)) query.append('role_origin', id);
-    const { role_origins } = await accessRead<{
+    const { role_origins } = await read<{
       role_origins?: Record<string, boolean> | null;
     }>('/people?' + query, signal);
     // Older servers only return the People page.

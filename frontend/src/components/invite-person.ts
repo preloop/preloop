@@ -5,26 +5,26 @@ import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import {
-  ApiError,
-  createInvitation,
-  resendInvitation,
-  getApprovalWorkflows,
-  getFeatures,
-  getTeams,
-} from '../api';
+import { ApiError, createInvitation, resendInvitation } from '../api';
 import {
   InvitationSession,
   sessionOwner,
 } from '../controllers/invitation-session';
 import { currentConsoleSession } from '../console-session';
-import { hasPermission } from '../permissions';
+import {
+  ACCESS_UNAVAILABLE,
+  InviteAccessError,
+  ROLES_UNAVAILABLE,
+  invitationAllowed,
+  readInviteAccess,
+  readInviteOption,
+} from '../services/invite-access';
 import {
   activeInviteHost,
   startTeamTrial,
   type ReviewedDraft,
 } from './invitation-checkout';
-import { toolSetRequest, type ToolSet } from '../services/tool-sets';
+import type { MemberAccess, ToolSet } from '../services/tool-sets';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { Role, Team, InvitationCreate } from '../types';
@@ -35,19 +35,20 @@ import {
   type PlannedAccess,
 } from './what-this-allows';
 
-export type RoleChoice = 'admin' | 'member' | 'approver';
+export type RoleChoice = 'admin' | 'member' | 'approver' | 'viewer';
 
 /** What each label means, in the words the page uses. */
 export const ROLE_MEANING: Record<RoleChoice, string> = {
   admin: 'Manages people and rules. Billing depends on owner rights.',
-  member:
-    'Uses assigned tools and sees their own activity. Cannot change rules.',
+  member: 'Can run flows, use tools and decide approvals. Cannot change rules.',
+  viewer: 'Can inspect tools, flows and agents without running them.',
   approver: 'A Member who also decides on held calls routed to them.',
 };
 
 export const ROLE_TITLE: Record<RoleChoice, string> = {
   admin: 'Admin',
   member: 'Member',
+  viewer: 'Viewer',
   approver: 'Approver',
 };
 
@@ -55,6 +56,7 @@ export const ROLE_TITLE: Record<RoleChoice, string> = {
 export const ROLE_NAME: Record<RoleChoice, string> = {
   admin: 'admin',
   member: 'executor',
+  viewer: 'viewer',
   approver: 'executor',
 };
 
@@ -63,7 +65,13 @@ function inviteRole(roles: Role[], choice: RoleChoice): Role | undefined {
   const matches = roles.filter(
     (r) => r.is_system_role === true && r.name === ROLE_NAME[choice]
   );
-  return matches.length === 1 ? matches[0] : undefined;
+  const role = matches[0];
+  return matches.length === 1 &&
+    typeof role?.id === 'string' &&
+    role.id.trim() &&
+    roles.filter((r) => r.id === role.id).length === 1
+    ? role
+    : undefined;
 }
 
 export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -107,7 +115,8 @@ export function invitationBody(input: {
   };
   if (input.rolesEnforced) {
     const role = inviteRole(input.roles, input.role);
-    body.role_ids = role ? [role.id] : [];
+    if (!role) throw new InviteAccessError(ROLES_UNAVAILABLE);
+    body.role_ids = [role.id];
   }
   if (input.toolSet === NO_TOOLS) body.no_tools = true;
   else if (input.toolSet) body.tool_set_id = input.toolSet;
@@ -117,7 +126,7 @@ export function invitationBody(input: {
 }
 
 /**
- * Invite a person: email, one of three role labels, exactly one tool set (or
+ * Invite a person: email, a verified role where required, exactly one tool set (or
  * an explicit No tools), a review on the runtime evaluator and a verify step
  * that reports the pending invitation and its delivery. Send invite is the
  * confirmation and the only primary action of the dialog.
@@ -174,7 +183,6 @@ export class InvitePerson extends LitElement {
   @state() private sending = false;
   @state() private sent: Sent | null = null;
   @state() private preview: AllowsState | null = null;
-  @state() private denied = false;
   /**
    * invite_users without tool-set authority: the server accepts a plain
    * invitation (no planned set), as the classic page sent it.
@@ -282,7 +290,21 @@ export class InvitePerson extends LitElement {
         border-radius: var(--sl-border-radius-small);
         background: var(--console-hover-tint);
       }
-      @media (max-width: 767px) {
+      sl-dialog::part(body) {
+        font-size: var(--console-text-body);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      input[type='email'] {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button::part(base),
+        sl-dialog::part(close-button) {
+          min-height: 44px;
+          min-width: 44px;
+        }
         input[type='email'],
         select,
         .choice,
@@ -304,7 +326,7 @@ export class InvitePerson extends LitElement {
       this.renewal.current &&
       generation === this.generation &&
       this.session?.cache === currentConsoleSession()?.cache &&
-      hasPermission(this.session?.permissions, 'invite_users') &&
+      invitationAllowed(currentConsoleSession()) &&
       activeInviteHost(this)
     );
   }
@@ -319,7 +341,6 @@ export class InvitePerson extends LitElement {
       if (this.open) {
         this.session = currentConsoleSession();
         this.email = this.resumed?.emails ?? this.initialEmail ?? '';
-        if (this.resumed) this.roleChosen = false;
         void this.load();
       }
     } else if (changed.has('handoffStep') && this.open && this.delegated) {
@@ -334,54 +355,115 @@ export class InvitePerson extends LitElement {
     return this.delegated && !this.handoffStep;
   }
 
-  /** Read roles, teams, sets and workflows. Permitted choices only. */
+  /** Read the current member's authority before requesting any catalogues. */
+  private async choices(
+    current: () => boolean,
+    checking = false
+  ): Promise<
+    | {
+        roles: Role[];
+        teams: Team[];
+        workflows: Workflow[];
+        delegated: boolean;
+        rbac: boolean;
+      }
+    | undefined
+  > {
+    const { signal } = this.reader;
+    const access = await readInviteAccess(
+      this.session,
+      signal,
+      this.queued
+    ).catch((error: unknown) => {
+      if (error instanceof InviteAccessError) throw error;
+      throw new InviteAccessError(ACCESS_UNAVAILABLE);
+    });
+    if (!current() || !(await this.renewal.verified()) || !current()) return;
+    const [roles, teams, mine] = await Promise.all([
+      access.rbac ? this.readRoles(signal) : [],
+      access.teams && (!checking || this.teamIds.length)
+        ? readInviteOption<{ teams: Team[] }>('/teams?skip=0&limit=100', signal)
+            .then((r) => r.teams)
+            .catch(() => [])
+        : [],
+      readInviteOption<MemberAccess>('/tool-sets/mine', signal),
+    ]);
+    if (!current()) return;
+    if (typeof mine?.can_manage !== 'boolean')
+      throw new InviteAccessError(ACCESS_UNAVAILABLE);
+    const delegated = !mine.can_manage;
+    if (
+      delegated &&
+      (this.handoffStep || this.toolSet || this.resumed?.person.toolSet)
+    )
+      throw new InviteAccessError(
+        'You cannot send an invitation here. An account admin must review the tool access.'
+      );
+    const workflows: Workflow[] =
+      !delegated &&
+      access.workflows &&
+      (!checking || this.roleChoice === 'approver')
+        ? await readInviteOption<Workflow[]>(
+            '/approval-workflows',
+            signal
+          ).catch(() => [])
+        : [];
+    if (!current()) return;
+    if (!Array.isArray(workflows))
+      throw new InviteAccessError(ACCESS_UNAVAILABLE);
+    if (
+      !Array.isArray(teams) ||
+      teams.some(
+        (t) =>
+          t.account_id && t.account_id !== this.session?.cache.scope.account
+      )
+    )
+      throw new InviteAccessError('Could not verify teams. Try again.');
+    return { roles, teams, delegated, workflows, rbac: access.rbac };
+  }
+
+  private async readRoles(signal: AbortSignal): Promise<Role[]> {
+    try {
+      const { roles } = await directoryRoles(signal, readInviteOption);
+      if (
+        Object.keys(ROLE_NAME).some((choice) =>
+          inviteRole(roles, choice as RoleChoice)
+        )
+      )
+        return roles;
+    } catch {
+      signal.throwIfAborted();
+    }
+    throw new InviteAccessError(ROLES_UNAVAILABLE);
+  }
+
   async load(): Promise<void> {
     const generation = ++this.generation;
     this.reader.abort();
     this.reader = new AbortController();
     const current = (): boolean => this.current(generation);
     this.loadError = '';
+    this.roleChosen = false;
+    this.step = 0;
+    this.preview = null;
+    this.sets = null;
     try {
-      const features = this.handoffStep
-        ? await getFeatures()
-        : await getFeatures().catch(() => null);
-      if (!current()) return;
-      if (!features && this.resumed) throw new Error('Access unavailable');
-      this.rolesEnforced = features?.features?.rbac === true;
-      const planned = toolSetRequest<ToolSet[]>().catch(
-        (error: { status?: number }) => {
-          // A handoff needs an exact scope; only a plain invite may skip it.
-          if (!current() || error?.status !== 403 || this.handoffStep)
-            throw error;
-          this.delegated = true;
-          return [] as ToolSet[];
-        }
-      );
-      const [roles, teams, sets, workflows, choices] = await Promise.all([
-        this.rolesEnforced
-          ? directoryRoles(this.reader.signal)
-          : Promise.resolve({ roles: [] }),
-        hasPermission(this.session?.permissions, 'view_teams')
-          ? getTeams(0, 100, current).catch(() => ({ teams: [] }))
-          : { teams: [] },
-        planned,
-        getApprovalWorkflows().catch(() => []),
-        // Same admin gate as sets. A refused cached read would end the
-        // console session, so a delegated inviter never asks for it.
-        planned.then(() =>
-          !current() || this.delegated
-            ? { tools: [] }
-            : readPreviewChoices().refresh.catch(() => ({ tools: [] }))
-        ),
-      ]);
-      if (!current()) return;
-      this.roles = roles.roles ?? [];
-      this.teams = teams.teams ?? [];
+      const options = await this.choices(current);
+      if (!options || !current()) return;
+      const [sets, choices] = options.delegated
+        ? ([[], { tools: [] }] as const)
+        : await Promise.all([
+            readInviteOption<ToolSet[]>('/tool-sets', this.reader.signal),
+            readPreviewChoices().refresh.catch(() => ({ tools: [] })),
+          ]);
+      if (!(await this.renewal.verified()) || !current()) return;
+      if (!Array.isArray(sets)) throw new InviteAccessError(ACCESS_UNAVAILABLE);
+      this.delegated = options.delegated;
+      this.rolesEnforced = options.rbac;
+      this.roles = options.roles;
+      this.teams = options.teams;
+      this.workflows = options.workflows;
       this.sets = sets;
-      this.workflows = (workflows as Workflow[]).map((w) => ({
-        id: w.id,
-        name: w.name,
-      }));
       if (this.resumed) this.restoreChoices(this.resumed, sets);
       this.toolNames = new Map(
         (choices.tools ?? []).map((t) => [
@@ -389,11 +471,49 @@ export class InvitePerson extends LitElement {
           { name: t.name, server: t.detail },
         ])
       );
+      this.dispatchEvent(new CustomEvent('invite-access-verified'));
     } catch (error) {
-      if (!current()) return;
-      const status = (error as { status?: number }).status;
-      if (status === 403) this.denied = true;
-      else this.loadError = 'Could not load available roles and tool sets.';
+      if (this.open && generation === this.generation)
+        this.loadError =
+          error instanceof InviteAccessError
+            ? error.message
+            : 'Could not load available roles and tool sets.';
+    }
+  }
+
+  /** Recheck the exact choice. A changed grant needs another review. */
+  private async verifyChoices(current: () => boolean): Promise<boolean> {
+    try {
+      if (!(await this.renewal.verified()) || !current()) return false;
+      const next = await this.choices(current, true);
+      if (!next || !(await this.renewal.verified()) || !current()) return false;
+      const before = inviteRole(this.roles, this.roleChoice);
+      const after = inviteRole(next.roles, this.roleChoice);
+      if (
+        next.rbac !== this.rolesEnforced ||
+        next.delegated !== this.delegated ||
+        (next.rbac &&
+          (!this.roleChosen ||
+            !before ||
+            !after ||
+            before.id !== after.id ||
+            JSON.stringify([...permissionsOf(before)].sort()) !==
+              JSON.stringify([...permissionsOf(after)].sort()))) ||
+        this.teamIds.some((id) => !next.teams.some((t) => t.id === id)) ||
+        (this.roleChoice === 'approver' &&
+          !next.workflows.some((w) => w.id === this.workflowId))
+      )
+        throw new InviteAccessError(
+          'Access choices changed. Close this invitation and review access again.'
+        );
+      return true;
+    } catch (error) {
+      if (current())
+        this.sendError =
+          error instanceof InviteAccessError
+            ? error.message
+            : ACCESS_UNAVAILABLE;
+      return false;
     }
   }
 
@@ -403,7 +523,7 @@ export class InvitePerson extends LitElement {
     const validRole = this.rolesEnforced
       ? draft.roleIds.length === 1 &&
         inviteRole(this.roles, role)?.id === draft.roleIds[0]
-      : !draft.roleIds.length && role === 'member';
+      : !draft.roleIds.length && (role === 'member' || role === 'approver');
     const validSet = this.plain
       ? !toolSet
       : toolSet === NO_TOOLS || sets.some((s) => s.id === toolSet);
@@ -439,13 +559,14 @@ export class InvitePerson extends LitElement {
     this.roles = [];
     this.teams = [];
     this.workflows = [];
-    this.denied = this.delegated = this.teamRequired = this.sending = false;
+    this.delegated = this.teamRequired = this.sending = false;
     this.inspect = this.loadError = '';
     this.step = 0;
     this.uncertain = false;
     this.email = '';
     this.roleChoice = 'member';
-    this.roleChosen = this.initialEmail === undefined;
+    this.roleChosen = false;
+    this.rolesEnforced = false;
     this.workflowId = '';
     this.teamIds = [];
     this.toolSet = '';
@@ -481,8 +602,9 @@ export class InvitePerson extends LitElement {
       return false;
     }
     if (
-      (this.initialEmail !== undefined || this.resumed) &&
-      (this.sets === null || (this.rolesEnforced && !this.roleChosen))
+      this.sets === null ||
+      this.loadError ||
+      (this.rolesEnforced && !this.roleChosen)
     ) {
       this.fieldError =
         this.rolesEnforced && !this.roleChosen
@@ -494,7 +616,10 @@ export class InvitePerson extends LitElement {
       this.fieldError = 'An account admin invites approvers.';
       return false;
     }
-    if (this.roleChoice === 'approver' && !this.workflowId) {
+    if (
+      this.roleChoice === 'approver' &&
+      !this.workflows.some((w) => w.id === this.workflowId)
+    ) {
       this.fieldError = 'Choose the workflow this approver decides for.';
       return false;
     }
@@ -518,7 +643,13 @@ export class InvitePerson extends LitElement {
   }
 
   private next(): void {
-    if (this.step === 0 && !this.validatePerson()) return;
+    if (
+      !this.current(this.generation) ||
+      this.sending ||
+      this.step >= 2 ||
+      !this.validatePerson()
+    )
+      return;
     if (this.step === 1 && !this.toolSet && !this.plain) {
       this.fieldError = 'Choose a tool set or No tools.';
       return;
@@ -601,7 +732,8 @@ export class InvitePerson extends LitElement {
       this.sending ||
       this.sent ||
       this.uncertain ||
-      !(this.plain || this.preview?.fresh)
+      !this.validatePerson() ||
+      !(this.plain || (this.toolSet && this.preview?.fresh))
     )
       return;
     this.sending = true;
@@ -609,15 +741,16 @@ export class InvitePerson extends LitElement {
     this.teamRequired = false;
     try {
       if (
-        this.renewal.checking &&
-        (!(await this.renewal.verified()) || !current())
+        !(await this.verifyChoices(current)) ||
+        !current() ||
+        (!this.plain && !this.preview?.fresh)
       )
         return;
       const body = await createInvitation(this.body, {
         reviewed: !this.plain,
         passive: true,
         isCurrent: current,
-        verifySession: this.renewal.verified,
+        verifySession: () => this.verifyChoices(current),
       });
       if (!(await this.renewal.verified()) || !current()) return;
       if (
@@ -678,12 +811,9 @@ export class InvitePerson extends LitElement {
     if (!current() || !sent || this.sending || sent.email_sent !== false)
       return;
     this.sending = true;
+    this.sendError = '';
     try {
-      if (
-        this.renewal.checking &&
-        (!(await this.renewal.verified()) || !current())
-      )
-        return;
+      if (!(await this.verifyChoices(current)) || !current()) return;
       const delivery = await resendInvitation(
         sent.id,
         () => !this.renewal.checking && current()
@@ -728,37 +858,63 @@ export class InvitePerson extends LitElement {
           >Only the address identifies them.</span
         >
       </label>
-      <fieldset>
-        <legend>Role</legend>
-        ${
-          this.rolesEnforced
-            ? nothing
-            : html`<p class="help">
-                This account has no role controls: every member can manage
-                people and rules. The label is shown, not enforced.
-              </p>`
-        }
-        ${(Object.keys(ROLE_TITLE) as RoleChoice[]).map(
-          (role) =>
-            html`<label class="choice">
-              <input
-                type="radio"
-                name="role"
-                .checked=${(this.roleChosen || !this.rolesEnforced) && this.roleChoice === role}
-                @change=${() => {
-                  this.roleChosen = true;
-                  this.roleChoice = role;
-                }}
-              />
-              <span
-                >${ROLE_TITLE[role]}<br /><small
-                  >${ROLE_MEANING[role]}</small
-                ></span
-              >
-            </label>`
-        )}
-        ${this.roleLimit ? html`<span class="help">${this.roleLimit}</span>` : nothing}
-      </fieldset>
+      ${
+        this.rolesEnforced
+          ? html`<fieldset>
+              <legend>Choose a role</legend>
+              ${(Object.keys(ROLE_TITLE) as RoleChoice[])
+                .filter((role) => inviteRole(this.roles, role))
+                .map(
+                  (role) =>
+                    html`<label class="choice">
+                      <input
+                        type="radio"
+                        name="role"
+                        value=${role}
+                        .checked=${this.roleChosen && this.roleChoice === role}
+                        @change=${() => {
+                          this.roleChosen = true;
+                          this.roleChoice = role;
+                          this.fieldError = '';
+                        }}
+                      />
+                      <span
+                        >${ROLE_TITLE[role]}<br /><small
+                          >${ROLE_MEANING[role]}</small
+                        ></span
+                      >
+                    </label>`
+                )}
+              ${this.roleLimit ? html`<span class="help">${this.roleLimit}</span>` : nothing}
+            </fieldset>`
+          : html`
+              <p>
+                This account has no role controls.
+                ${
+                  this.session?.permissions === null
+                    ? 'Every member can manage people and rules.'
+                    : 'This invitation assigns no role. Account rules determine access.'
+                }
+              </p>
+              ${
+                this.workflows.length
+                  ? html`<label class="choice">
+                      <input
+                        type="checkbox"
+                        .checked=${this.roleChoice === 'approver'}
+                        @change=${(event: Event) => {
+                          this.roleChoice = (event.target as HTMLInputElement)
+                            .checked
+                            ? 'approver'
+                            : 'member';
+                        }}
+                      />
+                      Add to an approval workflow
+                    </label>`
+                  : nothing
+              }
+            `
+      }
       ${
         this.roleChoice === 'approver'
           ? html`<label
@@ -900,8 +1056,26 @@ export class InvitePerson extends LitElement {
     const signin = [...servers];
     return html`<div class="stack">
       <p class="summary">
-        <b>${this.email}</b> · <b>${ROLE_TITLE[this.roleChoice]}</b> ·
-        ${this.setName}
+        <b>${this.email}</b> ·
+        <b
+          >${this.rolesEnforced ? ROLE_TITLE[this.roleChoice] : this.session?.permissions === null ? 'Full account access' : 'No role assigned'}</b
+        >
+        · ${this.setName}
+        ${
+          this.roleChoice === 'approver'
+            ? html` · Approver for
+              ${this.workflows.find((w) => w.id === this.workflowId)?.name}`
+            : nothing
+        }
+        ${
+          this.teamIds.length
+            ? html` · Teams ·
+              ${this.teams
+                .filter((team) => this.teamIds.includes(team.id))
+                .map((team) => team.name)
+                .join(', ')}`
+            : nothing
+        }
       </p>
       <p>
         ${
@@ -914,8 +1088,8 @@ export class InvitePerson extends LitElement {
       ${
         this.delegated
           ? html`<p>
-              No tool access is planned with this invitation, so there is no
-              preview. An account admin decides it after they join.
+              This invitation sets no tool limit. Existing account and team
+              rules apply. There is no tool preview.
             </p>`
           : html`<what-this-allows
               .subject=${{ kind: 'invitee', id: 'new' }}
@@ -954,6 +1128,7 @@ export class InvitePerson extends LitElement {
         }
         Delivery is not access: their first call shows which sign-in they used.
       </p>
+      ${this.sendError ? html`<p role="alert">${this.sendError}</p>` : nothing}
       ${
         delivered || this.handoffStep
           ? nothing
@@ -997,16 +1172,19 @@ export class InvitePerson extends LitElement {
   }
 
   render() {
-    const body = this.denied
-      ? html`<p>
-          You cannot send an invitation here. An account admin can review your
-          access.
-        </p>`
-      : this.loadError
-        ? html`<p role="alert">
-            ${this.loadError}
-            <sl-button size="small" @click=${this.load}>Retry</sl-button>
-          </p>`
+    const body = this.loadError
+      ? html`<div class="stack">
+          <span role="alert">${this.loadError}</span>
+          <div><sl-button @click=${this.load}>Retry</sl-button></div>
+        </div>`
+      : this.sets === null
+        ? html`<div
+            class="stack"
+            aria-busy="true"
+            aria-label="Checking invitation access"
+          >
+            ${[0, 1, 2].map(() => html`<div class="placeholder"></div>`)}
+          </div>`
         : [
             this.renderPerson,
             this.renderTools,
@@ -1014,6 +1192,7 @@ export class InvitePerson extends LitElement {
             this.renderVerify,
           ][this.step]!.call(this);
     return html`<sl-dialog
+      data-console-form
       ?open=${this.open}
       @sl-request-close=${(e: CustomEvent) => {
         if (this.sending) e.preventDefault();
@@ -1028,7 +1207,8 @@ export class InvitePerson extends LitElement {
           >Step ${this.step + 1} of 4 · ${STEPS[this.step]}</span
         ><span class="title">Invite a person</span></span
       >
-      ${body} ${this.denied || this.loadError ? nothing : this.renderFoot()}
+      ${body}
+      ${this.sets === null || this.loadError ? nothing : this.renderFoot()}
     </sl-dialog>`;
   }
 }
