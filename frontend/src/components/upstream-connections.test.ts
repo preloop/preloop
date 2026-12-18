@@ -1126,6 +1126,15 @@ describe('Machine connection choices', () => {
     sinon.restore();
     localStorage.clear();
   });
+  // The confirmation dialog can also fetch an inline icon with an implicit GET.
+  function onlyReads(fetch: sinon.SinonStub): boolean {
+    return fetch
+      .getCalls()
+      .every(
+        ({ args: [input, init] }) => new Request(input, init).method === 'GET'
+      );
+  }
+
   async function load(
     state: string,
     mode: string,
@@ -1268,8 +1277,7 @@ describe('Machine connection choices', () => {
       await answerConfirmDialog(true);
       await waitUntil(() => !!root.querySelector('[role=alert]'));
       expect(root.querySelector('.machine')).to.be.null;
-      expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
-        .true;
+      expect(onlyReads(fetch)).to.be.true;
     });
   }
 
@@ -1283,8 +1291,7 @@ describe('Machine connection choices', () => {
     await panel.updateComplete;
     await answerConfirmDialog(true);
     await waitUntil(() => !!root.querySelector('[role=alert]'));
-    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
-      .true;
+    expect(onlyReads(fetch)).to.be.true;
   });
 
   it('does not reassign an unknown dedicated grant as a reconnect', async () => {

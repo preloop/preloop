@@ -1,5 +1,9 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  startTestSession,
+  endTestSession,
+} from '../../test-helpers/console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import { Router, type RouterLocation } from '../../router';
@@ -633,6 +637,64 @@ describe('Shared rule page', () => {
       expect(go.called).to.be.false;
     });
   }
+  for (const enabled of [false, true]) {
+    it(`retires a proposal after scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled);
+      try {
+        reader(['view_approvals']);
+        const page = await mount(url + '&editor=advanced&step=check');
+        const submit =
+          page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+        expect(submit.textContent).to.contain('Propose change');
+        cache.dispose();
+        submit.click();
+        await settled(page);
+        expect(writes()).to.deep.equal([]);
+        expect(page.shadowRoot!.textContent).not.to.contain('proposal-one');
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('retires the advanced proposal when the same host opens the native editor', async () => {
+    startTestSession(true);
+    try {
+      reader(['view_approvals']);
+      const page = await mount(url + '&editor=advanced&step=check');
+      const submit =
+        page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+      expect(submit.textContent).to.contain('Propose change');
+      enter(page, url);
+      submit.click();
+      await page.updateComplete;
+      expect(page.shadowRoot!.querySelector('write-rule')).to.exist;
+      expect(page['ready']).to.be.false;
+      expect(writes()).to.deep.equal([]);
+    } finally {
+      endTestSession();
+    }
+  });
+
+  it('keeps a different account out of a shared editor on first load', async () => {
+    startTestSession(true, 'reader', 'other');
+    try {
+      reader(['view_approvals']);
+      const page = await fixture<ToolRulePage>(
+        html`<tool-rule-page></tool-rule-page>`
+      );
+      enter(page, url + '&editor=advanced&step=check');
+      await waitUntil(() =>
+        page.shadowRoot!.textContent!.includes('session changed')
+      );
+      expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+      expect(fetch.getCalls().some((c) => String(c.args[0]).endsWith('/tools')))
+        .to.be.false;
+    } finally {
+      endTestSession();
+    }
+  });
+
   it('rejects a renewed write instead of replaying the old edit as another user', async () => {
     reader(['view_approvals']);
     const page = await mount(url + '&step=check');

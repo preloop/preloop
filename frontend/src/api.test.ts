@@ -548,6 +548,103 @@ describe('api', () => {
       return 'x.' + btoa(JSON.stringify({ sub, account_id, version })) + '.x';
     }
 
+    for (const change of [
+      'account',
+      'principal',
+      'opaque',
+      'revoked',
+      'late',
+      'same',
+    ]) {
+      it(`rechecks a concurrent renewal before replay: ${change}`, async () => {
+        localStorage.setItem('accessToken', token('one', 'first', 1));
+        const next =
+          change === 'opaque'
+            ? 'unknown'
+            : token(
+                change === 'principal' ? 'two' : 'one',
+                change === 'account' ? 'second' : 'first',
+                2
+              );
+        fetchStub.onFirstCall().callsFake(async () => {
+          localStorage.setItem('accessToken', next);
+          return Response.json({}, { status: 401 });
+        });
+        fetchStub.onSecondCall().resolves(Response.json({}));
+        const verifySession = sinon.spy(async () => {
+          if (change === 'late') localStorage.clear();
+          return change !== 'revoked';
+        });
+        const response = await fetchWithAuth('/api/v1/test', { verifySession });
+        expect(response.status).to.equal(change === 'same' ? 200 : 401);
+        expect(fetchStub.callCount).to.equal(change === 'same' ? 2 : 1);
+        expect(verifySession.calledOnce).to.equal(
+          ['same', 'revoked', 'late'].includes(change)
+        );
+      });
+    }
+
+    it('separates pending reads across an account change before the storage signal', async () => {
+      const first = token('one', 'first', 1);
+      const next = token('one', 'second', 2);
+      localStorage.setItem('accessToken', first);
+      fetchStub.onFirstCall().resolves(Response.json('first'));
+      fetchStub.onSecondCall().resolves(Response.json('second'));
+      const original = fetchWithAuth('/api/v1/test');
+      localStorage.setItem('accessToken', next);
+      const replacement = fetchWithAuth('/api/v1/test');
+      expect(await (await original).json()).to.equal('first');
+      expect(await (await replacement).json()).to.equal('second');
+    });
+
+    it('refuses a replay after refresh returns another account for the same subject', async () => {
+      localStorage.setItem('accessToken', token('one', 'first', 1));
+      fetchStub.onFirstCall().resolves(Response.json({}, { status: 401 }));
+      fetchStub.onSecondCall().resolves(
+        Response.json({
+          access_token: token('one', 'second', 2),
+          refresh_token: 'renewed',
+        })
+      );
+      const reset = sinon.spy();
+      const off = onApiCachesInvalidated(reset);
+      const verifySession = sinon.spy(async () => true);
+      try {
+        const response = await fetchWithAuth('/api/v1/test', {
+          method: 'PUT',
+          verifySession,
+        });
+        expect(response.status).to.equal(401);
+        expect(fetchStub.callCount).to.equal(2);
+        expect(verifySession.called).to.be.false;
+        expect(reset.callCount).to.equal(1);
+        expect(reset.firstCall.args[0]).to.be.undefined;
+      } finally {
+        off();
+      }
+    });
+
+    it('keeps a no-replay read separate from a renewable read', async () => {
+      localStorage.setItem('accessToken', token('one', 'first', 1));
+      fetchStub.callsFake(async (url: string, init: RequestInit) => {
+        if (url.endsWith('/auth/refresh'))
+          return Response.json({
+            access_token: token('one', 'first', 2),
+            refresh_token: 'renewed',
+          });
+        const same =
+          new Headers(init.headers).get('Authorization') ===
+          'Bearer ' + token('one', 'first', 2);
+        return Response.json({}, { status: same ? 200 : 401 });
+      });
+      const [ordinary, guarded] = await Promise.all([
+        fetchWithAuth('/api/v1/test'),
+        fetchWithAuth('/api/v1/test', { retryAuth: false }),
+      ]);
+      expect(ordinary.status).to.equal(200);
+      expect(guarded.status).to.equal(401);
+    });
+
     it('signals one renewal only for the same membership and handles storage clear', () => {
       const reset = sinon.spy();
       const off = onApiCachesInvalidated(reset);

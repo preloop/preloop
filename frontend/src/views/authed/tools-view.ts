@@ -1,3 +1,4 @@
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import {
   builtinTools,
   useToolsDirectory,
@@ -2196,6 +2197,7 @@ export class ToolsView extends LitElement {
     )
       return nothing;
     const snapshot = this._presetSnapshot(current, tools);
+    const reviewer = getConsoleAuthIdentity();
     const reads = tools.filter((tool) => readPresetAction(tool) === 'allow');
     const held = tools.filter(
       (tool) => readPresetAction(tool) === 'require_approval'
@@ -2258,7 +2260,7 @@ export class ToolsView extends LitElement {
             : html`<sl-button
                 variant="primary"
                 ?loading=${this.accessSaving || this.checkingPreset}
-                @click=${() => this._applyReadPreset(current, snapshot)}
+                @click=${() => this._applyReadPreset(current, snapshot, reviewer)}
                 >Apply preset</sl-button
               >`
         }
@@ -2321,7 +2323,8 @@ export class ToolsView extends LitElement {
 
   private async _applyReadPreset(
     server: MCPServer,
-    snapshot: string
+    snapshot: string,
+    reviewer: string | null
   ): Promise<void> {
     const target = this.accessServer ?? this.suggestRulesFor?.server;
     if (
@@ -2333,11 +2336,21 @@ export class ToolsView extends LitElement {
     )
       return;
 
+    const stillOpen = (): boolean => {
+      if (
+        !this.isConnected ||
+        target !== (this.accessServer ?? this.suggestRulesFor?.server)
+      )
+        return false;
+      if (!reviewer || reviewer !== getConsoleAuthIdentity()) {
+        this._clearPreset();
+        return false;
+      }
+      return true;
+    };
+    if (!stillOpen()) return;
     this.checkingPreset = true;
     this.accessError = '';
-    const stillOpen = () =>
-      this.isConnected &&
-      target === (this.accessServer ?? this.suggestRulesFor?.server);
     try {
       const check = this.loadData(undefined, true);
       const generation = this.toolsLoadGeneration;

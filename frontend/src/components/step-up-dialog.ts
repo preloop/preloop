@@ -6,7 +6,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { mfaRequest, mfaMessage, storeMfaTokens } from '../services/mfa';
 import { signInWithPasskey } from '../services/passkeys';
-import { fetchWithAuth } from '../api';
+import { fetchWithAuth, sameTokenMembership } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { Router } from '../router';
 
@@ -19,6 +19,7 @@ export class StepUpDialog extends LitElement {
   @state() private error = '';
   private resolve: ((verified: boolean) => void) | null = null;
   private generation = 0;
+  private activeSession?: () => boolean;
 
   static styles = [
     consoleDialogStyles,
@@ -38,6 +39,12 @@ export class StepUpDialog extends LitElement {
 
   ask(methods: string[]): Promise<boolean> {
     this.finish(false);
+    const access = localStorage.getItem('accessToken');
+    const refresh = localStorage.getItem('refreshToken');
+    this.activeSession = () =>
+      !!access &&
+      localStorage.getItem('accessToken') === access &&
+      localStorage.getItem('refreshToken') === refresh;
     this.methods = methods;
     this.open = true;
     this.error = this.code = '';
@@ -55,6 +62,7 @@ export class StepUpDialog extends LitElement {
     this.generation++;
     const resolve = this.resolve;
     this.resolve = null;
+    this.activeSession = undefined;
     const dialog = this.shadowRoot?.querySelector('sl-dialog');
     const showing = this.open && !!dialog?.open;
     this.open = false;
@@ -78,6 +86,7 @@ export class StepUpDialog extends LitElement {
 
   private async verify(method: 'totp' | 'passkey'): Promise<void> {
     if (this.busy) return;
+    if (!this.activeSession?.()) return this.finish(false);
     this.busy = true;
     this.error = '';
     const generation = this.generation;
@@ -92,9 +101,20 @@ export class StepUpDialog extends LitElement {
         if (!response.ok)
           throw new Error('Could not read the current account.');
         const user = await response.json();
+        if (generation !== this.generation) return;
+        if (!this.activeSession?.()) return this.finish(false);
         data = await signInWithPasskey(user.account_id, true);
       }
       if (generation !== this.generation) return;
+      // A late proof must never restore a signed-out or superseded session.
+      if (
+        !this.activeSession?.() ||
+        !sameTokenMembership(
+          localStorage.getItem('accessToken'),
+          data.access_token
+        )
+      )
+        return this.finish(false);
       storeMfaTokens(data);
       this.finish(true);
     } catch (error) {

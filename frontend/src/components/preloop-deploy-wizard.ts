@@ -1,3 +1,4 @@
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import {
@@ -412,6 +413,16 @@ export class PreloopDeployWizard extends LitElement {
   private cliGeneration = 0;
   private registrationGeneration = 0;
   private readonly setupSession = currentConsoleSession();
+  private readonly setupIdentity = getConsoleAuthIdentity();
+
+  private get sameIssuer(): boolean {
+    return (
+      !!this.setupIdentity &&
+      this.setupIdentity === getConsoleAuthIdentity() &&
+      !this.setupSession?.cache.disposed
+    );
+  }
+
   private releaseSetup?: () => void;
   @state() private setupAllowed?: boolean;
   private choicesReady = false;
@@ -587,6 +598,10 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private activeReceipt(receipt: SetupReceipt): boolean {
+    if (!this.sameIssuer) {
+      this.retireSetup();
+      return false;
+    }
     return (
       this.isConnected &&
       this.receipt === receipt &&
@@ -974,6 +989,8 @@ export class PreloopDeployWizard extends LitElement {
       return;
     }
     const generation = ++this.registrationGeneration;
+    const registrationCurrent = (): boolean =>
+      generation === this.registrationGeneration && this.sameIssuer;
     const usage = this.customUsage;
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
@@ -1005,7 +1022,7 @@ export class PreloopDeployWizard extends LitElement {
         set ? this.selectionCurrent(set).catch(() => false) : true,
         owner ? this.ownerCurrent(owner).catch(() => false) : true,
       ]);
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       // Do not share a profile request that began before the assignment checks.
       invalidateUserProfileCache();
       const user = await getUserProfile().catch((error: unknown) => {
@@ -1013,7 +1030,7 @@ export class PreloopDeployWizard extends LitElement {
           return null;
         throw new Error('Could not verify your account. Try again.');
       });
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       if (
         !user ||
         !this.mayRegister(user) ||
@@ -1057,7 +1074,7 @@ export class PreloopDeployWizard extends LitElement {
         ...(set ? { tool_set_id: set.id } : {}),
         ...(description ? { description } : {}),
       });
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       createdAgentId = agent.id;
       this.customAgentId = agent.id;
       this.customAssignmentOwner =
@@ -1084,7 +1101,7 @@ export class PreloopDeployWizard extends LitElement {
           }
         );
         await replaceManagedAgentModelBindings(agent.id, { bindings });
-        if (generation !== this.registrationGeneration) return;
+        if (!registrationCurrent()) return;
         this.customModelAlias = bindings[0].gateway_alias;
       } else {
         this.customModelAlias = null;
@@ -1105,11 +1122,13 @@ export class PreloopDeployWizard extends LitElement {
       // rejected at mint time (HTTP 400).
       // A user may close setup while registration is in progress. Leave
       // the agent available to resume, without issuing an unnecessary key.
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       const result = await createManagedAgentCredential(agent.id, {
         name: `${displayName} credential`,
         scopes: ['mcp:read', 'mcp:write'],
       });
+      // A late mint cannot be presented or cleaned up as a different member.
+      if (!this.sameIssuer) return;
       if (
         generation !== this.registrationGeneration ||
         this.customUsage !== usage ||
@@ -1147,10 +1166,9 @@ export class PreloopDeployWizard extends LitElement {
           detail: { agent },
         })
       );
-      if (generation === this.registrationGeneration)
-        this.startFirstDataPolling(agent.id);
+      if (registrationCurrent()) this.startFirstDataPolling(agent.id);
     } catch (error: any) {
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       if (createdAgentId) {
         await removeAccountAgent(createdAgentId, {
           detachSubscriptions: true,
@@ -1160,10 +1178,10 @@ export class PreloopDeployWizard extends LitElement {
             cleanupError
           )
         );
-        if (generation !== this.registrationGeneration) return;
+        if (!registrationCurrent()) return;
         this.customAgentId = null;
       }
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       this.customError =
         error?.message || 'Failed to connect custom agent. Please try again.';
     } finally {
@@ -1739,7 +1757,7 @@ export class PreloopDeployWizard extends LitElement {
   private get setupBlocked(): boolean {
     return (
       !this.setupAllowed ||
-      !!this.setupSession?.cache.disposed ||
+      !this.sameIssuer ||
       !hasPermission(this.setupSession?.permissions, 'manage_own_agents') ||
       this.initialSet !== this.incomingSet ||
       this.initialSetId !== this.incomingId ||

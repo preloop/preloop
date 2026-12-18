@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from '../../test-helpers/member-token';
 import { invalidateApiCaches } from '../../api';
 import './join-invitation-view';
 import type { JoinInvitationView } from './join-invitation-view';
@@ -56,13 +57,14 @@ describe('Joining with an existing account', () => {
     return view.shadowRoot!;
   }
   function renewOn(path: string): sinon.SinonStub {
-    localStorage.setItem('accessToken', 'current');
+    localStorage.setItem('accessToken', memberToken(1, profile.id));
     localStorage.setItem('refreshToken', 'original');
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .callsFake(async () =>
-        Response.json({ access_token: 'renewed', refresh_token: 'next' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').callsFake(async () =>
+      Response.json({
+        access_token: memberToken(2, profile.id),
+        refresh_token: 'next',
+      })
+    );
     const call = requests.withArgs('/api/v1/' + path);
     call.onFirstCall().resolves(new Response(null, { status: 401 }));
     return call;
@@ -398,7 +400,7 @@ describe('Joining with an existing account', () => {
 
   for (const stage of ['load', 'accept', 'switch']) {
     it(`keeps the explicit Join and switch retry through renewal at ${stage}`, async () => {
-      localStorage.setItem('accessToken', 'current');
+      localStorage.setItem('accessToken', memberToken(1, profile.id));
       localStorage.setItem('refreshToken', 'inert');
       const path =
         stage === 'load'
@@ -420,7 +422,7 @@ describe('Joining with an existing account', () => {
         if (url.endsWith('/auth/refresh')) {
           renewed = true;
           return Response.json({
-            access_token: 'renewed',
+            access_token: memberToken(2, profile.id),
             refresh_token: 'inert',
           });
         }
