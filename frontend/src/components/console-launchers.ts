@@ -4,7 +4,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
-import { Router, warmDestination } from '../router';
+import { LOCATION_CHANGED, Router, warmDestination } from '../router';
 import { agentKindLabel } from '../utils/agent-kinds';
 import { legacyConsolePath } from '../console-route-aliases';
 import {
@@ -22,7 +22,14 @@ import {
 import type { Membership } from '../hierarchy-api';
 import type { SupportAssistant } from './support-assistant';
 import type { NavAccess, NavEntry } from './console-navigation';
-import { askPreloopAgent, FIND_EVENT } from './agent-ask';
+import { currentConsoleSession } from '../console-session';
+import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
+import {
+  canAskFromStart,
+  readOnboardingAccess,
+} from '../utils/onboarding-conversation';
+import { FIND_EVENT, ONBOARDING_UNAVAILABLE } from './agent-ask';
+import type { PreloopAgentPanel, SetupChoice } from './preloop-agent-panel';
 import {
   DOCS_SITE,
   docsIndexLoaded,
@@ -976,6 +983,8 @@ const launcherStyles = css`
 
 let findDialogSeq = 0;
 
+type FindChoice = FindResult | SetupChoice;
+
 /**
  * Find: the top bar's field-shaped trigger and the dialog
  * it opens. Cmd/Ctrl+K and the phone bar's Find call {@link open}.
@@ -1015,7 +1024,9 @@ export class ConsoleFindDialog extends LitElement {
   @property() account = '';
   /** Account and identity; a change drops matches of the previous one. */
   @property() scope = '';
-  /** Offer Ask the Preloop agent; the panel explains when it cannot answer. */
+  /** Only the panel in this frame may take the unsent words. */
+  @property({ attribute: false }) agentPanel?: () => PreloopAgentPanel | null;
+  /** Regular chat has its own access check and never implies setup help. */
   @property({ type: Boolean }) ask = false;
   /** Why Ask is not offered here, shown instead of the Ask row. */
   @property() askUnavailable = '';
@@ -1025,7 +1036,19 @@ export class ConsoleFindDialog extends LitElement {
   @state() private _open = false;
   @state() private _query = '';
   // A chosen row follows its identity when exact matches arrive above it.
-  @state() private _chosen?: FindResult;
+  @state() private _chosen?: FindChoice | null;
+  @state() private _setup?: SetupChoice;
+  @state() private _askNote = '';
+  @state() private _opening = false;
+  @state() private _recheck = false;
+  @state() private _full = false;
+  private _admission?: AbortController;
+  private _handoff?: AbortController;
+  private _page = '';
+  private _login: string | null = null;
+  private _forgetScope?: () => void;
+  // Never send a partial question to name search, even if Ask disappears.
+  @state() private _local = false;
   @state() private _objects: FindResult[] = [];
   @state() private _searching = false;
   @state() private _searchFailed = false;
@@ -1070,7 +1093,35 @@ export class ConsoleFindDialog extends LitElement {
       .trigger .grow {
         flex: 1;
       }
+      .body.with-chat {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .with-chat [role='listbox'] {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .with-chat .matches {
+        overflow-y: auto;
+        min-height: 0;
+      }
+      .with-chat .field,
+      .with-chat .session-scope {
+        flex: none;
+      }
+      .with-chat .session-scope,
+      .session-scope:has(.search-objects) {
+        flex-wrap: wrap;
+        margin-top: 0;
+        gap: 8px;
+      }
+      .session-scope:has(.search-objects) .button {
+        padding: 0 10px;
+      }
       .item.ask {
+        flex: none;
         margin-top: 4px;
         border-top: 1px solid var(--console-hairline);
         border-radius: 0;
@@ -1136,6 +1187,7 @@ export class ConsoleFindDialog extends LitElement {
         font-weight: 600;
       }
       footer {
+        flex-wrap: wrap;
         justify-content: flex-end;
         border-top: 1px solid var(--console-hairline);
       }
@@ -1190,6 +1242,14 @@ export class ConsoleFindDialog extends LitElement {
         background: transparent;
         color: var(--sl-color-primary-600);
         text-decoration: underline;
+      }
+      .regular {
+        margin-right: auto;
+      }
+      @media (max-height: 500px) {
+        .with-chat [role='listbox'] {
+          flex: none;
+        }
       }
       .sr-only {
         position: absolute;
@@ -1249,8 +1309,13 @@ export class ConsoleFindDialog extends LitElement {
         ? document.activeElement
         : null);
     this._open = true;
+    // Only an explicit visit to review drafts can leave a question here.
+    if (this._query && !this._current) this._query = '';
+    this._local = this.ask;
     this._loadDocs();
+    if (this.ask) this._bindChat();
     await this.updateComplete;
+    if (!this._open || !this.isConnected) return;
     const dialog = this._dialog;
     if (dialog && !dialog.open) {
       if (typeof dialog.showModal === 'function') dialog.showModal();
@@ -1261,10 +1326,19 @@ export class ConsoleFindDialog extends LitElement {
 
   /** Close, keep the page, and return focus to what opened it. */
   close(): void {
+    this._forgetScope?.();
+    this._forgetScope = undefined;
+    this._query = '';
+    this._page = '';
+    this._login = null;
+    this._hide();
+  }
+
+  private _hide(): void {
     if (!this._open) return;
+    this._clearSetup();
     this._cancelSearch();
     this._open = false;
-    this._query = '';
     this._objects = [];
     this._docs = [];
     this._chosen = undefined;
@@ -1285,6 +1359,8 @@ export class ConsoleFindDialog extends LitElement {
     // A focused console select consumes keydown before it bubbles.
     document.addEventListener('keydown', this._onShortcut, true);
     window.addEventListener(FIND_EVENT, this._onFindRequest);
+    window.addEventListener(ONBOARDING_UNAVAILABLE, this._withdraw);
+    window.addEventListener(LOCATION_CHANGED, this._leave);
   }
 
   /** Another page (Start) asks Find to look for its words. */
@@ -1292,17 +1368,16 @@ export class ConsoleFindDialog extends LitElement {
     const words = (event as CustomEvent<{ query?: string }>).detail?.query;
     event.preventDefault();
     void this.open().then(() => {
-      if (words) this._onInput(words.slice(0, 200));
+      if (words && this._open) this._onInput(words.slice(0, 200));
     });
   };
 
   override disconnectedCallback(): void {
     document.removeEventListener('keydown', this._onShortcut, true);
     window.removeEventListener(FIND_EVENT, this._onFindRequest);
-    this._cancelSearch();
-    this._objects = [];
-    this._chosen = undefined;
-    this._query = '';
+    window.removeEventListener(ONBOARDING_UNAVAILABLE, this._withdraw);
+    window.removeEventListener(LOCATION_CHANGED, this._leave);
+    this.close();
     super.disconnectedCallback();
   }
 
@@ -1320,19 +1395,36 @@ export class ConsoleFindDialog extends LitElement {
   };
 
   protected override willUpdate(changed: Map<string, unknown>): void {
-    if (
+    const scopeChanged =
       (changed.has('scope') && changed.get('scope') !== undefined) ||
-      (changed.has('sessionSearch') &&
-        !this.sessionSearch &&
-        changed.get('sessionSearch'))
-    ) {
+      (changed.has('account') && changed.get('account') !== undefined);
+    const lostSessions =
+      changed.has('sessionSearch') &&
+      !this.sessionSearch &&
+      !!changed.get('sessionSearch');
+    const offerChanged = changed.has('ask') && changed.get('ask') !== undefined;
+    if (scopeChanged || lostSessions) {
       // Another account: nothing typed or found for the last one stays.
       clearFindCache();
       this._cancelSearch();
       this._objects = [];
       this._query = '';
-      this._chosen = undefined;
+      this._docs = [];
+      this._chosen = this._open ? null : undefined;
       this._searchFailed = false;
+    }
+    if (scopeChanged || lostSessions || offerChanged) {
+      this._clearSetup();
+      if (this._open && this.ask) {
+        this._local = true;
+        if (offerChanged) this._cancelSearch();
+        this._bindChat();
+      }
+    } else if (
+      this._setup &&
+      (!this._current || !canAskFromStart(this.scope))
+    ) {
+      this._setupChanged();
     }
   }
 
@@ -1360,8 +1452,10 @@ export class ConsoleFindDialog extends LitElement {
     return this._sessionStatus === 'idle' || this._sessionStatus === 'failed';
   }
 
-  private renderSessionSearch(): unknown {
-    if (!this.sessionSearch) return nothing;
+  private renderSearchControls(): unknown {
+    const objects =
+      this._local && this.search && !!normalizeFindText(this._query);
+    if (!this.sessionSearch && !objects) return nothing;
     const note = {
       idle: 'Session searches are logged.',
       pending: 'Searching session titles…',
@@ -1371,24 +1465,41 @@ export class ConsoleFindDialog extends LitElement {
         : 'No matching sessions.',
     };
     return html`<div class="session-scope">
-      <button
-        class="button search-sessions"
-        type="button"
-        aria-describedby="${this._uid}-session-note"
-        ?disabled=${!this._searchWords || !this._canSearchSessions}
-        @click=${this._searchSessions}
-      >
-        Search sessions
-      </button>
-      <span class="meta" role="status" id="${this._uid}-session-note"
-        >${note[this._sessionStatus]}</span
-      >
+      ${
+        objects
+          ? html`<button
+              class="button search-objects"
+              type="button"
+              ?disabled=${!this._searchWords || this._searching}
+              @click=${this._searchObjects}
+            >
+              Search objects
+            </button>`
+          : nothing
+      }
+      ${
+        this.sessionSearch
+          ? html`<button
+                class="button search-sessions"
+                type="button"
+                aria-describedby="${this._uid}-session-note"
+                ?disabled=${!this._searchWords || !this._canSearchSessions}
+                @click=${this._searchSessions}
+              >
+                Search sessions
+              </button>
+              <span class="meta" role="status" id="${this._uid}-session-note"
+                >${note[this._sessionStatus]}</span
+              >`
+          : nothing
+      }
     </div>`;
   }
 
   private async _searchSessions(): Promise<void> {
     const q = this._searchWords;
     if (!this.sessionSearch || !q || !this._canSearchSessions) return;
+    this._cancelHandoff();
     this._input?.focus();
     const controller = new AbortController();
     this._sessionController = controller;
@@ -1404,6 +1515,9 @@ export class ConsoleFindDialog extends LitElement {
   }
 
   private _onInput(value: string): void {
+    this._cancelHandoff();
+    if (!this._recheck) this._askNote = '';
+    this._full = false;
     this._query = value;
     this._chosen = undefined;
     this._searchFailed = false;
@@ -1411,7 +1525,7 @@ export class ConsoleFindDialog extends LitElement {
     // Local only: the docs index is a static module, so typing sends nothing.
     this._docs = searchDocs(value);
     const q = this._searchWords;
-    if (!q || !this.search) {
+    if (this._local || this.ask || !q || !this.search) {
       this._objects = [];
       return;
     }
@@ -1450,10 +1564,11 @@ export class ConsoleFindDialog extends LitElement {
     }
   }
 
-  private _retry(): void {
-    // Retrying object discovery must never repeat an audited session read.
+  private _searchObjects(): void {
+    // Neither explicit discovery nor a retry repeats an audited session read.
     const q = this._searchWords;
-    if (!q || !this.search) return;
+    if (!this._open || this._searching || !q || !this.search) return;
+    this._cancelHandoff();
     this._searching = true;
     this._searchFailed = false;
     void this._runSearch(q, `${this.scope}\u0000${q}`);
@@ -1488,22 +1603,170 @@ export class ConsoleFindDialog extends LitElement {
     }
   }
 
-  /**
-   * Hand the words to the panel as the draft of a new conversation. Never
-   * sends; the open thread, if any, is left as it is.
-   */
-  private _ask(): void {
-    const text = this._query.trim();
-    this._returnFocus = null;
-    this.close();
-    askPreloopAgent({ text, fresh: true, scope: this.scope });
+  private _leave = (): void => this.close();
+
+  private _cancelHandoff(): void {
+    this._handoff?.abort();
+    this._handoff = undefined;
+    this._opening = false;
+  }
+
+  private _clearSetup(): void {
+    this._admission?.abort();
+    this._admission = undefined;
+    this._cancelHandoff();
+    this._setup = undefined;
+    this._askNote = '';
+    this._recheck = false;
+    this._full = false;
+  }
+
+  private _withdraw = (event: Event): void => {
+    if (
+      this._open &&
+      this.ask &&
+      (event as CustomEvent).detail === this.scope
+    ) {
+      this._setupChanged();
+    }
+  };
+
+  private _setupChanged(): void {
+    this._clearSetup();
+    this._askNote = 'Setup help changed. Your words are still here.';
+    this._recheck = true;
+  }
+
+  private _bindChat(): void {
+    this._forgetScope?.();
+    this._page = location.href;
+    this._login = getConsoleReaderIdentity();
+    this._forgetScope = currentConsoleSession()?.cache.onDispose(this._leave);
+    void this._checkSetup();
+  }
+
+  private get _current(): boolean {
+    return (
+      this.isConnected &&
+      this._open &&
+      this.ask &&
+      !!this.scope &&
+      !!this._login &&
+      this._login === getConsoleReaderIdentity() &&
+      this._page === location.href
+    );
+  }
+
+  /** No query is needed to check the optional setup capability. */
+  private async _checkSetup(): Promise<void> {
+    const scope = this.scope;
+    if (!this._current || !canAskFromStart(scope)) return;
+    const retry = this._recheck;
+    this._admission?.abort();
+    this._admission = new AbortController();
+    const { signal } = this._admission;
+    try {
+      const access = await readOnboardingAccess(scope, signal);
+      if (signal.aborted || !this._current || this.scope !== scope) return;
+      if (!access) {
+        if (retry) this._askNote = 'Setup help is unavailable.';
+        return;
+      }
+      this._askNote = '';
+      this._recheck = false;
+      this._setup = {
+        kind: 'setup',
+        remaining: Number(access.remaining_usd),
+        daily: Number(access.daily_usd),
+        target: {
+          flowId: access.flow_id,
+          modelId: access.model_id,
+          revision: access.onboarding_revision,
+        },
+      };
+    } catch {
+      if (!signal.aborted && this._current) {
+        this._askNote = 'Could not check setup help.';
+        this._recheck = true;
+      }
+    }
+  }
+
+  private async _ask(choice: SetupChoice | null): Promise<void> {
+    if (!this._current || this._opening || (choice && choice !== this._setup))
+      return;
+    if (choice) this._chosen = choice;
+    const panel = this.agentPanel?.();
+    if (!panel?.reviewFindDraft) {
+      this._askNote = 'Chat is not ready. Your words are still here.';
+      return;
+    }
+    this._handoff = new AbortController();
+    const { signal } = this._handoff;
+    this._opening = true;
+    this._full = false;
+    this._askNote = '';
+    const scope = this.scope;
+    const current = () =>
+      this._current &&
+      this.scope === scope &&
+      this.agentPanel?.() === panel &&
+      (!choice || (choice === this._setup && choice === this._chosen));
+    try {
+      const result = await panel.reviewFindDraft({
+        scope,
+        account: this.account,
+        text: this._query,
+        setup: choice,
+        current,
+        accepted: () => this.close(),
+        signal,
+      });
+      if (signal.aborted) return;
+      if (result === 'changed') this._setupChanged();
+      else if (result === 'full') {
+        this._full = true;
+        this._askNote = panel.notice;
+      } else if (result === 'busy')
+        this._askNote = 'Chat changed. Your words are still here.';
+    } catch {
+      if (!signal.aborted) {
+        this._setup = undefined;
+        this._recheck = true;
+        this._askNote = 'Could not check chat access.';
+      }
+    } finally {
+      if (!signal.aborted) this._opening = false;
+    }
+  }
+
+  /** Keep a refused question in this Find only, under its existing scope. */
+  private _reviewDrafts(): void {
+    const panel = this.agentPanel?.();
+    if (
+      !this._current ||
+      !panel?.isConnected ||
+      panel.scope !== this.scope ||
+      panel.account !== this.account ||
+      this._opening
+    )
+      return;
+    this._hide();
+    void panel.show();
+  }
+
+  private _activate(choice: FindChoice | undefined): void {
+    if (choice?.kind === 'setup') void this._ask(choice);
+    else this._choose(choice);
   }
 
   /** Load the local docs index once, then match the words typed so far. */
   private _loadDocs(): void {
     void loadDocsIndex().then(
       () => {
-        const retry = this.renderRoot.querySelector('button.retry');
+        const retry = this.renderRoot.querySelector(
+          '[data-testid=find-docs-error] button.retry'
+        );
         const held = !!retry && this.shadowRoot?.activeElement === retry;
         this._docsFailed = false;
         this._docs = searchDocs(this._query);
@@ -1524,15 +1787,18 @@ export class ConsoleFindDialog extends LitElement {
 
   private _onKeydown(
     event: KeyboardEvent,
-    flat: FindResult[],
+    flat: FindChoice[],
     index: number
   ): void {
+    if (event.isComposing) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!flat.length) return;
       const step = event.key === 'ArrowDown' ? 1 : -1;
-      this._chosen = flat[(index + step + flat.length) % flat.length];
-      this._warm(this._chosen);
+      this._cancelHandoff();
+      const start = index < 0 && step < 0 ? 0 : index;
+      this._chosen = flat[(start + step + flat.length) % flat.length];
+      if (this._chosen.kind !== 'setup') this._warm(this._chosen);
       void this.updateComplete.then(() =>
         this.renderRoot
           .querySelector('[aria-selected=true]')
@@ -1540,7 +1806,7 @@ export class ConsoleFindDialog extends LitElement {
       );
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      this._choose(flat[index]);
+      if (!event.repeat) this._activate(flat[index]);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       this.close();
@@ -1571,23 +1837,37 @@ export class ConsoleFindDialog extends LitElement {
       : [];
     if (this._open && this._docs.length && normalizeFindText(this._query))
       groups.push({ label: 'Docs', results: this._docs.map(docsResult) });
-    const flat = groups.flatMap((group) => group.results);
+    const flat: FindChoice[] = groups.flatMap((group) => group.results);
+    const count = flat.length;
+    const hasQuery = !!normalizeFindText(this._query);
+    const setup = hasQuery && this.ask ? this._setup : undefined;
+    if (setup) flat.push(setup);
+    // Setup is always opt-in. A withdrawn selection must never open row zero.
     const chosen = this._chosen;
     const activeIndex = chosen
-      ? Math.max(
-          0,
-          flat.findIndex(
-            (row) => row.kind === chosen.kind && row.id === chosen.id
-          )
+      ? flat.findIndex((row) =>
+          row.kind === 'setup' || chosen.kind === 'setup'
+            ? row === chosen
+            : row.kind === chosen.kind && row.id === chosen.id
         )
-      : 0;
+      : count && chosen !== null
+        ? 0
+        : -1;
     const active = flat[activeIndex];
-    const sessionId = active?.runtimeSessionId;
-    const hasQuery = !!normalizeFindText(this._query);
+    const sessionId =
+      active?.kind === 'setup' ? undefined : active?.runtimeSessionId;
+    const panel =
+      this.ask && !hasQuery && this._open ? this.agentPanel?.() : null;
+    const drafts =
+      this._full ||
+      (panel?.scope === this.scope &&
+        panel.account === this.account &&
+        (!!panel.draft || !!panel.setAside?.length));
     let index = 0;
     const listId = `${this._uid}-list`;
     const optionId = (i: number) => `${this._uid}-opt-${i}`;
-    const count = flat.length;
+    const announcement =
+      active?.kind === 'setup' ? 'Ask about setup' : active?.detail;
     const hasActions = this._availableActions.length > 0;
     const prompt =
       this.search || this.sessionSearch
@@ -1611,7 +1891,9 @@ export class ConsoleFindDialog extends LitElement {
         ${
           this._open
             ? html`<header>
-                  <h2 id="${this._uid}-title">Find</h2>
+                  <h2 id="${this._uid}-title">
+                    ${this.ask ? 'Find or ask' : 'Find'}
+                  </h2>
                   <button
                     class="icon-button"
                     type="button"
@@ -1621,7 +1903,7 @@ export class ConsoleFindDialog extends LitElement {
                     <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
                   </button>
                 </header>
-                <div class="body">
+                <div class="body ${this.ask ? 'with-chat' : ''}">
                   <div class="field">
                     <sl-icon name="search" aria-hidden="true"></sl-icon>
                     <input
@@ -1633,7 +1915,7 @@ export class ConsoleFindDialog extends LitElement {
                       spellcheck="false"
                       aria-label=${prompt}
                       placeholder=${prompt}
-                      aria-expanded=${count > 0 ? 'true' : 'false'}
+                      aria-expanded=${flat.length > 0 ? 'true' : 'false'}
                       aria-controls=${listId}
                       aria-autocomplete="list"
                       aria-activedescendant=${
@@ -1645,67 +1927,93 @@ export class ConsoleFindDialog extends LitElement {
                       @keydown=${(e: KeyboardEvent) => this._onKeydown(e, flat, activeIndex)}
                     />
                   </div>
-                  ${this.renderSessionSearch()}
+                  ${this.renderSearchControls()}
                   <div id=${listId} role="listbox" aria-label="Results">
-                    ${groups.map(
-                      (group) =>
-                        html`<div
-                          role="group"
-                          aria-label="${group.label}, ${group.results.length}"
-                        >
-                          <div class="eyebrow" aria-hidden="true">
-                            ${group.label} · ${group.results.length}
-                          </div>
-                          ${repeat(
-                            group.results,
-                            (result) => result.kind + ':' + result.id,
-                            (result) => {
-                              const i = index++;
-                              const isActive = result === active;
-                              return html`<div
-                                id=${optionId(i)}
-                                role="option"
-                                class="item ${isActive ? 'active' : ''}"
-                                aria-selected=${isActive ? 'true' : 'false'}
-                                data-kind=${result.kind}
-                                data-href=${result.href ?? nothing}
-                                @pointerenter=${() => this._warm(result)}
-                                @mousemove=${() => (this._chosen = result)}
-                                @click=${() => this._choose(result)}
-                              >
-                                <sl-icon
-                                  name=${result.icon}
-                                  aria-hidden="true"
-                                ></sl-icon>
-                                <span class="grow"
-                                  ><span class="label">${result.label}</span
-                                  ><span class="meta">${result.detail}</span>${
-                                    result.excerpt
-                                      ? html`<span class="meta excerpt"
-                                          >${result.excerpt}</span
+                    <div class="matches">
+                      ${groups.map(
+                        (group) =>
+                          html`<div
+                            role="group"
+                            aria-label="${group.label}, ${group.results.length}"
+                          >
+                            <div class="eyebrow" aria-hidden="true">
+                              ${group.label} · ${group.results.length}
+                            </div>
+                            ${repeat(
+                              group.results,
+                              (result) => result.kind + ':' + result.id,
+                              (result) => {
+                                const i = index++;
+                                const isActive = result === active;
+                                return html`<div
+                                  id=${optionId(i)}
+                                  role="option"
+                                  class="item ${isActive ? 'active' : ''}"
+                                  aria-selected=${isActive ? 'true' : 'false'}
+                                  data-kind=${result.kind}
+                                  data-href=${result.href ?? nothing}
+                                  @pointerenter=${() => this._warm(result)}
+                                  @mousemove=${() => (this._chosen = result)}
+                                  @click=${() => this._choose(result)}
+                                >
+                                  <sl-icon
+                                    name=${result.icon}
+                                    aria-hidden="true"
+                                  ></sl-icon>
+                                  <span class="grow"
+                                    ><span class="label">${result.label}</span
+                                    ><span class="meta">${result.detail}</span
+                                    >${
+                                      result.excerpt
+                                        ? html`<span class="meta excerpt"
+                                            >${result.excerpt}</span
+                                          >`
+                                        : nothing
+                                    }</span
+                                  >${
+                                    result.kind === 'doc'
+                                      ? html`<span class="sr-only"
+                                          >Opens in a new tab</span
                                         >`
                                       : nothing
-                                  }</span
-                                >${
-                                  result.kind === 'doc'
-                                    ? html`<span class="sr-only"
-                                        >Opens in a new tab</span
-                                      >`
-                                    : nothing
-                                }
-                                ${
-                                  isActive
-                                    ? html`<sl-icon
-                                        name="chevron-right"
-                                        aria-hidden="true"
-                                      ></sl-icon>`
-                                    : nothing
-                                }
-                              </div>`;
-                            }
-                          )}
-                        </div>`
-                    )}
+                                  }
+                                  ${
+                                    isActive
+                                      ? html`<sl-icon
+                                          name="chevron-right"
+                                          aria-hidden="true"
+                                        ></sl-icon>`
+                                      : nothing
+                                  }
+                                </div>`;
+                              }
+                            )}
+                          </div>`
+                      )}
+                    </div>
+                    ${
+                      setup
+                        ? html`<div
+                            class="item ask ${active === setup ? 'active' : ''}"
+                            role="option"
+                            aria-selected=${active === setup}
+                            id=${optionId(count)}
+                            data-testid="find-ask"
+                            @click=${() => this._ask(setup)}
+                          >
+                            <sl-icon name="stars" aria-hidden="true"></sl-icon>
+                            <span class="grow">
+                              <strong class="label"
+                                >Ask the Preloop agent about setup</strong
+                              >
+                              <span class="meta"
+                                >Built-in model · Review your draft and
+                                allowance before sending.</span
+                              >
+                            </span>
+                          </div>`
+                        : nothing
+                    }
                   </div>
                   ${
                     hasQuery && this._searching
@@ -1734,7 +2042,7 @@ export class ConsoleFindDialog extends LitElement {
                           <button
                             class="retry"
                             type="button"
-                            @click=${this._retry}
+                            @click=${this._searchObjects}
                           >
                             Retry
                           </button>
@@ -1752,56 +2060,72 @@ export class ConsoleFindDialog extends LitElement {
                             docsIndexLoaded()
                               ? 'No matches in pages or docs.'
                               : 'No matches in pages.'
-                          }${
-                            this.ask
-                              ? ' Ask the Preloop agent instead.'
-                              : ' Try a page name.'
-                          }
+                          }${setup ? '' : ' Try a page name.'}
                         </p>`
                       : nothing
                   }
                   ${
-                    this.ask
-                      ? html`<button
-                          class="item ask"
-                          type="button"
-                          data-testid="find-ask"
-                          @click=${() => this._ask()}
+                    this.ask && (this._opening || this._askNote || drafts)
+                      ? html`<div class="meta" role="status">
+                          ${this._opening ? 'Checking chat access…' : this._askNote}
+                          ${
+                            drafts && !this._opening
+                              ? html`<button
+                                    class="retry"
+                                    type="button"
+                                    data-testid="find-review-drafts"
+                                    @click=${this._reviewDrafts}
+                                  >
+                                    Review drafts
+                                  </button>
+                                  ${this._full ? 'Reopen Find to return to this question.' : nothing}`
+                              : nothing
+                          }
+                          ${
+                            this._recheck &&
+                            !this._opening &&
+                            canAskFromStart(this.scope)
+                              ? html`<button
+                                  type="button"
+                                  class="retry"
+                                  @click=${() => {
+                                    this._input?.focus();
+                                    void this._checkSetup();
+                                  }}
+                                >
+                                  Check again
+                                </button>`
+                              : nothing
+                          }
+                        </div>`
+                      : nothing
+                  }
+                  ${
+                    !this.ask && this.askUnavailable && hasQuery
+                      ? html`<div
+                          class="item ask unavailable"
+                          data-testid="find-ask-unavailable"
+                          role="note"
                         >
                           <sl-icon name="stars" aria-hidden="true"></sl-icon>
                           <span class="grow"
-                            ><span class="label">Ask the Preloop agent</span
+                            ><span class="label">Chat is unavailable</span
                             ><span class="meta"
-                              >${hasQuery ? `“${this._query.trim()}” · New conversation. ` : ''}Review
-                              your words before sending.</span
+                              >${this.askUnavailable}
+                              ${
+                                this._docs.length
+                                  ? 'The docs above may answer it.'
+                                  : html`<a
+                                        href=${DOCS_SITE}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        >Browse the docs</a
+                                      >.`
+                              }</span
                             ></span
                           >
-                        </button>`
-                      : this.askUnavailable && hasQuery
-                        ? html`<div
-                            class="item ask unavailable"
-                            data-testid="find-ask-unavailable"
-                            role="note"
-                          >
-                            <sl-icon name="stars" aria-hidden="true"></sl-icon>
-                            <span class="grow"
-                              ><span class="label">Chat is unavailable</span
-                              ><span class="meta"
-                                >${this.askUnavailable}
-                                ${
-                                  this._docs.length
-                                    ? 'The docs above may answer it.'
-                                    : html`<a
-                                          href=${DOCS_SITE}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          >Browse the docs</a
-                                        >.`
-                                }</span
-                              ></span
-                            >
-                          </div>`
-                        : nothing
+                        </div>`
+                      : nothing
                   }
                   ${
                     this._docsFailed && hasQuery
@@ -1818,10 +2142,24 @@ export class ConsoleFindDialog extends LitElement {
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">
-                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}${active ? ', ' + active.detail : ''}` : ''}
+                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}${announcement ? ', ' + announcement : ''}${setup ? ', setup help available' : ''}` : ''}
                   </div>
                 </div>
                 <footer>
+                  ${
+                    this.ask
+                      ? html`<button
+                          class="button regular"
+                          type="button"
+                          data-testid="find-regular-chat"
+                          title="Open a new draft in regular chat"
+                          ?disabled=${this._opening}
+                          @click=${() => this._ask(null)}
+                        >
+                          Regular chat
+                        </button>`
+                      : nothing
+                  }
                   <button
                     class="button"
                     type="button"
@@ -1830,7 +2168,7 @@ export class ConsoleFindDialog extends LitElement {
                     Cancel
                   </button>
                   ${
-                    sessionId && this.account
+                    sessionId && this.account && active.kind !== 'setup'
                       ? html`<a
                           class="button session-window"
                           href=${sessionCaseHref(sessionId, { mode: active.sessionMode })}
@@ -1858,10 +2196,10 @@ export class ConsoleFindDialog extends LitElement {
                   <button
                     class="button primary"
                     type="button"
-                    ?disabled=${!active}
-                    @click=${() => this._choose(active)}
+                    ?disabled=${!active || this._opening}
+                    @click=${() => this._activate(active)}
                   >
-                    ${active?.kind === 'action' && !active.open ? 'Open dialog' : 'Open'}
+                    ${active?.kind === 'setup' ? 'Ask' : active?.kind === 'action' && !active.open ? 'Open dialog' : 'Open'}
                   </button>
                 </footer>`
             : nothing

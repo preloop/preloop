@@ -3580,6 +3580,10 @@ export class ConsoleShell extends LitElement {
         .canStartSession=${canStartRunnerSession(this._permissions)}
         .launch=${this._launch}
         ?ask=${this._agentOffered()}
+        .agentPanel=${() =>
+          this._agentOffered()
+            ? this.renderRoot.querySelector('preloop-agent-panel')
+            : null}
         askUnavailable=${this._agentUnavailableReason()}
         @refresh-actions=${this._refreshFindActions}
         scope=${this._scope}

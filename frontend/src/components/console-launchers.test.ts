@@ -1514,7 +1514,7 @@ describe('launchers in the console shell', () => {
   });
 
   for (const impersonating of [false, true]) {
-    it(`only offers Start the live panel scope with both capabilities (impersonating=${impersonating})`, async () => {
+    it(`only offers Start and Find the live panel scope with both capabilities (impersonating=${impersonating})`, async () => {
       const scope = impersonating ? 'delegated' : 'test';
       fetchStub.withArgs(sinon.match(/console\/me$/)).callsFake(
         async () =>
@@ -1549,6 +1549,25 @@ describe('launchers in the console shell', () => {
             })
           )
       );
+      fetchStub
+        .withArgs(sinon.match(/agent\/eligibility$/))
+        .callsFake(async () =>
+          Response.json({
+            available: true,
+            reason: 'available',
+            enabled: true,
+            hosted: true,
+            can_models: true,
+            can_sessions: true,
+            flow_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            model_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            model_source: 'built_in',
+            model_status: 'ready',
+            daily_usd: 4,
+            remaining_usd: 3,
+            onboarding_revision: 'c'.repeat(64),
+          })
+        );
       const el = await mount(true);
       const { onboardingScope } = await import('../console-session');
       const panelScope = () =>
@@ -1557,6 +1576,35 @@ describe('launchers in the console shell', () => {
           ?.getAttribute('scope');
       await waitUntil(() => !!panelScope());
       expect(onboardingScope()).to.equal(impersonating ? '' : panelScope());
+      const find = findIn(el)!;
+      expect(find.agentPanel?.()).to.equal(
+        el.shadowRoot!.querySelector('preloop-agent-panel')
+      );
+      await find.open();
+      const field = find.shadowRoot!.querySelector('input')!;
+      field.value = 'How do I setup code review?';
+      field.dispatchEvent(new Event('input'));
+      const ask = () =>
+        find.shadowRoot!.querySelector<HTMLElement>('[data-testid=find-ask]');
+      await waitUntil(
+        () => !!find.shadowRoot!.querySelector('[data-kind=doc]')
+      );
+      if (impersonating) expect(ask()).to.equal(null);
+      else {
+        await waitUntil(
+          () => !!ask() && !!find.agentPanel?.()?.reviewFindDraft
+        );
+        ask()!.click();
+        await waitUntil(() => !!find.agentPanel?.()?.access);
+        expect(find.agentPanel?.()?.draft).to.equal(field.value);
+        expect(find.isOpen).to.be.false;
+      }
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((c) => String(c.args[0]).endsWith('/agent/eligibility'))
+      ).to.have.length(impersonating ? 0 : 2);
+      find.close();
       el.remove();
       expect(onboardingScope()).to.equal('');
     });

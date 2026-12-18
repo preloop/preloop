@@ -149,6 +149,25 @@ export interface SetAside {
   onboarding?: OnboardingTarget;
 }
 
+/** Admission offered in Find, rechecked before accepting a new draft. */
+export interface SetupChoice {
+  kind: 'setup';
+  target: OnboardingTarget;
+  remaining: number;
+  daily: number;
+}
+
+/** A Find selection is valid only for this open dialog and panel. */
+interface FindDraft {
+  scope: string;
+  account: string;
+  text: string;
+  setup: SetupChoice | null;
+  current: () => boolean;
+  accepted: () => void;
+  signal: AbortSignal;
+}
+
 /** Said when the account allowance is used up or held, beside the limit. */
 const LIMIT_APART =
   'Your daily limit is separate from the account allowance above.';
@@ -158,8 +177,11 @@ export const SET_ASIDE_LIMIT = 5;
 
 function sameAside(a: SetAside, b: SetAside): boolean {
   return (
-    a.text.trim() === b.text.trim() &&
+    a.text === b.text &&
+    a.source === b.source &&
     a.conversationId === b.conversationId &&
+    a.onboarding?.modelId === b.onboarding?.modelId &&
+    a.onboarding?.flowId === b.onboarding?.flowId &&
     a.onboarding?.revision === b.onboarding?.revision
   );
 }
@@ -749,6 +771,7 @@ export class PreloopAgentPanel extends LitElement {
   private sync: SessionSync | null = null;
   private timer: number | null = null;
   private generation = 0;
+  private findAttempt = 0;
   private returnFocus: HTMLElement | null = null;
   private media: MediaQueryList[] = [];
 
@@ -1013,6 +1036,7 @@ export class PreloopAgentPanel extends LitElement {
     for (const media of this.media)
       media.removeEventListener('change', this.onLayout);
     window.removeEventListener('resize', this.onLayout);
+    this.findAttempt++;
     if (this.onboarding) this.reset();
     this.forgetScope?.();
     this.stopFollowing();
@@ -1075,6 +1099,52 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   /**
+   * Find keeps the words until this exact panel accepts them. A late check
+   * cannot reopen a closed panel, displace another Ask or queue a replay.
+   */
+  async reviewFindDraft({
+    scope,
+    account,
+    text,
+    setup,
+    current,
+    accepted,
+    signal,
+  }: FindDraft): Promise<'changed' | 'busy' | 'full' | 'opened'> {
+    const generation = this.generation;
+    const attempt = ++this.findAttempt;
+    const session = currentConsoleSession();
+    const ready = () =>
+      session?.enabled &&
+      session.cache === currentConsoleSession()?.cache &&
+      session.cache.scope.account === account &&
+      this.isConnected &&
+      this.scope === scope &&
+      this.account === account &&
+      this.findAttempt === attempt &&
+      generation === this.generation &&
+      !this.sending &&
+      !signal.aborted &&
+      current();
+    if (!ready()) return 'busy';
+    const access = setup ? await readOnboardingAccess(scope, signal) : null;
+    if (!ready()) return 'busy';
+    if (
+      setup &&
+      (!setup.target.modelId ||
+        setup.target.conversationId ||
+        !matchesTarget(access, setup.target) ||
+        Number(access.remaining_usd) !== setup.remaining ||
+        Number(access.daily_usd) !== setup.daily)
+    )
+      return 'changed';
+    if (!this.startFresh(text, 'typed', setup?.target)) return 'full';
+    accepted();
+    void this.showPanel(access);
+    return 'opened';
+  }
+
+  /**
    * A new conversation for words from Find or Start. The open thread keeps
    * running and stays under Sessions; its unsent words are set aside with
    * it, so they can be put back. When the set-aside list is full nothing is
@@ -1120,7 +1190,14 @@ export class PreloopAgentPanel extends LitElement {
    */
   private keepAside(incoming: string, target?: OnboardingTarget): boolean {
     const text = this.draft.trim();
-    if (!text || (text === incoming.trim() && !this.onboarding && !target))
+    if (
+      !text ||
+      (this.draft === incoming &&
+        !this.conversationId &&
+        this.source === 'typed' &&
+        !this.onboarding &&
+        !target)
+    )
       return true;
     const entry: SetAside = {
       text: this.draft,
@@ -1189,7 +1266,12 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   /** Open the panel, read access (cached first) and focus the field. */
-  async show(): Promise<void> {
+  show(): Promise<void> {
+    return this.showPanel(null);
+  }
+
+  private async showPanel(verified: AgentAccess | null): Promise<void> {
+    this.findAttempt++;
     if (!this.open) {
       this.returnFocus = document.activeElement as HTMLElement | null;
       if (this.onboarding)
@@ -1198,7 +1280,7 @@ export class PreloopAgentPanel extends LitElement {
             .activeElement as HTMLElement;
       this.open = true;
     }
-    void this.loadAccess();
+    void this.loadAccess(verified);
     if (this.conversationId && !this.onboarding) this.follow();
     await this.updateComplete;
     (
@@ -1208,6 +1290,7 @@ export class PreloopAgentPanel extends LitElement {
 
   /** Close keeps the thread and the draft. */
   close(): void {
+    this.findAttempt++;
     if (this.onboarding) {
       this.generation++;
       this.sending = false;
@@ -1247,13 +1330,13 @@ export class PreloopAgentPanel extends LitElement {
     );
   }
 
-  private async loadAccess(): Promise<void> {
+  private async loadAccess(verified: AgentAccess | null = null): Promise<void> {
     const generation = this.generation;
     try {
       const target = this.onboarding;
       const [access, profile] = await Promise.all([
         target
-          ? readOnboardingAccess(this.scope)
+          ? (verified ?? readOnboardingAccess(this.scope))
           : recordRead<AgentAccess>('/agent/eligibility'),
         this.person
           ? Promise.resolve(null)

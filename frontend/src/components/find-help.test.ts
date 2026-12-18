@@ -15,7 +15,6 @@ import {
   FIND_EVENT,
   findWords,
   takePendingAsk,
-  type AskDetail,
 } from './agent-ask';
 import { clearFindCache, type ConsoleFindDialog } from './console-launchers';
 import './console-launchers';
@@ -134,7 +133,7 @@ describe('Find help and Ask', () => {
       /pull request/i
     );
     expect(rows[0].textContent).to.contain('Opens in a new tab');
-    expect(q(el, '[data-testid="find-ask"]')).not.to.equal(null);
+    expect(q(el, '[data-testid="find-regular-chat"]')).not.to.equal(null);
     expect(requests()).to.deep.equal([]);
   });
 
@@ -176,23 +175,29 @@ describe('Find help and Ask', () => {
     expect(docRows(el)).to.have.length(0);
   });
 
-  it('offers Ask with no match and hands the words over as a new conversation', async () => {
-    const el = await find({ ask: true });
-    await type(el, 'xyzzy frobnicate');
-    expect(q(el, '[data-testid="find-no-match"]')!.textContent).to.contain(
-      'Ask the Preloop agent instead'
-    );
-    let asked: AskDetail | null = null;
-    const listener = (e: Event) => (asked = (e as CustomEvent).detail);
+  it('keeps unmatched words local when the regular chat panel is missing', async () => {
+    localStorage.setItem('accessToken', 'test-only');
+    const listener = sinon.spy();
     window.addEventListener(ASK_EVENT, listener);
-    q(el, '[data-testid="find-ask"]')!.click();
-    window.removeEventListener(ASK_EVENT, listener);
-    expect(asked).to.deep.equal({
-      text: 'xyzzy frobnicate',
-      fresh: true,
-      scope: 'acct-one:one',
-    });
-    expect(requests()).to.deep.equal([]);
+    try {
+      const el = await find({ ask: true });
+      await type(el, 'xyzzy frobnicate');
+      expect(q(el, '[data-testid="find-no-match"]')).to.exist;
+      const chat = q(el, '[data-testid="find-regular-chat"]')!;
+      expect(chat.textContent).to.contain('Regular chat');
+      chat.click();
+      await el.updateComplete;
+      expect(el.isOpen).to.be.true;
+      expect((q(el, 'input.words') as HTMLInputElement).value).to.equal(
+        'xyzzy frobnicate'
+      );
+      expect(listener.called).to.be.false;
+      expect(takePendingAsk('acct-one:one')).to.equal(null);
+      expect(requests()).to.deep.equal([]);
+    } finally {
+      window.removeEventListener(ASK_EVENT, listener);
+      localStorage.removeItem('accessToken');
+    }
   });
 
   it('says why Ask is unavailable and points to docs, with no agent request', async () => {
@@ -201,6 +206,7 @@ describe('Find help and Ask', () => {
     const el = await find({ askUnavailable: reason });
     await type(el, 'xyzzy frobnicate');
     expect(q(el, '[data-testid="find-ask"]')).to.equal(null);
+    expect(q(el, '[data-testid="find-regular-chat"]')).to.equal(null);
     const row = q(el, '[data-testid="find-ask-unavailable"]')!;
     expect(row.textContent).to.contain('Chat is unavailable');
     expect(row.textContent).to.contain(reason);
@@ -216,6 +222,7 @@ describe('Find help and Ask', () => {
     const el = await find();
     await type(el, 'xyzzy frobnicate');
     expect(q(el, '[data-testid="find-ask"]')).to.equal(null);
+    expect(q(el, '[data-testid="find-regular-chat"]')).to.equal(null);
     expect(q(el, '[data-testid="find-ask-unavailable"]')).to.equal(null);
   });
 

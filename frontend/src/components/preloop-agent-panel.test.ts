@@ -1508,30 +1508,6 @@ describe('Preloop agent panel', () => {
 });
 
 describe('Find or ask', () => {
-  it('Ask the Preloop agent hands the words over without sending', async () => {
-    await import('./console-launchers');
-    const el = await fixture<
-      HTMLElement & { open(t?: HTMLElement): Promise<void> }
-    >(html`<console-find-dialog ask></console-find-dialog>`);
-    await el.open();
-    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
-    const input =
-      el.shadowRoot!.querySelector<HTMLInputElement>('input.words')!;
-    input.value = 'Set a budget';
-    input.dispatchEvent(new Event('input'));
-    await (el as unknown as { updateComplete: Promise<void> }).updateComplete;
-    let asked = '';
-    const listener = (e: Event) => {
-      asked = (e as CustomEvent<{ text: string }>).detail.text;
-    };
-    window.addEventListener('preloop-agent-ask', listener);
-    (
-      el.shadowRoot!.querySelector('[data-testid="find-ask"]') as HTMLElement
-    ).click();
-    window.removeEventListener('preloop-agent-ask', listener);
-    expect(asked).to.equal('Set a budget');
-  });
-
   it('is absent when the agent is not offered', async () => {
     await import('./console-launchers');
     const el = await fixture<HTMLElement & { open(): Promise<void> }>(
@@ -1701,6 +1677,29 @@ describe('Preloop agent panel: Ask from Find and Start', () => {
       ></preloop-agent-panel>`
     );
   }
+
+  it('opens regular chat from Find without sending or waiting for setup help', async () => {
+    await import('./console-launchers');
+    const panel = await mount();
+    const el = await fixture<HTMLElementTagNameMap['console-find-dialog']>(
+      html`<console-find-dialog
+        ask
+        account="acct-one"
+        scope=${SCOPE}
+        .agentPanel=${() => panel}
+      ></console-find-dialog>`
+    );
+    await el.open();
+    const input = q<HTMLInputElement>(el, 'input.words')!;
+    input.value = 'Set a budget';
+    input.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    q<HTMLElement>(el, '[data-testid=find-regular-chat]')!.click();
+    await waitUntil(() => !!panel.access);
+    expect(el.isOpen).to.be.false;
+    expect(panel.draft).to.equal('Set a budget');
+    expect(writes()).to.be.empty;
+  });
 
   it('opens with words asked before the lazily loaded panel mounted', async () => {
     askPreloopAgent({ text: 'Set up code review', fresh: true, scope: SCOPE });
