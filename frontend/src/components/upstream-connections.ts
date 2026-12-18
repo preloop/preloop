@@ -17,14 +17,21 @@ import {
   watchPendingSignIns,
   type ConnectionState,
 } from '../utils/mcp-sign-in';
-import { fetchWithAuth } from '../api';
+import {
+  ConnectionReviewUnavailable,
+  fetchWithAuth,
+  type AuthFetchOptions,
+} from '../api';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
+import { parseUTCDate } from '../utils/date';
+import type { ApiKey } from '../types';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/relative-time/relative-time.js';
 import { confirmDialog, showToast } from './confirm-dialog';
 import { REST_API_PREFIX } from '../api-path';
 
 interface Assignment {
-  id: string;
+  id: string | null;
   mode: string;
   credential_kind?: 'oauth' | 'key' | null;
   sign_in_error?: string | null;
@@ -91,9 +98,38 @@ export function setupLink(kind: string, id: string, server: string): string {
     : '/console/settings/api-keys/' + target + '?' + query;
 }
 
-async function request(path: string, method = 'GET', body?: object) {
+class SignInInterrupted extends Error {}
+
+type RequestGuards = Pick<AuthFetchOptions, 'signal' | 'isCurrent'>;
+
+function reviewedAssignment(
+  row: SignInTarget,
+  assignment: Assignment
+): { expected_assignment_id: string | null; expected_grant_revision: string } {
+  if (
+    !row.grant_revision ||
+    (assignment.mode === 'unassigned' ? assignment.id !== null : !assignment.id)
+  )
+    throw new ConnectionReviewUnavailable();
+  return {
+    expected_assignment_id: assignment.id,
+    expected_grant_revision: row.grant_revision,
+  };
+}
+
+async function request(
+  path: string,
+  method = 'GET',
+  body?: object,
+  guards: RequestGuards = {}
+) {
+  const reviewed = path.includes('/reviewed');
   const response = await fetchWithAuth(root + path, {
     method,
+    passive: method === 'GET',
+    retryAuth: method === 'GET',
+    ...(reviewed ? { redirect: 'error' } : {}),
+    ...guards,
     cache: 'no-store',
     ...(body
       ? {
@@ -104,6 +140,8 @@ async function request(path: string, method = 'GET', body?: object) {
   });
   const expectedStatus =
     method === 'GET' || path.endsWith('/authorize-token') ? 200 : 204;
+  if (reviewed && [404, 405, 409].includes(response.status))
+    throw new ConnectionReviewUnavailable();
   if (response.status !== expectedStatus)
     throw new Error('Connection settings could not be saved or loaded.');
   return response.status === 204 ? undefined : response.json();
@@ -128,6 +166,7 @@ export class UpstreamConnections extends LitElement {
   @state() private credentialKind: 'oauth' | 'key' = 'oauth';
   @state() private error = '';
   @state() private busy = false;
+  @state() private reviewBlocked = false;
   private generation = 0;
 
   constructor() {
@@ -335,11 +374,19 @@ export class UpstreamConnections extends LitElement {
     )
       return;
 
-    ++this.generation;
-    this.clearRows();
-    this.error = '';
-    this.busy = false;
-    if (!this.summary) void this.load();
+    this.reset();
+    if (!this.summary && !this.retired) void this.load();
+  }
+
+  private closeEditor(): void {
+    const input = this.renderRoot.querySelector<HTMLInputElement>(
+      'input[name="token"]'
+    );
+    if (input) input.value = '';
+    this.editing = '';
+    this.reviewBlocked = false;
+    this.choice = '';
+    this.credentialKind = 'oauth';
   }
 
   private clearRows(): void {
@@ -428,7 +475,8 @@ export class UpstreamConnections extends LitElement {
   }
 
   private async act(work: () => Promise<unknown>): Promise<void> {
-    if (this.busy || !this.current(this.generation)) return;
+    if (this.busy || this.reviewBlocked || !this.current(this.generation))
+      return;
     ++this.read;
     const generation = this.generation;
     const previous = this.summary
@@ -446,12 +494,22 @@ export class UpstreamConnections extends LitElement {
       if (this.current(generation) && !this.principalId) {
         this.publishStates(previous);
       }
-    } catch {
+    } catch (error) {
       if (this.current(generation)) {
+        if (error instanceof ConnectionReviewUnavailable) {
+          this.reviewBlocked = !!this.editing;
+          this.error =
+            'The assignment changed or review is unavailable. Refresh and check the connection in the updated console before saving again.';
+          return;
+        }
         if (this.principalId) this.clearRows();
         else this.closeEditor();
         this.error =
-          'Connection settings could not be saved or loaded. Refresh to check the current status.';
+          error instanceof SignInInterrupted
+            ? 'The assignment was saved, but sign-in could not start. Refresh and check the assignment. If it is still disconnected, choose Sign in without replacing it.'
+            : this.principalId
+              ? 'Could not verify the connection. Refresh and check the current assignment before making another change.'
+              : 'Connection settings could not be saved or loaded. Refresh to check the current status.';
       }
     } catch (e) {
       if (this.current(generation)) this.error = (e as Error).message;
@@ -531,9 +589,9 @@ export class UpstreamConnections extends LitElement {
       )
         throw new Error('Connection changed.');
       const { authorize_token } = await request(
-        scope + '/authorize-token',
+        scope + (expected ? '/reviewed/authorize-token' : '/authorize-token'),
         'POST',
-        undefined,
+        expected ? reviewedAssignment(row, expected) : undefined,
         { isCurrent: current }
       );
       if (
@@ -554,6 +612,7 @@ export class UpstreamConnections extends LitElement {
     } catch (error) {
       if (this.current(generation)) {
         this.clearRows();
+        if (this.principalId && draftCurrent) throw new SignInInterrupted();
         if (!this.principalId)
           this.dispatchEvent(
             new CustomEvent('member-connections-changed', {
@@ -609,6 +668,7 @@ export class UpstreamConnections extends LitElement {
 
   private save(row: SignInTarget, form: HTMLFormElement): Promise<void> {
     if (
+      this.reviewBlocked ||
       !form.isConnected ||
       this.editing !== row.server_id ||
       !form.checkValidity()
@@ -675,21 +735,20 @@ export class UpstreamConnections extends LitElement {
         }
         if (!current()) throw new Error('Assignment changed.');
         const id = await request(
-          path,
+          path + '/reviewed',
           'PUT',
           {
             mode,
-            expected_assignment_id: original.id ?? null,
-            expected_grant_revision: row.grant_revision,
+            ...reviewedAssignment(row, original),
             user_id: member,
             token,
           },
           { isCurrent: current }
         );
         if (!current()) throw new Error('Assignment changed.');
+        if (!id || id === original.id)
+          throw new Error('Check the saved assignment.');
         if (methods) {
-          if (!id || id === original.id)
-            throw new Error('Check the saved assignment.');
           if (signIn) {
             await this.oauth(
               row,
@@ -760,7 +819,7 @@ export class UpstreamConnections extends LitElement {
           ? html`<fieldset
               class="methods"
               aria-label="Connection method"
-              ?disabled=${this.busy}
+              ?disabled=${this.busy || this.reviewBlocked}
             >
               <label
                 ><input
@@ -803,23 +862,29 @@ export class UpstreamConnections extends LitElement {
       ${
         this.principalId && this.choice === 'member'
           ? html`<label
-              >Member<select name="user_id" required>
+              >Member<select
+                name="user_id"
+                required
+                ?disabled=${this.reviewBlocked}
+              >
                 <option value="" disabled selected>Choose a member</option>
                 ${this.members[row.server_id]?.map((m) => html`<option value=${m.user_id} .selected=${['member', 'owner'].includes(this.assigned[row.server_id]?.mode) && m.user_id === this.assigned[row.server_id]?.user_id}>${m.username}</option>`)}
               </select></label
             >`
           : nothing
       }
-      ${(!this.principalId || this.choice === 'service') && !signIn && (!methods || supportsKeys) ? html`<label> ${row.auth_type !== 'bearer' ? 'Restricted API key' : 'Provider token'}<input type="password" name="token" autocomplete="off" required /></label>` : nothing}
+      ${(!this.principalId || this.choice === 'service') && !signIn && (!methods || supportsKeys) ? html`<label> ${row.auth_type !== 'bearer' ? 'Restricted API key' : 'Provider token'}<input type="password" name="token" autocomplete="off" required ?disabled=${this.reviewBlocked} /></label>` : nothing}
       <sl-button
         size="small"
         type="submit"
         variant="primary"
         ?loading=${this.busy}
-        ?disabled=${methods && !signIn && !supportsKeys}
+        ?disabled=${this.reviewBlocked || (methods && !signIn && !supportsKeys)}
         >${signIn ? 'Sign in' : this.choice === 'member' ? 'Request consent' : 'Save'}</sl-button
       >
-      <sl-button size="small" @click=${() => (this.editing = '')}
+      <sl-button
+        size="small"
+        @click=${() => (this.reviewBlocked ? this.clearRows() : this.closeEditor())}
         >Cancel</sl-button
       >
     </form>`;
@@ -903,13 +968,9 @@ export class UpstreamConnections extends LitElement {
           );
         else
           await request(
-            path,
+            path + '/reviewed',
             'PUT',
-            {
-              mode: 'unassigned',
-              expected_assignment_id: a.id ?? null,
-              expected_grant_revision: row.grant_revision,
-            },
+            { mode: 'unassigned', ...reviewedAssignment(row, a) },
             { isCurrent: current }
           );
       } catch (error) {
@@ -949,6 +1010,7 @@ export class UpstreamConnections extends LitElement {
           (a.state === 'confirmation_required' &&
             (!a.authorization_id || row.auth_type !== 'oauth'))));
     const state =
+      !this.reviewBlocked &&
       !inconsistent &&
       a.state &&
       Object.prototype.hasOwnProperty.call(states, a.state)
@@ -989,8 +1051,9 @@ export class UpstreamConnections extends LitElement {
         state === 'disconnected')
         ? memberConnection(state, a.sign_in_error)
         : null;
-    const reason =
-      state === 'consent_required'
+    const reason = this.reviewBlocked
+      ? ''
+      : state === 'consent_required'
         ? member + ' must allow this caller in Your connections.'
         : state === 'member_unavailable'
           ? 'The member is no longer active. Assign another member.'
@@ -1030,10 +1093,11 @@ export class UpstreamConnections extends LitElement {
           <small>${label}</small
           >${reason ? html`<small>${reason}</small>` : nothing}
         </div>
-        ${this.badge(empty && !inconsistent && !roster ? 'unassigned' : state, key)}
+        ${this.badge(empty && !inconsistent && !roster && !this.reviewBlocked ? 'unassigned' : state, key)}
         ${this.lastUse(a.last_used_at)}
         ${
           roster ||
+          this.reviewBlocked ||
           personal ||
           inconsistent ||
           (!empty && state === 'unavailable')
@@ -1196,9 +1260,15 @@ export class UpstreamConnections extends LitElement {
       ${
         this.error
           ? html`<p role="alert">${this.error}</p>
-              <sl-button size="small" @click=${() => this.load()}
-                >Retry</sl-button
-              >`
+              <button
+                type="button"
+                @click=${() => {
+                  if (this.reviewBlocked) this.clearRows();
+                  void this.load();
+                }}
+              >
+                Refresh
+              </button>`
           : !this.loading && !this.rows.length
             ? 'No servers available.'
             : nothing
