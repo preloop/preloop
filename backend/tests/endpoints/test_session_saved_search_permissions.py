@@ -243,6 +243,7 @@ def test_replay_rechecks_both_grants_and_vetoes(
     search = _grant(db, user, SEARCH)
     cost = _grant(db, user, COST)
     veto = ""
+    decisions: list[str] = []
 
     def authorize(
         context: account_hooks.AuthorizationContext, action: str, resource: Any
@@ -250,6 +251,7 @@ def test_replay_rechecks_both_grants_and_vetoes(
         """Refuse one particular action despite the reader's grant."""
         assert context.user is user and context.account_id == user.account_id
         assert context.db is db and resource is None
+        decisions.append(action)
         if action == veto:
             return account_hooks.Decision("deny", reason="internal detail")
         return account_hooks.ALLOW
@@ -263,7 +265,10 @@ def test_replay_rechecks_both_grants_and_vetoes(
             assert crud.crud_user_role.remove_role(
                 db, user_id=user.id, role_id=search.id
             )
+        decisions.clear()
         response = viewer.post(f"{url}/run")
+        assert decisions.count(SEARCH) == int(phase != "remove search")
+        assert decisions.count(COST) == int(phase in ("full", COST, SEARCH))
         assert "internal detail" not in response.text
         if phase in (SEARCH, "remove search"):
             assert response.status_code == 403
