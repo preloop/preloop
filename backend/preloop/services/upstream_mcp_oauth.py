@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+from urllib.request import parse_http_list
 
 import httpx
 
@@ -26,6 +27,9 @@ import httpx
 _DECODED_BODY_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
 
 GOOGLE_ISSUER = "https://accounts.google.com"
+CLIENT_REJECTION_ERRORS = frozenset(
+    {"invalid_client", "invalid_client_metadata", "unauthorized_client"}
+)
 
 #: Advertised issuer spellings mapped to the issuer the authorization server
 #: metadata actually reports. Google's protected-resource metadata lists
@@ -80,6 +84,10 @@ class OAuthTokenError(OAuthError):
     def __init__(self, message: str, *, retry_after: float | None = None) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+
+
+class OAuthClientRejectedError(OAuthTokenError):
+    """The issuer explicitly rejected the client during authorization."""
 
 
 async def resolve_addresses(host: str, port: int) -> list[str]:
@@ -343,15 +351,22 @@ class OAuthHTTP:
                 retry_after=max(1, retry_delay(response)),
             )
         if response.status_code not in {200, 201}:
-            if body is not None:
+            if body is not None or (
+                data and data.get("grant_type") == "authorization_code"
+            ):
                 try:
                     error = response.json()
                 except (ValueError, UnicodeError):
                     error = None
+                reason = error.get("error") if isinstance(error, dict) else None
                 if (
-                    isinstance(error, dict)
-                    and error.get("error") == "invalid_redirect_uri"
+                    body is None
+                    and response.status_code in {400, 401}
+                    and isinstance(reason, str)
+                    and reason in CLIENT_REJECTION_ERRORS
                 ):
+                    raise OAuthClientRejectedError("OAuth client rejected.")
+                if body is not None and reason == "invalid_redirect_uri":
                     raise OAuthRedirectRejectedError(
                         "OAuth registration failed. Register the Preloop callback URI "
                         "with the provider, then reconnect using that client ID."
@@ -514,6 +529,38 @@ async def _protected_metadata(
     return None
 
 
+def _challenge_scope(header: str, protected: dict[str, Any]) -> str | None:
+    """Read one RFC 6750 Bearer scope, respecting quotes and scheme boundaries."""
+    bearer = False
+    seen = False
+    scope = None
+    for part in parse_http_list(header):
+        # A scheme precedes the first auth-param. Subsequent parameters can
+        # have whitespace around '=' and commas inside quoted strings.
+        if not re.match(r"[^\s=]+\s*=", part):
+            scheme, _, part = part.partition(" ")
+            bearer = scheme.lower() == "bearer"
+            if bearer and seen:
+                return None
+            seen |= bearer
+        name, _, value = part.partition("=")
+        if not bearer or name.strip().lower() != "scope":
+            continue
+        if scope is not None:
+            return None
+        scope = value.strip()
+        if scope.startswith('"') and scope.endswith('"'):
+            scope = scope[1:-1]
+        # RFC 6749 §3.3 excludes quotes, backslashes and whitespace.
+        if not all(
+            re.fullmatch(r"[\x21\x23-\x5B\x5D-\x7E]+", token)
+            and _supports(protected, "scopes_supported", token)
+            for token in scope.split(" ")
+        ):
+            return None
+    return scope
+
+
 async def _discover(
     resource: str, config: dict[str, Any], http: OAuthHTTP
 ) -> dict[str, Any]:
@@ -626,7 +673,13 @@ async def _discover(
         raise OAuthError("OAuth provider does not support authorization code flow.")
     if not _supports(metadata, "grant_types_supported", "authorization_code"):
         raise OAuthError("OAuth provider does not support authorization code grants.")
-    return {**metadata, "issuer": issuer, "resource": resource, "server_url": endpoint}
+    return {
+        **metadata,
+        "issuer": issuer,
+        "resource": resource,
+        "server_url": endpoint,
+        "challenge_scope": _challenge_scope(header, protected) if protected else None,
+    }
 
 
 def _supports(metadata: dict[str, Any], key: str, value: str) -> bool:
@@ -705,6 +758,12 @@ async def configure_client(
 ) -> dict[str, Any]:
     """Use an explicit client, published client metadata, or dynamic registration."""
     result = dict(config)
+    if (
+        "scope" not in result
+        and "scopes" not in result
+        and metadata.get("challenge_scope")
+    ):
+        result["scope"] = metadata["challenge_scope"]
     if result.get("client_id") and not isinstance(result["client_id"], str):
         raise OAuthError("OAuth client_id must be a string.")
     scopes = result.get("scope", result.get("scopes", ""))
