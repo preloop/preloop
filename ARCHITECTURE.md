@@ -9,41 +9,6 @@ gateway. Container and runner capture mask the same issued values before deliver
 see [agent isolation](docs/security/agent-isolation.md) for credential visibility
 and lifetime limits.
 
-Custom agent setup checks the issued credential through
-`GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use`.
-**Models only** requires a successful model gateway request. **MCP tools only**
-requires a successful tool call, even without a runtime session. **Both** accepts
-either and names the confirmed path. Only completed calls for that key and agent
-since issuance count. Authentication, discovery, pending approval and failed
-calls cannot finish setup. Agent activity totals still include failed calls.
-
-Agent list, control and detail reads check agent visibility independently of
-session and cost access. A restricted agent keeps its identity. When
-`cost_withheld` is true, the summary's `estimated_cost`, price coverage and
-subscription estimate are null. Detail returns a null aggregate and no model
-rows. A permitted session keeps its token counts with `cost_is_known=false`,
-`cost_withheld=true` and null cost and USD savings. When `sessions_withheld`
-is true, discard cached sessions and activity. Their arrays are empty and
-`session_total` is null.
-
-A null amount without withholding means pricing is unavailable or unread.
-A positive unpriced request count marks missing prices. Null coverage means
-it was unchecked or withheld. Clients must preserve these distinctions on
-refresh. Older numeric decoders may reject null, and readers that substitute
-zero can display a false price.
-
-Standalone session reads apply the same cost decision after checking session
-access and ownership. A reader without cost access keeps the permitted
-sessions, request counts, tokens and captured content. Cost ordering falls
-back to last activity before pagination. Detail, interactions, activity,
-requests and stored gateway events withhold structured prices and savings.
-For these readers, keyword matches, ranks and previews use gateway text
-without generated charge fields. User messages and tool inputs stay intact.
-Readers must discard cached amounts on a withheld response, including amounts
-on related sessions and earlier pages. A session end event shared across
-the account always withholds cost. An authorized reader can refresh the
-session to get its current amount.
-
 Policy variable references are resolved by the CLI from the operator's local
 environment before upload. API validation, application, and version restore
 preserve submitted values; the shared policy applier does no environment
@@ -116,8 +81,8 @@ graph LR
 | [Approvals](docs/architecture/approvals.md) | Tool configuration, [account and per-tool justification](docs/guide/approvals/justification.md), [SQL](docs/guide/tools/sql-inspection.md) and [JavaScript](docs/guide/tools/code-call-inspection.md) inspection, human-in-the-loop approval workflows, [timeout decisions](docs/guide/approvals/timeout-decisions.md), [external consent hand-off](docs/guide/webhooks.md#external-approval-hand-off), `ask_user` and opt-in human items (`/agents/items`), and native-tool permission checks with hooks on by default in full CLI onboarding. New accounts auto-approve and record escalations, and explicit rules still apply. |
 | [Claude Code enrollment](docs/guide/clients/claude-code.md) | Tool governance setup, organization-wide MCP delivery, optional seat routing, per-device enrollment with credential import and audited revocation, and the [organization plugin](runtime-plugins/claude-org-governance/README.md) (`preloop` and `preloop-strict`, enabled from claude.ai and published to `preloop/claude-plugins`) whose shell and PowerShell hooks report inventory, cache extension decisions and start the CLI bootstrap. Once the CLI is enrolled the hooks hand over to `preloop agents plugin-hook` (same decisions, no network in PreToolUse); the CLI download is pinned by the instance's [CLI manifest](docs/release-verification.md#the-cli-manifest-an-instance-pins). The composed block also registers the plugin's hooks itself (`services/claude_org_hooks.py`): Claude Code applies organization settings after loading plugins, so only managed hooks reach `claude -p`, a container's first session and seats that cannot install the plugin; those report `POST /claude-org/devices/plugin-missing` with the enrollment key. Under Block the decision set denies every extension a device reported that has no decision. Where the plugin data directory is read-only the hooks run stateless (a claim per session, decisions cached in a private temp directory, reports marked `stateless`), and images bake the plugin in with a seed ([`examples/claude-org-plugin-image`](examples/claude-org-plugin-image/README.md)). |
 | [Managed bundles](docs/architecture/managed-bundles.md) | Account-scoped bundle revisions, verified Claude Code extension overlays and durable control expectations for optional evidence-based fleet generation. |
-| [Agent Control](docs/architecture/agent-control.md) | Native Talk prompt delivery and resume routing, subsession supervision, host checkout selection, connection-bound sidecar capabilities, immutable launch directories, operator notes delivered at model/tool boundaries through the gateway, carrying permission hooks, or native lifecycle/model-input hooks; non-carrying approval hooks leave notes pending, CLI/desktop enrollment, mobile/watch voice contact, persistent flow execution, and opt-in herdr terminal location and state observations. |
-| [Cost](docs/architecture/cost.md) | `ApiUsage` ledger, OSS spend and budget-health surfaces, and the Enterprise plugin boundary. |
+| [Agent Control](docs/architecture/agent-control.md) | Native Talk prompt delivery and resume routing, subsession supervision, host checkout selection, connection-bound sidecar capabilities, immutable launch directories, operator notes delivered at model/tool boundaries through the gateway, carrying permission hooks, or native lifecycle/model-input hooks; non-carrying approval hooks leave notes pending, CLI/desktop enrollment, [custom agent first-use checks](docs/architecture/agent-control.md#custom-agent-first-use-checks), mobile/watch voice contact, persistent flow execution, and opt-in herdr terminal location and state observations. |
+| [Cost](docs/architecture/cost.md) | `ApiUsage` ledger, [agent and session visibility](docs/architecture/cost.md#agent-and-session-visibility), OSS spend and budget-health surfaces, and the Enterprise plugin boundary. |
 | [API traffic and account health](docs/operations/api-traffic-and-account-health.md) | Per-minute REST traffic rollups and individual 4xx/5xx events for every credential kind, the operator account health read, and run-scoped key maintenance. |
 | [Plugin health](docs/plugin-health.md) | Eager plugin discovery, fatal extension failures, authenticated fleet status and durable job completion evidence. |
 | [Sync](docs/architecture/sync.md) | Tracker polling, NATS scheduler/worker, issue tracker clients, and tracker scope rules. |

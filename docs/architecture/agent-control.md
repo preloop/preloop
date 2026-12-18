@@ -319,6 +319,16 @@ operator endpoint uses the same
 *   **Durable Identity:** `ManagedAgent.agent_kind` is now stored alongside `session_source_type` so operator UX and reporting do not depend on an active runtime session to recover the agent family.
 *   **Explicit Model Association:** Onboarding now persists direct managed-agent to AI-model bindings instead of inferring one configured model indirectly from `AIModel.meta_data`.
 
+## Custom agent first-use checks
+
+Custom agent setup checks the issued credential through
+`GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use`.
+**Models only** requires a successful model gateway request. **MCP tools only**
+requires a successful tool call, even without a runtime session. **Both** accepts
+either and names the confirmed path. Only completed calls for that key and agent
+since issuance count. Authentication, discovery, pending approval and failed
+calls cannot finish setup. Agent activity totals still include failed calls.
+
 ## Mobile and Watch Voice Contact
 *   **Implemented Today:** iOS, watchOS, and Android clients are documented and implemented around approval review, push notifications, QR pairing, and WebSocket-driven approval updates.
 *   **Implemented Web Voice:** The web console Agent Control composer prefers browser-native `SpeechRecognition` and `speechSynthesis`, then falls back to server STT/TTS endpoints backed by speech-capable `AIModel` rows when browser audio APIs are unavailable.
