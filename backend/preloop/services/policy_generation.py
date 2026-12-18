@@ -467,10 +467,15 @@ class PolicyGenerationService:
             text = yaml.safe_dump(
                 document.model_dump(mode="json", exclude_none=True), sort_keys=False
             )
+            try:
+                matches = preview(text)
+            except PolicyGenerationError:
+                # A rejected alternative must not hide a valid original draft.
+                return result
             changes = describe_changes(document, plan.current, plan.inventory)
             revised = {
                 "yaml": text,
-                "tool_matches": preview(text),
+                "tool_matches": matches,
                 "changes": changes,
                 "warnings": unlisted_argument_warnings(
                     document, plan.current, plan.inventory

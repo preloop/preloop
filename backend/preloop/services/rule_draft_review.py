@@ -36,7 +36,10 @@ def named_decisions(
     if class_actions(text, server or ""):
         return {}
     if server:
-        label = re.escape(server)
+        resolved = inventory._server(server)
+        if not resolved:
+            return {}
+        label = rf"(?:{re.escape(resolved.name)}|{re.escape(resolved.display_name)})"
         text = re.sub(
             rf"^(?:on|for) {label}[,:]? | (?:on|for) {label}(?=$|[,;]| without approval)",
             "",
@@ -64,6 +67,10 @@ def named_decisions(
             return {}
         if action == "allow":
             part = re.sub(r" without approval$", "", part, flags=re.I)
+        # A mixed request can include an access class even when the entire
+        # prompt did not match the class grammar. Quoted names stay literal.
+        if class_actions(f"{_REQUEST[action]} {part}"):
+            return {}
         name = part.strip("`'\"")
         if not re.fullmatch(r"[\w.-]+", name):
             return {}

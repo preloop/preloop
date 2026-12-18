@@ -100,6 +100,9 @@ def draft(
     with (
         patch.object(service, "_resolve_model", return_value=MagicMock()),
         patch.object(service, "_current_policy", return_value=current),
+        patch.object(
+            service, "_call_llm", side_effect=AssertionError("Expected scoped edit")
+        ),
         patch.object(service, "_complete", return_value=response) as model,
     ):
         return service.generate_from_prompt(
@@ -442,3 +445,47 @@ def test_same_as_current_can_still_differ_from_request() -> None:
     assert result["already"]
     assert "requires approval" in result["deviations"][0]
     assert result["requested_draft"]["changes"][0]["rules"][0]["action"] == "allow"
+
+
+@pytest.mark.parametrize("has_writes_tool", [True, False])
+def test_mixed_class_request_is_not_a_tool_list(has_writes_tool: bool) -> None:
+    """A class clause must never be treated as an individual named tool."""
+    tools: dict[str, bool | None] = {"pay": False}
+    if has_writes_tool:
+        tools["writes"] = False
+    result, _ = draft(
+        server_fixture("Demo MCP", tools),
+        "Allow pay and require approval for writes on Demo MCP",
+        {"pay": "require_approval"},
+    )
+    assert not result.get("deviations")
+    assert not result.get("requested_draft")
+
+
+def test_catalog_display_name_uses_configured_server_for_revision() -> None:
+    """The preview and edit use the server resolved from the catalog name."""
+    server = server_fixture("Payments (test)", {"pay": False}, "lab")
+    assert server.catalog
+    server.catalog.name = "Payments"
+    result, _ = draft(
+        server,
+        "Allow lab_pay on Payments",
+        {"lab_pay": "require_approval"},
+    )
+    assert "allow lab_pay" in result["deviations"][0]
+    [row] = result["requested_draft"]["tool_matches"]
+    assert row["server"] == "Payments (test)"
+    assert row["tool"] == "lab_pay" and row["action"] == "allow"
+    assert row["write_warning"]
+
+
+def test_rejected_revision_does_not_hide_valid_preview() -> None:
+    """An access-class guard on an optional edit must not discard the original."""
+    result, _ = draft(
+        server_fixture("Writes", {"pay": False}),
+        "Allow pay on Writes",
+        {"pay": "require_approval"},
+    )
+    assert result["tool_matches"][0]["action"] == "require_approval"
+    assert result["deviations"]
+    assert not result.get("requested_draft")
