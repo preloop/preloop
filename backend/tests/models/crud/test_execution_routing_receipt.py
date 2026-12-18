@@ -75,6 +75,7 @@ def test_routing_receipt(
             "requested_model": "example/model",
             "upstream_parameters": {
                 "model": "model-2",
+                "store": False,
                 "provider": {
                     "zdr": True,
                     "order": ["example"],
@@ -114,6 +115,7 @@ def test_routing_receipt(
     assert request["credential_reference"] == "cred-" + "a" * 20
     assert request["gateway_request_id"] == "b" * 32
     assert request["transport_attempts"] == 3
+    assert request["store"] is False
     assert request["endpoint_host"] == "openrouter.ai"
     assert request["strict"] is True and request["managed"] is False
     assert (
@@ -159,6 +161,9 @@ def test_legacy_or_untrusted_metadata_is_not_routing_evidence() -> None:
     }
     legacy = public_request(row)
     assert legacy["transport_attempts"] is None and legacy["gateway_request_id"] is None
+    assert legacy["store"] is None
+    assert public_request({**row, "store": "false"})["store"] is None
+    assert public_request({**row, "store": True})["store"] is True
     assert legacy["strict"] is None and legacy["managed"] is None
     assert legacy["gateway_attempt"] is None and legacy["preferences"] is None
     assert "private" not in str(legacy)
@@ -227,3 +232,51 @@ def test_strict_dispatches_reach_receipt(
     (request,) = response.json()["requests"]
     assert request["gateway_request_id"] == service._gateway_request_id
     assert request["transport_attempts"] == 2
+
+
+def test_gateway_export_correlates_private_review(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A local reviewer without a flow can use the existing account export."""
+    import csv
+    import io
+    import json
+    from datetime import timedelta
+
+    from preloop.services.gateway_usage_export import gateway_usage_csv
+
+    start = datetime.now(UTC) - timedelta(minutes=1)
+    crud_api_usage.log_gateway_request(
+        db_session,
+        endpoint="/openai/v1/private-review/responses",
+        method="POST",
+        account_id=str(test_user.account_id),
+        model_alias="example/model",
+        provider_name="openai-codex",
+        duration=1,
+        status_code=200,
+        meta_data={
+            "route_snapshot": {
+                "credential_ref": "cred-" + "a" * 20,
+                "private_review": True,
+            },
+            "gateway_request_id": "b" * 32,
+            "transport_attempts": 2,
+            "upstream_parameters": {"store": False, "input": "hidden"},
+        },
+    )
+    rows = crud_api_usage.export_gateway_rows(
+        db_session,
+        account_id=test_user.account_id,
+        start=start,
+        end=datetime.now(UTC) + timedelta(seconds=1),
+        limit=10,
+    )
+    content = gateway_usage_csv(rows)
+    assert "hidden" not in content
+    (request,) = csv.DictReader(io.StringIO(content))
+    assert request["private_review"] == "True"
+    assert request["transport_attempts"] == "2"
+    assert request["credential_reference"] == "cred-" + "a" * 20
+    assert request["gateway_request_id"] == "b" * 32
+    assert json.loads(request["upstream_parameters"])["store"] is False

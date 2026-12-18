@@ -3830,6 +3830,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 meta["gateway_request_id"].label("gateway_request_id"),
                 meta["transport_attempts"].label("transport_attempts"),
                 meta["upstream_parameters"]["model"].label("model"),
+                meta["upstream_parameters"]["store"].label("store"),
                 meta["upstream_parameters"]["provider"].label("preferences"),
                 meta["route_snapshot"].label("snapshot"),
             )
@@ -4279,6 +4280,14 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 row.estimated_cost,
                 row.meta_data["upstream_provider"].astext.label("upstream_provider"),
                 row.meta_data["upstream_parameters"].label("upstream_parameters"),
+                row.meta_data["gateway_request_id"].label("gateway_request_id"),
+                row.meta_data["transport_attempts"].label("transport_attempts"),
+                row.meta_data["route_snapshot"]["private_review"].label(
+                    "private_review"
+                ),
+                row.meta_data["route_snapshot"]["credential_ref"].label(
+                    "credential_reference"
+                ),
             )
             .filter(
                 row.account_id == account_id,

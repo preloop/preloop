@@ -147,6 +147,14 @@ alongside usage totals. The authenticated API is
 `view_cost` permission, and reporting history limits apply. Exports over 10,000
 requests ask you to select a shorter range instead of silently truncating.
 
+The export includes the gateway request ID, a non-secret credential reference
+and a Private Review indicator when recorded. For requests that explicitly
+set a response storage flag, look for the boolean `store` in
+`upstream_parameters` or the execution routing receipt. It describes the
+body prepared by the adapter. A missing value is unknown. A false value
+does not establish that a provider received the request, or certify
+retention, training or logging policies.
+
 ## Restrict a hosted PR review to one approved route
 
 On the model detail page, **Configured route** shows the upstream hostname,

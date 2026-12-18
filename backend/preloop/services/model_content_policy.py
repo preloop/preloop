@@ -2173,7 +2173,10 @@ def _load_gateway_policy_rules(
                 )
             # Never bypass a required detector or disclose review context
             # to a separately configured classifier or remote moderator.
-            if review_privacy.strict_context(gateway.auth_context) is not None and any(
+            if (
+                isinstance(getattr(gateway, "private_review_pin", None), str)
+                or review_privacy.strict_context(gateway.auth_context) is not None
+            ) and any(
                 rule.enabled
                 and (
                     rule.classifier_name()

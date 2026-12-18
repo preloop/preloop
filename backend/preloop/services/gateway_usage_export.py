@@ -12,6 +12,10 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import crud_api_usage
 from preloop.services.analytics_history import restrict_history_window
+from preloop.services.execution_routing_receipt import (
+    gateway_request_id,
+    public_credential_reference,
+)
 from preloop.services.model_gateway_usage import normalize_usage_period
 from preloop.services.upstream_request_summary import public_upstream_summary
 
@@ -28,6 +32,10 @@ COLUMNS = (
     "total_tokens",
     "estimated_cost",
     "upstream_parameters",
+    "gateway_request_id",
+    "private_review",
+    "credential_reference",
+    "transport_attempts",
 )
 MAX_EXPORT_ROWS = 10000
 
@@ -41,7 +49,15 @@ def gateway_usage_csv(rows: Iterable[dict[str, Any]]) -> str:
         values = []
         for key in COLUMNS:
             value = row.get(key)
-            if key == "upstream_parameters":
+            if key == "gateway_request_id":
+                value = gateway_request_id(value)
+            elif key == "transport_attempts":
+                value = value if type(value) is int and 0 <= value < 10**9 else None
+            elif key == "private_review":
+                value = value if type(value) is bool else None
+            elif key == "credential_reference":
+                value = public_credential_reference(value)
+            elif key == "upstream_parameters":
                 summary = public_upstream_summary(value)
                 value = json.dumps(summary, separators=(",", ":")) if summary else ""
             if isinstance(value, str) and value.lstrip().startswith(
