@@ -161,6 +161,35 @@ other tenant's rows, so the cost grew with the whole table, not the account.
 *   **Plugin Boundary:** Backend features beyond OSS summaries and budget-health tracking must live in Preloop Enterprise plugins (the billing plugin, which is not part of this repository) for budget policy enforcement, pricing overrides, FinOps, credits, promotions, forecasting, exports, and value-review jobs. The shared frontend should gate those panels with feature flags.
 *   **Budget Actions:** Core enforcement should continue to block or warn before upstream dispatch. Enterprise plugins can add escalations, Slack/mobile notifications, approval requirements for expensive calls, and post-hoc anomaly workflows.
 
+## Agent and session visibility
+
+Agent list, control and detail reads check agent visibility independently of
+session and cost access. A restricted agent keeps its identity. When
+`cost_withheld` is true, the summary's `estimated_cost`, price coverage and
+subscription estimate are null. Detail returns a null aggregate and no model
+rows. A permitted session keeps its token counts with `cost_is_known=false`,
+`cost_withheld=true` and null cost and USD savings. When `sessions_withheld`
+is true, discard cached sessions and activity. Their arrays are empty and
+`session_total` is null.
+
+A null amount without withholding means pricing is unavailable or unread.
+A positive unpriced request count marks missing prices. Null coverage means
+it was unchecked or withheld. Clients must preserve these distinctions on
+refresh. Older numeric decoders may reject null, and readers that substitute
+zero can display a false price.
+
+Standalone session reads apply the same cost decision after checking session
+access and ownership. A reader without cost access keeps the permitted
+sessions, request counts, tokens and captured content. Cost ordering falls
+back to last activity before pagination. Detail, interactions, activity,
+requests and stored gateway events withhold structured prices and savings.
+For these readers, keyword matches, ranks and previews use gateway text
+without generated charge fields. User messages and tool inputs stay intact.
+Readers must discard cached amounts on a withheld response, including amounts
+on related sessions and earlier pages. A session end event shared across
+the account always withholds cost. An authorized reader can refresh the
+session to get its current amount.
+
 ## Cost per work item
 
 `GET /api/v1/cost/work-items` (`view_cost`, console: the Work items tab on Spend, `/console/cost/spend?tab=work-items`)
