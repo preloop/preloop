@@ -1744,7 +1744,10 @@ export class FlowsView extends LitElement {
   }
 
   private async refreshSummaryStats(): Promise<void> {
-    const stats = this.statsLoadGeneration;
+    // The timer can outlive the rows that scheduled it. Once dispatched,
+    // each refresh supersedes older answers, including their snapshot writes.
+    if (!this.countsFromServer) return;
+    const stats = ++this.statsLoadGeneration;
     const lifecycle = this.flowsLoadGeneration;
     const range = this.range;
     const scope = getConsoleSnapshotScope(['view_flows']);
@@ -1754,17 +1757,17 @@ export class FlowsView extends LitElement {
       range === this.range;
     try {
       const flows = await this.readSummaries();
-      if (
-        stats !== this.statsLoadGeneration ||
-        lifecycle !== this.flowsLoadGeneration ||
-        range !== this.range
-      )
-        return;
-      if (Array.isArray(flows))
+      if (isCurrent() && Array.isArray(flows))
         this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
-      if (isCurrent() && this.clearRefusedFlowSnapshot(error, scope))
+      if (!isCurrent()) return;
+      if (this.clearRefusedFlowSnapshot(error, scope)) {
         this.loadError = 'Access to flows is unavailable.';
+      } else if (this.showingFlowSnapshot || this.flowRowsRange !== range) {
+        // Settle the notice if this refresh overtook a saved list or range
+        // change. Leave an already current list and its selection alone.
+        this.loadError = 'Could not refresh the flow statistics.';
+      }
       console.error('Failed to refresh flow stats:', error);
     }
   }

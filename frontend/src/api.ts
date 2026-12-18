@@ -196,7 +196,11 @@ export function currentUserProfile(): UserProfile | null {
  */
 const inFlightGets = new Map<
   string,
-  { token: string | null; request: Promise<Response> }
+  {
+    token: string | null;
+    profileScope?: UserProfile | number;
+    request: Promise<Response>;
+  }
 >();
 
 /**
@@ -604,6 +608,10 @@ export interface AuthFetchOptions extends RequestInit {
   /** A reviewed write must be checked again after a session change. */
   retryAuth?: boolean;
   passive?: boolean;
+  /** Only join reads started under the same profile. */
+  profileScoped?: boolean;
+  /** A superseded operation must not be replayed after authentication. */
+  isCurrent?: () => boolean;
   /** A reviewed write must not be replayed under a refreshed session. */
   retryAuth?: boolean;
 }
@@ -784,7 +792,12 @@ export async function fetchWithAuth(
     const pending = inFlightGets.get(key);
     // A cross-tab storage event can arrive after this request starts.
     const token = localStorage.getItem('accessToken');
-    if (pending?.token === token) {
+    // A profile can renew without token rotation. Distinguish invalidations
+    // even while the next profile is still being fetched.
+    const profileScope = options.profileScoped
+      ? (currentUserProfile() ?? userProfileEpoch)
+      : undefined;
+    if (pending?.token === token && pending.profileScope === profileScope) {
       return (await pending.request).clone();
     }
     const request = performFetchWithAuth(url, options, token).finally(() => {
@@ -792,7 +805,7 @@ export async function fetchWithAuth(
         inFlightGets.delete(key);
       }
     });
-    inFlightGets.set(key, { token, request });
+    inFlightGets.set(key, { token, profileScope, request });
     // The first caller gets a clone too, so every caller reads its own body.
     return (await request).clone();
   }
@@ -841,9 +854,14 @@ async function performFetchWithAuth(
   requested: AuthFetchOptions = {},
   accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
-  // `passive` is a rule about this console, not about the request: strip it
-  // here so nothing downstream can mistake it for a fetch option.
-  const { passive: isPassive, retryAuth = true, ...options } = requested;
+  // Keep the console's effect and lifetime guards out of the fetch options.
+  const {
+    passive: isPassive,
+    profileScoped: _profileScoped,
+    isCurrent,
+    retryAuth = true,
+    ...options
+  } = requested;
   const passive = isPassive === true;
   const session = sessionEpoch;
   // A response can arrive before abort while its body is still being parsed.
@@ -6077,7 +6095,9 @@ export async function getFlowSummaries(
   const query = params.toString() ? `?${params.toString()}` : '';
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/summary${query}`,
-    options.signal ? { signal: options.signal, passive: true } : undefined
+    options.signal
+      ? { signal: options.signal, passive: true }
+      : { profileScoped: !!options.statsSince }
   );
   if (!response.ok)
     throw new ApiError('Failed to fetch flow summaries', response.status);
@@ -6240,7 +6260,9 @@ export async function rotateFlowWebhookSecret(flowId: string): Promise<{
 }
 
 export async function getFlow(flowId: string): Promise<any> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`);
+  const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`, {
+    profileScoped: true,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch flow');
   }
