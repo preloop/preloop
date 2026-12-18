@@ -33,7 +33,7 @@ import { isSafeSubjectUrl } from '../../utils/execution-subject';
 import { downloadBlob } from '../../utils/records-format';
 import { formatUsd } from '../../utils/money';
 import { reportSpend, spendLabel } from './delivery-reports-view';
-import { visibleDeliveryReport } from './execution-cost';
+import { ClassicReportAccess, projectReport } from './delivery-report-access';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -344,13 +344,31 @@ export class DeliveryReportView extends LitElement {
     this.reportId = String(location.params.reportId ?? '');
   }
 
+  private access?: ClassicReportAccess;
+  private loadedId?: string;
+
+  onAfterEnter(): void {
+    if (this.isConnected && this.loadedId !== this.reportId) void this.load();
+  }
+
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener('hashchange', this.scrollToAnchor);
+    this.access = new ClassicReportAccess(
+      this,
+      () => this.withhold(),
+      (error) => {
+        this.clearReport();
+        this.permissionError = error;
+      }
+    );
     void this.load();
   }
 
   disconnectedCallback(): void {
+    this.access?.disconnect();
+    this.access = undefined;
+    this.clearReport();
     window.removeEventListener('hashchange', this.scrollToAnchor);
     super.disconnectedCallback();
   }
@@ -366,31 +384,80 @@ export class DeliveryReportView extends LitElement {
     }
   };
 
+  private withhold(): void {
+    if (this.detail) this.detail = projectReport(this.detail, false);
+    this.assessmentError = '';
+  }
+
+  private clearReport(): void {
+    this.detail = null;
+    this.expanded = new Set();
+    this.dismissReason = '';
+    this.dismissKey = null;
+    this.busyKey = null;
+    this.actionError = null;
+    this.rerunProject = '';
+    this.rerunError = null;
+    this.rerunExecution = null;
+    this.rerunning = false;
+    this.assessmentError = '';
+    this.downloadingAssessment = false;
+    this.loading = false;
+  }
+
   async load(): Promise<void> {
-    if (!this.reportId) {
+    if (!this.access?.active) return;
+    const id = this.reportId;
+    if (this.loadedId !== id) this.clearReport();
+    this.loadedId = id;
+    if (!id) {
       this.error = 'No report selected.';
       this.loading = false;
       return;
     }
     this.loading = true;
-    try {
-      this.detail = visibleDeliveryReport(
-        await getDeliveryReport(this.reportId)
-      );
-      if (!this.detail.rerun_projects?.includes(this.rerunProject))
-        this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
-      this.error = null;
-    } catch (error) {
-      if (error instanceof PermissionError) {
-        this.permissionError = error;
-      } else {
-        this.error = 'Could not load this delivery report.';
+    this.permissionError = null;
+    this.error = null;
+    await this.access.read(
+      (signal) => getDeliveryReport(id, signal),
+      (detail, priced) => {
+        if (id !== this.reportId) return;
+        if (detail.id !== id) throw new Error('Unexpected delivery report.');
+        this.detail = projectReport(detail, priced);
+        if (!this.detail.rerun_projects?.includes(this.rerunProject))
+          this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
+        this.loading = false;
+        void this.updateComplete.then(() => {
+          if (this.isConnected && this.detail?.id === id) this.scrollToAnchor();
+        });
+      },
+      (error) => {
+        if (id !== this.reportId) return;
+        this.loading = false;
+        if (
+          error instanceof PermissionError &&
+          error.requiredPermission === 'view_cost' &&
+          this.detail
+        ) {
+          this.withhold();
+          return;
+        }
+        this.clearReport();
+        if (error instanceof PermissionError) this.permissionError = error;
+        else this.error = 'Could not load this delivery report.';
       }
-    } finally {
-      this.loading = false;
-    }
-    await this.updateComplete;
-    this.scrollToAnchor();
+    );
+  }
+
+  private get mayDownload(): boolean {
+    return (
+      !this.loading &&
+      !!this.detail &&
+      !this.detail.cost_withheld &&
+      !!this.access?.can('view_cost') &&
+      this.access.can('view_projects') &&
+      this.access.can('view_flows')
+    );
   }
 
   @state() private downloadingAssessment = false;
@@ -398,11 +465,15 @@ export class DeliveryReportView extends LitElement {
 
   private async downloadReviewerWeek(): Promise<void> {
     const ref = this.detail?.report.reviewer_week;
-    if (!ref || this.downloadingAssessment) return;
+    const access = this.access;
+    if (!access || !ref || !this.mayDownload || this.downloadingAssessment)
+      return;
+    const current = access.checkpoint();
     this.downloadingAssessment = true;
     this.assessmentError = '';
     try {
       const report = await getReviewerWeek(ref);
+      if (!current() || !this.mayDownload) return;
       downloadBlob(
         new Blob([JSON.stringify(report, null, 2)], {
           type: 'application/json',
@@ -410,17 +481,32 @@ export class DeliveryReportView extends LitElement {
         `reviewer-week-${ref.as_of.slice(0, 10)}.json`
       );
     } catch (error) {
+      if (!current() || !this.mayDownload) return;
+      if (
+        error instanceof PermissionError &&
+        error.requiredPermission === 'view_cost'
+      )
+        this.withhold();
       this.assessmentError =
         error instanceof Error
           ? error.message
           : 'Could not load the reviewer assessment.';
     } finally {
-      this.downloadingAssessment = false;
+      if (access === this.access) this.downloadingAssessment = false;
     }
   }
 
   private async rerun(): Promise<void> {
-    if (!this.detail || !this.rerunProject || this.rerunning) return;
+    const access = this.access;
+    if (
+      !this.detail ||
+      !this.rerunProject ||
+      this.rerunning ||
+      !access?.can('view_flows') ||
+      !access.can('execute_flows')
+    )
+      return;
+    const current = access.checkpoint();
     this.rerunning = true;
     this.rerunError = null;
     this.rerunExecution = null;
@@ -429,29 +515,38 @@ export class DeliveryReportView extends LitElement {
         delivery_report_project: this.rerunProject,
         payload: { window: this.detail.window },
       });
-      this.rerunExecution = execution.id;
+      if (current()) this.rerunExecution = execution.id;
     } catch (error) {
+      if (!current()) return;
       this.rerunError =
         error instanceof Error ? error.message : 'Could not start the report.';
     } finally {
-      this.rerunning = false;
+      if (access === this.access) this.rerunning = false;
     }
   }
 
   private async act(key: string, action: DeliveryReportAction): Promise<void> {
+    const access = this.access;
+    const permission =
+      action.kind === 'open_issue' ? 'create_issues' : 'edit_issues';
+    if (!this.detail || !access?.can('view_flows') || !access.can(permission))
+      return;
+    const current = access.checkpoint();
     this.busyKey = key;
     this.actionError = null;
     try {
       await actOnDeliveryReport(this.reportId, action);
+      if (!current()) return;
       this.dismissKey = null;
       this.dismissReason = '';
     } catch (error) {
+      if (!current()) return;
       this.actionError = {
         key,
         message: error instanceof Error ? error.message : String(error),
       };
     } finally {
-      this.busyKey = null;
+      if (access === this.access) this.busyKey = null;
     }
     // Reload either way: a refusal (stale, already decided) is shown from
     // the current state of the report.
@@ -572,6 +667,7 @@ export class DeliveryReportView extends LitElement {
     },
     detail: DeliveryReportDetail
   ) {
+    const dismiss = detail.actions.dismiss && !!this.access?.can('edit_issues');
     if (decision) {
       const label = decisionLabel(decision);
       const unconfirmed = decision.status === 'unconfirmed';
@@ -591,15 +687,10 @@ export class DeliveryReportView extends LitElement {
         }
         ${
           unconfirmed || decision.status === 'pending'
-            ? this.actionButton(
-                'Dismiss',
-                detail.actions.dismiss,
-                'default',
-                () => {
-                  this.dismissKey = key;
-                  this.dismissReason = '';
-                }
-              )
+            ? this.actionButton('Dismiss', dismiss, 'default', () => {
+                this.dismissKey = key;
+                this.dismissReason = '';
+              })
             : nothing
         }
       </span>`;
@@ -612,7 +703,7 @@ export class DeliveryReportView extends LitElement {
         primary.run,
         primary.title
       )}
-      ${this.actionButton('Dismiss', detail.actions.dismiss, 'default', () => {
+      ${this.actionButton('Dismiss', dismiss, 'default', () => {
         this.dismissKey = key;
         this.dismissReason = '';
       })}
@@ -652,7 +743,7 @@ export class DeliveryReportView extends LitElement {
         <sl-button
           size="small"
           type="submit"
-          ?disabled=${!this.dismissReason.trim() || this.busyKey !== null}
+          ?disabled=${!this.dismissReason.trim() || this.busyKey !== null || !this.access?.can('edit_issues')}
           data-testid="dismiss-confirm"
           >Dismiss</sl-button
         >
@@ -773,7 +864,10 @@ export class DeliveryReportView extends LitElement {
           decision,
           {
             label: 'Reopen',
-            enabled: !stale && detail.actions.reopen,
+            enabled:
+              !stale &&
+              detail.actions.reopen &&
+              !!this.access?.can('edit_issues'),
             title: stale
               ? `${stale} Assess the issue again before reopening it.`
               : undefined,
@@ -818,7 +912,8 @@ export class DeliveryReportView extends LitElement {
           decision,
           {
             label: 'Open issue',
-            enabled: detail.actions.open_issue,
+            enabled:
+              detail.actions.open_issue && !!this.access?.can('create_issues'),
             run: () => void this.act(key, { kind: 'open_issue', index }),
           },
           detail
@@ -1142,7 +1237,7 @@ export class DeliveryReportView extends LitElement {
     return html`
       ${this.renderStrip(detail)}
       ${
-        detail.report.reviewer_week
+        detail.report.reviewer_week && this.mayDownload
           ? html`<sl-button
               size="small"
               data-testid="reviewer-week"
@@ -1182,7 +1277,10 @@ export class DeliveryReportView extends LitElement {
           ></permission-denied>
         </div>`;
     }
-    const detail = this.detail;
+    const detail =
+      this.detail && (this.loading || !this.access?.can('view_cost'))
+        ? projectReport(this.detail, false)
+        : this.detail;
     if (!detail) {
       return html`<div class="column-layout wide">
         <a class="back" href=${consoleHref('/console/delivery-reports')}
@@ -1212,7 +1310,7 @@ export class DeliveryReportView extends LitElement {
         >
         <div slot="meta" class="header-actions">
           ${
-            detail.rerun_projects?.length
+            detail.rerun_projects?.length && this.access?.can('execute_flows')
               ? html`
                   <sl-select
                     size="small"
