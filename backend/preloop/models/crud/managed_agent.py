@@ -1473,6 +1473,24 @@ def _owner_claimed(agent: Any) -> Any:
 class CRUDManagedAgent(CRUDBase[ManagedAgent]):
     """CRUD helpers for account-scoped managed-agent registry entries."""
 
+    def active_reader(self, db: Session, *, user: models.User) -> bool:
+        """Check the current membership, linked person and account in one query."""
+        return (
+            db.query(models.User.id)
+            .join(models.Account, models.Account.id == models.User.account_id)
+            .join(models.Person, models.Person.id == models.User.person_id)
+            .filter(
+                models.User.id == user.id,
+                models.User.account_id == user.account_id,
+                models.User.person_id == user.person_id,
+                models.User.is_active.is_(True),
+                models.Account.is_active.is_(True),
+                models.Person.identity_status == "active",
+            )
+            .first()
+            is not None
+        )
+
     def list_batch_after(
         self,
         db: Session,
@@ -2924,6 +2942,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             # Recency's existence flag is not a request total.
             summary["total_requests"] = 0
             summary["usage_computed"] = False
+            summary["estimated_cost"] = None
             return summary
         aggregate = _usage_aggregate_for_principal(
             db,
@@ -2992,6 +3011,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ),
         )
 
+        aggregate["estimated_cost"] = priced_cost(aggregate)
         return _with_mcp_usage(
             aggregate,
             _mcp_usage(db, account_id, [agent_id], start_date, end_date).get(agent_id),
@@ -3060,6 +3080,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             if not aggregate or not aggregate["total_requests"]:
                 continue
             aggregate.pop("_stored_totals", None)
+            aggregate.pop("unpriced_requests", None)
             rows.append({"agent_id": str(agent.id), **aggregate})
         return rows
 
@@ -3104,9 +3125,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
-            ),
+            func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
             func.coalesce(func.sum(case((unpriced, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
@@ -3176,7 +3195,9 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
-                "estimated_cost": float(row.estimated_cost or 0.0),
+                "estimated_cost": float(row.estimated_cost)
+                if row.estimated_cost is not None
+                else None,
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
                 "zero_priced_request_count": int(row.zero_priced_request_count or 0),
                 "subscription_request_count": int(row.subscription_request_count or 0),

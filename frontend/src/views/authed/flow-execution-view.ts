@@ -1622,6 +1622,7 @@ export class FlowExecutionView extends LitElement {
       this.gatewayEvents = [];
       this.transcriptEvents = [];
       this.hostSessions = null;
+
       this.tokenUsage = null;
       this.totalTokens = this.budgetUsed = this.toolCalls = 0;
       this.measuredZero = this.hasPricing = false;
@@ -1917,11 +1918,33 @@ export class FlowExecutionView extends LitElement {
       .map((log) => visibleEvent(log, this.showCost));
   }
 
+  private withholdUsage(): void {
+    if (this.execution)
+      this.setExecution({ ...this.execution, cost_withheld: true });
+  }
+
+  private onTreeRestriction(
+    event: CustomEvent<{ executionId: string; flowId: string }>
+  ): void {
+    const { executionId, flowId } = event.detail;
+    if (this.executionId === executionId && this.execution?.flow_id === flowId)
+      this.withholdUsage();
+  }
+
   private setExecution(row: FlowExecution): void {
     this.execution = visibleExecution(
       row,
       this.canViewCost && !this.execution?.cost_withheld
     );
+    // A replacement row starts a new set of figures. Keep the existing
+    // precedence of current gateway calls for authorized live runs.
+    if (!this.showCost || !this.hasGatewayUsageEvents()) {
+      this.tokenUsage = row.token_usage ?? null;
+      this.totalTokens = row.total_tokens ?? this.tokenUsage?.total_tokens ?? 0;
+      this.budgetUsed = this.execution.estimated_cost ?? 0;
+      this.measuredZero = false;
+      this.hasPricing = this.budgetUsed > 0;
+    }
     if (!this.showCost) {
       this.tokenUsage = null;
       this.totalTokens = this.budgetUsed = 0;
@@ -1929,10 +1952,10 @@ export class FlowExecutionView extends LitElement {
       this.logs = this.visibleLogs(this.logs);
       this.logBuffer = this.visibleLogs(this.logBuffer);
       this.gatewayEvents = this.gatewayEvents.map((event) =>
-        visibleEvent(event, false)
+        visibleEvent(event, this.showCost)
       );
       this.transcriptEvents = this.transcriptEvents.map((event) =>
-        visibleEvent(event, false)
+        visibleEvent(event, this.showCost)
       );
     }
   }
@@ -2402,7 +2425,8 @@ export class FlowExecutionView extends LitElement {
         message.type === 'token_usage_update' &&
         !this.hasGatewayUsageEvents()
       ) {
-        this.totalTokens = message.payload.total_tokens || 0;
+        if (Number.isFinite(message.payload.total_tokens))
+          this.totalTokens = message.payload.total_tokens;
         if (typeof message.payload.estimated_cost === 'number') {
           this.budgetUsed = message.payload.estimated_cost;
           this.hasPricing = true;
@@ -2639,10 +2663,8 @@ export class FlowExecutionView extends LitElement {
   ) {
     const executionId = this.executionId;
     const generation = this.executionGeneration;
-    if (!executionId) return;
-    // A response for an execution the page has left must not land on the
-    // one it is showing now.
     const signal = this.detailRead?.signal;
+    if (!executionId) return;
     const current = () =>
       !signal?.aborted &&
       this.isConnected &&
@@ -3047,7 +3069,8 @@ export class FlowExecutionView extends LitElement {
         this.setExecution({ ...this.execution, cost_withheld: true });
         return;
       }
-      this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
+      if (Number.isFinite(metrics.tool_calls))
+        this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
       if (
         this.showCost &&
         typeof metrics.estimated_cost === 'number' &&
@@ -3064,10 +3087,11 @@ export class FlowExecutionView extends LitElement {
         if (metrics.cost_is_partial && !this.execution.cost_is_partial)
           this.execution = { ...this.execution, cost_is_partial: true };
       }
-      this.totalTokens = Math.max(
-        this.totalTokens,
-        metrics.token_usage.total_tokens
-      );
+      if (Number.isFinite(metrics.token_usage?.total_tokens))
+        this.totalTokens = Math.max(
+          this.totalTokens,
+          metrics.token_usage.total_tokens
+        );
       this.tokenUsage = this.pickRicherUsage(
         this.tokenUsage,
         metrics.token_usage as GatewayTokenUsage
@@ -3079,7 +3103,7 @@ export class FlowExecutionView extends LitElement {
         [401, 403].includes(error.status) &&
         this.execution
       ) {
-        this.setExecution({ ...this.execution, cost_withheld: true });
+        this.withholdUsage();
         return;
       }
       // The strip keeps the figures the detail row hydrated.
@@ -3270,6 +3294,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private applyGatewayMetricsFromEvents() {
+    if (!this.showCost) return;
     const summary = this.gatewayEvents.reduce(
       (totals, event) => {
         totals.totalTokens += this.getGatewayMetricNumber(
@@ -3353,6 +3378,7 @@ export class FlowExecutionView extends LitElement {
           ? this.execution.mcp_usage_logs.length
           : 0;
     this.toolCalls = executionToolCalls;
+    if (!this.showCost) return;
 
     // Only a complete set of events outranks the row. A truncated set is the
     // newest calls, so the row's totals, which count every call, still apply
@@ -5341,11 +5367,17 @@ ${execution.resolved_input_prompt}</pre>
     const resumeOf = execution.resume_of;
     const totals = this.showCost ? execution.resume_totals : null;
     if (!resumeOf && !totals) return '';
-    const chain =
-      totals != null
-        ? html` · ${formatTokenCount(totals.total_tokens)} ·
-          ${formatEstimatedCost(totals.estimated_cost)}`
-        : '';
+    const chain = totals
+      ? html`${
+          Number.isFinite(totals.total_tokens)
+            ? html` · ${formatTokenCount(totals.total_tokens)}`
+            : nothing
+        }${
+          this.showCost
+            ? html` · ${formatEstimatedCost(totals.estimated_cost)}`
+            : nothing
+        }`
+      : nothing;
     const href = resumeOf
       ? router.urlForPath(consoleHref(`/console/flows/executions/${resumeOf}`))
       : '';
@@ -5805,6 +5837,7 @@ ${execution.resolved_input_prompt}</pre>
             .flowId=${execution.flow_id}
             .hideCost=${!this.showCost}
             execution-id=${execution.id}
+            @execution-cost-withheld=${this.onTreeRestriction}
           ></preloop-execution-tree>
           ${this.renderOperatorNotes(execution)}
           ${
@@ -6421,6 +6454,7 @@ ${execution.resolved_input_prompt}</pre>
               <preloop-execution-tree
                 .flowId=${execution.flow_id}
                 .hideCost=${!this.showCost}
+                @execution-cost-withheld=${this.onTreeRestriction}
                 execution-id=${execution.id}
               ></preloop-execution-tree>
               ${this.renderOperatorNotes(execution)}

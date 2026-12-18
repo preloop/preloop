@@ -364,6 +364,18 @@ def cache_split_for_usage_row(usage: Any) -> Dict[str, Any]:
 _MAX_GET_BY_IDS = 100
 
 
+def _gateway_cost(*, complete: bool, column: Any = ApiUsage.estimated_cost) -> Any:
+    """Sum spend, distinguishing empty windows from incomplete model usage.
+
+    General gateway reports keep their historical subtotal. Model reads need
+    a known amount for every receipt before comparing windows or ranking.
+    """
+    total = func.coalesce(func.sum(column), 0.0)
+    if complete:
+        return case((func.count(column) == func.count(), total)).label("estimated_cost")
+    return total.label("estimated_cost")
+
+
 def _usage_account_clause(
     column: Any, account_id: Any, account_ids: Optional[Sequence[Any]]
 ) -> Any:
@@ -1572,6 +1584,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         api_key_id: Optional[str] = None,
         exclude_retries: bool = False,
         account_ids: Optional[Sequence[str]] = None,
+        require_complete_cost: bool = False,
     ) -> Dict[str, Any]:
         """Get aggregated gateway usage totals for an account or flow.
 
@@ -1597,9 +1610,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
-            ),
+            _gateway_cost(complete=require_complete_cost),
             func.coalesce(
                 func.sum(
                     case(
@@ -1675,7 +1686,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             "prompt_tokens": int(row.prompt_tokens or 0),
             "completion_tokens": int(row.completion_tokens or 0),
             "total_tokens": int(row.total_tokens or 0),
-            "estimated_cost": float(row.estimated_cost or 0.0),
+            "estimated_cost": float(row.estimated_cost)
+            if row.estimated_cost is not None
+            else None,
             "unpriced_requests": int(row.unpriced_requests or 0),
             "unpriced_tokens": int(row.unpriced_tokens or 0),
             **cache_split_from_row(row),
@@ -1997,7 +2010,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 func.sum(ApiUsage.prompt_tokens).label("prompt_tokens"),
                 func.sum(ApiUsage.completion_tokens).label("completion_tokens"),
                 func.sum(ApiUsage.total_tokens).label("total_tokens"),
-                func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
+                _gateway_cost(complete=True),
             )
             .filter(
                 ApiUsage.account_id == account_id,
@@ -2016,7 +2029,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
-                "estimated_cost": float(row.estimated_cost or 0.0),
+                "estimated_cost": float(row.estimated_cost)
+                if row.estimated_cost is not None
+                else None,
             }
             for row in rows
         }
@@ -2029,12 +2044,12 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         start_date: datetime,
         end_date: datetime,
         ai_model_ids: Sequence[str],
-    ) -> float:
+    ) -> float | None:
         """Sum recorded cost for the selected models and account window."""
         if not ai_model_ids:
             return 0.0
         total = (
-            db.query(func.sum(ApiUsage.estimated_cost))
+            db.query(_gateway_cost(complete=True))
             .filter(
                 ApiUsage.account_id == account_id,
                 gateway_action_condition(),
@@ -2045,7 +2060,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
             .scalar()
         )
-        return float(total or 0)
+        return float(total) if total is not None else None
 
     def count_gateway_model_failures_since(
         self,
@@ -2102,6 +2117,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         include_zero_priced_count: bool = True,
         limit: Optional[int] = 20,
         account_ids: Optional[Sequence[str]] = None,
+        require_complete_cost: bool = False,
     ) -> List[Dict[str, Any]]:
         """Group gateway usage by model.
 
@@ -2133,6 +2149,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             include_zero_priced_count: Count zero-priced requests excluding
                 subscription usage. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
+            require_complete_cost: Return null for a model total if any receipt
+                is unpriced. Otherwise keep the priced subtotal and report
+                whether the group had any recorded price.
             limit: Maximum number of grouped rows, ordered by request count
                 descending. Pass ``None`` to return every group — required by
                 callers that SUM the result (e.g. spend caps), since a
@@ -2202,9 +2221,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
-            ),
+            # A session can show a partial subtotal. Keep the raw NULL when
+            # even a tokenless group has no price, until after recording coverage.
+            _gateway_cost(complete=True)
+            if require_complete_cost
+            else func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
@@ -2347,7 +2368,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
-                "estimated_cost": float(row.estimated_cost or 0.0),
+                "cost_is_known": row.estimated_cost is not None,
+                "estimated_cost": float(row.estimated_cost)
+                if row.estimated_cost is not None
+                else (None if require_complete_cost else 0.0),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
                 "zero_priced_request_count": int(row.zero_priced_request_count or 0),
                 "failed_request_count": int(row.failed_request_count or 0),
@@ -3102,6 +3126,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         api_key_id: Optional[str] = None,
         runtime_principal_id: Optional[str] = None,
         session_keys: Optional[Sequence[tuple[Any, Any]]] = None,
+        require_complete_cost: bool = False,
     ) -> Any:
         """Aggregate gateway rows by session and model, before descriptive joins.
 
@@ -3145,9 +3170,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
-            ),
+            _gateway_cost(complete=require_complete_cost),
             func.max(ApiUsage.timestamp).label("last_request_at"),
             *cache_split_columns(),
         ).filter(
@@ -3214,6 +3237,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         runtime_principal_id: Optional[str] = None,
         limit: int = 20,
         session_offset: Optional[int] = None,
+        require_complete_cost: bool = False,
     ) -> List[Dict[str, Any]]:
         """Group recent execution-backed gateway usage into session slices.
 
@@ -3227,7 +3251,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         their latest request, so a page never cuts a session in half and
         :meth:`count_gateway_sessions` is the exact total to page against.
         """
-        filters = {
+        filters: dict[str, Any] = {
             "account_id": account_id,
             "start_date": start_date,
             "end_date": end_date,
@@ -3247,7 +3271,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         if not session_keys:
             return []
         aggregated = self._session_usage_aggregate(
-            db, session_keys=session_keys, **filters
+            db,
+            session_keys=session_keys,
+            require_complete_cost=require_complete_cost,
+            **filters,
         )
         legacy_session_source_type = case(
             (aggregated.c.flow_execution_id.isnot(None), "flow_execution"),
@@ -3302,8 +3329,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 func.coalesce(func.sum(aggregated.c.total_tokens), 0).label(
                     "total_tokens"
                 ),
-                func.coalesce(func.sum(aggregated.c.estimated_cost), 0.0).label(
-                    "estimated_cost"
+                _gateway_cost(
+                    complete=require_complete_cost, column=aggregated.c.estimated_cost
                 ),
                 last_request_at.label("last_request_at"),
                 func.coalesce(func.sum(aggregated.c.cache_read_tokens), 0).label(
@@ -3398,7 +3425,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
-                "estimated_cost": float(row.estimated_cost or 0.0),
+                "estimated_cost": float(row.estimated_cost)
+                if row.estimated_cost is not None
+                else None,
                 "last_request_at": row.last_request_at,
                 **cache_split_from_row(row),
             }
@@ -3535,6 +3564,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         runtime_principal_id: Optional[str] = None,
         account_ids: Optional[Sequence[str]] = None,
         granularity: str = "day",
+        require_complete_cost: bool = False,
     ) -> List[Dict[str, Any]]:
         """Group gateway usage by UTC day (or hour / ISO week / month).
 
@@ -3561,9 +3591,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
                 "output_tokens"
             ),
-            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                "estimated_cost"
-            ),
+            _gateway_cost(complete=require_complete_cost),
             *cache_split_columns(),
         ).filter(
             gateway_action_condition(),
@@ -3601,7 +3629,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "output_tokens": int(row.output_tokens or 0),
                 "cache_read_tokens": int(row.cache_read_tokens or 0),
                 "cache_write_tokens": int(row.cache_write_tokens or 0),
-                "estimated_cost": float(row.estimated_cost or 0.0),
+                "estimated_cost": float(row.estimated_cost)
+                if row.estimated_cost is not None
+                else None,
             }
             for row in rows
         ]

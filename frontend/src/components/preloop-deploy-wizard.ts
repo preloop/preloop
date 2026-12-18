@@ -984,7 +984,12 @@ export class PreloopDeployWizard extends LitElement {
    * MCP-only registration never sends bindings, including after Back.
    */
   private async handleCustomRegister(): Promise<void> {
-    if (this.registrationBlocked) {
+    if (
+      this.registrationBlocked ||
+      !this.sameIssuer ||
+      !this.isConnected ||
+      this.customSubStep === 'result'
+    ) {
       this.requestUpdate();
       return;
     }

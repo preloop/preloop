@@ -245,7 +245,10 @@ def test_own_work_member_sees_cases_only_for_own_agent(
     for agent in (mine, theirs):
         _case(db_session, test_user, agent, status="pending", ago_minutes=1)
     db_session.commit()
+    from preloop.services import agent_visibility
+
     monkeypatch.setattr(account, "own_work_user_id", lambda db, user: user.id)
+    monkeypatch.setattr(agent_visibility, "own_work_user_id", lambda db, user: user.id)
 
     assert client.get(URL.format(agent_id=mine.id)).json()["cases_visible"] is True
     other = client.get(URL.format(agent_id=theirs.id)).json()

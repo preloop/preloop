@@ -700,22 +700,24 @@ def emit_agent_decommissioned(db: Session, *, account_id: Any, agent_id: str) ->
     """
     try:
         # Imported here: the endpoint module imports this one.
-        from preloop.api.endpoints.account import (
-            _build_managed_agent_detail_response,
-        )
+        from preloop.api.endpoints.account import _enrich_managed_agent_summary
+        from preloop.schemas.gateway_usage import ManagedAgentSummary
 
-        detail = _build_managed_agent_detail_response(
-            db, account_id=str(account_id), agent_id=agent_id
+        row = crud_managed_agent.get_summary_for_account(
+            db, account_id=str(account_id), agent_id=agent_id, include_usage=False
         )
-        if detail is None:
+        if row is None:
             return
+        summary = ManagedAgentSummary(
+            **_enrich_managed_agent_summary(db, account_id=str(account_id), summary=row)
+        )
         emit_account_event(
             build_account_event(
                 account_id=str(account_id),
                 topic=ACCOUNT_TOPIC_MANAGED_AGENTS,
                 event_type="managed_agent_decommissioned",
-                payload=detail.agent.model_dump(mode="json"),
-                runtime_session_id=detail.agent.runtime_session_id,
+                payload=summary.model_dump(mode="json"),
+                runtime_session_id=summary.runtime_session_id,
             )
         )
     except Exception as error:

@@ -192,7 +192,7 @@ def test_own_work_scope_withholds_others_spend(
     client: Any, priced_agent: str, test_user: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Outside the reader's own-work scope spend is withheld, as on detail."""
-    from preloop.api.endpoints import account
+    from preloop.services import agent_visibility as account
 
     monkeypatch.setattr(account, "own_work_user_id", lambda db, user: uuid4())
     _assert_withheld(_listed(client, priced_agent))

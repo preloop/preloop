@@ -12,12 +12,17 @@ from preloop.models.crud import (
     crud_gateway_usage_search_document,
     crud_managed_agent,
 )
+from preloop.models.crud.gateway_usage_search_document import without_model_charges
 from preloop.models.models.account import Account
 from preloop.models.models.ai_model import AIModel
 from preloop.models.models.flow import Flow
 from preloop.schemas.ai_model import (
     AIModelAliasFailure,
     AIModelGatewayUsageSummaryResponse,
+    AIModelGatewayUsageSearchResponse,
+    AIModelInteraction,
+    AIModelUsageDay,
+    AIModelUsageSession,
 )
 from preloop.schemas.gateway_usage import (
     AccountGatewayUsageSearchResponse,
@@ -193,6 +198,61 @@ _WS_OVERRIDE_SOURCES = frozenset({"model", "account", "global"})
 def _str_or_none(value: Any) -> Optional[str]:
     """Return ``value`` when it is a non-empty string, else ``None``."""
     return value if isinstance(value, str) and value else None
+
+
+def _model_usage(row: dict[str, Any], allowed: bool) -> dict[str, Any]:
+    """Project one model group without changing the source record."""
+    return {
+        **row,
+        "cost_withheld": not allowed,
+        "estimated_cost": row.get("estimated_cost")
+        if allowed and row.get("cost_is_known") is not False
+        else None,
+    }
+
+
+def _model_interaction_metadata(meta: dict[str, Any]) -> dict[str, Any]:
+    """Keep tariffs, budget decisions and provenance without recorded charges."""
+    filtered: dict[str, Any] = without_model_charges(meta)
+    filtered.pop("previous_estimated_cost", None)
+    for key in ("pricing_snapshot", "provider_cost_lookup"):
+        details = meta.get(key)
+        if isinstance(details, dict):
+            projected = without_model_charges(details)
+            projected.pop("total_cost", None)
+            filtered[key] = projected
+    budget = meta.get("budget")
+    if isinstance(budget, dict):
+        filtered["budget"] = {
+            key: budget[key]
+            for key in (
+                "pricing_available",
+                "soft_limit_exceeded",
+                "hard_limit_exceeded",
+                "enforcement_reason",
+            )
+            if key in budget
+        }
+    return filtered
+
+
+def _model_interaction(item: dict[str, Any], allowed: bool) -> AIModelInteraction:
+    """Retain the same interaction and transport details as the account search."""
+    row = _model_usage(item, allowed)
+    meta = row.get("meta_data") or {}
+    if not allowed:
+        row["meta_data"] = _model_interaction_metadata(meta)
+    return AIModelInteraction(
+        **row,
+        token_usage=GatewayTokenUsage.from_row(row),
+        transport=_str_or_none(meta.get("transport")),
+        ws_mode=_str_or_none(meta.get("ws_mode")),
+        ws_override_source=(
+            meta.get("ws_override_source")
+            if meta.get("ws_override_source") in _WS_OVERRIDE_SOURCES
+            else None
+        ),
+    )
 
 
 class ModelGatewayUsageService:
@@ -495,6 +555,7 @@ class ModelGatewayUsageService:
         self,
         *,
         ai_model: AIModel,
+        can_view_cost: bool,
         account_id: Optional[UUID | str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
@@ -504,6 +565,7 @@ class ModelGatewayUsageService:
 
         Args:
             ai_model: The model to report on.
+            can_view_cost: Effective permission for this membership and account.
             account_id: Requesting account for usage of a shared built-in.
             start_date: Inclusive lower bound, naive values read as UTC.
             end_date: Exclusive upper bound, naive values read as UTC.
@@ -528,6 +590,7 @@ class ModelGatewayUsageService:
             self.db,
             account_id=str(account_id),
             ai_model_id=str(ai_model.id),
+            require_complete_cost=True,
             start_date=start_date,
             end_date=end_date,
         )
@@ -535,6 +598,7 @@ class ModelGatewayUsageService:
             self.db,
             account_id=str(account_id),
             ai_model_id=str(ai_model.id),
+            require_complete_cost=True,
             start_date=start_date,
             end_date=end_date,
         )
@@ -542,6 +606,7 @@ class ModelGatewayUsageService:
             self.db,
             account_id=str(account_id),
             ai_model_id=str(ai_model.id),
+            require_complete_cost=True,
             start_date=start_date,
             end_date=end_date,
         )
@@ -582,10 +647,19 @@ class ModelGatewayUsageService:
             ),
             token_usage=GatewayTokenUsage.from_row(totals),
             unpriced_requests=totals.get("unpriced_requests", 0),
-            estimated_cost=totals["estimated_cost"],
-            requests_by_day=[GatewayUsageByDay(**row) for row in requests_by_day],
+            cost_withheld=not can_view_cost,
+            estimated_cost=totals.get("estimated_cost") if can_view_cost else None,
+            unpriced_request_count=totals.get("unpriced_requests", 0),
+            requests_by_day=[
+                AIModelUsageDay.model_validate(_model_usage(row, can_view_cost))
+                for row in requests_by_day
+            ],
             usage_by_session=[
-                self._session_row_to_schema(row) for row in usage_by_session
+                AIModelUsageSession(
+                    **_model_usage(row, can_view_cost),
+                    token_usage=GatewayTokenUsage.from_row(row),
+                )
+                for row in usage_by_session
             ],
         )
 
@@ -670,6 +744,7 @@ class ModelGatewayUsageService:
         offset: int = 0,
         include_total: bool = True,
         result: Optional[str] = None,
+        model_cost_visible: bool | None = None,
     ) -> AccountGatewayUsageSearchResponse:
         """Search or list indexed gateway interactions for one account."""
         start_date, end_date = self._normalize_period(start_date, end_date)
@@ -699,6 +774,7 @@ class ModelGatewayUsageService:
             results = crud_gateway_usage_search_document.list_model_interaction_page(
                 self.db,
                 account_id=str(account.id),
+                withhold_cost=model_cost_visible is False,
                 ai_model_id=str(ai_model_id),
                 start_date=start_date,
                 end_date=end_date,
@@ -709,6 +785,7 @@ class ModelGatewayUsageService:
             results = crud_gateway_usage_search_document.search_account_documents(
                 self.db,
                 account_id=str(account.id),
+                withhold_cost=model_cost_visible is False,
                 start_date=start_date,
                 end_date=end_date,
                 query=query,
@@ -725,7 +802,7 @@ class ModelGatewayUsageService:
                 include_total=include_total,
                 result=result,
             )
-        return AccountGatewayUsageSearchResponse(
+        page = dict(
             period_start=start_date,
             period_end=end_date,
             query=query,
@@ -733,6 +810,18 @@ class ModelGatewayUsageService:
             has_more=results.get("has_more", False),
             limit=limit,
             offset=offset,
+        )
+        if model_cost_visible is not None:
+            return AIModelGatewayUsageSearchResponse(
+                **page,
+                cost_withheld=not model_cost_visible,
+                items=[
+                    _model_interaction(item, model_cost_visible)
+                    for item in results["items"]
+                ],
+            )
+        return AccountGatewayUsageSearchResponse(
+            **page,
             items=[self._search_row_to_schema(item) for item in results["items"]],
         )
 

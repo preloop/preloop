@@ -125,6 +125,20 @@ describe('SessionRequestTimeline', () => {
     expect(el.shadowRoot?.querySelectorAll('.request-row').length).to.equal(3);
   });
 
+  it('distinguishes a missing request price from measured zero', async () => {
+    const el = await fixture<SessionRequestTimeline>(
+      html`<session-request-timeline
+        .requests=${[
+          makeRequest({ id: 'unpriced', estimated_cost: null }),
+          makeRequest({ id: 'zero', estimated_cost: 0 }),
+        ]}
+      ></session-request-timeline>`
+    );
+    const costs = el.shadowRoot!.querySelectorAll('.cost-value');
+    expect(costs[0].textContent).to.equal('Unknown');
+    expect(costs[1].textContent).to.equal('$0.00');
+  });
+
   it('sorts costliest first when selected', async () => {
     const el = (await fixture(
       html`<session-request-timeline
@@ -279,6 +293,31 @@ describe('SessionRequestTimeline cache accounting', () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector('[data-testid="request-cache-line"]'))
       .to.not.exist;
+  });
+
+  it('retains requests and cache facts when costs become restricted', async () => {
+    const el = await fixture<SessionRequestTimeline>(
+      html` <session-request-timeline
+        .requests=${[makeRequest({ api_equivalent_cost: 0.25 })]}
+        .subscriptionUsage=${{ request_count: 1, covered_requests: 1, api_equivalent_cost: 0.25 }}
+        .cacheSummary=${makeCacheSummary()}
+      ></session-request-timeline>`
+    );
+    const root = el.shadowRoot!;
+    const threshold = root.querySelector('input')!;
+    threshold.value = '10';
+    threshold.dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(root.querySelector('.request-row')).not.to.exist;
+    el.hideCost = true;
+    await el.updateComplete;
+    expect(root.querySelector('.request-row')!.textContent).to.contain(
+      '1,000 tokens'
+    );
+    expect(root.textContent).to.contain('88.9%');
+    expect(root.textContent).not.to.match(/\$[0-9]/);
+    expect(root.querySelector('[title*="$"], option[value="costliest"]')).not.to
+      .exist;
   });
 
   it('renders the session rollup with ratio, writes and savings', async () => {
@@ -442,7 +481,9 @@ describe('SessionRequestTimeline API-equivalent estimate (#2592)', () => {
     );
     expect(rows.length).to.equal(1);
     expect(rows[0].textContent).to.contain('$0.25');
-    expect(rows[0].textContent).to.contain('at API prices');
+    expect(rows[0].textContent!.replace(/\s+/g, ' ')).to.contain(
+      'at API prices'
+    );
     const session = el
       .shadowRoot!.querySelector('[data-testid="session-api-equivalent"]')!
       .textContent!.replace(/\s+/g, ' ');

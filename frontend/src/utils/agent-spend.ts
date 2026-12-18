@@ -147,7 +147,8 @@ export function aggregateSpend(aggregate: AggregateSource): AgentSpend {
     unpriced > 0
   )
     return { kind: 'unpriced', count: unpriced };
-  if (cost === 0 && unpriced === null) return { kind: 'unpriced', count: null };
+  if ((cost == null || cost === 0) && unpriced === null)
+    return { kind: 'unpriced', count: null };
   if (typeof cost !== 'number' || !Number.isFinite(cost))
     return { kind: 'unknown' };
   return { kind: 'amount', value: cost, unpriced };
@@ -173,7 +174,7 @@ export function spendWords(
       };
     if (spend.unpriced === null)
       return {
-        text: format(spend.value),
+        text: `≥ ${format(spend.value)}`,
         title: `${exact(spend.value)}; price coverage not checked yet`,
       };
     return { text: format(spend.value), title: exact(spend.value) };
@@ -238,14 +239,14 @@ export function modelSpendOf(
   const raw = usage.estimated_cost;
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
   const checked =
-    typeof usage.subscription_request_count === 'number' &&
-    usage.unpriced_request_count !== null;
+    usage.subscription_request_count !== null &&
+    usage.unpriced_request_count != null;
   if (!checked)
     return value !== null && value > 0
       ? { kind: 'amount', value, unpriced: null, subscription: 0 }
       : { kind: 'unknown' };
   const unpriced = Math.max(0, Number(usage.unpriced_request_count ?? 0));
-  const subscription = Number(usage.subscription_request_count);
+  const subscription = Number(usage.subscription_request_count ?? 0);
   const zero = Math.max(0, Number(usage.zero_priced_request_count ?? 0));
   const requests = Math.max(0, Number(usage.request_count ?? 0));
   if ((value ?? 0) === 0 && unpriced > 0)
@@ -300,7 +301,7 @@ export function modelSpendWords(
     case 'amount': {
       if (spend.unpriced === null)
         return {
-          text: format(spend.value),
+          text: `≥ ${format(spend.value)}`,
           note: 'price coverage not checked',
           title: `${exact(spend.value)}; price coverage not checked`,
         };

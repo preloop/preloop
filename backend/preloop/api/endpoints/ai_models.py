@@ -24,7 +24,12 @@ from preloop.api.auth.jwt import get_current_active_user
 from preloop.utils.audit import log_config_change
 from preloop.models import models
 from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
-from preloop.models.crud import crud_account, crud_flow, crud_secret_reference
+from preloop.models.crud import (
+    crud_account,
+    crud_flow,
+    crud_secret_reference,
+    crud_user,
+)
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.schemas.ai_model import (
     SubscriptionHandbackBundle,
@@ -41,6 +46,7 @@ from preloop.schemas.ai_model import (
     AIModelCredentialRotateRequest,
     AIModelCredentialRotateResponse,
     AIModelGatewayUsageSummaryResponse,
+    AIModelGatewayUsageSearchResponse,
     AIModelOverviewItem,
     AIModelOwnerFlowUsage,
     AIModelOwnerFlowUseRead,
@@ -69,7 +75,6 @@ from preloop.models.models.account import Account
 from preloop.models.models.user import User
 from preloop.models.models.ai_model import AIModel
 from preloop.schemas.gateway_usage import (
-    AccountGatewayUsageSearchResponse,
     AccountRuntimeSessionListResponse,
     GatewayTokenUsage,
 )
@@ -98,6 +103,10 @@ from preloop.services.model_gateway_usage import (
     normalize_usage_period,
 )
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+from preloop.services.runtime_session_visibility import (
+    project_session_list,
+    require_session_reader,
+)
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.services.hosted_spend_guard import hosted_model_selectable
 from preloop.services.ai_model_provider import (
@@ -228,6 +237,30 @@ def _parse_failed_since(pairs: Optional[List[str]]) -> Dict[str, datetime]:
     return parsed
 
 
+def _require_model_reader(db: Session, user: models.User) -> None:
+    """Verify the membership before any model usage read, including built-ins."""
+    if not user.account_id or not user.id or not user.is_active:
+        raise HTTPException(403, "Active membership required")
+    member = crud_user.get(db, id=user.id, account_id=str(user.account_id))
+    if member is None or not member.is_active:
+        raise HTTPException(403, "Active membership required")
+    ensure_permission_in_oss(db, user, "view_ai_models")
+
+
+def _check_model_order(request: Request, can_view_cost: bool) -> None:
+    """Reject explicit spend ordering before reading any model pages."""
+    if not can_view_cost and request.query_params.get("sort") == "cost":
+        raise HTTPException(403, "Cost ordering requires access to spend")
+
+
+def _can_view_model_cost(db: Session, user: models.User) -> bool:
+    """Apply the independent spend decision to an authorized model read."""
+    _require_model_reader(db, user)
+    from preloop.services.model_directory import can_view_directory_cost
+
+    return can_view_directory_cost(db, user)
+
+
 def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
     """Sum the per-alias usage groups into one total per model.
 
@@ -271,12 +304,16 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
-            "estimated_cost",
             "unpriced_request_count",
             "failed_request_count",
             "failed_request_count_since",
         ):
             total[key] += row.get(key) or 0
+        # A renamed model can have both priced and unpriced alias groups.
+        if row.get("estimated_cost") is None or total["estimated_cost"] is None:
+            total["estimated_cost"] = None
+        else:
+            total["estimated_cost"] += row["estimated_cost"]
         last_request_at = row.get("last_request_at")
         if last_request_at is not None and (
             total["last_request_at"] is None
@@ -745,6 +782,7 @@ def get_model_directory(
 @heavy_route
 @require_permission("view_ai_models")
 def get_ai_models_overview(
+    request: Request,
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     failed_since: Optional[List[str]] = Query(
@@ -778,6 +816,8 @@ def get_ai_models_overview(
     # of the account's price overrides. The per-model summary, runtime-session,
     # interaction and pricing endpoints stay for the detail page, where they
     # are asked for one model at a time.
+    can_view_cost = _can_view_model_cost(db, current_user)
+    _check_model_order(request, can_view_cost)
     period_start, period_end = normalize_usage_period(start_date, end_date)
     account_id = str(current_user.account_id)
     models, account_default_kinds = _visible_overview_models(db, current_user)
@@ -786,7 +826,10 @@ def get_ai_models_overview(
             period_start=period_start,
             period_end=period_end,
             models=[],
-            prior_period_estimated_cost=0.0 if include_prior_period else None,
+            cost_withheld=not can_view_cost,
+            prior_period_estimated_cost=0.0
+            if can_view_cost and include_prior_period
+            else None,
         )
 
     model_ids = [str(model.id) for model in models]
@@ -808,6 +851,7 @@ def get_ai_models_overview(
         ai_model_ids=model_ids,
         failed_since=failed_since_by_model or None,
         include_zero_priced_count=False,
+        require_complete_cost=True,
         limit=None,
     )
     usage_by_model = _collapse_usage_by_model(usage_rows)
@@ -849,7 +893,10 @@ def get_ai_models_overview(
                 successful_requests=max(requests - failed, 0),
                 failed_requests=failed,
                 token_usage=GatewayTokenUsage.from_row(usage),
-                estimated_cost=usage["estimated_cost"] if usage else 0.0,
+                estimated_cost=(usage.get("estimated_cost") if usage else 0.0)
+                if can_view_cost
+                else None,
+                cost_withheld=not can_view_cost,
                 unpriced_request_count=usage["unpriced_request_count"] if usage else 0,
                 active_session_count=active_sessions.get(model_id, 0),
                 last_request_at=usage["last_request_at"] if usage else None,
@@ -868,7 +915,7 @@ def get_ai_models_overview(
         )
 
     prior_cost: Optional[float] = None
-    if include_prior_period:
+    if can_view_cost and include_prior_period:
         prior_cost = crud_api_usage.sum_gateway_model_cost(
             db,
             account_id=account_id,
@@ -881,6 +928,7 @@ def get_ai_models_overview(
         period_start=period_start,
         period_end=period_end,
         models=items,
+        cost_withheld=not can_view_cost,
         prior_period_estimated_cost=prior_cost,
     )
 
@@ -893,12 +941,15 @@ def get_ai_models_overview(
 @heavy_route
 @require_permission("view_ai_models")
 def get_ai_models_usage_overview(
+    request: Request,
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
 ) -> AIModelsUsageOverviewResponse:
     """Return recorded requests, tokens and cost for each visible model."""
+    can_view_cost = _can_view_model_cost(db, current_user)
+    _check_model_order(request, can_view_cost)
     period_start, period_end = normalize_usage_period(start_date, end_date)
     models, _ = _visible_overview_models(db, current_user)
     model_ids = [str(model.id) for model in models]
@@ -917,11 +968,17 @@ def get_ai_models_usage_overview(
                 ai_model_id=model_id,
                 total_requests=usage["request_count"] if usage else 0,
                 token_usage=GatewayTokenUsage.from_row(usage),
-                estimated_cost=usage["estimated_cost"] if usage else 0.0,
+                estimated_cost=(usage.get("estimated_cost") if usage else 0.0)
+                if can_view_cost
+                else None,
+                cost_withheld=not can_view_cost,
             )
         )
     return AIModelsUsageOverviewResponse(
-        period_start=period_start, period_end=period_end, models=items
+        period_start=period_start,
+        period_end=period_end,
+        models=items,
+        cost_withheld=not can_view_cost,
     )
 
 
@@ -1139,6 +1196,7 @@ def get_ai_model_usage_summary(
     current_user: User = Depends(get_current_active_user),
 ) -> AIModelGatewayUsageSummaryResponse:
     """Return model-scoped gateway usage totals for one AI model."""
+    can_view_cost = _can_view_model_cost(db, current_user)
     db_model = _get_readable_ai_model(
         db=db, model_id=model_id, current_user=current_user
     )
@@ -1147,6 +1205,7 @@ def get_ai_model_usage_summary(
     start_date, end_date = model_detail_window(start_date, end_date)
     summary = ModelGatewayUsageService(db).get_ai_model_summary(
         ai_model=db_model,
+        can_view_cost=can_view_cost,
         account_id=current_user.account_id,
         start_date=start_date,
         end_date=end_date,
@@ -1163,15 +1222,14 @@ def get_ai_model_usage_summary(
         from preloop.services.ai_model_usage_links import can_access_consumers
 
         if own is None and can_access_consumers(db, current_user, "view_flows"):
-            summary.review_runs, summary.cost_per_review = (
-                crud_api_usage.model_review_cost(
-                    db,
-                    account_id=str(current_user.account_id),
-                    model_id=str(model_id),
-                    start=summary.period_start,
-                    end=summary.period_end,
-                )
+            summary.review_runs, review_cost = crud_api_usage.model_review_cost(
+                db,
+                account_id=str(current_user.account_id),
+                model_id=str(model_id),
+                start=summary.period_start,
+                end=summary.period_end,
             )
+            summary.cost_per_review = review_cost if can_view_cost else None
     return summary
 
 
@@ -1183,7 +1241,10 @@ def get_ai_model_usage_summary(
 )
 @heavy_route
 @require_permission("view_ai_models")
+@require_permission("view_runtime_sessions")
 def list_ai_model_runtime_sessions(
+    request: Request,
+    response: Response,
     model_id: uuid.UUID,
     query: Optional[str] = Query(None, min_length=1),
     session_source_type: Optional[str] = Query(None),
@@ -1202,17 +1263,21 @@ def list_ai_model_runtime_sessions(
     current_user: User = Depends(get_current_active_user),
 ) -> AccountRuntimeSessionListResponse:
     """List runtime sessions that used one durable AI model."""
+    _require_model_reader(db, current_user)
     db_model = _get_readable_ai_model(
         db=db, model_id=model_id, current_user=current_user
     )
     account = _get_current_account(db=db, current_user=current_user)
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
+    allowed = require_session_reader(db, current_user, response)
+    _check_model_order(request, allowed)
     from preloop.services.member_scope import own_work_user_id, restrict_session_list
 
-    own = own_work_user_id(db, current_user)
-    result = RuntimeSessionExplorerService(db).list_account_sessions(
+    own_only = own_work_user_id(db, current_user)
+    listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
+        owner_user_id=str(own_only) if own_only else None,
         query=query,
         ai_model_id=str(db_model.id),
         session_source_type=session_source_type,
@@ -1221,16 +1286,15 @@ def list_ai_model_runtime_sessions(
         end_date=end_date,
         limit=limit,
         offset=offset,
-        owner_user_id=str(own) if own else None,
     )
-    if own:
-        restrict_session_list(db, current_user, result)
-    return result
+    if own_only is not None:
+        restrict_session_list(db, current_user, listed)
+    return project_session_list(listed, can_view_cost=allowed)
 
 
 @router.get(
     "/ai-models/{model_id}/interactions",
-    response_model=AccountGatewayUsageSearchResponse,
+    response_model=AIModelGatewayUsageSearchResponse,
     summary="List AI Model Interactions",
     tags=["AI Models"],
 )
@@ -1256,21 +1320,23 @@ def list_ai_model_interactions(
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db_session),
     current_user: User = Depends(get_current_active_user),
-) -> AccountGatewayUsageSearchResponse:
+) -> AIModelGatewayUsageSearchResponse:
     """List indexed gateway interactions scoped to one AI model."""
+    can_view_cost = _can_view_model_cost(db, current_user)
     db_model = _get_readable_ai_model(
         db=db, model_id=model_id, current_user=current_user
     )
     account = _get_current_account(db=db, current_user=current_user)
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
+    # The captured-text index cannot restrict excerpts by session ownership.
     from preloop.services.member_scope import own_work_user_id
 
-    # The captured-text index cannot restrict excerpts by session ownership.
     if own_work_user_id(db, current_user) is not None:
         raise HTTPException(403, "Captured requests require access to account work.")
-    return ModelGatewayUsageService(db).search_account_interactions(
+    page = ModelGatewayUsageService(db).search_account_interactions(
         account=account,
+        model_cost_visible=can_view_cost,
         query=query,
         start_date=start_date,
         end_date=end_date,
@@ -1280,6 +1346,7 @@ def list_ai_model_interactions(
         limit=limit,
         offset=offset,
     )
+    return AIModelGatewayUsageSearchResponse.model_validate(page)
 
 
 # Same key the gateway reads (openai_gateway.CODEX_UPSTREAM_WS_ACCOUNT_SETTING).

@@ -57,11 +57,14 @@ describe('Joining with an existing account', () => {
     return view.shadowRoot!;
   }
   function renewOn(path: string): sinon.SinonStub {
-    localStorage.setItem('accessToken', memberToken(1, profile.id));
+    localStorage.setItem(
+      'accessToken',
+      memberToken(1, profile.id, profile.account_id)
+    );
     localStorage.setItem('refreshToken', 'original');
     requests.withArgs('/api/v1/auth/refresh').callsFake(async () =>
       Response.json({
-        access_token: memberToken(2, profile.id),
+        access_token: memberToken(2, profile.id, profile.account_id),
         refresh_token: 'next',
       })
     );

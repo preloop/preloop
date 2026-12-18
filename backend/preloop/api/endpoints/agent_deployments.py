@@ -34,6 +34,7 @@ from preloop.services.agent_deployment import (
     install_over_ssh,
 )
 from preloop.services.agent_deployment_gcp import provision_gcp
+from preloop.services.agent_visibility import agent_write_summary
 from preloop.services.model_runtime_resolver import effective_gateway_alias
 from preloop.utils.permissions import require_permission
 
@@ -316,7 +317,9 @@ async def deploy_agent(
             "id": str(payload.idempotency_key),
             "status": "succeeded",
             "agent_id": evidence.agent_id,
-            "agent": summary,
+            "agent": await deployment_db(
+                lambda db: agent_write_summary(db, current_user, summary)
+            ),
             "runtime_version": evidence.runtime_version,
             "model_alias": alias,
             "vm_name": vm_name,

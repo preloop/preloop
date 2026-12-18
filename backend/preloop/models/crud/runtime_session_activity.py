@@ -2663,6 +2663,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: str,
         runtime_principal_type: str,
         runtime_principal_id: str,
+        session_ids: Sequence[str] | None = None,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call activity by server for one durable runtime principal."""
@@ -2685,6 +2686,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
+                RuntimeSession.id.in_(session_ids)
+                if session_ids is not None
+                else true(),
                 RuntimeSession.runtime_principal_type == runtime_principal_type,
                 RuntimeSession.runtime_principal_id == runtime_principal_id,
                 self.model.activity_type == "tool_call",
@@ -2714,6 +2720,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: str,
         runtime_principal_type: str,
         runtime_principal_id: str,
+        session_ids: Sequence[str] | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call activity by server/tool for one durable runtime principal."""
@@ -2737,6 +2744,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
+                RuntimeSession.id.in_(session_ids)
+                if session_ids is not None
+                else true(),
                 RuntimeSession.runtime_principal_type == runtime_principal_type,
                 RuntimeSession.runtime_principal_id == runtime_principal_id,
                 self.model.activity_type == "tool_call",

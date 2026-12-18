@@ -1,5 +1,4 @@
 import { canReviewToolRule } from '../../utils/rule-authority';
-import { forgetAgentSnapshots } from './agent-spend';
 import '../../components/builtin-agent-settings';
 import '../../components/agent-page-activity';
 import { takeAgentPageReturn } from '../../components/agent-page-activity';
@@ -55,6 +54,13 @@ import {
   modelSpendWords,
   spendWords,
 } from '../../utils/agent-spend';
+import {
+  type AgentAccess,
+  readAgentAccess,
+  visibleAgent,
+  watchAgentAccess,
+  forgetAgentSnapshots,
+} from './agent-spend';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
 import {
   LitElement,
@@ -87,6 +93,7 @@ import '../../components/budget-policy-editor.ts';
 import '../../components/tools-editor-component.ts';
 import '../../components/tool-cost-flags-panel.ts';
 import '../../components/preloop-session-observer.ts';
+import { WITHHELD_SESSION_COST } from '../../utils/session-observer';
 import '../../components/token-figures.ts';
 import '../../components/view-header.ts';
 import '../../components/resource-actions.ts';
@@ -139,7 +146,6 @@ import {
   type SessionStartConsent,
 } from '../../utils/owner-consent';
 import type {
-  GatewayUsageByModel,
   ManagedAgentDetailResponse,
   ManagedAgentDevice,
   ManagedAgentModelBindingSummary,
@@ -147,6 +153,7 @@ import type {
   ManagedAgentSummary,
   ManagedAgentToolActivitySummary,
   ManagedAgentUsageAggregate,
+  ManagedAgentUsageByModel,
   RuntimeSessionActivityItem,
   RuntimeSessionSummary,
   SubjectGovernanceConfig,
@@ -212,6 +219,12 @@ import {
   canTakeDesktopControl,
   listOnlineDesktopEndpoints,
 } from '../../desktop-api';
+
+function withoutSessionSpend(
+  session: RuntimeSessionSummary
+): RuntimeSessionSummary {
+  return { ...session, ...WITHHELD_SESSION_COST };
+}
 
 interface GovernanceToolDefinition {
   name: string;
@@ -290,14 +303,63 @@ export class AgentDetailView extends LitElement {
   // Section reads race the lightweight identity. A refusal on any one of
   // them wins over earlier figures until the next full detail load.
   @state() private spendWithheld = false;
+  @state() private sessionsWithheld = false;
 
-  private checkSpendAccess(agent: ManagedAgentSummary): void {
-    if (agent?.cost_withheld || agent?.is_shared) {
-      if (!this.spendWithheld) void forgetAgentSnapshots();
-      this.spendWithheld = true;
-      this.aggregate = null;
-      this.usageByModel = [];
+  private access: AgentAccess | null = null;
+  private stopWatchingAccess?: () => void;
+
+  private get hideCost(): boolean {
+    return (
+      this.spendWithheld ||
+      !this.agent ||
+      !!this.agent.cost_withheld ||
+      !!this.agent.is_shared
+    );
+  }
+
+  private clearSpend(): void {
+    this.spendWithheld = true;
+    this.aggregate = null;
+    this.usageByModel = [];
+    if (this.agent) this.agent = visibleAgent(this.agent, false);
+    this.sessions = this.sessions.map(withoutSessionSpend);
+  }
+
+  private clearSessions(withheld = true): void {
+    this.sessionsWithheld = withheld;
+    this.sessions = [];
+    this.sessionTotal = null;
+    this.sessionsLoading = this.sessionsLoadingMore = false;
+    this.sessionsError = null;
+    this.activityByServer = [];
+    this.activityByTool = [];
+    this.liveActivity = { modelCalls: 0, toolCalls: 0, lastActivityAt: null };
+    if (this.selectedSessionId) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('session') === this.selectedSessionId) {
+        url.searchParams.delete('session');
+        window.history.replaceState(window.history.state, '', url);
+      }
+      this.selectedSessionId = null;
     }
+  }
+
+  private checkAccess(
+    detail: ManagedAgentDetailResponse | null,
+    access: AgentAccess
+  ): void {
+    if (!access.canReadSessions || detail?.sessions_withheld)
+      this.clearSessions();
+    if (
+      !access.canSpend ||
+      detail?.agent?.cost_withheld ||
+      detail?.agent?.is_shared
+    ) {
+      if (!this.spendWithheld)
+        forgetAgentSnapshots(access.scope ?? this.access?.scope ?? null);
+      this.clearSpend();
+    }
+    this.access = access;
   }
 
   /** Machines the agent is reported on; empty when unknown. */
@@ -305,7 +367,7 @@ export class AgentDetailView extends LitElement {
   private devices: ManagedAgentDevice[] = [];
 
   @state()
-  private usageByModel: GatewayUsageByModel[] = [];
+  private usageByModel: ManagedAgentUsageByModel[] = [];
 
   @state()
   private activityByServer: ManagedAgentServerActivitySummary[] = [];
@@ -1505,6 +1567,27 @@ export class AgentDetailView extends LitElement {
       this.loadedSections.delete('usage_by_model');
       this.requestUpdate();
     });
+    this.stopWatchingAccess = watchAgentAccess((reason) => {
+      forgetAgentSnapshots(this.access?.scope ?? null);
+      this.clearSpend();
+      if (reason !== 'refresh') {
+        this.clearSessions();
+        this.agent = null;
+      }
+      this.access = null;
+      this.loadInFlight = null;
+      ++this.spendGeneration;
+      ++this.sectionGeneration;
+      const generation = ++this.detailLoadGeneration;
+      queueMicrotask(() => {
+        if (
+          this.isConnected &&
+          this.agentId &&
+          generation === this.detailLoadGeneration
+        )
+          void this.loadData();
+      });
+    });
     this.connectRealtime();
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     if (!this.initialized) {
@@ -1551,6 +1634,12 @@ export class AgentDetailView extends LitElement {
     this.pageActivityController?.abort();
     ++this.pageGeneration;
     ++this.newestGeneration;
+    this.stopWatchingAccess?.();
+    this.clearSpend();
+    this.access = null;
+    this.initialized = false;
+    this.loadInFlight = null;
+    ++this.sectionGeneration;
     ++this.detailLoadGeneration;
     ++this.editorContextGeneration;
     ++this.associatedFlowsGeneration;
@@ -1740,10 +1829,12 @@ export class AgentDetailView extends LitElement {
     try {
       await pending;
     } finally {
-      this.loadInFlight = null;
-      if (this.liveRefreshQueued && this.explicitRefreshWaiters === 0) {
-        this.liveRefreshQueued = false;
-        if (this.isConnected) void this.loadData(true);
+      if (this.loadInFlight === pending) {
+        this.loadInFlight = null;
+        if (this.liveRefreshQueued && this.explicitRefreshWaiters === 0) {
+          this.liveRefreshQueued = false;
+          if (this.isConnected) void this.loadData(true);
+        }
       }
     }
   }
@@ -1774,6 +1865,7 @@ export class AgentDetailView extends LitElement {
         this.associatedFlows = [];
       }
       this.spendWithheld = false;
+      this.sessionsWithheld = false;
       this.aggregate = null;
       this.usageByModel = [];
       this.modelCostWithheld = false;
@@ -1793,6 +1885,7 @@ export class AgentDetailView extends LitElement {
     this.assignmentStatus = 'checking';
     // Identity, sessions and spend have independent critical paths.
     void this.loadActiveTabData(isSoftRefresh);
+    const access = readAgentAccess();
     const identity = getAccountAgent(this.agentId, {
       include: [],
       lightweight: true,
@@ -1804,19 +1897,19 @@ export class AgentDetailView extends LitElement {
     }
     try {
       await Promise.all([
-        identity.then((detail) => {
-          if (generation !== this.detailLoadGeneration) return detail;
+        identity.then(async (detail) => {
+          const verified = await access;
+          if (generation !== this.detailLoadGeneration) return;
           if (detail.agent.id !== this.agentId)
             throw Error('Agent unavailable.');
           this.assignmentStatus = 'ready';
-          this.checkSpendAccess(detail.agent);
-          this.agent = detail.agent;
+          this.checkAccess(detail, verified);
+          this.agent = visibleAgent(detail.agent, !this.spendWithheld);
           this.devices = detail.devices ?? [];
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
           if (!isSoftRefresh)
             this.editableDisplayName = detail.agent.display_name;
           this.loading = false;
-          return detail;
         }),
         (isSoftRefresh
           ? Promise.resolve(this.availableUsers)
@@ -1849,8 +1942,12 @@ export class AgentDetailView extends LitElement {
       if (!isSoftRefresh) void this.loadDesktopEndpoints(generation);
       if (!isSoftRefresh) void this.loadNotesPage();
     } catch (error) {
+      const verified = await access;
       if (generation !== this.detailLoadGeneration) return;
       this.assignmentStatus = 'unavailable';
+      this.checkAccess(null, verified);
+      this.clearSpend();
+      forgetAgentSnapshots(verified.scope);
       console.error('Failed to load managed agent detail:', error);
       if (!isSoftRefresh) {
         const message =
@@ -1896,6 +1993,7 @@ export class AgentDetailView extends LitElement {
     const agentId = this.agentId;
     this.spendLoading = true;
     this.spendError = null;
+    const access = readAgentAccess();
     try {
       const detail = await getAccountAgent(agentId, {
         lightweight: true,
@@ -1905,15 +2003,18 @@ export class AgentDetailView extends LitElement {
           ? agentRangeWindow(this.pageRange).end
           : undefined,
       });
+      const verified = await access;
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
-      this.checkSpendAccess(detail.agent);
+      this.checkAccess(detail, verified);
       this.aggregate = this.spendWithheld ? null : detail.aggregate;
     } catch (error) {
+      const verified = await access;
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
       this.aggregate = null;
-      void forgetAgentSnapshots();
+      this.checkAccess(null, verified);
+      forgetAgentSnapshots(verified.scope);
       this.spendError =
         error instanceof Error ? error.message : 'Could not load spend';
     } finally {
@@ -1973,7 +2074,11 @@ export class AgentDetailView extends LitElement {
     const generation = this.sectionGeneration;
     const agentId = this.agentId;
     const read = () => {
-      if (generation !== this.sectionGeneration || agentId !== this.agentId)
+      if (
+        this.sessionsWithheld ||
+        generation !== this.sectionGeneration ||
+        agentId !== this.agentId
+      )
         return Promise.resolve();
       return this.readSessions(options);
     };
@@ -2012,6 +2117,7 @@ export class AgentDetailView extends LitElement {
     if (more) this.sessionsLoadingMore = true;
     else if (!options.refresh) this.sessionsLoading = true;
     this.sessionsError = null;
+    const access = readAgentAccess();
     try {
       const detail = await getAccountAgent(agentId, {
         include: ['sessions'],
@@ -2019,31 +2125,56 @@ export class AgentDetailView extends LitElement {
         session_limit: limit,
         session_offset: more ? this.sessions.length : 0,
       });
+      const verified = await access;
       if (generation !== this.sectionGeneration || agentId !== this.agentId)
         return;
-      this.checkSpendAccess(detail.agent);
-      const fresh = detail.sessions;
-      if (more) {
-        const shown = new Set(this.sessions.map((row) => row.id));
-        this.sessions = [
-          ...this.sessions,
-          ...fresh.filter((row) => !shown.has(row.id)),
-        ];
-      } else {
-        // Rows that new sessions pushed past the re-read stay too, so the
-        // list never loses a row and Load more continues after the last one.
-        const head = new Set(fresh.map((row) => row.id));
-        this.sessions =
-          this.sessions.length > limit
-            ? [...fresh, ...this.sessions.filter((row) => !head.has(row.id))]
-            : fresh;
-      }
-      this.sessionTotal =
+      this.checkAccess(detail, verified);
+      if (this.sessionsWithheld) return;
+      const rows = detail.sessions;
+      const total =
         typeof detail.session_total === 'number' ? detail.session_total : null;
+      // Older servers can omit the section or return an empty unpaged list.
+      // Evict old pages without preventing a later authorized refresh.
+      if (
+        !Array.isArray(rows) ||
+        (!rows.length && total === null && this.sessions.length)
+      ) {
+        this.clearSessions(false);
+      } else {
+        const fresh = rows.map((row) =>
+          this.spendWithheld || row.cost_withheld
+            ? withoutSessionSpend(row)
+            : row
+        );
+        // A new refusal must also remove old prices outside this page.
+        const previous = fresh.some((row) => row.cost_withheld)
+          ? this.sessions.map(withoutSessionSpend)
+          : this.sessions;
+        if (more) {
+          const merged = new Map(previous.map((row) => [row.id, row]));
+          for (const row of fresh) merged.set(row.id, row);
+          this.sessions = [...merged.values()];
+        } else {
+          // New sessions may have pushed previously loaded rows past the cap.
+          const head = new Set(fresh.map((row) => row.id));
+          this.sessions =
+            fresh.length === limit &&
+            previous.length > limit &&
+            total !== null &&
+            total > limit
+              ? [...fresh, ...previous.filter((row) => !head.has(row.id))]
+              : fresh;
+        }
+        this.sessionTotal = total;
+      }
       this.loadedSections.add('sessions');
       this.loadedSectionsAgentId = agentId;
     } catch (error) {
-      if (generation !== this.sectionGeneration) return;
+      const verified = await access;
+      if (generation !== this.sectionGeneration || agentId !== this.agentId)
+        return;
+      this.checkAccess(null, verified);
+      if (this.sessionsWithheld) return;
       this.sessionsError =
         error instanceof Error ? error.message : 'Could not load sessions';
     } finally {
@@ -2124,41 +2255,35 @@ export class AgentDetailView extends LitElement {
     // Drop the previous failure as the read starts, so Retry does not
     // keep the old banner up while the new read is in flight.
     this.usageError = null;
+    const access = readAgentAccess();
     try {
-      // The classic page has no live session to follow, so it re-reads the
-      // (cached) profile beside the usage and judges the reply against it.
-      const classic = !isNewConsole() && !currentConsoleSession();
-      const [detail, profile] = await Promise.all([
-        getAccountAgent(agentId, {
-          start_date: this.rangeStartDate(),
-          include: ['usage_by_model'],
-          lightweight: true,
-        }),
-        classic ? getUserProfile().catch(() => null) : Promise.resolve(null),
-      ]);
+      const detail = await getAccountAgent(agentId, {
+        start_date: this.rangeStartDate(),
+        include: ['usage_by_model'],
+        lightweight: true,
+      });
+      const verified = await access;
       if (
         generation !== this.sectionGeneration ||
         agentId !== this.agentId ||
         range !== this.budgetTimeRange
       )
         return;
-      // A reply for a reader who lost view_cost meanwhile, or one the server
-      // marked withheld, carries no figure the page may show.
-      if (classic) {
-        // An unreadable profile leaves the permissions unknown: no spend.
-        this.profilePermissions = profile ? (profile.permissions ?? null) : [];
-      }
-      this.checkSpendAccess(detail.agent);
-      this.modelCostWithheld = detail.agent?.cost_withheld === true;
-      this.usageByModel = this.modelCostVisible() ? detail.usage_by_model : [];
+      this.checkAccess(detail, verified);
+      this.usageByModel = this.spendWithheld
+        ? []
+        : (detail.usage_by_model ?? []);
       this.usageError = null;
       this.loadedSections.add('usage_by_model');
     } catch (error) {
+      const verified = await access;
       if (
         generation !== this.sectionGeneration ||
+        agentId !== this.agentId ||
         range !== this.budgetTimeRange
       )
         return;
+      this.checkAccess(null, verified);
       this.usageByModel = [];
       this.loadedSections.delete('usage_by_model');
       this.usageError =
@@ -2436,7 +2561,9 @@ export class AgentDetailView extends LitElement {
     });
   }
 
-  private getUsageForDisplayedModel(model: string): GatewayUsageByModel | null {
+  private getUsageForDisplayedModel(
+    model: string
+  ): ManagedAgentUsageByModel | null {
     const configuredBinding = this.getConfiguredModelBinding(model);
     const isConfiguredModel = !!configuredBinding;
     const configuredModelId =
@@ -2607,6 +2734,7 @@ export class AgentDetailView extends LitElement {
       this.spendWithheld ||
       aggregate.unpriced_requests === null ||
       aggregate.unpriced_requests ||
+      !Number.isFinite(aggregate.estimated_cost) ||
       aggregate.estimated_cost == null
     )
       return nothing;
@@ -3064,9 +3192,15 @@ export class AgentDetailView extends LitElement {
           ? (nextActivityAt ?? this.agent.last_request_at)
           : this.agent.last_request_at,
     };
-    if (payload.cost_withheld === true)
-      this.checkSpendAccess({ ...this.agent, cost_withheld: true });
-    if (type === 'model_gateway_call' && this.aggregate) {
+    if (payload.cost_withheld === true) {
+      forgetAgentSnapshots(this.access?.scope ?? null);
+      this.clearSpend();
+    }
+    if (type === 'model_gateway_call' && this.aggregate && !this.hideCost) {
+      // Only a refreshed aggregate can establish a missing historical subtotal.
+      const subtotal = this.aggregate.estimated_cost;
+      const price: unknown = payload.estimated_cost;
+      const priced = typeof price === 'number' && Number.isFinite(price);
       this.aggregate = {
         ...this.aggregate,
         total_requests: this.aggregate.total_requests + 1,
@@ -3077,10 +3211,9 @@ export class AgentDetailView extends LitElement {
           this.aggregate.failed_requests +
           ((payload.status_code ?? 200) >= 400 ? 1 : 0),
         estimated_cost:
-          this.aggregate.estimated_cost == null ||
-          payload.estimated_cost == null
-            ? this.aggregate.estimated_cost
-            : this.aggregate.estimated_cost + Number(payload.estimated_cost),
+          priced && typeof subtotal === 'number' && Number.isFinite(subtotal)
+            ? subtotal + price
+            : subtotal,
         // A call with tokens and no price is not a free call.
         unpriced_requests:
           // An explicit null; a payload masked for a reader without
@@ -3091,7 +3224,13 @@ export class AgentDetailView extends LitElement {
           payload.cost_source !== 'subscription' &&
           typeof this.aggregate.unpriced_requests === 'number'
             ? this.aggregate.unpriced_requests + 1
-            : this.aggregate.unpriced_requests,
+            : !priced &&
+                'estimated_cost' in payload &&
+                payload.cost_source !== 'subscription' &&
+                (payload.estimated_cost !== null ||
+                  Number(payload.total_tokens ?? 0) > 0)
+              ? null
+              : this.aggregate.unpriced_requests,
         last_request_at: nextActivityAt ?? this.aggregate.last_request_at,
         latest_model_alias:
           (payload.model_alias as string | null) ??
@@ -3197,7 +3336,7 @@ export class AgentDetailView extends LitElement {
     if (!review.revision && !review.unavailable) return;
     this.savingSessionConsent = true;
     try {
-      await updateAccountAgent(this.agentId, {
+      await this.updateAgent({
         others_may_start_sessions: review.value,
         ...(review.revision ? { access_revision: review.revision } : {}),
       });
@@ -3224,13 +3363,21 @@ export class AgentDetailView extends LitElement {
     }
   }
 
+  private async updateAgent(
+    changes: Parameters<typeof updateAccountAgent>[1]
+  ): Promise<void> {
+    const scope = this.access?.scope ?? null;
+    await updateAccountAgent(this.agentId, changes);
+    forgetAgentSnapshots(scope);
+  }
+
   private async saveSessionConsent(value: SessionStartConsent): Promise<void> {
     if (!this.agentId) return;
     if (this.comparesOwner) return this.reviewSessionConsent(value);
     this.savingSessionConsent = true;
     this.sessionConsentError = '';
     try {
-      await updateAccountAgent(this.agentId, {
+      await this.updateAgent({
         others_may_start_sessions: value,
       });
       await this.loadData();
@@ -3343,7 +3490,7 @@ export class AgentDetailView extends LitElement {
       !!review &&
       review.owner === this.selectedOwnerUserId;
     try {
-      await updateAccountAgent(this.agentId, {
+      await this.updateAgent({
         owner_user_id: this.selectedOwnerUserId || null,
         ...(review?.revision && review.owner === this.selectedOwnerUserId
           ? { access_revision: review.revision }
@@ -3517,7 +3664,7 @@ export class AgentDetailView extends LitElement {
     if (!this.agentId || !this.editableDisplayName.trim()) return;
     this.actionLoading = true;
     try {
-      await updateAccountAgent(this.agentId, {
+      await this.updateAgent({
         display_name: this.editableDisplayName.trim(),
       });
       await this.loadData();
@@ -3655,30 +3802,38 @@ export class AgentDetailView extends LitElement {
                         ></sl-skeleton>`
                   )}
                 </div>`
-              : html`<preloop-session-observer
-                  scope="managed_agent"
-                  .scopeId=${this.agentId}
-                  .sessions=${this.sessions}
-                  .selectedSessionId=${this.selectedSessionId}
-                  @session-selected=${(
-                    event: CustomEvent<{ sessionId: string }>
-                  ) => {
-                    this.selectedSessionId = event.detail.sessionId;
-                    const url = new URL(window.location.href);
-                    url.searchParams.set('session', event.detail.sessionId);
-                    window.history.replaceState(window.history.state, '', url);
-                  }}
-                  .talkAgent=${this.agent}
-                  layout="full"
-                  defaultReplayMode="timeline"
-                  .features=${{
-                    summaries: true,
-                    optimization:
-                      this.featureFlags.session_optimization === true,
-                    auditLinks: true,
-                    liveFollow: true,
-                  }}
-                ></preloop-session-observer>`
+              : this.sessionsWithheld
+                ? nothing
+                : html`<preloop-session-observer
+                    scope="managed_agent"
+                    .scopeId=${this.agentId}
+                    .hideCost=${this.hideCost}
+                    .sessions=${this.sessions}
+                    .selectedSessionId=${this.selectedSessionId}
+                    @session-selected=${(
+                      event: CustomEvent<{ sessionId: string }>
+                    ) => {
+                      if (this.sessionsWithheld) return;
+                      this.selectedSessionId = event.detail.sessionId;
+                      const url = new URL(window.location.href);
+                      url.searchParams.set('session', event.detail.sessionId);
+                      window.history.replaceState(
+                        window.history.state,
+                        '',
+                        url
+                      );
+                    }}
+                    .talkAgent=${this.agent}
+                    layout="full"
+                    defaultReplayMode="timeline"
+                    .features=${{
+                      summaries: true,
+                      optimization:
+                        this.featureFlags.session_optimization === true,
+                      auditLinks: true,
+                      liveFollow: true,
+                    }}
+                  ></preloop-session-observer>`
           }
           ${
             total !== null && this.sessions.length < total
@@ -3776,7 +3931,7 @@ export class AgentDetailView extends LitElement {
     if (!this.agentId) return;
     this.actionLoading = true;
     try {
-      await updateAccountAgent(this.agentId, { tags });
+      await this.updateAgent({ tags });
       await this.loadData();
     } catch (error) {
       console.error('Failed to update tags:', error);
@@ -4216,7 +4371,9 @@ export class AgentDetailView extends LitElement {
     }
     this.actionLoading = true;
     try {
+      const scope = this.access?.scope ?? null;
       await removeAccountAgent(this.agentId, { detachSubscriptions: true });
+      forgetAgentSnapshots(scope);
       window.location.href = '/console/agents';
     } catch (error) {
       console.error('Failed to remove managed agent:', error);
@@ -4257,7 +4414,7 @@ export class AgentDetailView extends LitElement {
     }
     this.actionLoading = true;
     try {
-      await updateAccountAgent(this.agentId, {
+      await this.updateAgent({
         ...decision,
         lifecycle_action: lifecycleAction,
         reason: agentLifecycleReason(lifecycleAction, 'agent page'),
