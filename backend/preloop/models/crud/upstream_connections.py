@@ -237,10 +237,25 @@ def write_token(
 ) -> None:
     """Replace a bearer or API key. The caller commits the transaction."""
     field = {"bearer": "token", "api_key": "api_key"}.get(server.auth_type)
-    if not field or not value.strip() or "\r" in value or "\n" in value:
+    service_key = server.auth_type == "oauth" and bool(row.agent_id or row.api_key_id)
+    if service_key:
+        field = "api_key"
+    if (
+        not field
+        or not value.strip()
+        or "\r" in value
+        or "\n" in value
+        or (
+            service_key
+            and (
+                not value.isascii() or not value.isprintable() or value != value.strip()
+            )
+        )
+    ):
         raise ConnectionUnavailableError(
             "Supply a valid token for this authentication type."
         )
+    row.is_service_key = service_key
     row.encrypted_config = encrypt_value(json.dumps({field: value}))
     row.state = "connected"
     row.sign_in_error = None
@@ -378,7 +393,7 @@ def assign(
     mode: str,
     user_id: UUID | None,
     token: str | None,
-) -> None:
+) -> UUID | None:
     """Replace a machine assignment and reset consent on every reassignment."""
     selector, owner, personal_key = principal(db, server, agent_id, key_id, lock=True)
     if personal_key:
@@ -388,7 +403,7 @@ def assign(
     # Also erase orphaned secrets and pending callbacks from older assignments.
     clear_machine(db, server_id=server.id, **selector)
     if mode == "unassigned":
-        return
+        return None
     if mode in {"owner", "member"}:
         target = owner if mode == "owner" else user_id
         if not target:
@@ -397,20 +412,21 @@ def assign(
         mode = "member"
         connection_owner = {"user_id": target}
     elif mode == "service":
-        if server.auth_type != "oauth" and not token:
+        if server.auth_type != "oauth" and token is None:
             raise ConnectionUnavailableError("Supply a restricted credential.")
         connection_owner = selector
     else:
         raise ConnectionUnavailableError("Unknown assignment mode.")
     row = owned(db, server, connection_owner, create=True)
     assert row is not None
-    if token and mode == "service":
+    if token is not None and mode == "service":
         write_token(server, row, token)
-    db.add(
-        models.UpstreamAssignment(
-            server_id=server.id, connection_id=row.id, mode=mode, **selector
-        )
+    assignment = models.UpstreamAssignment(
+        server_id=server.id, connection_id=row.id, mode=mode, **selector
     )
+    db.add(assignment)
+    db.flush()
+    return assignment.id
 
 
 def consent(
@@ -788,6 +804,13 @@ def machine_roster(
                 principal_id=uid,
                 principal_name=name,
                 mode=mode,
+                credential_kind=(
+                    "key"
+                    if row.is_service_key or server.auth_type != "oauth"
+                    else "oauth"
+                )
+                if row and mode == "service"
+                else None,
                 state=state or "disconnected",
                 sign_in_error=(
                     "expired" if row.state == "connecting" else row.sign_in_error

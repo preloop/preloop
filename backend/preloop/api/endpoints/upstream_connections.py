@@ -3,7 +3,7 @@
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, SecretStr
 from sqlalchemy.orm import Session
 
@@ -218,6 +218,7 @@ def set_assignment(
     kind: Literal["agent", "key"],
     principal_id: UUID,
     payload: AssignmentInput,
+    response: Response,
     server: models.MCPServer = Depends(server_for_member),
     current_user: models.User = Depends(interactive),
     db: Session = Depends(get_db_session),
@@ -234,18 +235,23 @@ def set_assignment(
         if current["id"] != payload.expected_assignment_id:
             raise HTTPException(409, "Assignment changed. Refresh before editing.")
     try:
-        connections.assign(
+        assignment_id = connections.assign(
             db,
             server,
             agent_id=principal_id if kind == "agent" else None,
             key_id=principal_id if kind == "key" else None,
             mode=payload.mode,
             user_id=payload.user_id,
-            token=payload.token.get_secret_value() if payload.token else None,
+            token=payload.token.get_secret_value()
+            if payload.token is not None
+            else None,
         )
     except connections.ConnectionUnavailableError as error:
         raise HTTPException(422, str(error)) from None
     db.commit()
+    # Keep the 204 contract while binding subsequent sign-in to this exact write.
+    if assignment_id:
+        response.headers["X-Assignment-Id"] = str(assignment_id)
 
 
 @router.post("/upstream-connections/{server_id}/authorize-token")
@@ -290,7 +296,7 @@ def authorize_service(
 
     require_admin(db, current_user)
     assignment = get_assignment(kind, principal_id, server, current_user, db)
-    if assignment["mode"] != "service":
+    if assignment["mode"] != "service" or assignment["credential_kind"] != "oauth":
         raise HTTPException(404, "Service connection unavailable.")
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
     row = connections.owned(db, server, selector)
@@ -324,6 +330,7 @@ def confirm_service(
     assignment = get_assignment(kind, principal_id, server, current_user, db)
     if (
         assignment["mode"] != "service"
+        or assignment["credential_kind"] != "oauth"
         or assignment["authorization_id"] != payload.authorization_id
     ):
         raise HTTPException(
@@ -333,6 +340,7 @@ def confirm_service(
     row = connections.owned(db, server, selector)
     if (
         not row
+        or row.is_service_key
         or row.state != "confirmation_required"
         or row.authorization_id != payload.authorization_id
     ):

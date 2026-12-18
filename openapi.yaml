@@ -65903,6 +65903,14 @@ components:
       description: Result of ``POST /auth/logout``.
     MCPServerCreate:
       properties:
+        agent_key_header:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Agent Key Header
+          description: Dedicated keys on OAuth servers use Bearer for Authorization
+            or the raw key for a custom header.
+          default: Authorization
         connection_mode:
           type: string
           enum:
@@ -65968,6 +65976,14 @@ components:
         the authenticated user in the endpoint handler.'
     MCPServerResponse:
       properties:
+        agent_key_header:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Agent Key Header
+          description: Dedicated keys on OAuth servers use Bearer for Authorization
+            or the raw key for a custom header.
+          default: Authorization
         connection_mode:
           type: string
           enum:
@@ -66108,6 +66124,14 @@ components:
       description: Schema for MCP server response.
     MCPServerUpdate:
       properties:
+        agent_key_header:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Agent Key Header
+          description: Dedicated keys on OAuth servers use Bearer for Authorization
+            or the raw key for a custom header.
+          default: Authorization
         connection_mode:
           type: string
           enum:
