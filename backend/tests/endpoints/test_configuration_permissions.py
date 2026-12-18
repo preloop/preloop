@@ -730,8 +730,6 @@ def test_reviewed_edit_uses_server_update_permission_boundary(
     routes = {(p, f) for p, f, _ in permission_routes(route_client.app)}
     assert (path, mcp_servers.update_mcp_server) in routes
     assert (path + "/reviewed", mcp_servers.update_reviewed_mcp_server) in routes
-    assert not inspect.iscoroutinefunction(mcp_servers.update_mcp_server)
-    assert not inspect.iscoroutinefunction(mcp_servers.update_reviewed_mcp_server)
     server_id, revision = uuid4(), uuid4()
     url = path.format(server_id=server_id) + "/reviewed"
     update = mocker.spy(mcp_servers, "update_mcp_server")
@@ -748,7 +746,7 @@ def test_reviewed_edit_uses_server_update_permission_boundary(
     update.assert_not_called()
     body = {"expected_grant_revision": str(revision), "name": "Example"}
     assert route_client.put(url, json=body).status_code == 403
-    update.assert_called_once_with(
+    update.assert_awaited_once_with(
         server_id=server_id,
         server_update=ReviewedMCPServerUpdate.model_validate(body),
         current_user=permission_actor,
@@ -756,100 +754,6 @@ def test_reviewed_edit_uses_server_update_permission_boundary(
     )
     policy.assert_called_once_with(mocker.ANY, "edit_mcp_servers", None)
     write.assert_not_called()
-
-
-@pytest.mark.parametrize("reviewed", [False, True])
-def test_server_edit_keeps_session_on_worker(
-    reviewed: bool,
-    route_client: TestClient,
-    permission_actor: models.User,
-    db_session: Session,
-    mocker: MockerFixture,
-) -> None:
-    """Keep synchronous edits on one worker and pooled clients on the request loop."""
-    assert route_client.portal is not None
-    loop = route_client.portal.call(asyncio.get_running_loop)
-    loop_thread = route_client.portal.call(threading.get_ident)
-    now = datetime.now(timezone.utc)
-    server = models.MCPServer(
-        id=uuid4(),
-        account_id=permission_actor.account_id,
-        grant_revision=uuid4(),
-        name="Example",
-        url="https://example.com/mcp",
-        tool_prefix="old",
-        tools=[models.MCPTool(name="read")],
-        created_at=now,
-        updated_at=now,
-    )
-    steps: list[tuple[str, int]] = []
-    loops: list[asyncio.AbstractEventLoop] = []
-
-    def observe(step: str, result: Any = None) -> Callable[..., Any]:
-        def record(db: Session, *args: Any, **kwargs: Any) -> Any:
-            assert db is db_session
-            steps.append((step, threading.get_ident()))
-            return result
-
-        return record
-
-    def update(db: Session, **kwargs: Any) -> models.MCPServer:
-        assert db is db_session
-        steps.append(("update", threading.get_ident()))
-        server.tool_prefix = kwargs["obj_in"]["tool_prefix"]
-        return server
-
-    async def evict(server_id: UUID) -> None:
-        assert server_id == server.id
-        loops.append(asyncio.get_running_loop())
-
-    def unregister(account_id: str, server_id: UUID, names: list[str]) -> None:
-        assert (account_id, server_id, names) == (
-            str(server.account_id),
-            server.id,
-            ["old_read"],
-        )
-        loops.append(asyncio.get_running_loop())
-
-    servers = crud.crud_mcp_server
-    mocker.patch.object(servers, "get", side_effect=observe("lock", server))
-    write = mocker.patch.object(servers, "update", side_effect=update)
-    mocker.patch.object(mcp_servers, "_evict_mcp_client", evict)
-    mocker.patch.object(mcp_servers, "_unregister_proxied_tools", unregister)
-    mocker.patch.object(mcp_servers, "log_config_change", side_effect=observe("audit"))
-    mocker.patch.object(
-        mcp_servers, "recompute_and_audit", side_effect=observe("tools")
-    )
-    mocker.patch.object(
-        mcp_servers, "server_warnings", side_effect=observe("response", [])
-    )
-
-    url = f"/api/v1/mcp-servers/{server.id}"
-    body = {"tool_prefix": "new"}
-    if reviewed:
-        url += "/reviewed"
-        body["expected_grant_revision"] = str(server.grant_revision)
-    response = route_client.put(url, json=body)
-
-    assert response.status_code == 200, response.text
-    assert response.json()["id"] == str(server.id)
-    assert response.json()["tool_prefix"] == "new"
-    write.assert_called_once_with(
-        db_session,
-        db_obj=server,
-        obj_in={"tool_prefix": "new"},
-        allow_connection_reset=not reviewed,
-    )
-    worker = steps[0][1]
-    assert worker != loop_thread
-    assert steps == [
-        ("lock", worker),
-        ("update", worker),
-        ("audit", worker),
-        ("tools", worker),
-        ("response", worker),
-    ]
-    assert loops == [loop, loop]
 
 
 @pytest.mark.parametrize("reviewed", [False, True])

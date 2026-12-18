@@ -5,6 +5,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { hasPermission } from '../permissions';
 import type { ConsoleSession } from '../console-session';
+import type { EditorSession } from '../utils/editor-session';
 import {
   saveSuggestedRules,
   suggestServerRules,
@@ -22,6 +23,7 @@ export class CodeRulePresets extends LitElement {
   @property() serverId = '';
   @property() toolName = '';
   @property({ attribute: false }) presets: CodePreset[] = [];
+  @property({ attribute: false }) editorSession?: EditorSession;
   /** The guided editor only offers checked SQL pairs for its selected route. */
   @property({ attribute: false }) session?: ConsoleSession;
   @property({ attribute: false }) verify?: (
@@ -204,15 +206,25 @@ export class CodeRulePresets extends LitElement {
       return;
     this.pending(preset.name);
     this.error = '';
+    const { editorSession, serverId, toolName } = this;
+    const verified = async (): Promise<boolean> =>
+      (!editorSession || (await editorSession.verified())) &&
+      editorSession === this.editorSession &&
+      this.isConnected &&
+      this.permitted() &&
+      this.serverId === serverId &&
+      this.toolName === toolName &&
+      this.presets.includes(preset);
     try {
-      const results = await saveSuggestedRules(this.serverId, preset.rules);
-      if (
-        this.session &&
-        (!this.isConnected ||
-          !this.permitted() ||
-          !this.presets.includes(preset))
-      )
-        return;
+      if (!(await verified())) return;
+      const results = await saveSuggestedRules(
+        serverId,
+        preset.rules,
+        undefined,
+        undefined,
+        { retryAuth: false }
+      );
+      if (!(await verified())) return;
       this.dispatchEvent(
         new CustomEvent('code-rules-added', {
           detail: { results },
@@ -225,6 +237,7 @@ export class CodeRulePresets extends LitElement {
         await this.checkSaved(preset);
       }
     } catch (error) {
+      if (!(await verified())) return;
       this.error = this.session
         ? 'Could not save the preset. Check your access and try Add again.'
         : error instanceof Error

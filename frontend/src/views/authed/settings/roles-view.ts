@@ -23,6 +23,7 @@ import {
   getUserProfile,
   invalidateUserProfileCache,
   onApiCachesInvalidated,
+  tokenSubject,
 } from '../../../api';
 import { REST_API_PREFIX } from '../../../api-path';
 import { hasPermission, type UserPermissions } from '../../../permissions';
@@ -181,14 +182,18 @@ export class RolesView extends LitElement {
   ];
 
   private generation = 0;
+  private session?: EditorSession;
+  private confirming?: Role;
   private unsubscribe?: () => void;
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.unsubscribe = onApiCachesInvalidated(() => {
+    // Stay subscribed after a refusal or logout. A new membership gets a
+    // fresh catalogue, never the previous editor or its confirmation.
+    this.unsubscribe = onApiCachesInvalidated((reason) => {
+      if (reason === 'refresh' && (this.catalog || this.loading)) return;
       this.reset();
       const generation = this.generation;
-      // The API retires the shared profile after notifying listeners.
       queueMicrotask(() => {
         if (
           generation === this.generation &&
@@ -206,12 +211,56 @@ export class RolesView extends LitElement {
     super.disconnectedCallback();
   }
 
+  private async renew(session: EditorCheck): Promise<boolean> {
+    // An initial load or save verification already discards superseded reads.
+    if (!this.catalog) return true;
+    const revision = session.revision;
+    const current = () => session.current && revision === session.revision;
+    if ((await getFeatures()).features?.rbac !== true || !current())
+      return false;
+    const profile = await getUserProfile();
+    if (
+      !current() ||
+      !session.matches(profile) ||
+      this.actor !== editorIdentity(profile)
+    )
+      return false;
+    const catalog = await getRoles(current, true);
+    if (!current()) return false;
+    if (this.confirming)
+      return this.canSave(
+        this.confirming,
+        undefined,
+        catalog,
+        profile.permissions
+      );
+    const role = this.editing;
+    if (role || this.busy) {
+      if (catalog.can_manage !== true || !Array.isArray(catalog.permissions))
+        return false;
+      // The submitted definition may already be visible. Check it against
+      // the expected result in write(), never against the previous definition.
+      if (this.busy) return true;
+      if (
+        role &&
+        !this.canSave(role, [...this.selected], catalog, profile.permissions)
+      )
+        return false;
+    }
+    this.catalog = catalog;
+    return true;
+  }
+
   private reset(): void {
     ++this.generation;
+    this.session?.dispose();
+    this.session = undefined;
+    this.confirming = undefined;
     this.catalog = undefined;
     this.editing = undefined;
     this.selected = new Set();
     this.held = [];
+    this.search = '';
     this.actor = undefined;
     this.error = '';
     this.loading = this.busy = false;
@@ -220,22 +269,40 @@ export class RolesView extends LitElement {
   private async load(): Promise<void> {
     this.reset();
     const generation = this.generation;
-    const current = () => this.isConnected && generation === this.generation;
+    const session = new EditorSession(
+      (active) => this.renew(active),
+      () => this.reset()
+    );
+    this.session = session;
+    const current = () =>
+      this.isConnected && generation === this.generation && session.current;
+    if (!session.current) return;
     this.loading = true;
     try {
-      if ((await getFeatures()).features?.rbac !== true || !current()) return;
-      const profile = await getUserProfile();
-      if (!current() || !hasPermission(profile.permissions, 'view_users'))
-        return;
-      const catalog = await getRoles(current, true);
-      if (!current()) return;
-      this.actor = JSON.stringify([profile.account_id, profile.id]);
+      const access = await session.read(async (fresh) => {
+        if ((await getFeatures()).features?.rbac !== true || !fresh()) return;
+        const profile = await getUserProfile();
+        if (
+          !fresh() ||
+          !profile?.id ||
+          !profile.account_id ||
+          profile.enroll_only ||
+          !hasPermission(profile.permissions, 'view_users') ||
+          (tokenSubject(localStorage.getItem('accessToken')) &&
+            !session.matches(profile))
+        )
+          return;
+        return { profile, catalog: await getRoles(fresh, true) };
+      });
+      if (!access || !current()) return;
+      const { profile, catalog } = access;
+      this.actor = editorIdentity(profile);
       this.held = profile.permissions;
       this.catalog = catalog;
     } catch (error) {
       if (current()) this.error = (error as Error).message;
     } finally {
-      if (current()) this.loading = false;
+      if (generation === this.generation) this.loading = false;
     }
     this.catalog = catalog;
     return true;
@@ -388,29 +455,33 @@ export class RolesView extends LitElement {
   }
 
   private async write(role: Role, form?: FormData): Promise<void> {
-    if (this.busy || role.is_system_role !== false) return;
+    if (this.busy || this.confirming || role.is_system_role !== false) return;
     const generation = this.generation;
-    const token = localStorage.getItem('accessToken');
+    const session = this.session;
+    if (!session) return;
     const current = () =>
       this.isConnected &&
       this.canManage &&
       generation === this.generation &&
-      token === localStorage.getItem('accessToken') &&
+      session.current &&
       (form
         ? this.editing === role
         : this.catalog?.roles.includes(role) === true);
     if (!current()) return;
-    if (
-      !form &&
-      !(await confirmDialog({
-        title: 'Delete role?',
-        message: 'Delete “' + role.name + '”? This cannot be undone.',
-        confirmLabel: 'Delete role',
-        variant: 'danger',
-      }))
-    )
-      return;
-    if (!current() || this.busy) return;
+    if (!form) {
+      this.confirming = role;
+      try {
+        const confirmed = await confirmDialog({
+          title: 'Delete role?',
+          message: 'Delete “' + role.name + '”? This cannot be undone.',
+          confirmLabel: 'Delete role',
+          variant: 'danger',
+        });
+        if (!confirmed || !current() || this.busy) return;
+      } finally {
+        if (this.confirming === role) this.confirming = undefined;
+      }
+    }
     this.busy = true;
     this.error = '';
     const expected: Role = {
@@ -422,29 +493,25 @@ export class RolesView extends LitElement {
     try {
       // Check the original role as well as the proposed grants. An unchanged
       // ID does not imply the same access after another administrator's edit.
-      invalidateUserProfileCache();
-      const profile = await getUserProfile();
+      const allowed = await session.read(async (fresh) => {
+        invalidateUserProfileCache();
+        const profile = await getUserProfile();
+        if (!fresh() || !current()) return false;
+        if (
+          this.actor !== editorIdentity(profile) ||
+          !hasPermission(profile.permissions, 'view_users')
+        )
+          throw new Error('Access changed. Reload before editing roles.');
+        const latest = await getRoles(() => fresh() && current(), true);
+        return this.canSave(
+          role,
+          form ? permissionNames(expected) : undefined,
+          latest,
+          profile.permissions
+        );
+      });
       if (!current()) return;
-      if (
-        this.actor !== JSON.stringify([profile.account_id, profile.id]) ||
-        !hasPermission(profile.permissions, 'view_users')
-      )
-        throw new Error('Access changed. Reload before editing roles.');
-      const latest = await getRoles(current, true);
-      if (!current()) return;
-      if (
-        latest.can_manage !== true ||
-        !Array.isArray(latest.permissions) ||
-        (role.id &&
-          !sameRole(
-            latest.roles.find((r) => r.id === role.id),
-            role
-          )) ||
-        (form &&
-          [...permissionNames(role), ...permissionNames(expected)].some(
-            (name) => !this.canGrant(name, latest, profile.permissions)
-          ))
-      )
+      if (!allowed)
         throw new Error(
           'The role or available permissions changed. Reload and review access before saving.'
         );
@@ -454,6 +521,7 @@ export class RolesView extends LitElement {
           (role.id ? '/' + encodeURIComponent(role.id) : ''),
         {
           isCurrent: current,
+          retryAuth: false,
           method: form ? (role.id ? 'PUT' : 'POST') : 'DELETE',
           headers: { 'Content-Type': 'application/json' },
           body: form
@@ -475,11 +543,13 @@ export class RolesView extends LitElement {
       }
       if (!current()) return;
       const id = role.id || (await response.json().catch(() => null))?.id;
-      if (!current()) return;
+      if (!(await session.verified()) || !current()) return;
+      const actor = this.actor;
       invalidateUserProfileCache();
       await this.load();
       if (
         !this.isConnected ||
+        actor !== this.actor ||
         this.generation !== generation + 1 ||
         !this.catalog
       )

@@ -186,17 +186,8 @@ export class ToolRulePage extends LitElement {
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
   private identity = '';
-  private token: string | null = null;
-  private unsubscribe?: () => void;
-  private releaseScope?: () => void;
+  private review?: EditorSession;
   @state() private receipt = '';
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.unsubscribe = onApiCachesInvalidated(() => {
-      if (!this.scoped || this.token !== this.reviewIdentity()) this.retire();
-    });
-  }
 
   private retire(
     message = 'Your session changed. Reopen the rule to review it.'
@@ -214,7 +205,7 @@ export class ToolRulePage extends LitElement {
 
   private current(version: number): boolean {
     if (!this.isConnected || version !== this.loadVersion) return false;
-    if (this.token !== this.reviewIdentity()) {
+    if (!this.scoped && !this.review?.current) {
       this.retire();
       return false;
     }
@@ -502,8 +493,7 @@ export class ToolRulePage extends LitElement {
   }
 
   disconnectedCallback(): void {
-    this.unsubscribe?.();
-    this.releaseScope?.();
+    this.review?.dispose();
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
@@ -518,6 +508,21 @@ export class ToolRulePage extends LitElement {
     this.ready = false;
     this.saving = false;
     this.receipt = '';
+    this.review?.dispose();
+    this.review = new EditorSession(
+      async (review) => {
+        if (!this.ready) {
+          // Supersede an unfinished load before it can expose old controls.
+          void this.load(true);
+          return true;
+        }
+        const profile = await editorProfile();
+        return (
+          review.matches(profile) && editorIdentity(profile) === this.identity
+        );
+      },
+      () => this.retire()
+    );
     this.identity = '';
     this.canWorkflows = false;
     this.createWorkflow = false;
@@ -568,7 +573,8 @@ export class ToolRulePage extends LitElement {
       if (
         cache &&
         (profile.id !== cache.scope.effectivePerson ||
-          profile.account_id !== cache.scope.account)
+          profile.account_id !== cache.scope.account ||
+          (profile.person_id ?? profile.id) !== cache.scope.person)
       ) {
         this.retire();
         return;
@@ -1510,12 +1516,15 @@ export class ToolRulePage extends LitElement {
     ) {
       await checkTools(this.tools);
     }
-    if (!this.current(version)) return false;
-    if (!remove && this.needsWorkflow) {
-      if (!this.workflow)
-        throw new ReviewChanged('Choose an approval workflow.');
+    if (!fresh() || !this.current(version)) return false;
+    if (!remove && this.draft.action === 'require_approval' && this.workflow)
       await checkWorkflow(this.workflow);
     }
+    return this.current(version);
+  }
+
+  private async verified(version: number): Promise<boolean> {
+    if (!this.scoped) await this.review?.verified();
     return this.current(version);
   }
 

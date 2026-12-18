@@ -1,9 +1,16 @@
+import { ConsoleReadCache } from '../../../console-read-cache';
+import { setConsoleSession } from '../../../console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../../utils/console-preferences';
 import { memberToken, renewMember } from '../../../test-helpers/member-token';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { memberToken } from '../../../test-helpers/member-token';
 import { invalidateApiCaches } from '../../../api';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
+import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import './roles-view';
 
 describe('Role definitions', () => {
@@ -22,6 +29,9 @@ describe('Role definitions', () => {
           ? { features: { rbac: entitled } }
           : path.includes('/auth/users/me')
             ? {
+                id: 'member',
+                person_id: 'person',
+                account_id: 'account',
                 permissions: [
                   'view_users',
                   'view_policies',
@@ -95,6 +105,369 @@ describe('Role definitions', () => {
     expect(root.textContent).to.include('unavailable');
     expect(fetch.getCalls().some((c) => String(c.args[0]).includes('/roles')))
       .to.be.false;
+  });
+
+  it('retains the focused custom role and grants across membership renewal', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const field = root.querySelector<HTMLInputElement>('#name')!;
+    field.value = 'Custom observer';
+    const grant = root.querySelector<HTMLInputElement>('[value=view_tools]')!;
+    grant.click();
+    field.focus();
+    field.setSelectionRange(2, 6);
+    renewMember(memberToken(2));
+    await waitUntil(
+      () =>
+        fetch.withArgs('/api/v1/roles?include_permissions=true').callCount >= 2
+    );
+    expect(root.querySelector('#name') === field).to.be.true;
+    expect(root.activeElement === field).to.be.true;
+    expect([field.selectionStart, field.selectionEnd]).to.deep.equal([2, 6]);
+    expect(grant.checked).to.be.true;
+    root.querySelector('form')!.requestSubmit();
+    const update = fetch.withArgs('/api/v1/roles/two');
+    await waitUntil(() => update.called);
+    expect(update.calledOnce).to.be.true;
+    expect(JSON.parse(update.firstCall.args[1].body)).to.deep.include({
+      name: 'Custom observer',
+      permissions: ['view_policies', 'view_tools'],
+    });
+  });
+
+  for (const phase of ['load', 'verify', 'submit', 'readback']) {
+    it(
+      'preserves one custom role creation across renewal during ' + phase,
+      async () => {
+        localStorage.setItem('accessToken', memberToken(1));
+        const roles: unknown[] = [];
+        const list = fetch.withArgs('/api/v1/roles?include_permissions=true');
+        const create = fetch.withArgs('/api/v1/roles');
+        let renewed = false;
+        const renew = (at: string): void => {
+          if (!renewed && phase === at) {
+            renewed = true;
+            renewMember(memberToken(2));
+          }
+        };
+        list.callsFake(async () => {
+          renew(
+            create.called
+              ? 'readback'
+              : list.callCount === 1
+                ? 'load'
+                : 'verify'
+          );
+          return Response.json({
+            roles,
+            can_manage: true,
+            permissions: [{ name: 'view_tools', category: 'tools' }],
+          });
+        });
+        create.callsFake(async (_, init) => {
+          renew('submit');
+          const row = {
+            ...JSON.parse(init.body),
+            id: 'created',
+            is_system_role: false,
+          };
+          roles.push(row);
+          return Response.json(row);
+        });
+        const root = await mount();
+        root.querySelector<HTMLElement>('view-header sl-button')!.click();
+        await waitUntil(() => !!root.querySelector('form'));
+        root.querySelector<HTMLInputElement>('#name')!.value = 'Observer';
+        root.querySelector<HTMLInputElement>('[value=view_tools]')!.click();
+        root.querySelector('form')!.requestSubmit();
+        root.querySelector('form')!.requestSubmit();
+        await waitUntil(() => !!root.querySelector('[data-edit]'));
+        expect(renewed).to.be.true;
+        expect(create.callCount).to.equal(1);
+        expect(JSON.parse(create.firstCall.args[1].body)).to.deep.include({
+          name: 'Observer',
+          permissions: ['view_tools'],
+        });
+        expect(list.lastCall.calledAfter(create.firstCall)).to.be.true;
+        expect(root.textContent).to.contain('Observer');
+        expect(root.querySelector('[role=alert]')).to.be.null;
+      }
+    );
+  }
+
+  for (const change of [
+    'manager',
+    'person',
+    'member',
+    'permissions',
+    'missing account',
+    'definition',
+  ]) {
+    it('retires the role on renewal with changed ' + change, async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      const root = await mount();
+      root.querySelector<HTMLElement>('[data-edit]')!.click();
+      await waitUntil(() => !!root.querySelector('form'));
+      const form = root.querySelector('form')!;
+      if (change === 'manager') manager = false;
+      else if (change === 'definition') {
+        fetch
+          .withArgs('/api/v1/roles?include_permissions=true')
+          .callsFake(async () =>
+            Response.json({ can_manage: true, roles: [], permissions: [] })
+          );
+      } else {
+        fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+          Response.json({
+            id: change === 'member' ? 'different' : 'member',
+            account_id: change === 'missing account' ? undefined : 'account',
+            person_id: change === 'person' ? 'different' : 'person',
+            permissions:
+              change === 'permissions'
+                ? ['view_users']
+                : ['view_users', 'view_policies', 'view_tools', 'manage_tools'],
+          })
+        );
+      }
+      renewMember(memberToken(2));
+      await waitUntil(() => !root.querySelector('form'));
+      form.dispatchEvent(new SubmitEvent('submit'));
+      expect(fetch.withArgs('/api/v1/roles/two').called).to.be.false;
+    });
+  }
+
+  for (const enabled of [false, true]) {
+    it(`renews the mounted custom editor once and withdraws it on cache disposal (new frame ${enabled})`, async () => {
+      setNewConsoleForTest(enabled);
+      const cache = new ConsoleReadCache({
+        account: 'account',
+        effectivePerson: 'member',
+        person: 'person',
+        scope: 'test',
+        accessRevision: 'one',
+      });
+      setConsoleSession({
+        enabled,
+        cache,
+        permissions: [
+          'view_users',
+          'view_policies',
+          'view_tools',
+          'manage_tools',
+        ],
+      });
+      localStorage.setItem('refreshToken', 'initial');
+      try {
+        const root = await mount();
+        root.querySelector<HTMLElement>('[data-edit]')!.click();
+        await waitUntil(() => !!root.querySelector('form'));
+        const form = root.querySelector('form')!;
+        const me = fetch.withArgs('/api/v1/auth/users/me');
+        me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+        const renew = fetch
+          .withArgs('/api/v1/auth/refresh')
+          .callsFake(async () =>
+            Response.json({
+              access_token: memberToken(2),
+              refresh_token: 'next',
+            })
+          );
+        const put = fetch
+          .withArgs('/api/v1/roles/two')
+          .callsFake(async () => Response.json({}, { status: 401 }));
+        form.requestSubmit();
+        await waitUntil(() => !!root.querySelector('[role=alert]'));
+        expect(renew.calledOnce).to.equal(true);
+        expect(put.calledOnce).to.equal(true);
+        cache.dispose();
+        await waitUntil(() => !root.querySelector('form'));
+        form.dispatchEvent(new SubmitEvent('submit'));
+        expect(put.calledOnce).to.equal(true);
+      } finally {
+        setConsoleSession(null);
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
+  it('does not retry a refused role save under a renewed membership', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const put = fetch.withArgs('/api/v1/roles/two');
+    put.callsFake(async () => {
+      renewMember(memberToken(2));
+      return new Response('{}', { status: 401 });
+    });
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(put.callCount).to.equal(1);
+    expect(fetch.withArgs('/api/v1/auth/refresh').called).to.be.false;
+  });
+
+  it('retires a foreign draft and loads a new membership while mounted', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const form = root.querySelector('form')!;
+    root.querySelector<HTMLInputElement>('#name')!.value = 'Unsaved change';
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new Event('auth-change'));
+    await waitUntil(() => root.textContent!.includes('unavailable'));
+    fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      Response.json({
+        id: 'other',
+        account_id: 'second',
+        permissions: ['view_users'],
+      })
+    );
+    fetch
+      .withArgs('/api/v1/roles?include_permissions=true')
+      .callsFake(async () =>
+        Response.json({
+          can_manage: false,
+          roles: [
+            {
+              id: 'three',
+              name: 'New reader',
+              is_system_role: false,
+              permissions: [],
+            },
+          ],
+          permissions: [{ name: 'view_tools', category: 'tools' }],
+        })
+      );
+    renewMember(memberToken(2, 'other', 'second'));
+    await waitUntil(() => root.textContent!.includes('New reader'));
+    form.dispatchEvent(new SubmitEvent('submit'));
+    expect(root.querySelector('form, [data-edit], [role=status]')).to.be.null;
+    expect(fetch.withArgs('/api/v1/roles/two').called).to.be.false;
+  });
+
+  it('drops a late verification after a direct membership switch', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const list = fetch.withArgs('/api/v1/roles?include_permissions=true');
+    let finish!: (response: Response) => void;
+    list
+      .onCall(list.callCount)
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => list.callCount === 2);
+    fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      Response.json({
+        id: 'other',
+        account_id: 'second',
+        permissions: ['view_users'],
+      })
+    );
+    manager = false;
+    renewMember(memberToken(2, 'other', 'second'));
+    await waitUntil(
+      () => list.callCount === 3 && root.textContent!.includes('Custom roles')
+    );
+    finish(Response.json({ roles: [], permissions: [], can_manage: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(root.querySelector('form, [data-edit], [role=status]')).to.be.null;
+    expect(fetch.withArgs('/api/v1/roles/two').called).to.be.false;
+  });
+
+  it('allows mounted re-entry after view permission is restored', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const me = fetch.withArgs('/api/v1/auth/users/me');
+    me.onCall(me.callCount).resolves(
+      Response.json({
+        id: 'member',
+        account_id: 'account',
+        person_id: 'person',
+        permissions: [],
+      })
+    );
+    renewMember(memberToken(2));
+    await waitUntil(() => root.textContent!.includes('unavailable'));
+    renewMember(memberToken(3));
+    await waitUntil(() => !!root.querySelector('[data-edit]'));
+    expect(root.querySelector('form, [role=status]')).to.be.null;
+  });
+
+  it('lets a newer renewal supersede a pending verification before submit', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    let finish!: (response: Response) => void;
+    const me = fetch.withArgs('/api/v1/auth/users/me');
+    const before = me.callCount;
+    me.onCall(before).returns(
+      new Promise<Response>((resolve) => (finish = resolve))
+    );
+    renewMember(memberToken(2));
+    await waitUntil(() => me.callCount > before);
+    root.querySelector('form')!.requestSubmit();
+    renewMember(memberToken(3));
+    const update = fetch.withArgs('/api/v1/roles/two');
+    await waitUntil(() => update.called);
+    finish(Response.json({ permissions: [] }));
+    await waitUntil(() => !!root.querySelector('[data-edit]'));
+    expect(update.callCount).to.equal(1);
+    expect(root.querySelector('[role=status]')).to.be.null;
+  });
+
+  it('supersedes a pending initial catalogue before its old response arrives', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const list = fetch.withArgs('/api/v1/roles?include_permissions=true');
+    let finish!: (response: Response) => void;
+    list
+      .onFirstCall()
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const page = await fixture(html`<roles-view></roles-view>`);
+    await waitUntil(() => list.called);
+    renewMember(memberToken(2));
+    await waitUntil(() => !!page.shadowRoot!.querySelector('[data-edit]'));
+    finish(Response.json({ roles: [], can_manage: false }));
+    await page.updateComplete;
+    expect(page.shadowRoot!.querySelector('[data-edit]')).to.exist;
+    expect(page.shadowRoot!.querySelector('[role=status]')).to.be.null;
+  });
+
+  it('checks a renewal inside the renewal read without waiting on itself', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const list = fetch.withArgs('/api/v1/roles?include_permissions=true');
+    list.onCall(list.callCount).callsFake(async () => {
+      renewMember(memberToken(3));
+      return Response.json({ roles: [], can_manage: false });
+    });
+    renewMember(memberToken(2));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('[data-edit]'));
+    expect(fetch.withArgs('/api/v1/roles/two').callCount).to.equal(1);
+  });
+
+  it('keeps a pending delete confirmation bound to the reviewed role on renewal', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit] + sl-button')!.click();
+    renewMember(memberToken(2));
+    await waitUntil(
+      () =>
+        fetch.withArgs('/api/v1/roles?include_permissions=true').callCount === 2
+    );
+    expect(fetch.withArgs('/api/v1/roles/two').called).to.be.false;
+    await answerConfirmDialog(true);
+    await waitUntil(() => fetch.withArgs('/api/v1/roles/two').called);
+    expect(fetch.withArgs('/api/v1/roles/two').callCount).to.equal(1);
   });
 
   it('retires the editor on lost access during renewal', async () => {
@@ -210,11 +583,13 @@ describe('Role definitions', () => {
   });
 
   it('does not imply an inactive or unheld grant', async () => {
-    fetch
-      .withArgs('/api/v1/auth/users/me')
-      .callsFake(async () =>
-        Response.json({ permissions: ['view_users', 'manage_agents'] })
-      );
+    fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      Response.json({
+        id: 'member',
+        account_id: 'account',
+        permissions: ['view_users', 'manage_agents'],
+      })
+    );
     fetch
       .withArgs('/api/v1/roles?include_permissions=true')
       .callsFake(async () =>

@@ -1,4 +1,4 @@
-import { memberToken } from '../test-helpers/member-token';
+import { memberToken, renewMember } from '../test-helpers/member-token';
 import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -508,6 +508,77 @@ describe('New Tools · server preset', () => {
     await waitUntil(() => button(root, label));
     await review();
   }
+
+  it('restarts an interrupted check on the latest renewal without repeating Apply', async () => {
+    await detail();
+    const apply = button(root, 'Apply preset')!;
+    confirmSave = true;
+    let resume!: () => void;
+    delay = new Promise((resolve) => (resume = resolve));
+    apply.click();
+    await waitUntil(() => summaryReads === 2);
+    renewMember(memberToken(2));
+    await waitUntil(() => summaryReads > 2);
+    delay = undefined;
+    renewMember(memberToken(3));
+    await waitUntil(() => root.textContent!.includes('Preset applied'));
+    resume();
+    await aTimeout(20);
+    expect(posts).to.deep.equal(['/mcp-servers/records/rule-suggestions/save']);
+  });
+
+  for (const change of ['none', 'grant', 'permission', 'login', 'person']) {
+    it(
+      'binds the open native preset to renewed authority · ' + change,
+      async () => {
+        Object.assign(server, { grant_revision: 'initial' });
+        await detail();
+        const apply = button(root, 'Apply preset')!;
+        if (change === 'permission') profile.permissions = ['view_tools'];
+        if (change === 'grant')
+          Object.assign(server, { grant_revision: 'later' });
+        if (change === 'person') profile.person_id = 'other';
+        renewMember(
+          change === 'login'
+            ? 'x.' +
+                btoa(
+                  JSON.stringify({
+                    sub: 'member',
+                    account_id: 'account',
+                    sid: 'other',
+                  })
+                ) +
+                '.x'
+            : memberToken(2)
+        );
+        if (change === 'none') {
+          await waitUntil(() => summaryReads > 1);
+          expect(button(root, 'Apply preset') === apply).to.equal(true);
+        } else {
+          await waitUntil(() => !button(root, 'Apply preset'));
+          apply.click();
+        }
+        expect(posts).to.be.empty;
+      }
+    );
+  }
+
+  it('checks the original service revision across a submitted native preset', async () => {
+    Object.assign(server, { grant_revision: 'initial' });
+    await detail();
+    confirmSave = true;
+    let resume!: () => void;
+    saving = new Promise((resolve) => (resume = resolve));
+    button(root, 'Apply preset')!.click();
+    await waitUntil(() => posts.length === 1);
+    Object.assign(server, { grant_revision: 'later' });
+    renewMember(memberToken(2));
+    resume();
+    await waitUntil(() => !root.textContent!.includes('Saving reviewed rules'));
+    await aTimeout(25);
+    expect(root.textContent).not.to.include('Preset applied');
+    expect(posts).to.have.length(1);
+  });
 
   it('does not weaken existing approval rules on reads', async () => {
     tools[0].access_rules = [{ ...existing, action: 'require_approval' }];

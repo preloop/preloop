@@ -1,3 +1,4 @@
+import type { EditorSession } from '../utils/editor-session';
 import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
 import './code-rule-presets';
 import { LitElement, html, css, nothing } from 'lit';
@@ -91,6 +92,7 @@ export class ServerRuleSuggestions extends LitElement {
   /** Keep authoring available when a server has no starter suggestions. */
   @property({ type: Boolean }) authoring = false;
 
+  @property({ attribute: false }) editorSession?: EditorSession;
   @property({ attribute: false }) planReview?: PlanSuggestionReview;
 
   @state() private _filter = '';
@@ -466,17 +468,28 @@ export class ServerRuleSuggestions extends LitElement {
     }
     this._saving = true;
     this._error = null;
+    const session = this.editorSession;
+    const verified = async (): Promise<boolean> =>
+      (!session || (await session.verified())) &&
+      session === this.editorSession &&
+      this._current(review);
     try {
-      const results = await saveSuggestedRules(
-        review.serverId,
-        chosen.map(({ tool, expression, action, description }) => ({
-          tool,
-          expression,
-          action,
-          description,
-        }))
-      );
-      if (this._current(review)) this._finish(results);
+      if (!(await verified())) return;
+      const results = this.planReview
+        ? await this.planReview.save(this._data!, chosen)
+        : await saveSuggestedRules(
+            review.serverId,
+            chosen.map(({ tool, expression, action, description }) => ({
+              tool,
+              expression,
+              action,
+              description,
+            })),
+            undefined,
+            undefined,
+            { retryAuth: false }
+          );
+      if (await verified()) this._finish(results);
     } catch (err: any) {
       if (!this._current(review)) return;
       this._error = err?.message || 'The rules could not be saved.';
@@ -635,6 +648,7 @@ export class ServerRuleSuggestions extends LitElement {
     const presets =
       !this.planReview && data?.code_presets?.length
         ? html`<code-rule-presets
+            .editorSession=${this.editorSession}
             .serverId=${this.serverId}
             .presets=${data.code_presets}
             @code-rules-added=${(e: CustomEvent) => this._finish(e.detail.results)}

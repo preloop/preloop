@@ -99,6 +99,22 @@ export function completeInventory(
   );
 }
 
+export function presetService(server: MCPServer): string {
+  return JSON.stringify([
+    server.id,
+    server.name,
+    server.url,
+    server.updated_at,
+    server.last_scan_at,
+    server.auth_type,
+    server.connection_mode,
+    server.tool_prefix,
+    server.status,
+    server.connection_state,
+    server.transport,
+  ]);
+}
+
 /** Compare the reviewed targets independently of API row order or table filters. */
 export function presetSnapshot(
   server: MCPServer,
@@ -109,14 +125,7 @@ export function presetSnapshot(
   return JSON.stringify([
     user?.account_id,
     user?.id,
-    server.id,
-    server.name,
-    server.url,
-    server.updated_at,
-    server.last_scan_at,
-    server.auth_type,
-    server.connection_mode,
-    server.tool_prefix,
+    presetService(server),
     workflows.find((policy) => policy.is_default)?.id,
     tools
       .map((tool) =>

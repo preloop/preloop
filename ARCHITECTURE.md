@@ -9,41 +9,6 @@ gateway. Container and runner capture mask the same issued values before deliver
 see [agent isolation](docs/security/agent-isolation.md) for credential visibility
 and lifetime limits.
 
-Custom agent setup checks the issued credential through
-`GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use`.
-**Models only** requires a successful model gateway request. **MCP tools only**
-requires a successful tool call, even without a runtime session. **Both** accepts
-either and names the confirmed path. Only completed calls for that key and agent
-since issuance count. Authentication, discovery, pending approval and failed
-calls cannot finish setup. Agent activity totals still include failed calls.
-
-Agent list, control and detail reads check agent visibility independently of
-session and cost access. A restricted agent keeps its identity. When
-`cost_withheld` is true, the summary's `estimated_cost`, price coverage and
-subscription estimate are null. Detail returns a null aggregate and no model
-rows. A permitted session keeps its token counts with `cost_is_known=false`,
-`cost_withheld=true` and null cost and USD savings. When `sessions_withheld`
-is true, discard cached sessions and activity. Their arrays are empty and
-`session_total` is null.
-
-A null amount without withholding means pricing is unavailable or unread.
-A positive unpriced request count marks missing prices. Null coverage means
-it was unchecked or withheld. Clients must preserve these distinctions on
-refresh. Older numeric decoders may reject null, and readers that substitute
-zero can display a false price.
-
-Standalone session reads apply the same cost decision after checking session
-access and ownership. A reader without cost access keeps the permitted
-sessions, request counts, tokens and captured content. Cost ordering falls
-back to last activity before pagination. Detail, interactions, activity,
-requests and stored gateway events withhold structured prices and savings.
-For these readers, keyword matches, ranks and previews use gateway text
-without generated charge fields. User messages and tool inputs stay intact.
-Readers must discard cached amounts on a withheld response, including amounts
-on related sessions and earlier pages. A session end event shared across
-the account always withholds cost. An authorized reader can refresh the
-session to get its current amount.
-
 Policy variable references are resolved by the CLI from the operator's local
 environment before upload. API validation, application, and version restore
 preserve submitted values; the shared policy applier does no environment

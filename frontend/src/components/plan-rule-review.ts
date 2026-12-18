@@ -1,3 +1,4 @@
+import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { html, nothing, type TemplateResult } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import {
@@ -35,6 +36,7 @@ import {
   completeInventory,
   enabledPresetTool,
   presetSnapshot,
+  presetService,
   presetVerified,
   renderReadPreset,
   saveReadPreset,
@@ -109,8 +111,7 @@ interface Review {
 /** Saving changes the rule and configuration IDs, not discovery or the default. */
 function discoverySnapshot({ server, workflow, tools }: Review): string {
   return JSON.stringify([
-    server.url,
-    server.tool_prefix,
+    presetService(server),
     workflow,
     tools
       .map((t) => JSON.stringify([t.name, t.upstream_name, t.read_only_hint]))
@@ -157,19 +158,36 @@ export class ServerRuleReview {
   private review?: Review;
   private saved?: { results: SavedSuggestedRule[]; discovery?: string };
   private saving = false;
+  private submitting = false;
   private pending = false;
   private error = '';
   private authoring = false;
   private readonly request = new AbortController();
+  private readonly session: EditorSession;
 
   constructor(
     readonly target: ReviewTarget,
     private readonly active: () => boolean,
     private readonly update: (focus?: boolean) => void,
     private readonly finish: (saved: boolean) => void
-  ) {}
+  ) {
+    this.session = new EditorSession(
+      async () => {
+        // An interrupted inventory read restarts independently. Keep the
+        // mounted split only if the new reader sees the same named service.
+        const reviewed = this.review;
+        if (!reviewed) return true;
+        const fresh = await this.readCurrent();
+        return this.submitting || this.saved
+          ? discoverySnapshot(fresh) === discoverySnapshot(reviewed)
+          : fresh.snapshot === reviewed.snapshot;
+      },
+      () => this.finish(false)
+    );
+  }
 
   dispose(): void {
+    this.session.dispose();
     this.request.abort();
   }
 
@@ -182,10 +200,16 @@ export class ServerRuleReview {
   }
 
   private current = (): boolean =>
-    !this.request.signal.aborted && this.active();
+    !this.request.signal.aborted && this.session.current && this.active();
 
   /** The plan and Tools both need the unfiltered summary, even for one server. */
   private async read(): Promise<Review> {
+    const review = await this.session.read(() => this.readCurrent());
+    if (!review) throw new Error(unavailable);
+    return review;
+  }
+
+  private async readCurrent(): Promise<Review> {
     const session = currentConsoleSession();
     if (!session || !this.current()) throw new Error(unavailable);
     const { scope } = session.cache;
@@ -209,6 +233,9 @@ export class ServerRuleReview {
     if (
       !this.current() ||
       !hasConsoleIdentity(profile) ||
+      (this.session.revision > 0 &&
+        (!this.session.matches(profile) ||
+          !sameEditorGrants(profile.permissions, session.permissions))) ||
       profile.account_id !== scope.account ||
       profile.id !== scope.effectivePerson ||
       (profile.person_id || profile.id) !== scope.person ||
@@ -313,18 +340,23 @@ export class ServerRuleReview {
     this.update();
     try {
       if (!(await this.recheck(review)) || !this.current()) return;
+      this.submitting = true;
       this.saving = this.target.source === 'server';
       if (this.saving) this.update();
       const results = await saveReadPreset(review.server, review.tools);
-      if (!this.current()) return;
+      if (!(await this.session.verified()) || !this.current()) return;
       this.saved = {
         results,
-        discovery: this.saving ? discoverySnapshot(review) : undefined,
+        discovery:
+          this.target.source === 'server'
+            ? discoverySnapshot(review)
+            : undefined,
       };
     } catch {
       this.error =
         'Could not confirm the save. Reload tools and review the current rules.';
     } finally {
+      this.submitting = false;
       this.saving = false;
       this.pending = false;
       if (this.review === review) this.review = undefined;
@@ -401,6 +433,7 @@ export class ServerRuleReview {
             })
           );
           // A reviewed write must never replay after authentication changes.
+          this.submitting = true;
           const response = await fetchWithAuth(
             REST_API_PREFIX +
               '/mcp-servers/' +
@@ -417,6 +450,7 @@ export class ServerRuleReview {
             ? (await response.json()).results
             : [];
           if (
+            !(await this.session.verified()) ||
             !current() ||
             results.length !== rules.length ||
             !rules.every((rule) =>
@@ -430,6 +464,7 @@ export class ServerRuleReview {
             );
           return results;
         } finally {
+          this.submitting = false;
           this.pending = false;
           this.update();
         }

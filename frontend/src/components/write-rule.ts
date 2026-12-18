@@ -1,3 +1,5 @@
+import { EditorSession, sameEditorGrants } from '../utils/editor-session';
+import { editorProfile } from '../utils/rule-editor-review';
 import { canReviewToolRule } from '../utils/rule-authority';
 import { focusRulesPage } from './rule-navigation';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
@@ -146,7 +148,7 @@ export class WriteRule extends LitElement {
   @state() private dirty = false;
   private controller?: AbortController;
   private version = 0;
-  private stop?: () => void;
+  private lifetime?: EditorSession;
   private params = new URLSearchParams();
   private get caseId(): string {
     return (
@@ -204,24 +206,48 @@ export class WriteRule extends LitElement {
         ? 'Rule editor'
         : 'Write a rule';
   }
-  protected willUpdate(changes: PropertyValues<this>): void {
-    if (
+  private changedEditor(changes: PropertyValues<this>): boolean {
+    const previous = changes.get('session');
+    return (
       changes.has('address') ||
       (changes.has('session') &&
-        (changes.get('session')?.cache !== this.session.cache ||
-          changes.get('session')?.permissions !== this.session.permissions))
-    ) {
-      this.stop?.();
-      this.stop = this.session.cache.onDispose(() => {
+        (previous?.cache !== this.session.cache ||
+          !sameEditorGrants(previous.permissions, this.session.permissions)))
+    );
+  }
+
+  protected willUpdate(changes: PropertyValues<this>): void {
+    if (!this.changedEditor(changes)) return;
+    this.lifetime?.dispose();
+    if (this.session.cache.disposed) return this.clear();
+    this.lifetime = new EditorSession(
+      async (active) => {
+        const revision = active.revision;
+        // A pending first response belongs to the previous reader. Withdraw
+        // its observer before the independent profile check can yield.
+        const restart = this.loading && !this.dirty;
+        if (restart) this.controller?.abort();
+        const profile = await editorProfile();
+        if (
+          !active.matches(profile) ||
+          revision !== active.revision ||
+          !sameEditorGrants(profile.permissions, this.session.permissions)
+        )
+          return false;
+        if (restart) void this.start();
+        return true;
+      },
+      () => {
         this.clear();
         this.requestUpdate();
-      });
-      void this.start();
-    }
+      },
+      this.session.cache
+    );
+    void this.start();
   }
+
   protected updated(changes: PropertyValues<this>): void {
-    if (!this.overlay && (changes.has('address') || changes.has('session')))
-      focusRulesPage(this);
+    if (!this.overlay && this.changedEditor(changes)) focusRulesPage(this);
   }
   private clear(): void {
     ++this.version;
@@ -254,7 +280,7 @@ export class WriteRule extends LitElement {
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.stop?.();
+    this.lifetime?.dispose();
     this.clear();
   }
   private async start(): Promise<void> {
@@ -500,11 +526,15 @@ export class WriteRule extends LitElement {
     const signal = this.controller!.signal;
     try {
       const draft = this.prepared();
-      const [review, counts] = await Promise.all([
-        send<Review>('/review', draft, signal),
-        send<Counts>('/review?count=true', { ...draft, samples: [] }, signal),
-      ]);
-      if (signal.aborted || version !== this.version || !this.manager) return;
+      const pair = await this.lifetime?.read(() =>
+        Promise.all([
+          send<Review>('/review', draft, signal),
+          send<Counts>('/review?count=true', { ...draft, samples: [] }, signal),
+        ])
+      );
+      if (!pair || signal.aborted || version !== this.version || !this.manager)
+        return;
+      const [review, counts] = pair;
       if (review.revision !== counts.revision)
         throw Error('Matches changed. Check them again.');
       this.data = draft;
@@ -540,6 +570,7 @@ export class WriteRule extends LitElement {
     )
       return;
     if (
+      !(await this.lifetime?.verified()) ||
       signal.aborted ||
       this.saving ||
       !this.manager ||
@@ -549,12 +580,17 @@ export class WriteRule extends LitElement {
     this.saving = true;
     this.error = '';
     try {
-      const result = await send<{ ids: string[] }>(
-        '/apply',
-        { ...draft, samples: [], revision: reviewed.revision },
-        signal
-      );
-      if (signal.aborted) return;
+      const result = await request<{ ids: string[] }>(root + '/apply', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...draft,
+          samples: [],
+          revision: reviewed.revision,
+        }),
+        signal,
+        noReplay: true,
+      });
+      if (!(await this.lifetime?.verified()) || signal.aborted) return;
       invalidateRules(this.session);
       this.dirty = false;
       this.savedId = result.ids[0];
@@ -568,7 +604,7 @@ export class WriteRule extends LitElement {
           root + '/detail?rule_id=' + encodeURIComponent(this.savedId),
           { signal }
         );
-        if (signal.aborted) return;
+        if (!(await this.lifetime?.verified()) || signal.aborted) return;
         this.detail = saved;
         const row = saved.rules.find((r) => r.id === this.savedId);
         if (
@@ -591,7 +627,7 @@ export class WriteRule extends LitElement {
         { ...draft, sample_id: reviewed.sample_id },
         signal
       );
-      if (signal.aborted) return;
+      if (!(await this.lifetime?.verified()) || signal.aborted) return;
       this.readback = verified.results;
       if (
         this.readback.length !== reviewed.comparison.length ||
@@ -627,14 +663,15 @@ export class WriteRule extends LitElement {
     const signal = this.controller!.signal;
     this.saving = true;
     try {
-      const result = await send<{ id: string }>(
-        close
-          ? '/proposal/' + id + '/close?withdraw=' + !acknowledge
-          : '/case/' + encodeURIComponent(this.caseId) + '/proposal',
-        {},
-        signal
+      if (!(await this.lifetime?.verified()) || signal.aborted) return;
+      const result = await request<{ id: string }>(
+        root +
+          (close
+            ? '/proposal/' + id + '/close?withdraw=' + !acknowledge
+            : '/case/' + encodeURIComponent(this.caseId) + '/proposal'),
+        { method: 'POST', body: '{}', signal, noReplay: true }
       );
-      if (signal.aborted) return;
+      if (!(await this.lifetime?.verified()) || signal.aborted) return;
       if (this.source) this.source = { ...this.source, proposal_id: result.id };
       this.receipt = close
         ? acknowledge
@@ -682,6 +719,7 @@ export class WriteRule extends LitElement {
       tool.id,
       html`<code-rule-presets
         .session=${this.session}
+        .editorSession=${this.lifetime}
         .serverId=${tool.id.slice(0, separator)}
         .toolName=${tool.name}
         .verify=${(preset: CodePreset) => this.verifyPreset(tool, preset)}
@@ -695,11 +733,14 @@ export class WriteRule extends LitElement {
   }
   private async verifyPreset(tool: Tool, preset: CodePreset): Promise<boolean> {
     const signal = this.controller!.signal;
-    const saved = await request<Detail>(
-      root + '/detail?' + new URLSearchParams({ tool: tool.id }),
-      { signal }
+    const saved = await this.lifetime?.read(() =>
+      request<Detail>(
+        root + '/detail?' + new URLSearchParams({ tool: tool.id }),
+        { signal }
+      )
     );
     if (
+      !saved ||
       signal.aborted ||
       this.selected !== tool ||
       saved.tool.id !== tool.id ||
@@ -1189,7 +1230,12 @@ export class WriteRule extends LitElement {
     </div>`;
   }
   render(): unknown {
-    if (!this.session?.enabled || this.session.cache.disposed) return nothing;
+    if (
+      !this.session?.enabled ||
+      this.session.cache.disposed ||
+      !this.lifetime?.current
+    )
+      return nothing;
     const sheet = this.overlay || this.caseId;
     const workflow =
       this.workflow && this.manager

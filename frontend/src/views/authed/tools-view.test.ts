@@ -1,3 +1,4 @@
+import { memberToken, renewMember } from '../../test-helpers/member-token';
 import {
   startTestSession,
   endTestSession,
@@ -24,6 +25,7 @@ import { getUserProfile, invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import {
   beginConsoleSession,
+  currentConsoleSession,
   setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
@@ -4268,7 +4270,7 @@ describe('ToolsView – suggested rules', () => {
     localStorage.setItem('accessToken', 'fixture.' + claims + '.local');
   }
 
-  function publishSession(scope = 'test'): void {
+  function publishSession(scope = 'test', accessRevision = 'initial'): void {
     setConsoleSession({
       enabled: false,
       permissions: member.permissions,
@@ -4277,7 +4279,7 @@ describe('ToolsView – suggested rules', () => {
         effectivePerson: member.id,
         account: member.account_id,
         scope,
-        accessRevision: 'initial',
+        accessRevision,
       }),
     });
   }
@@ -5082,6 +5084,242 @@ describe('ToolsView – suggested rules', () => {
     await waitUntil(() => accessDialog(el)?.querySelector('.read-preset'));
     return accessDialog(el)!;
   }
+
+  function reviewedInventory(): void {
+    customInventory();
+    servers[0].account_id = member.account_id;
+    setMember();
+    publishSession();
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () => Response.json(member));
+    fetchStub
+      .withArgs('/api/v1/tool-sets/mine')
+      .callsFake(async () =>
+        Response.json({ can_manage: true, assignments: [] })
+      );
+  }
+
+  it('restarts an opening preset read after renewal and ignores the earlier refusal', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const list = fetchStub.withArgs('/api/v1/approval-workflows');
+    let release!: (response: Response) => void;
+    const calls = list.callCount;
+    list
+      .onCall(calls)
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    presetItem(el)!.click();
+    await waitUntil(() => list.callCount > calls);
+    renewMember(memberToken(2, member.id, member.account_id));
+    await waitUntil(() => !!accessDialog(el)?.querySelector('.read-preset'));
+    release(new Response(null, { status: 403 }));
+    await el.updateComplete;
+    expect(accessDialog(el)?.querySelector('.read-preset')).to.exist;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  for (const enabled of [false, true]) {
+    it(`rechecks an interrupted preset with the renewed profile (new frame ${enabled})`, async () => {
+      history.replaceState(null, '', '/console/tools?editor=advanced');
+      reviewedInventory();
+      setNewConsoleForTest(enabled);
+      const session = currentConsoleSession()!;
+      setConsoleSession({ ...session, enabled });
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const dialog = await returnToPreset(el);
+      const me = fetchStub.withArgs('/api/v1/auth/users/me');
+      me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+      const renew = fetchStub
+        .withArgs('/api/v1/auth/refresh')
+        .callsFake(async () =>
+          Response.json({
+            access_token: memberToken(2, member.id, member.account_id),
+            refresh_token: 'next',
+          })
+        );
+      accessButton(dialog, 'Apply preset').click();
+      await waitUntil(() => !accessDialog(el));
+      expect(renew.calledOnce).to.equal(true);
+      expect(session.cache.disposed).to.equal(false);
+      expect(suggestionCalls()).to.have.length(1);
+    });
+  }
+
+  it('keeps the open preset across membership renewal', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    renewMember(memberToken(2, member.id, member.account_id));
+    await el.updateComplete;
+    expect(accessDialog(el) === dialog).to.be.true;
+    expect(suggestionCalls()).to.be.empty;
+  });
+
+  it('applies the checked preset once after membership renewal during inventory verification', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const list = fetchStub.withArgs('/api/v1/mcp-servers');
+    list.onCall(list.callCount).callsFake(async () => {
+      renewMember(memberToken(2, member.id, member.account_id));
+      return Response.json(servers);
+    });
+    const apply = accessButton(dialog, 'Apply preset');
+    apply.click();
+    apply.click();
+    await waitUntil(() => !el['checkingPreset']);
+    expect(suggestionCalls()).to.have.length(1);
+    expect(accessDialog(el)).not.to.exist;
+  });
+
+  it('keeps setup and the pending suggestion request on the reviewed server through renewal', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    editor.dispatchEvent(new CustomEvent('choose-access', { detail: 'srv-1' }));
+    await el.updateComplete;
+    const dialog = accessDialog(el)!;
+    renewMember(memberToken(2, member.id, member.account_id));
+    await el.updateComplete;
+    expect(accessDialog(el) === dialog).to.be.true;
+    expect(suggestionCalls()).to.be.empty;
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/srv-1/rule-suggestions')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    accessButton(dialog, 'Add rules').click();
+    await waitUntil(() => suggestionCalls().length === 1);
+    const block = el.shadowRoot!.querySelector('server-rule-suggestions')!;
+    renewMember(memberToken(3, member.id, member.account_id));
+    await el.updateComplete;
+    expect(block.isConnected).to.be.true;
+    expect(block.getAttribute('server-id')).to.equal('srv-1');
+    finish(
+      Response.json({
+        server_id: 'srv-1',
+        rules: [],
+        has_tools: true,
+        origin: 'none',
+      })
+    );
+    expect(suggestionCalls()).to.have.length(1);
+  });
+
+  for (const change of [
+    'ownership',
+    'grant revision',
+    'prefix',
+    'access revision',
+    'person',
+    'permission',
+    'read-only',
+  ]) {
+    it(
+      'retires the preset after a changed ' + change + ' during renewal',
+      async () => {
+        reviewedInventory();
+        servers[0].owner_user_id = member.id;
+        servers[0].grant_revision = 'first';
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        const dialog = await returnToPreset(el);
+        const apply = accessButton(dialog, 'Apply preset');
+        if (change === 'ownership') servers[0].owner_user_id = null;
+        if (change === 'prefix') servers[0].tool_prefix = 'later';
+        if (change === 'read-only') servers[0].read_only = true;
+        if (change === 'grant revision') servers[0].grant_revision = 'changed';
+        if (change === 'person' || change === 'permission') {
+          fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+            Response.json({
+              ...member,
+              ...(change === 'person'
+                ? { person_id: 'other' }
+                : { permissions: ['manage_tools'] }),
+            })
+          );
+        }
+        renewMember(memberToken(2, member.id, member.account_id));
+        if (change === 'access revision') publishSession('test', 'revised');
+        apply.click();
+        await waitUntil(() => !accessDialog(el) && !el['checkingPreset']);
+        expect(suggestionCalls()).to.be.empty;
+      }
+    );
+  }
+
+  it('finishes a preset save once through renewal and verifies its receipt', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    const save = fetchStub.withArgs(
+      '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+    );
+    save.callsFake(async (_, init) => {
+      const { rules } = JSON.parse(init.body);
+      renewMember(memberToken(2, member.id, member.account_id));
+      for (const rule of rules)
+        tools.find((tool) => tool.name === rule.tool).access_rules = [
+          { ...rule, is_enabled: true },
+        ];
+      return Response.json({
+        results: rules.map((rule: object) => ({ ...rule, status: 'created' })),
+      });
+    });
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => !el['checkingPreset']);
+    expect(save.callCount).to.equal(1);
+    expect(
+      fetchStub
+        .withArgs('/api/v1/tools/summary')
+        .lastCall.calledAfter(save.firstCall)
+    ).to.be.true;
+    expect(accessDialog(el)).not.to.exist;
+  });
+
+  it('does not resubmit a setup choice when its save is refused during renewal', async () => {
+    reviewedInventory();
+    tools[0].access_rules = [];
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    editor.dispatchEvent(new CustomEvent('choose-access', { detail: 'srv-1' }));
+    await el.updateComplete;
+    const save = fetchStub.withArgs(
+      '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+    );
+    save.callsFake(async () => {
+      renewMember(memberToken(2, member.id, member.account_id));
+      return new Response('{}', { status: 401 });
+    });
+    const button = accessButton(accessDialog(el)!, 'Require approval for all');
+    button.click();
+    button.click();
+    await waitUntil(() => !!accessDialog(el)?.querySelector('[role=alert]'));
+    expect(save.callCount).to.equal(1);
+    expect(fetchStub.withArgs('/api/v1/auth/refresh').called).to.be.false;
+  });
+
+  it('blocks a setup handoff while renewed authority is being withdrawn', async () => {
+    reviewedInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!presetItem(el));
+    const editor = el.shadowRoot!.querySelector('tools-editor-component')!;
+    editor.dispatchEvent(new CustomEvent('choose-access', { detail: 'srv-1' }));
+    await el.updateComplete;
+    const add = accessButton(accessDialog(el)!, 'Add rules');
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        Response.json({ ...member, permissions: ['manage_tools'] })
+      );
+    renewMember(memberToken(2, member.id, member.account_id));
+    add.click();
+    await waitUntil(() => !accessDialog(el));
+    expect(el.shadowRoot!.querySelector('server-rule-suggestions')).to.be.null;
+    expect(suggestionCalls()).to.be.empty;
+  });
 
   it('discards a checked preset before the storage signal', async () => {
     customInventory();
