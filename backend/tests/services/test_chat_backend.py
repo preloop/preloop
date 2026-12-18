@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import create_access_token
 from preloop.models import models
-from preloop.models.crud import crud_chat
+from preloop.models.crud import crud_chat, crud_role, crud_user_role
 from preloop.models.crud.audit_chain import postgres_sqlstate
 from preloop.models.crud.chat import ChatLeaseLostError
 from preloop.models.db.session import get_db_session
@@ -39,7 +39,8 @@ from preloop.utils.encryption import encrypt_value
 
 
 @pytest.fixture
-def fixture_db():
+def fixture_db() -> Iterator[SimpleNamespace]:
+    """Link the chat actor to a global owner in an isolated migrated database."""
     url = os.getenv("CHAT_TEST_DATABASE_URL")
     if not url:
         pytest.skip(
@@ -59,10 +60,17 @@ def fixture_db():
         )
         db.add(user)
         db.flush()
-        role = models.Role(name="owner", is_system_role=True, account_id=account.id)
-        db.add(role)
-        db.flush()
-        db.add(models.UserRole(user_id=user.id, role_id=role.id))
+        # A database with migrations alone may lack the system role seed data.
+        role = crud_role.get_by_name(db, name="owner")
+        created_role = role is None
+        if role is None:
+            role = crud_role.create(
+                db, obj_in={"name": "owner", "is_system_role": True}, commit=False
+            )
+        assert role.is_system_role
+        crud_user_role.create(
+            db, obj_in={"user_id": user.id, "role_id": role.id}, commit=False
+        )
         connection = models.ChatConnection(
             account_id=account.id,
             provider="slack",
@@ -104,6 +112,8 @@ def fixture_db():
         if account:
             db.delete(account)
             db.commit()
+        if created_role:
+            crud_role.delete(db, id=role.id)
     engine.dispose()
 
 
