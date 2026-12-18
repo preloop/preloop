@@ -592,7 +592,7 @@ export class DeliveryReportsView extends LitElement {
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
-          ${this.renderFailing()}
+          ${this.access?.notice} ${this.renderFailing()}
           <div class="filter-bar">
             <sl-input
               size="small"
@@ -905,6 +905,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
               ${data.email ? html`<label><input type="checkbox" .checked=${draft.email} @change=${(e: Event) => (draft.email = (e.target as HTMLInputElement).checked)} />Also email a link to recipients who opted in</label>` : html`<p>Email is unavailable. Inbox stays on.</p>`}
             </details>`,
         submit: async () => {
+          if (!this.can('edit_flows')) throw Error('Report access changed.');
           if (!draft.project || !draft.recipients.length)
             throw Error('Choose recipients who can read this project.');
           if (!draft.at) throw Error('Choose a time.');
@@ -958,6 +959,8 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
                 )}
                 <button @click=${edit}>Edit schedule</button>`,
             submit: async () => {
+              if (!this.can('edit_flows'))
+                throw Error('Report access changed.');
               const saved = await recordRead<Preview>(SCHEDULES, undefined, {
                 ...draft,
                 review: preview.review,
@@ -1011,6 +1014,13 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
     }
   };
   render(): unknown {
+    if (this.holdResults)
+      return this.shell(
+        'Checking report access…',
+        nothing,
+        this.access.notice,
+        nothing
+      );
     const data = this.data,
       s = data?.schedules[0],
       receipts = data?.receipts ?? [];
@@ -1044,7 +1054,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
       this.can('edit_flows')
         ? this.primary('Schedule report', this.schedule, !data)
         : nothing,
-      html`${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
+      html`${this.access.notice}${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
       ${this.table(
         'Weekly reports',
         ['Week', 'Delivery', 'Repository'],

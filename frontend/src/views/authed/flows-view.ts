@@ -1,5 +1,9 @@
 import { pinControl, readPinOptions } from '../../components/pin-view';
 import { hasPermission } from '../../permissions';
+import {
+  hasCurrentConsoleLogin,
+  matchesConsoleReader,
+} from '../../console-session';
 import { pressConsoleLink } from '../../console-transition';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
@@ -12,6 +16,7 @@ import {
   savedGrouping,
   PagedFlows,
   rangeStartDate,
+  withholdFlowUsage,
   type FlowQuery,
 } from './paged-flows';
 import './flow-windowed-list';
@@ -88,6 +93,11 @@ import { Router } from '../../router';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   ApiError,
+  currentUserProfile,
+  getUserProfile,
+  hasConsoleIdentity,
+  onUserProfileRead,
+  type UserProfile,
   getFlowSummaries,
   onApiCachesInvalidated,
   type FlowSummary,
@@ -201,7 +211,7 @@ function flowSnapshotKey(range: FlowRange): string {
   return FLOW_SNAPSHOT_PREFIX + range;
 }
 
-/** Keep list fields and numeric usage, omitting running jobs and run subjects. */
+/** Never replay spend or volumes from storage, even from an older snapshot. */
 function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
   return flows.slice(0, FLOW_SNAPSHOT_LIMIT).map((flow) => {
     const stats = flow.execution_stats;
@@ -223,8 +233,6 @@ function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
             since: stats.since,
             runs: stats.runs,
             failed: stats.failed,
-            cost: stats.cost,
-            token_usage: stats.token_usage,
             total_execs: stats.total_execs,
             last_run_at: stats.last_run_at,
             last_run: run && {
@@ -1214,6 +1222,10 @@ export class FlowsView extends LitElement {
 
   consoleSession?: FlowListSession;
   private paged?: PagedFlows;
+  private classicPermissions?: string[] | null;
+  private stopProfile?: () => void;
+  private renewing = false;
+  private summaryReads = new AbortController();
 
   async openConsoleForm(request: FormRequest): Promise<void> {
     await this.paged?.openConsoleForm(request);
@@ -1241,17 +1253,88 @@ export class FlowsView extends LitElement {
     const connection = ++this.connection;
     this.injected = !!this.consoleSession;
     const session = this.consoleSession ?? (await resolvedFlowListSession());
+    // Classic can have a verified reader without a preferences cache.
+    const profile = session
+      ? null
+      : (currentUserProfile() ?? (await getUserProfile().catch(() => null)));
     if (!this.isConnected || connection !== this.connection) return;
+    this.classicPermissions =
+      hasConsoleIdentity(profile) && matchesConsoleReader(profile)
+        ? profile.permissions
+        : undefined;
     this.attached = true;
     this.startList(session);
   }
 
-  private get canViewCost(): boolean {
+  private get permissions(): string[] | null | undefined {
+    return this.consoleSession
+      ? this.consoleSession.permissions
+      : this.classicPermissions;
+  }
+
+  private get classicDenied(): boolean {
     return (
-      !this.consoleSession?.cache.disposed &&
-      hasPermission(this.consoleSession?.permissions, 'view_cost')
+      !this.consoleSession?.enabled &&
+      (this.permissions === undefined
+        ? hasCurrentConsoleLogin()
+        : !hasPermission(this.permissions, 'view_flows'))
     );
   }
+
+  private get canViewCost(): boolean {
+    return (
+      !this.renewing &&
+      !this.consoleSession?.cache.disposed &&
+      !this.paged?.usageRefused &&
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'view_flows') &&
+      hasPermission(this.permissions, 'view_cost')
+    );
+  }
+
+  /** Retire held summaries without losing the mounted rows or checked ids. */
+  private withdrawUsage(): void {
+    this.summaryReads.abort();
+    this.summaryReads = new AbortController();
+    ++this.statsLoadGeneration;
+    if (this.paged) this.paged.withdrawUsage();
+    else withholdFlowUsage(this.flows);
+    this.requestUpdate();
+  }
+
+  private acceptProfile = (profile: UserProfile): void => {
+    // The shell replaces a scoped cache before notifying this reader.
+    if (
+      this.consoleSession?.cache.disposed ||
+      !hasConsoleIdentity(profile) ||
+      !matchesConsoleReader(profile)
+    )
+      return;
+    const renewed = this.renewing;
+    const denied = this.classicDenied;
+    const priced = this.canViewCost;
+    this.renewing = false;
+    if (!this.consoleSession) {
+      this.classicPermissions = profile.permissions;
+      if (denied !== this.classicDenied) {
+        this.stopList();
+        this.resetList();
+        this.startList();
+        return;
+      }
+      if (!renewed && priced !== this.canViewCost) {
+        this.withdrawUsage();
+        // A reduction can also interrupt the first page or a range change.
+        if (this.flowRowsRange !== this.range && !this.classicDenied)
+          void this.loadData();
+      }
+    }
+    this.requestUpdate();
+    if (!renewed || !hasPermission(profile.permissions, 'view_flows')) return;
+    if (!this.paged) void this.loadData();
+    else if (this.paged.allowed && !this.groupBy)
+      void this.paged.pager.refresh();
+  };
 
   private get availableColumns(): Array<ListColumn<FlowListRow>> {
     return this.table.columns.filter((column) => column.available?.() ?? true);
@@ -1274,8 +1357,23 @@ export class FlowsView extends LitElement {
 
   private startList(session?: FlowListSession): void {
     this.consoleSession = session;
-    if (!this.canViewCost) {
-      this.table.setSorting(this.allowedSorting);
+    this.renewing = false;
+    this.stopProfile = onUserProfileRead(this.acceptProfile);
+    this.unsubscribeCacheReset = onApiCachesInvalidated((reason) => {
+      if (reason === 'refresh') {
+        // Keep the search and selection while the shell verifies this login.
+        this.renewing = true;
+        this.withdrawUsage();
+      } else if (!this.paged) {
+        this.stopList();
+        this.resetList();
+        this.classicPermissions = [];
+      }
+    });
+    if (this.classicDenied) {
+      this.isLoading = false;
+      this.requestUpdate();
+      return;
     }
     for (const column of this.table.columns)
       column.headerTitle = session?.enabled
@@ -1344,21 +1442,6 @@ export class FlowsView extends LitElement {
       this.requestUpdate();
       return;
     }
-    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
-      const generation = ++this.flowsLoadGeneration;
-      ++this.statsLoadGeneration;
-      this.flows = [];
-      this.executions = [];
-      this.activeExecutions = [];
-      this.flowSnapshotTotal = null;
-      this.flowRowsRange = null;
-      this.loadError = null;
-      this.isLoading = true;
-      queueMicrotask(() => {
-        if (this.isConnected && generation === this.flowsLoadGeneration)
-          void this.loadData();
-      });
-    });
     this.narrowViewportSubscription = subscribeNarrowViewport((narrow) => {
       this.narrowViewport = narrow;
     });
@@ -1383,6 +1466,10 @@ export class FlowsView extends LitElement {
     this.observer?.disconnect();
     this.paged?.disconnect();
     this.paged = undefined;
+    this.stopProfile?.();
+    this.stopProfile = undefined;
+    this.summaryReads.abort();
+    this.summaryReads = new AbortController();
     this.unsubscribeCacheReset?.();
     this.unsubscribeCacheReset = null;
     ++this.flowsLoadGeneration;
@@ -1536,7 +1623,7 @@ export class FlowsView extends LitElement {
         snapshot.total < snapshot.rows.length
       )
         return;
-      this.flows = snapshot.rows;
+      this.flows = flowSnapshot(snapshot.rows);
       this.flowRowsRange = range;
       this.flowSnapshotTotal = snapshot.total;
       this.isLoading = false;
@@ -1550,6 +1637,7 @@ export class FlowsView extends LitElement {
     isCurrent: () => boolean
   ): void {
     this.flows = summaries.map(flowSummaryRow);
+    if (!this.canViewCost) withholdFlowUsage(this.flows);
     this.flowRowsRange = range;
     this.flowSnapshotTotal = null;
     this.loadError = null;
@@ -1590,7 +1678,8 @@ export class FlowsView extends LitElement {
     return true;
   }
 
-  async loadData() {
+  async loadData(): Promise<void> {
+    if (this.classicDenied || this.renewing) return;
     const generation = ++this.flowsLoadGeneration;
     const statsGeneration = ++this.statsLoadGeneration;
     const range = this.range;
@@ -1628,6 +1717,7 @@ export class FlowsView extends LitElement {
       const flows = await getFlowSummaries({
         includeStats: true,
         statsSince: this.rangeStartDate(),
+        signal: this.summaryReads.signal,
       }).catch((error) => {
         if (isCurrent()) refused = this.clearRefusedFlowSnapshot(error, scope);
         console.error('Failed to load flows:', error);
@@ -1689,6 +1779,7 @@ export class FlowsView extends LitElement {
    * range change is not a page load").
    */
   private async loadRangeStats(): Promise<void> {
+    if (this.renewing) return;
     const generation = ++this.statsLoadGeneration;
     const lifecycle = this.flowsLoadGeneration;
     const range = this.range;
@@ -1704,6 +1795,7 @@ export class FlowsView extends LitElement {
       const flows = await getFlowSummaries({
         includeStats: true,
         statsSince: this.rangeStartDate(),
+        signal: this.summaryReads.signal,
       });
       if (
         generation !== this.statsLoadGeneration ||
@@ -1795,6 +1887,7 @@ export class FlowsView extends LitElement {
   }
 
   private async refreshSummaryStats(): Promise<void> {
+    if (this.renewing) return;
     const stats = this.statsLoadGeneration;
     const lifecycle = this.flowsLoadGeneration;
     const range = this.range;
@@ -1807,6 +1900,7 @@ export class FlowsView extends LitElement {
       const flows = await getFlowSummaries({
         includeStats: true,
         statsSince: this.rangeStartDate(),
+        signal: this.summaryReads.signal,
       });
       if (
         stats !== this.statsLoadGeneration ||
@@ -1824,6 +1918,7 @@ export class FlowsView extends LitElement {
   }
 
   async refreshExecutions() {
+    if (this.renewing || this.classicDenied) return;
     if (this.paged) {
       this.paged.invalidate();
       await this.loadInFlight();
@@ -1972,14 +2067,12 @@ export class FlowsView extends LitElement {
       const rowFailed = countsFromServer
         ? Number(stats?.failed || 0)
         : entry?.failed || 0;
-      // Zero runs in the window means zero spend in the window. Printing a
-      // figure next to "No run in the last 30d" is how the list came to
-      // contradict itself.
+      // An absent measurement stays unknown, even for an idle row.
       const rowCost =
-        !this.canViewCost || stats?.cost === null
+        !this.canViewCost || !countsFromServer || stats?.cost == null
           ? null
-          : countsFromServer && rowRuns > 0
-            ? (stats?.cost ?? null)
+          : rowRuns > 0
+            ? stats.cost
             : 0;
       // The same rule for tokens: only a measured window can state them.
       const rowTokens =
@@ -2056,6 +2149,13 @@ export class FlowsView extends LitElement {
         this.startList(current);
       }
     }
+    if (
+      this.attached &&
+      !this.renewing &&
+      !this.canViewCost &&
+      this.allowedSorting.length !== this.table.sorting.length
+    )
+      this.table.setSorting(this.allowedSorting);
     if (this.paged) {
       if (!this.paged.allowed) {
         this.resetList();
@@ -2063,7 +2163,7 @@ export class FlowsView extends LitElement {
       }
       this.applyLargeDefault(this.paged.pager.count?.total);
       const query = this.query;
-      this.paged.update(query, this.groupBy);
+      if (!this.renewing) this.paged.update(query, this.groupBy);
       const pager = this.paged.pager;
       this.flows = pager.rows;
       this.pageRows = this.rows;
@@ -2683,10 +2783,6 @@ export class FlowsView extends LitElement {
   }
 
   private renderPaged(paged: PagedFlows): unknown {
-    if (!paged.allowed)
-      return html`<p role="alert">
-        Access to flows is unavailable. Ask an admin for access.
-      </p>`;
     const pager = paged.pager;
     const empty = pager.ready && !this.pageRows.length;
     const cards = this.phone ? this.phoneCards : this.currentView === 'cards';
@@ -3160,6 +3256,10 @@ export class FlowsView extends LitElement {
     // The routed leaf awaits the shell session. Lit can render in that gap,
     // building a classic toolbar only to discard it on the next microtask.
     if (!this.attached && flowListSession()?.enabled) return nothing;
+    if (this.classicDenied || (this.paged && !this.paged.allowed))
+      return html`<p role="alert">
+        Access to flows is unavailable. Ask an admin for access.
+      </p>`;
     if (this.paged) return this.renderPaged(this.paged);
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
@@ -3665,10 +3765,13 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: () => `Tokens, last ${this.rangeLabel}`,
         cell: (row) =>
-          html`<token-figures
-            total-only
-            .usage=${row.tokenUsage}
-          ></token-figures>`,
+          row.tokenUsage?.total_tokens === 0 &&
+          totalTokensOf(row.tokenUsage) === 0
+            ? '0'
+            : html`<token-figures
+                total-only
+                .usage=${row.tokenUsage}
+              ></token-figures>`,
       },
       {
         // Only a server that measured this window can state a spend for it.

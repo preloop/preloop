@@ -157,6 +157,10 @@ describe('Delivery report access boundaries', () => {
       const path = url.pathname;
       if (!path.startsWith('/api/')) return new Response('', { status: 404 });
       calls.push(path);
+      if (path === actions || path === trigger) {
+        expect(init?.method).to.equal('POST');
+        expect(init?.redirect).to.equal('error');
+      }
       if (
         path === assessment ||
         (path === work && url.searchParams.has('cursor'))
@@ -229,6 +233,672 @@ describe('Delivery report access boundaries', () => {
     await waitUntil(() => root.querySelector('dialog[open]'));
     button(root, json ? 'Download JSON' : 'Download CSV').click();
   }
+
+  const trigger = '/api/v1/flows/flow-1/trigger';
+  const actions = week + '/actions';
+
+  async function editable(
+    native: boolean,
+    reopen = false
+  ): Promise<ShadowRoot> {
+    localStorage.setItem('accessToken', memberToken(1));
+    permissions = [
+      'view_flows',
+      'view_cost',
+      'view_projects',
+      'execute_flows',
+      'edit_issues',
+      'create_issues',
+    ];
+    frame(native, permissions);
+    await getUserProfile();
+    data.actions = { dismiss: true, open_issue: true, reopen: true };
+    data.sections.follow_ups = 1;
+    if (native) {
+      const anchor = reopen ? 'reopen-requests' : 'follow-ups';
+      if (reopen) data.sections.reopen_requests = 1;
+      history.replaceState({}, '', '/console/reports/delivery/run-1#' + anchor);
+      return ready();
+    }
+    const root = (await mount()).shadowRoot!;
+    await waitUntil(() =>
+      root.querySelector('[data-testid=action-open-issue]')
+    );
+    return root;
+  }
+
+  async function draftReason(
+    root: ShadowRoot,
+    native: boolean
+  ): Promise<HTMLInputElement | HTMLTextAreaElement> {
+    if (native) {
+      rows(root)!.querySelector<HTMLButtonElement>('td.action button')!.click();
+      await waitUntil(() => content(root).includes('Dismiss'));
+      button(rows(root)!, 'Dismiss').click();
+    } else {
+      root
+        .querySelector<HTMLElement>(
+          '[data-testid=follow-up] [data-testid=action-dismiss]'
+        )!
+        .click();
+    }
+    const field = native ? 'dialog[open] textarea' : '.dismiss-form input';
+    await waitUntil(() => root.querySelector(field));
+    const input = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      field
+    )!;
+    input.value = 'Already covered';
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+    input.setSelectionRange(2, 6);
+    await (root.host as LitElement).updateComplete;
+    return input;
+  }
+
+  async function startChange(
+    root: ShadowRoot,
+    native: boolean,
+    kind: string
+  ): Promise<void> {
+    if (kind === 'dismiss') {
+      await draftReason(root, native);
+      if (native) {
+        button(root, 'Review change').click();
+        await waitUntil(() =>
+          root.querySelector('dialog footer')?.textContent?.includes('Dismiss')
+        );
+        button(root, 'Dismiss').click();
+      } else {
+        root.querySelector('form')!.requestSubmit();
+      }
+    } else if (kind === 'rerun') {
+      if (native) {
+        button(root, 'Run again').click();
+        await waitUntil(() => root.querySelector('dialog[open]'));
+        root.querySelector<HTMLElement>('dialog footer sl-button')!.click();
+      } else root.querySelector<HTMLElement>('[data-testid=rerun]')!.click();
+    } else if (native) {
+      const label = kind === 'open_issue' ? 'Open issue' : 'Reopen issue';
+      rows(root)!.querySelector<HTMLButtonElement>('td.action button')!.click();
+      await waitUntil(() => content(root).includes(label));
+      button(rows(root)!, label).click();
+      await waitUntil(() => root.querySelector('dialog[open] textarea'));
+      const text = root.querySelector('textarea')!;
+      text.value = 'Measured again';
+      text.dispatchEvent(new Event('input'));
+      button(root, 'Review change').click();
+      await waitUntil(() =>
+        root.querySelector('dialog footer')?.textContent?.includes(label)
+      );
+      button(root, label).click();
+    } else {
+      button(root, kind === 'open_issue' ? 'Open issue' : 'Reopen').click();
+    }
+    await waitUntil(() => calls.some((p) => p === actions || p === trigger));
+  }
+
+  async function checkRunLocked(
+    root: ShadowRoot,
+    native: boolean
+  ): Promise<void> {
+    if (native) {
+      button(root, 'Done').click();
+      await waitUntil(() => !root.querySelector('dialog'));
+      expect(content(root)).not.to.include('Run again');
+    } else {
+      const button = root.querySelector<HTMLElement>('[data-testid=rerun]')!;
+      expect(button.hasAttribute('disabled')).to.equal(true);
+      button.dispatchEvent(new Event('click'));
+    }
+    expect(calls.filter((p) => p === trigger)).to.have.length(1);
+  }
+
+  for (const native of [false, true]) {
+    const mode = native ? 'New' : 'Classic';
+    const report = native ? week + '/summary' : week;
+
+    it(
+      mode + ' keeps the focused draft through a 503 and retries access only',
+      async () => {
+        const root = await editable(native);
+        const input = await draftReason(root, native);
+        const count = calls.length;
+        block = async (path) =>
+          path === profile ? Response.json({}, { status: 503 }) : undefined;
+        renewMember(memberToken(2));
+        await waitUntil(() => content(root).includes('Retry access'));
+        expect(input.isConnected).to.equal(true);
+        expect(root.activeElement === input).to.equal(true);
+        expect([
+          input.value,
+          input.selectionStart,
+          input.selectionEnd,
+        ]).to.deep.equal(['Already covered', 2, 6]);
+        expect(content(root)).not.to.match(/\$|8\.75|reviewer assessment/);
+        if (native) {
+          expect(
+            button(root, 'Review change').hasAttribute('disabled')
+          ).to.equal(true);
+          button(root, 'Review change').click();
+        } else root.querySelector('form')!.requestSubmit();
+        await (root.host as LitElement).updateComplete;
+        expect(calls.slice(count)).to.deep.equal([profile]);
+        block = async () => undefined;
+        button(root, 'Retry access').click();
+        await waitUntil(() => content(root).includes('$4.12'));
+        expect(input.isConnected).to.equal(true);
+        expect(input.value).to.equal('Already covered');
+        if (native)
+          expect(
+            button(root, 'Review change').hasAttribute('disabled')
+          ).to.equal(false);
+        expect(calls.slice(count)).to.deep.equal([profile, profile]);
+      }
+    );
+
+    it(
+      mode + ' retires the execution link on withdrawal even after regrant',
+      async () => {
+        const root = await editable(native);
+        block = async (path) =>
+          path === trigger ? Response.json({ id: 'temporary-run' }) : undefined;
+        await startChange(root, native, 'rerun');
+        await waitUntil(() => root.querySelector('a[href$="temporary-run"]'));
+        const original = permissions;
+        permissions = ['view_flows'];
+        renewMember(memberToken(2));
+        await getUserProfile();
+        permissions = original;
+        renewMember(memberToken(3));
+        await getUserProfile();
+        await (root.host as LitElement).updateComplete;
+        expect(!!root.querySelector('a[href$="temporary-run"]')).to.equal(
+          false
+        );
+        await checkRunLocked(root, native);
+      }
+    );
+
+    it(
+      mode +
+        ' keeps the confirmed dismissal locked until the fresh report is available',
+      async () => {
+        const root = await editable(native);
+        const pending = deferred();
+        const before = calls.length;
+        const decision = { kind: 'dismiss', status: 'dismissed' } as const;
+        block = async (path) => {
+          if (path === actions)
+            return Response.json({ key: 'follow_up:0', decision });
+          if (path === report) {
+            await pending.wait;
+            return Response.json({}, { status: 503 });
+          }
+          return undefined;
+        };
+        await startChange(root, native, 'dismiss');
+        await waitUntil(() => calls.slice(before).includes(report));
+        renewMember(memberToken(2));
+        await getUserProfile();
+        pending.release();
+        await waitUntil(() => content(root).includes('Retry report'));
+        expect(content(root)).to.include('Dismissed');
+        if (native) {
+          button(root, 'Done').click();
+          await waitUntil(() => !root.querySelector('dialog'));
+        }
+        data.report.proposal_actions = { 'follow_up:0': decision };
+        block = async () => undefined;
+        button(root, 'Retry report').click();
+        await waitUntil(
+          () =>
+            !content(root).includes('Retry report') &&
+            content(root).includes('Dismissed')
+        );
+        expect(calls.slice(before)).to.deep.equal([
+          actions,
+          report,
+          profile,
+          report,
+        ]);
+      }
+    );
+
+    it(
+      mode +
+        ' preserves the open issue lock after regrant and an inconclusive read',
+      async () => {
+        const root = await editable(native);
+        const post = deferred();
+        const grants = permissions;
+        block = async (path) => {
+          if (path !== actions) return undefined;
+          await post.wait;
+          return Response.json({
+            key: 'follow_up:0',
+            decision: {
+              kind: 'open_issue',
+              status: 'applied',
+              issue_url: 'https://example.com/hidden',
+            },
+          });
+        };
+        await startChange(root, native, 'open_issue');
+        permissions = ['view_flows'];
+        renewMember(memberToken(2));
+        await getUserProfile();
+        post.release();
+        await waitUntil(() => content(root).includes('permissions changed'));
+        permissions = grants;
+        renewMember(memberToken(3));
+        await getUserProfile();
+        await (root.host as LitElement).updateComplete;
+        if (native) {
+          button(root, 'Done').click();
+          await waitUntil(() => !root.querySelector('dialog'));
+          expect(content(root)).not.to.include('Open issue');
+        } else {
+          const open = root.querySelector<HTMLElement>(
+            '[data-testid=action-open-issue]'
+          );
+          expect(!open || open.hasAttribute('disabled')).to.equal(true);
+          open?.dispatchEvent(new Event('click'));
+        }
+        expect(root.innerHTML).not.to.include('example.com/hidden');
+        expect(calls.filter((p) => p === actions)).to.have.length(1);
+      }
+    );
+
+    it(
+      mode +
+        ' shows a verified run only after recovery and keeps other projects available',
+      async () => {
+        data.rerun_projects = ['example/app', 'example/docs'];
+        const root = await editable(native);
+        const before = calls.length;
+        block = async (path) => {
+          if (path === trigger) return Response.json({ id: 'checked-run' });
+          if (path === report) return Response.json({}, { status: 503 });
+          return undefined;
+        };
+        await startChange(root, native, 'rerun');
+        await waitUntil(() => content(root).includes('Retry report'));
+        expect(!!root.querySelector('a[href$="checked-run"]')).to.equal(false);
+        if (native) {
+          button(root, 'Done').click();
+          await waitUntil(() => !root.querySelector('dialog'));
+        }
+        block = async () => undefined;
+        button(root, 'Retry report').click();
+        await waitUntil(() => root.querySelector('a[href$="checked-run"]'));
+        if (native) {
+          button(root, 'Run again').click();
+          await waitUntil(() => root.querySelector('dialog select'));
+          expect(
+            [...root.querySelectorAll('dialog option')].map(
+              (o) => o.textContent
+            )
+          ).to.deep.equal(['example/docs']);
+        } else {
+          const run = root.querySelector('[data-testid=rerun]')!;
+          expect(run.hasAttribute('disabled')).to.equal(true);
+          const select = root.querySelector('sl-select')!;
+          select.value = 'example/docs';
+          select.dispatchEvent(new CustomEvent('sl-change'));
+          await (root.host as LitElement).updateComplete;
+          expect(run.hasAttribute('disabled')).to.equal(false);
+        }
+        expect(calls.slice(before).filter((p) => p !== policy)).to.deep.equal([
+          trigger,
+          report,
+          report,
+        ]);
+      }
+    );
+
+    for (const kind of ['dismiss', 'rerun', 'open_issue', 'reopen'] as const) {
+      it(mode + ' reconciles one ' + kind + ' across renewal', async () => {
+        const root = await editable(native, kind === 'reopen');
+        const post = deferred();
+        const check = deferred();
+        const key =
+          kind === 'reopen'
+            ? 'reopen:' + (native ? item.ref : 'example/app#7')
+            : 'follow_up:0';
+        const before = calls.length;
+        block = async (path) => {
+          if (path === profile) await check.wait;
+          if (path === actions || path === trigger) {
+            await post.wait;
+            if (kind === 'rerun') return Response.json({ id: 'new-run' });
+            const decision = {
+              kind,
+              status: kind === 'dismiss' ? 'dismissed' : 'applied',
+            } as const;
+            data.report.proposal_actions = { [key]: decision };
+            return Response.json({ key, decision });
+          }
+          return undefined;
+        };
+        await startChange(root, native, kind);
+        renewMember(memberToken(2));
+        await waitUntil(() => calls.slice(before).includes(profile));
+        if (kind === 'rerun' || kind === 'open_issue') {
+          post.release();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(calls.slice(before)).not.to.include(report);
+          expect(!!root.querySelector('a[href$="new-run"]')).to.equal(false);
+          check.release();
+        } else {
+          check.release();
+          await getUserProfile();
+          post.release();
+        }
+        await waitUntil(
+          () => calls.slice(before).includes(report),
+          'Missing report refresh',
+          { timeout: 800 }
+        );
+        await waitUntil(() =>
+          kind === 'rerun'
+            ? root.querySelector('a[href$="new-run"]')
+            : content(root).includes(
+                kind === 'dismiss'
+                  ? 'Dismissed'
+                  : kind === 'reopen'
+                    ? 'Reopened'
+                    : 'Issue opened'
+              )
+        );
+        expect(!!root.querySelector('form, textarea')).to.equal(false);
+        expect(
+          calls
+            .slice(before)
+            .filter((p) => [report, actions, trigger].includes(p))
+        ).to.deep.equal([kind === 'rerun' ? trigger : actions, report]);
+      });
+    }
+
+    it(
+      mode +
+        ' holds an uncertain write across a network failure and retries only the GET',
+      async () => {
+        const root = await editable(native);
+        const post = deferred();
+        const before = calls.length;
+        block = async (path) => {
+          if (path === profile) throw new TypeError('Offline');
+          if (path === actions) {
+            await post.wait;
+            return Response.json({ detail: 'Private reply' }, { status: 503 });
+          }
+          if (path === report) return Response.json({}, { status: 503 });
+          return undefined;
+        };
+        await startChange(root, native, 'dismiss');
+        renewMember(memberToken(2));
+        await waitUntil(() => content(root).includes('Retry access'));
+        post.release();
+        if (!native) root.querySelector('form')!.requestSubmit();
+        await (root.host as LitElement).updateComplete;
+        expect(calls.slice(before)).to.deep.equal([actions, profile]);
+        expect(content(root)).not.to.match(/\$|Private reply/);
+        block = async (path) =>
+          path === report ? Response.json({}, { status: 503 }) : undefined;
+        button(root, 'Retry access').click();
+        await waitUntil(() => content(root).includes('Retry report'));
+        expect(content(root)).not.to.match(/\$|Private reply/);
+        expect(content(root)).to.include('Could not confirm');
+        if (native) {
+          expect(root.querySelector('dialog footer')?.textContent).to.include(
+            'Done'
+          );
+          button(root, 'Done').click();
+          await waitUntil(() => !root.querySelector('dialog'));
+        } else {
+          expect(
+            root
+              .querySelector('[data-testid=action-open-issue]')
+              ?.hasAttribute('disabled')
+          ).to.equal(true);
+        }
+        data.report.proposal_actions = {
+          'follow_up:0': { kind: 'dismiss', status: 'dismissed' },
+        };
+        data.cost_withheld = true;
+        block = async () => undefined;
+        const retry = button(root, 'Retry report');
+        retry.click();
+        retry.click();
+        await waitUntil(() => content(root).includes('Dismissed'));
+        expect(content(root)).not.to.match(/Could not confirm|Retry report|\$/);
+        expect(calls.slice(before)).to.deep.equal([
+          actions,
+          profile,
+          profile,
+          report,
+          report,
+        ]);
+      }
+    );
+
+    it(
+      mode + ' keeps an uncertain run locked after a successful read',
+      async () => {
+        const root = await editable(native);
+        const count = calls.length;
+        block = async (path) => {
+          if (path === trigger) throw new TypeError('Offline');
+          return undefined;
+        };
+        await startChange(root, native, 'rerun');
+        await waitUntil(() =>
+          content(root).includes('Could not confirm the run')
+        );
+        expect(!!root.querySelector('a[href$="new-run"]')).to.equal(false);
+        await checkRunLocked(root, native);
+        expect(calls.slice(count).filter((p) => p !== policy)).to.deep.equal([
+          trigger,
+          report,
+        ]);
+      }
+    );
+
+    it(mode + ' discards a completed run on membership change', async () => {
+      const root = await editable(native);
+      const post = deferred();
+      block = async (path) => {
+        if (path !== trigger) return undefined;
+        await post.wait;
+        return Response.json({ id: 'foreign-run' });
+      };
+      await startChange(root, native, 'rerun');
+      const count = calls.length;
+      renewMember(memberToken(2, 'other'));
+      post.release();
+      await waitUntil(() =>
+        native
+          ? content(root).includes('An admin')
+          : root.querySelector('permission-denied')
+      );
+      expect(root.innerHTML).not.to.match(/foreign-run|Report run started|\$4/);
+      expect(calls.slice(count)).to.deep.equal([]);
+    });
+
+    it(mode + ' checks a reduced role before showing a run reply', async () => {
+      const root = await editable(native);
+      const post = deferred();
+      block = async (path) => {
+        if (path !== trigger) return undefined;
+        await post.wait;
+        return Response.json({ id: 'protected-run' });
+      };
+      await startChange(root, native, 'rerun');
+      const before = calls.length;
+      permissions = ['view_flows'];
+      renewMember(memberToken(2));
+      await getUserProfile();
+      post.release();
+      await waitUntil(() => calls.slice(before).includes(report));
+      await waitUntil(() => content(root).includes('permissions changed'));
+      expect(root.innerHTML).not.to.match(
+        /protected-run|Report run started|\$4/
+      );
+      expect(calls.slice(before)).to.deep.equal([profile, report]);
+      permissions = ['view_flows', 'execute_flows'];
+      renewMember(memberToken(3));
+      await getUserProfile();
+      await (root.host as LitElement).updateComplete;
+      await checkRunLocked(root, native);
+    });
+
+    it(
+      mode + ' never retries a refused trigger or exposes its body',
+      async () => {
+        const root = await editable(native);
+        const before = calls.length;
+        block = async (path) =>
+          path === trigger
+            ? Response.json({ detail: 'Private reply' }, { status: 401 })
+            : undefined;
+        await startChange(root, native, 'rerun');
+        await waitUntil(() => content(root).includes('server refused'));
+        expect(content(root)).not.to.include('Private reply');
+        expect(calls.slice(before).filter((p) => p !== policy)).to.deep.equal([
+          trigger,
+          report,
+        ]);
+      }
+    );
+
+    it(mode + ' drops a late response after removal', async () => {
+      const root = await editable(native);
+      const post = deferred();
+      block = async (path) => {
+        if (path !== actions) return undefined;
+        await post.wait;
+        return Response.json({
+          key: 'follow_up:0',
+          decision: { kind: 'dismiss', status: 'dismissed' },
+        });
+      };
+      await startChange(root, native, 'dismiss');
+      const count = calls.length;
+      root.host.remove();
+      post.release();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(calls.slice(count)).to.deep.equal([]);
+    });
+
+    it(
+      mode + ' keeps the run private after a loss and regrant before its reply',
+      async () => {
+        const root = await editable(native);
+        const post = deferred();
+        block = async (path) => {
+          if (path !== trigger) return undefined;
+          await post.wait;
+          return Response.json({ id: 'hidden-run' });
+        };
+        await startChange(root, native, 'rerun');
+        const grants = permissions;
+        permissions = ['view_flows'];
+        renewMember(memberToken(2));
+        await getUserProfile();
+        permissions = grants;
+        renewMember(memberToken(3));
+        await getUserProfile();
+        post.release();
+        await waitUntil(() => content(root).includes('permissions changed'));
+        expect(root.innerHTML).not.to.match(/hidden-run|Report run started/);
+        await checkRunLocked(root, native);
+      }
+    );
+
+    it(
+      mode + ' keeps late work private through a temporary profile failure',
+      async () => {
+        localStorage.setItem('accessToken', memberToken(1));
+        frame(native);
+        await getUserProfile();
+        const pending = deferred();
+        block = async (path) => {
+          if (path === profile) return Response.json({}, { status: 503 });
+          if (path === report || path === work) await pending.wait;
+          return undefined;
+        };
+        const root = (await mount()).shadowRoot!;
+        await waitUntil(() => calls.includes(report));
+        renewMember(memberToken(2));
+        await waitUntil(() => content(root).includes('Retry access'));
+        pending.release();
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        expect(content(root)).not.to.match(/\$|Visible work|example\/app/);
+        block = async () => undefined;
+        await getUserProfile();
+        await waitUntil(() =>
+          content(root).includes(
+            native ? 'Visible work' : 'Add the export button'
+          )
+        );
+        expect(calls.filter((p) => p === report)).to.have.length(1);
+      }
+    );
+  }
+
+  it('resumes one Classic list read after an initial profile outage', async () => {
+    block = async (path) =>
+      path === profile ? Response.json({}, { status: 503 }) : undefined;
+    const root = (
+      await fixture(html`<delivery-reports-view></delivery-reports-view>`)
+    ).shadowRoot!;
+    await waitUntil(() => content(root).includes('Retry access'));
+    expect(calls).to.deep.equal([profile]);
+    block = async () => undefined;
+    button(root, 'Retry access').click();
+    await waitUntil(() => content(root).includes('$4.12'));
+    expect(calls).to.deep.equal([profile, profile, base]);
+  });
+
+  it('does not refresh the replacement Classic route for a late action', async () => {
+    const root = await editable(false);
+    const post = deferred();
+    block = async (path) => {
+      if (path === actions) {
+        await post.wait;
+        return Response.json({ detail: 'Old refusal' }, { status: 409 });
+      }
+      if (path === base + '/run-2')
+        return Response.json(detail({ id: 'run-2' }));
+      return undefined;
+    };
+    await startChange(root, false, 'open_issue');
+    const page = root.host as DeliveryReportView;
+    page.onBeforeEnter({ params: { reportId: 'run-2' } });
+    page.onAfterEnter();
+    await waitUntil(() => calls.includes(base + '/run-2'));
+    post.release();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(content(root)).not.to.include('Old refusal');
+    expect(calls.filter((p) => p === base + '/run-2')).to.have.length(1);
+  });
+
+  it('refuses another native submit after a stale response', async () => {
+    const root = await editable(true);
+    block = async (path) => {
+      if (path !== actions) return undefined;
+      return Response.json(
+        { detail: { code: 'stale', message: 'Review the issue again.' } },
+        { status: 409 }
+      );
+    };
+    await startChange(root, true, 'dismiss');
+    await waitUntil(() =>
+      root.querySelector('dialog footer')?.textContent?.includes('Done')
+    );
+    expect(content(root)).to.include('Review the issue again.');
+    expect(calls.filter((p) => p === actions)).to.have.length(1);
+  });
 
   for (const grant of [null, ['view_flows'], undefined]) {
     it(

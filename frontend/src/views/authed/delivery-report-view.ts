@@ -15,6 +15,8 @@ import {
   actOnDeliveryReport,
   DeliveryReportActionError,
   getDeliveryReport,
+  getDeliverySummary,
+  rerunDeliveryReport,
   readDeliveryExport,
   getReviewerWeek,
   type ClosedIssue,
@@ -27,7 +29,6 @@ import {
   type ShippedChange,
 } from '../../delivery-reports-api';
 import { PermissionError } from '../../permissions';
-import { triggerFlowExecution } from '../../api';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import {
   collectionFailed,
@@ -71,6 +72,155 @@ export function decisionLabel(decision: ProposalDecision): string {
   if (decision.status === 'unconfirmed')
     return 'Not confirmed by the tracker: check it, then dismiss';
   return decision.kind === 'reopen' ? 'Reopened' : 'Issue opened';
+}
+
+type ChangeReply = { id: string } | { key: string; decision: ProposalDecision };
+
+/** One submission on one mounted report. Only the read can be retried. */
+class ReportChange {
+  busy = true;
+  reloadFailed = false;
+  private uncertain = false;
+  refusal?: string;
+  private execution?: string;
+  private receipt?: string;
+  private permitted: () => boolean = () => false;
+  message = 'Checking the result…';
+
+  constructor(
+    private readonly submitted: Set<string>,
+    readonly permission: string,
+    private readonly target: string,
+    private readonly dismiss = false
+  ) {}
+
+  get key(): string | undefined {
+    return this.permission === 'execute_flows' ? undefined : this.target;
+  }
+
+  get runId(): string | undefined {
+    return !this.locked && this.permitted() ? this.execution : undefined;
+  }
+
+  get error(): string | undefined {
+    return !this.busy && this.permitted() ? this.refusal : undefined;
+  }
+
+  get locked(): boolean {
+    return this.busy || this.reloadFailed;
+  }
+
+  async submit(
+    post: () => Promise<ChangeReply>,
+    access: ReportAccess,
+    reload: () => Promise<DeliveryReportDetail | undefined>
+  ): Promise<void> {
+    // A grant can return without proving that the earlier write failed.
+    // Keep only its target, independent of the lifetime of the response.
+    if (this.submitted.has(this.target)) return;
+    this.submitted.add(this.target);
+    this.permitted = access.trackAction(this.permission);
+    try {
+      const result = await post();
+      if (
+        'id' in result &&
+        !this.key &&
+        typeof result.id === 'string' &&
+        result.id
+      )
+        this.execution = result.id;
+      else if (
+        'key' in result &&
+        result.key === this.key &&
+        result.decision &&
+        ['applied', 'dismissed'].includes(result.decision.status)
+      )
+        this.receipt =
+          result.decision.status === 'dismissed'
+            ? 'Dismissed'
+            : decisionLabel(result.decision);
+    } catch (error) {
+      // A transport failure can follow a committed write. Never display an
+      // unverified response body or offer a second submit in the same form.
+      if (
+        error instanceof DeliveryReportActionError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+      ) {
+        this.refusal = [401, 403].includes(error.status)
+          ? 'The server refused this change. Check your access.'
+          : error.message;
+      }
+    }
+    if (!(await access.verified())) return;
+    await this.refresh(access, reload);
+  }
+
+  async refresh(
+    access: ReportAccess,
+    reload: () => Promise<DeliveryReportDetail | undefined>
+  ): Promise<void> {
+    this.busy = true;
+    this.reloadFailed = false;
+    const detail = await reload();
+    if (!(await access.verified())) return;
+    this.busy = false;
+    if (!this.permitted()) {
+      this.execution = undefined;
+      this.receipt = undefined;
+      this.refusal =
+        'Your permissions changed. Check the report for the result.';
+    }
+    const stored = this.key
+      ? detail?.report.proposal_actions?.[this.key]
+      : undefined;
+    // A pending tracker decision can predate our Dismiss request.
+    const decision =
+      this.dismiss &&
+      stored &&
+      ['pending', 'unconfirmed'].includes(stored.status)
+        ? undefined
+        : stored;
+    if (detail && this.permitted() && (this.refusal || decision))
+      this.submitted.delete(this.target);
+    this.uncertain = !this.refusal && !this.execution && !decision;
+    this.reloadFailed = !detail;
+    if (decision)
+      this.message =
+        decision.status === 'dismissed' ? 'Dismissed' : decisionLabel(decision);
+    else if (this.refusal) this.message = this.refusal;
+    else if (this.execution) this.message = 'Report run started.';
+    else if (this.receipt)
+      this.message = this.receipt + '. Waiting for the updated report.';
+    else
+      this.message = this.key
+        ? 'Could not confirm the change. Check the report and tracker before trying again.'
+        : 'Could not confirm the run. Check Runs before starting another.';
+    if (this.reloadFailed)
+      this.message += ' Could not verify the updated report.';
+  }
+
+  get canRefresh(): boolean {
+    return !this.busy && (this.reloadFailed || (this.uncertain && !!this.key));
+  }
+
+  notice(access: ReportAccess, retry: () => void): unknown {
+    if (!access.can('view_flows')) return nothing;
+    if (this.busy) return html`<p role="status">Checking the result…</p>`;
+    return html`<p
+      role=${this.locked || this.uncertain || this.refusal ? 'alert' : 'status'}
+    >
+      ${this.permitted() ? this.message : 'Your permissions changed. Check the report for the result.'}
+      ${
+        this.canRefresh
+          ? html`<sl-button size="small" @click=${retry}
+              >Retry report</sl-button
+            >`
+          : nothing
+      }
+    </p>`;
+  }
 }
 
 /** An anchor id for a project or area name. */
@@ -349,16 +499,12 @@ export class DeliveryReportView extends LitElement {
   @state() private error: string | null = null;
   @state() private permissionError: PermissionError | null = null;
   @state() private expanded = new Set<string>();
-  /** The proposal whose action is in flight. */
-  @state() private busyKey: string | null = null;
+  private submitted = new Set<string>();
+  @state() private submission?: ReportChange;
   /** The proposal whose Dismiss form is open, and its reason. */
   @state() private dismissKey: string | null = null;
   @state() private dismissReason = '';
-  @state() private actionError: { key: string; message: string } | null = null;
   @state() private rerunProject = '';
-  @state() private rerunning = false;
-  @state() private rerunError: string | null = null;
-  @state() private rerunExecution: string | null = null;
 
   /** Vaadin Router hands the route params over before the view connects. */
   onBeforeEnter(location: { params: Record<string, unknown> }): void {
@@ -430,12 +576,9 @@ export class DeliveryReportView extends LitElement {
     this.expanded = new Set();
     this.dismissReason = '';
     this.dismissKey = null;
-    this.busyKey = null;
-    this.actionError = null;
+    this.submitted = new Set();
+    this.submission = undefined;
     this.rerunProject = '';
-    this.rerunError = null;
-    this.rerunExecution = null;
-    this.rerunning = false;
     this.assessmentError = '';
     this.downloadingAssessment = false;
     this.loading = false;
@@ -476,6 +619,17 @@ export class DeliveryReportView extends LitElement {
           this.detail
         ) {
           this.withhold();
+          if (this.submission?.busy)
+            this.error = 'Could not refresh the report.';
+          return;
+        }
+        if (
+          this.submission?.busy &&
+          !(error instanceof PermissionError) &&
+          readStatus(error) !== 404
+        ) {
+          this.withhold();
+          this.error = 'Could not refresh the report.';
           return;
         }
         this.clearReport();
@@ -534,61 +688,89 @@ export class DeliveryReportView extends LitElement {
     }
   }
 
-  private async rerun(): Promise<void> {
-    const access = this.access;
-    if (
-      !this.detail ||
-      !this.rerunProject ||
-      this.rerunning ||
-      !access?.can('view_flows') ||
-      !access.can('execute_flows')
-    )
-      return;
-    const current = access.checkpoint();
-    this.rerunning = true;
-    this.rerunError = null;
-    this.rerunExecution = null;
-    try {
-      const execution = await triggerFlowExecution(this.detail.flow_id, {
-        delivery_report_project: this.rerunProject,
-        payload: { window: this.detail.window },
-      });
-      if (current()) this.rerunExecution = execution.id;
-    } catch (error) {
-      if (!current()) return;
-      this.rerunError =
-        error instanceof Error ? error.message : 'Could not start the report.';
-    } finally {
-      if (access === this.access) this.rerunning = false;
-    }
+  private get changeLocked(): boolean {
+    return this.loading || !!this.submission?.locked;
   }
 
-  private async act(key: string, action: DeliveryReportAction): Promise<void> {
+  private async submit(
+    change: ReportChange,
+    post: () => Promise<ChangeReply>
+  ): Promise<void> {
     const access = this.access;
-    const permission =
-      action.kind === 'open_issue' ? 'create_issues' : 'edit_issues';
-    if (!this.detail || !access?.can('view_flows') || !access.can(permission))
-      return;
-    const current = access.checkpoint();
-    this.busyKey = key;
-    this.actionError = null;
-    try {
-      await actOnDeliveryReport(this.reportId, action);
-      if (!current()) return;
+    if (!access) return;
+    this.submission = change;
+    await change.submit(post, access, async () =>
+      this.submission === change ? this.refreshReport() : undefined
+    );
+    if (change !== this.submission) return;
+    if (!change.error) {
       this.dismissKey = null;
       this.dismissReason = '';
-    } catch (error) {
-      if (!current()) return;
-      this.actionError = {
-        key,
-        message: error instanceof Error ? error.message : String(error),
-      };
-    } finally {
-      if (access === this.access) this.busyKey = null;
     }
-    // Reload either way: a refusal (stale, already decided) is shown from
-    // the current state of the report.
+    this.requestUpdate();
+  }
+
+  private refreshReport = async (): Promise<
+    DeliveryReportDetail | undefined
+  > => {
+    if (this.loadedId !== this.reportId) return;
     await this.load();
+    return this.error || this.loading ? undefined : (this.detail ?? undefined);
+  };
+
+  private retryReport = async (): Promise<void> => {
+    const change = this.submission;
+    if (!change?.canRefresh || !this.access?.can('view_flows')) return;
+    await change.refresh(this.access, this.refreshReport);
+    this.requestUpdate();
+  };
+
+  private rerun(): void {
+    const detail = this.detail;
+    const project = this.rerunProject;
+    if (
+      this.changeLocked ||
+      detail?.id !== this.reportId ||
+      this.submitted.has('run:' + project) ||
+      !detail.rerun_projects?.includes(project) ||
+      !this.access?.can('view_flows') ||
+      !this.access.can('execute_flows')
+    )
+      return;
+    void this.submit(
+      new ReportChange(this.submitted, 'execute_flows', 'run:' + project),
+      () => rerunDeliveryReport(detail, project)
+    );
+  }
+
+  private act(key: string, action: DeliveryReportAction): void {
+    const detail = this.detail;
+    const permission =
+      action.kind === 'open_issue' ? 'create_issues' : 'edit_issues';
+    const decision = detail?.report.proposal_actions?.[key];
+    if (
+      this.changeLocked ||
+      detail?.id !== this.reportId ||
+      this.submitted.has(key) ||
+      !detail.actions[action.kind] ||
+      !this.access?.can('view_flows') ||
+      !this.access.can(permission) ||
+      (action.kind === 'reopen' &&
+        detail.stale_reopen_requests?.[action.ref]) ||
+      (decision &&
+        (action.kind !== 'dismiss' ||
+          !['unconfirmed', 'pending'].includes(decision.status)))
+    )
+      return;
+    void this.submit(
+      new ReportChange(
+        this.submitted,
+        permission,
+        key,
+        action.kind === 'dismiss'
+      ),
+      () => actOnDeliveryReport(detail.id, action)
+    );
   }
 
   private toggle(key: string): void {
@@ -685,10 +867,10 @@ export class DeliveryReportView extends LitElement {
     return html`<sl-button
       size="small"
       variant=${variant}
-      ?disabled=${!enabled || this.busyKey !== null}
+      ?disabled=${!enabled || this.changeLocked}
       title=${enabled ? label : disabledTitle}
       data-testid="action-${label.toLowerCase().replace(/\s+/g, '-')}"
-      @click=${() => onClick?.()}
+      @click=${() => enabled && !this.changeLocked && onClick?.()}
       >${label}</sl-button
     >`;
   }
@@ -705,7 +887,9 @@ export class DeliveryReportView extends LitElement {
     },
     detail: DeliveryReportDetail
   ) {
-    const dismiss = detail.actions.dismiss && !!this.access?.can('edit_issues');
+    const available = !this.submitted.has(key);
+    const dismiss =
+      available && detail.actions.dismiss && !!this.access?.can('edit_issues');
     if (decision) {
       const label = decisionLabel(decision);
       const unconfirmed = decision.status === 'unconfirmed';
@@ -736,7 +920,7 @@ export class DeliveryReportView extends LitElement {
     return html`<span class="proposal-actions">
       ${this.actionButton(
         primary.label,
-        primary.enabled,
+        available && primary.enabled,
         'primary',
         primary.run,
         primary.title
@@ -751,9 +935,9 @@ export class DeliveryReportView extends LitElement {
   /** The inline Dismiss form and any refusal for one proposal. */
   private proposalFooter(key: string) {
     const error =
-      this.actionError?.key === key
+      this.submission?.key === key && this.submission.error
         ? html`<div class="meta" role="alert" data-testid="action-error">
-            ${this.actionError.message}
+            ${this.submission.error}
           </div>`
         : nothing;
     if (this.dismissKey !== key) return error;
@@ -781,7 +965,7 @@ export class DeliveryReportView extends LitElement {
         <sl-button
           size="small"
           type="submit"
-          ?disabled=${!this.dismissReason.trim() || this.busyKey !== null || !this.access?.can('edit_issues')}
+          ?disabled=${!this.dismissReason.trim() || this.changeLocked || this.submitted.has(key) || !this.access?.can('edit_issues')}
           data-testid="dismiss-confirm"
           >Dismiss</sl-button
         >
@@ -1331,6 +1515,7 @@ export class DeliveryReportView extends LitElement {
         <a class="back" href=${consoleHref('/console/delivery-reports')}
           ><sl-icon name="arrow-left"></sl-icon>All delivery reports</a
         >
+        ${this.access?.notice}
         <div class="empty" role=${this.error ? 'alert' : 'status'}>
           ${this.error ?? 'Loading…'}
         </div>
@@ -1361,7 +1546,7 @@ export class DeliveryReportView extends LitElement {
                     size="small"
                     label="Project"
                     .value=${this.rerunProject}
-                    ?disabled=${this.rerunning}
+                    ?disabled=${this.changeLocked}
                     @sl-change=${(event: Event) => {
                       this.rerunProject = (
                         event.target as HTMLSelectElement
@@ -1374,16 +1559,15 @@ export class DeliveryReportView extends LitElement {
                     size="small"
                     variant="primary"
                     data-testid="rerun"
-                    ?loading=${this.rerunning}
-                    ?disabled=${!this.rerunProject || this.rerunning}
+                    ?loading=${this.submission?.busy && !this.submission.key}
+                    ?disabled=${!this.rerunProject || this.changeLocked || this.submitted.has('run:' + this.rerunProject)}
                     @click=${() => void this.rerun()}
                     >Re-run project</sl-button
                   >
                 `
               : nothing
           }
-          ${this.rerunExecution ? html`<a data-testid="rerun-execution" href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.rerunExecution)}`)}>Open new execution</a>` : nothing}
-          ${this.rerunError ? html`<span role="alert">${this.rerunError}</span>` : nothing}
+          ${this.submission?.runId ? html`<a data-testid="rerun-execution" href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.submission.runId)}`)}>Open new execution</a>` : nothing}
           <sl-button size="small" href="/console/flows/${detail.flow_id}"
             >Open flow</sl-button
           >
@@ -1396,6 +1580,11 @@ export class DeliveryReportView extends LitElement {
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${this.access?.notice}
+          ${
+            this.access &&
+            this.submission?.notice(this.access, this.retryReport)
+          }
           ${
             failed
               ? html`<div class="notice" role="status">
@@ -1480,7 +1669,67 @@ class ReportWeek extends DeliveryPage<Work, Week> {
   private tab = 'Work';
   private section: WorkSection = 'shipped';
   private path: string;
-  private runId = '';
+  private readonly submitted = new Set<string>();
+  private submission?: ReportChange;
+
+  private refreshReport = async (): Promise<Week | undefined> => {
+    if (!this.readable) return;
+    // The summary owns decisions and stale markers. Do not replay a work
+    // page POST or join a cached GET that predates the submission.
+    this.session.cache.invalidate(
+      'reports.detail',
+      'console.home',
+      'console.home.inbox',
+      'console.inbox',
+      'console.inbox.count'
+    );
+    this.readConfirmed = false;
+    this.changed();
+    await this.access.read(
+      (signal) => getDeliverySummary<Week>(this.id, signal),
+      (week, priced) => {
+        if (week.id !== this.id) throw Error('Unexpected delivery report.');
+        this.data = visibleDeliveryReport(week, priced);
+        this.readConfirmed = true;
+      },
+      (error) => {
+        if (
+          error instanceof PermissionError &&
+          error.requiredPermission === 'view_cost'
+        )
+          this.refused = true;
+        else if ([401, 403, 404].includes(readStatus(error) ?? 0))
+          this.disconnect();
+      }
+    );
+    this.changed();
+    return this.readConfirmed ? this.data : undefined;
+  };
+
+  private retryReport = async (): Promise<void> => {
+    if (!this.submission?.canRefresh || !this.can('view_flows')) return;
+    await this.submission.refresh(this.access, this.refreshReport);
+    this.changed();
+  };
+
+  private async submitChange(
+    change: ReportChange,
+    post: () => Promise<ChangeReply>
+  ): Promise<string> {
+    this.submission = change;
+    this.changed();
+    await change.submit(post, this.access, this.refreshReport);
+    this.changed();
+    if (!this.readable || !this.can(change.permission))
+      return 'Report access changed.';
+    if (change.reloadFailed)
+      return 'Close this dialog and retry the report to check the result.';
+    // The shared dialog retains its completion text until closed. Keep
+    // sensitive detail in the page, where it is gated on every render.
+    if (change.refusal) return 'Change refused. Check the report for details.';
+    return change.message;
+  }
+
   constructor(
     host: LitElement,
     session: ConsoleSession,
@@ -1561,6 +1810,8 @@ class ReportWeek extends DeliveryPage<Work, Week> {
     if (!this.readConfirmed && this.withheld) {
       this.refused = true;
     } else if (
+      this.can('view_flows') &&
+      !this.submission?.locked &&
       this.readConfirmed &&
       this.data &&
       (this.withheld || !reportPriceReadable(this.data))
@@ -1717,8 +1968,16 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       },
     });
   };
+  private availableProjects(d: Week): string[] {
+    return (d.rerun_projects ?? []).filter(
+      (p) => !this.submitted.has('run:' + p)
+    );
+  }
+
   private rerun = async (d: Week): Promise<void> => {
-    let project = d.rerun_projects?.[0] ?? '';
+    const projects = this.availableProjects(d);
+    let project = projects[0];
+    if (!project || this.submission?.locked) return;
     if (!this.readable || !this.can('execute_flows') || this.data !== d) return;
     const policy = this.cost
       ? await getDeliveryReportPolicy().catch(() => null)
@@ -1730,7 +1989,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       body: () =>
         html`<label
             >Project
-            ${selectField('Project', project, Object.fromEntries((d.rerun_projects ?? []).map((p) => [p, p])), (v) => (project = v))}</label
+            ${selectField('Project', project, Object.fromEntries(projects.map((p) => [p, p])), (v) => (project = v))}</label
           >
           <p>
             Start another report for ${periodLabel(d.window)}. Model calls can
@@ -1738,16 +1997,20 @@ class ReportWeek extends DeliveryPage<Work, Week> {
           </p>
           ${this.cost && this.data === d ? html`<p>Last estimate · ${reportSpend(d)} ${policy && Number.isFinite(policy.effective.per_run_usd) ? ' · Limit ' + spendLabel(policy.effective.per_run_usd) : ''}</p>` : nothing}`,
       submit: async () => {
-        if (!this.readable || !this.can('execute_flows') || this.data !== d)
+        if (
+          !this.readable ||
+          !this.can('execute_flows') ||
+          !this.readConfirmed ||
+          this.data !== d ||
+          this.submission?.locked
+        )
           throw Error('Report access changed.');
-        if (!project) throw Error('Choose a connected project.');
-        const execution = await triggerFlowExecution(d.flow_id, {
-          delivery_report_project: project,
-          payload: { window: d.window },
-        });
-        this.runId = execution.id;
-        this.invalidate();
-        return 'Report run started. Open the new run to check progress.';
+        if (!project || !this.availableProjects(d).includes(project))
+          throw Error('Choose a connected project.');
+        return this.submitChange(
+          new ReportChange(this.submitted, 'execute_flows', 'run:' + project),
+          () => rerunDeliveryReport(d, project)
+        );
       },
     });
   };
@@ -1756,6 +2019,8 @@ class ReportWeek extends DeliveryPage<Work, Week> {
     key: string,
     kind: 'open_issue' | 'reopen' | 'dismiss'
   ): void => {
+    const detail = this.data;
+    const permission = kind === 'open_issue' ? 'create_issues' : 'edit_issues';
     let text = kind === 'open_issue' ? (row.title ?? '') : '';
     const action =
       kind === 'open_issue'
@@ -1796,32 +2061,33 @@ class ReportWeek extends DeliveryPage<Work, Week> {
               ${row.evidence?.map((v) => html`<p>${v}</p>`)}`,
           submit: async () => {
             if (
-              !this.can('view_flows') ||
-              !this.can(kind === 'open_issue' ? 'create_issues' : 'edit_issues')
+              !this.can(permission) ||
+              this.submission?.locked ||
+              this.submitted.has(key) ||
+              !this.pageConfirmed ||
+              !this.readConfirmed ||
+              !detail ||
+              this.data !== detail ||
+              !detail.actions[kind] ||
+              !this.list?.pager?.rows.includes(row) ||
+              (kind === 'reopen' && detail.stale_reopen_requests?.[row.ref])
             )
-              throw Error('Report access changed.');
+              throw Error('Review the report again.');
             const payload: DeliveryReportAction =
               kind === 'open_issue'
                 ? { kind, index: Number(row.id), title: text }
                 : kind === 'reopen'
                   ? { kind, ref: row.ref, reason: text }
                   : { kind, key, reason: text };
-            try {
-              const response = await actOnDeliveryReport(this.id, payload);
-              if (response.key !== key)
-                throw Error('Could not verify yet. Check again.');
-              return decisionLabel(response.decision);
-            } catch (error) {
-              if (
-                error instanceof DeliveryReportActionError &&
-                error.code === 'stale'
-              )
-                throw Error('This issue changed. Review it again.');
-              throw error;
-            } finally {
-              this.invalidate();
-              await this.read(this.path + '/summary');
-            }
+            return this.submitChange(
+              new ReportChange(
+                this.submitted,
+                permission,
+                key,
+                kind === 'dismiss'
+              ),
+              () => actOnDeliveryReport(this.id, payload)
+            );
           },
         });
       },
@@ -1848,6 +2114,8 @@ class ReportWeek extends DeliveryPage<Work, Week> {
         d &&
         this.readConfirmed &&
         this.pageConfirmed &&
+        !this.submission?.locked &&
+        !this.submitted.has(key) &&
         !row.applied &&
         !row.issue_url
           ? html`<div class="actions">
@@ -1894,6 +2162,13 @@ class ReportWeek extends DeliveryPage<Work, Week> {
     };
   };
   render(): unknown {
+    if (this.holdResults)
+      return this.shell(
+        'Checking report access…',
+        nothing,
+        this.access.notice,
+        nothing
+      );
     const cost = this.cost;
     const d =
       this.data &&
@@ -1925,7 +2200,9 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       (v) => this.change(v as WorkSection)
     )}`;
     const total = d ? Object.values(d.sections).reduce((a, b) => a + b, 0) : 0;
-    const content = html`${d?.report.reason ? html`<p role="alert">${d.report.reason}</p>` : nothing}
+    const content = html`${this.access.notice}
+    ${this.submission?.notice(this.access, this.retryReport)}
+    ${d?.report.reason ? html`<p role="alert">${d.report.reason}</p>` : nothing}
     ${
       tab === 'Cost'
         ? html`<div class="record-panel">
@@ -1979,7 +2256,11 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       this.primary(
         'Download report',
         () => this.data && this.exportWeek(this.data),
-        !d || !total || !this.readConfirmed || !this.pageConfirmed
+        !this.can('view_flows') ||
+          !d ||
+          !total ||
+          !this.readConfirmed ||
+          !this.pageConfirmed
       ),
       content,
       html`<h2>Related</h2>
@@ -1987,7 +2268,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
         ${cost && d ? html`<a href=${'/console/spend?' + new URLSearchParams({ start_date: d.window.from?.slice(0, 10) ?? '', end_date: d.window.to?.slice(0, 10) ?? '' })}>Spend this week</a>` : nothing}
         ${d ? html`<a href=${'/console/flows/' + d.flow_id}>Open flow</a>` : nothing}
         <a href=${'/console/runs/' + this.id}>Report run</a>
-        ${this.runId ? html`<a href=${'/console/runs/' + this.runId}>Open new run</a>` : nothing}
+        ${this.submission?.runId ? html`<a href=${'/console/runs/' + encodeURIComponent(this.submission.runId)}>Open new run</a>` : nothing}
         ${
           d
             ? html`<h2>Coverage</h2>
@@ -1996,7 +2277,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
                 ${d.report.summary?.assessments_skipped_for_budget ? html`<p>Some checks were skipped for budget.</p>` : nothing}
                 <details>
                   <summary>More</summary>
-                  ${this.readConfirmed && this.can('execute_flows') && d.rerun_projects?.length ? html`<button @click=${() => this.data && this.rerun(this.data)}>Run again</button>` : nothing}
+                  ${this.readConfirmed && !this.submission?.locked && this.can('execute_flows') && this.availableProjects(d).length ? html`<button @click=${() => this.data && this.rerun(this.data)}>Run again</button>` : nothing}
                   ${
                     cost && this.can('view_projects') && d.report.reviewer_week
                       ? html`<button @click=${() => this.reviewDownload(d)}>
