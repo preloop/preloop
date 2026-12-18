@@ -1,4 +1,4 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import type { LitElement } from 'lit';
@@ -674,62 +674,165 @@ describe('Managed setup across console entry points', () => {
     );
   });
 
-  it('waits for the issued binding’s successful use through failed checks, search and unrelated activity', async () => {
-    permissions.push('view_agents');
-    const root = await custom(await dialog());
-    await waitUntil(() => root.querySelector('sl-option[value=owner]'));
-    const host = root.host as LitElement & {
-      startFirstDataPolling(id: string): void;
-      cancelFirstDataPolling(): void;
+  describe('MCP first use from Connect an agent', () => {
+    const agent = {
+      id: 'example-agent',
+      owner_user_id: 'self',
+      lifecycle_state: 'active',
+      is_shared: false,
     };
-    const agent = 'example-agent';
-    const checks = api.stub.withArgs(
-      '/api/v1/agents/' + agent + '/credentials'
-    );
-    checks.onFirstCall().resolves(Response.json({}, { status: 403 }));
-    const used = '2026-01-01T10:00:00Z';
-    // Search and refusal leave the managed credential's last use unchanged.
-    checks
-      .onSecondCall()
-      .resolves(
-        Response.json([{ id: 'issued' }, { id: 'other', last_used_at: used }])
+    const credential = {
+      id: 'issued',
+      api_key_id: 'backing-key',
+      last_issued_at: '2026-01-01T10:00:00Z',
+      created_by_user_id: 'self',
+      status: 'active',
+    };
+    const credentials = '/api/v1/agents/' + agent.id + '/credentials';
+    const pending = {
+      agent_id: agent.id,
+      owner_user_id: agent.owner_user_id,
+      credential_id: credential.id,
+      api_key_id: credential.api_key_id,
+      last_issued_at: credential.last_issued_at,
+      model_succeeded: false,
+      mcp_succeeded: false,
+    };
+    const success = { ...pending, mcp_succeeded: true };
+    let root: ShadowRoot;
+    let mint: sinon.SinonStub;
+    let checks: sinon.SinonStub;
+    let clock: sinon.SinonFakeTimers;
+
+    beforeEach(async () => {
+      permissions.push('view_agents');
+      const post = sinon.match({ method: 'POST' });
+      const register = api.stub.withArgs('/api/v1/agents', post);
+      register.resolves(Response.json(agent, { status: 201 }));
+      mint = api.stub.withArgs(credentials, post);
+      mint.resolves(
+        Response.json({ credential, token: '[hidden]' }, { status: 201 })
       );
-    checks
-      .onThirdCall()
-      .resolves(Response.json([{ id: 'issued', last_used_at: used }]));
-    Object.assign(host, {
-      customAgentId: agent,
-      customCredentialId: 'issued',
-      customSubStep: 'result',
-      customCredentialToken: '[hidden]',
-      discovery: true,
+      checks = api.stub.withArgs(
+        credentials + '/' + credential.id + '/first-use'
+      );
+
+      const setup = await dialog('docs');
+      await toggle(setup);
+      root = await custom(setup);
+      await waitUntil(
+        () => root.querySelector<HTMLInputElement>(selected)?.value === docs.id
+      );
+      edit(root, '[name=display_name]', 'Reader');
+      const submit = root.querySelector<HTMLButtonElement>(registration)!;
+      await waitUntil(() => !submit.disabled);
+      const registered = oneEvent(root.host, 'deploy-custom-agent-success');
+      clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      submit.click();
+      await registered;
+      await (root.host as LitElement).updateComplete;
+      expect(JSON.parse(register.firstCall.args[1].body)).to.deep.equal({
+        display_name: 'Reader',
+        tool_set_id: docs.id,
+      });
+      expect(JSON.parse(mint.firstCall.args[1].body).scopes).to.deep.equal([
+        'mcp:read',
+        'mcp:write',
+      ]);
+      expect(root.textContent).to.include(scoped + '/discovery');
+      expect(root.textContent).to.include(
+        'Searching alone does not verify a call'
+      );
+      expect(root.querySelectorAll('[data-key]')).to.have.length(2);
     });
-    await host.updateComplete;
-    const clock = sinon.useFakeTimers({
-      toFake: ['setTimeout', 'clearTimeout'],
+
+    afterEach(() => {
+      clock?.restore();
+      expect(mint.callCount).to.equal(1);
+      expect(api.callsTo(credentials, 'GET')).to.be.empty;
+      for (const call of checks.getCalls()) {
+        expect(call.args[1].method ?? 'GET').to.equal('GET');
+        expect(call.args[1].cache).to.equal('no-store');
+      }
     });
-    const check = async (): Promise<void> => {
+
+    async function poll(count: number): Promise<void> {
       await clock.tickAsync(2500);
       await new Promise(requestAnimationFrame);
-    };
-    try {
-      host.startFirstDataPolling(agent);
-      await check();
-      expect(checks.callCount).to.equal(1);
+      expect(checks.callCount).to.equal(count);
+    }
+
+    it('waits for the issued credential’s successful MCP call', async () => {
+      // Search and refused calls leave both success flags false.
+      checks.onFirstCall().resolves(Response.json(pending));
+      checks
+        .onSecondCall()
+        .resolves(Response.json({ ...pending, model_succeeded: true }));
+      checks
+        .onThirdCall()
+        .resolves(Response.json({ ...success, model_succeeded: true }));
+      for (const count of [1, 2]) {
+        await poll(count);
+        expect(root.querySelector('.check-status')?.textContent).to.include(
+          'Last checked'
+        );
+        expect(root.querySelector('.conn-waiting sl-spinner')).to.exist;
+        expect(root.querySelector('.conn-connected')).to.be.null;
+        expect(root.querySelectorAll('[data-key]')).to.have.length(2);
+      }
+      await poll(3);
+      expect(root.querySelector('.conn-connected')?.textContent).to.include(
+        'MCP tool call succeeded'
+      );
+      expect(root.querySelector('[data-key]')).to.be.null;
+      await poll(3);
+    });
+
+    it('retries a transient network failure without issuing another key', async () => {
+      checks.onFirstCall().rejects(new TypeError('Failed to fetch'));
+      checks.onSecondCall().resolves(Response.json(success));
+      await poll(1);
       expect(root.querySelector('.check-status')?.textContent).to.include(
         'Could not check the connection'
       );
       expect(root.querySelector('[data-key]')).to.exist;
-      await check();
-      expect(root.textContent).not.to.include('Agent credential used');
-      expect(root.querySelector('[data-key]')).to.exist;
-      await check();
-      expect(root.textContent).to.include('Agent credential used');
+      await poll(2);
+      expect(root.querySelector('.conn-connected')?.textContent).to.include(
+        'MCP tool call succeeded'
+      );
       expect(root.querySelector('[data-key]')).to.be.null;
-      expect(checks.callCount).to.equal(3);
-    } finally {
-      host.cancelFirstDataPolling();
-      clock.restore();
+    });
+
+    it('keeps the key and manual completion when the server lacks the check', async () => {
+      checks.resolves(new Response(null, { status: 404 }));
+      await poll(1);
+      expect(root.textContent).to.include('First use could not be verified');
+      expect(root.querySelector('[data-key]')).to.exist;
+      expect(root.querySelector('[data-retry]')).to.exist;
+      expect(root.querySelector(registration)?.textContent).to.include('Done');
+      expect(root.querySelector('.conn-connected')).to.be.null;
+      await poll(1);
+    });
+
+    for (const reason of [
+      'permission denial',
+      'another credential’s success',
+    ]) {
+      it('retires setup and stops polling on ' + reason, async () => {
+        checks.resolves(
+          reason === 'permission denial'
+            ? Response.json({}, { status: 403 })
+            : Response.json({ ...success, credential_id: 'other' })
+        );
+        await poll(1);
+        expect(root.textContent).to.include('Setup unavailable');
+        expect(
+          root.querySelector(
+            '[data-key], [data-retry], .conn-connected, .conn-waiting'
+          )
+        ).to.be.null;
+        await poll(1);
+      });
     }
   });
 
