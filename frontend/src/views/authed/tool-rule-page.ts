@@ -1,3 +1,4 @@
+import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { live } from 'lit/directives/live.js';
@@ -28,6 +29,7 @@ import {
   fetchWithAuth,
   DuplicateAccessRuleError,
   type AccessRule,
+  type GeneratedPolicy,
   type RecentToolCall,
   type ModelIORule,
 } from '../../api';
@@ -101,6 +103,20 @@ import {
   type RuleDraft,
   type Decision,
 } from '../../utils/rule-journey';
+import {
+  checkTools,
+  checkWorkflow,
+  editorIdentity,
+  editorProfile,
+  readCurrent,
+  ReviewChanged,
+  reviewedIndex,
+  reviewedWrite,
+  toolSnapshot,
+  uniqueWorkflow,
+  writableTools,
+} from '../../utils/rule-editor-review';
+import { EditorSession } from '../../utils/editor-session';
 import { rulePageStyles } from './tool-rule-page.styles';
 
 const titles: Record<Step, string> = {
@@ -156,6 +172,32 @@ export class ToolRulePage extends LitElement {
   @state() private features: Record<string, boolean | string[]> = {};
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
+  private identity = '';
+  private review?: EditorSession;
+  @state() private receipt = '';
+
+  private retire(
+    message = 'Your session changed. Reopen the rule to review it.'
+  ): void {
+    this.review?.dispose();
+    this.loadVersion++;
+    this.proposalVersion++;
+    this.ready = false;
+    this.saving = false;
+    this.receipt = '';
+    this.createWorkflow = false;
+    this.error = message;
+    window.removeEventListener('beforeunload', this.beforeUnload);
+  }
+
+  private current(version: number): boolean {
+    if (!this.isConnected || version !== this.loadVersion) return false;
+    if (!this.scoped && !this.review?.current) {
+      this.retire();
+      return false;
+    }
+    return true;
+  }
 
   /** Overrides are owned by their parent. Never post them as account rules. */
   openScoped(
@@ -164,6 +206,7 @@ export class ToolRulePage extends LitElement {
     rule?: AccessRule,
     describe = false
   ): void {
+    this.review?.dispose();
     this.scoped = true;
     this.proposing = false;
     const version = ++this.loadVersion;
@@ -217,7 +260,10 @@ export class ToolRulePage extends LitElement {
   }
 
   private async openWorkflow(): Promise<void> {
+    const version = this.loadVersion;
+    if (this.proposing || !this.canWorkflows || !this.current(version)) return;
     const result = await getFeatures().catch(() => null);
+    if (!this.current(version) || this.proposing) return;
     this.features = result?.features || {};
     this.createWorkflow = true;
   }
@@ -225,6 +271,7 @@ export class ToolRulePage extends LitElement {
   private workflowCreated(
     event: CustomEvent<{ workflow: ApprovalWorkflow }>
   ): void {
+    if (!this.createWorkflow || this.proposing || !this.canWorkflows) return;
     this.createWorkflow = false;
     const workflow = event.detail.workflow;
     if (!workflow) return;
@@ -263,7 +310,7 @@ export class ToolRulePage extends LitElement {
   private baseline = '';
   private duplicate?: DuplicateAccessRuleError;
   @state() private classifiers: string[] = [];
-  @state() private generatedYaml = '';
+  @state() private generated?: GeneratedPolicy;
 
   private beforeUnload = (event: BeforeUnloadEvent): void => {
     event.preventDefault();
@@ -285,7 +332,7 @@ export class ToolRulePage extends LitElement {
   async onBeforeLeave(location: RouterLocation, commands: RouterCommands) {
     if (this.saving) return commands.prevent();
     if (
-      location.pathname === '/console/rule-editor' &&
+      legacyConsolePath(location.pathname) === '/console/rule-editor' &&
       journeyId(location.searchParams) === this.session
     )
       return;
@@ -312,9 +359,12 @@ export class ToolRulePage extends LitElement {
   }
 
   private async removeRule(): Promise<void> {
+    const version = this.loadVersion;
     const id = this.editing?.id || this.storedModel?.id;
     if (
       !id ||
+      !this.ready ||
+      this.receipt ||
       this.saving ||
       !(await confirmDialog({
         title: this.proposing ? 'Propose removal' : 'Delete rule',
@@ -326,19 +376,24 @@ export class ToolRulePage extends LitElement {
       }))
     )
       return;
+    if (!this.current(version) || this.saving || this.receipt) return;
     this.saving = true;
     try {
+      if (!(await this.verifyReview(version, true))) return;
+      if (!this.current(version)) return;
       if (this.proposing) {
-        await this.submitProposal(true);
+        await this.submitProposal(version, true);
         return;
       }
-      if (this.editing) await deleteAccessRule(id);
-      else await deleteModelIORule(id);
-      this.finish('Rule deleted.');
+      if (this.editing) await deleteAccessRule(id, reviewedWrite);
+      else await deleteModelIORule(id, reviewedWrite);
+      if (await this.verified(version)) this.finish('Rule deleted.');
     } catch (error) {
-      this.error = (error as Error).message;
+      if (!this.current(version)) return;
+      if (error instanceof ReviewChanged) this.retire(error.message);
+      else this.error = (error as Error).message;
     } finally {
-      this.saving = false;
+      if (this.current(version)) this.saving = false;
     }
   }
 
@@ -351,6 +406,8 @@ export class ToolRulePage extends LitElement {
     const session = journeyId(this.params);
     const step = stepFrom(this.params);
     if (this.ready && this.session === session) {
+      if (this.saving || !this.current(this.loadVersion) || this.receipt)
+        return;
       void this.changeStep(
         step ||
           (this.pinned
@@ -366,22 +423,48 @@ export class ToolRulePage extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.review?.dispose();
+    this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
     this.proposalVersion++;
     super.disconnectedCallback();
   }
 
-  private async load(): Promise<void> {
+  private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
     this.ready = false;
+    this.saving = false;
+    this.receipt = '';
+    this.review?.dispose();
+    this.review = new EditorSession(
+      async (review) => {
+        if (!this.ready) {
+          // Supersede an unfinished load before it can expose old controls.
+          void this.load(true);
+          return true;
+        }
+        const profile = await editorProfile();
+        return (
+          review.matches(profile) && editorIdentity(profile) === this.identity
+        );
+      },
+      () => this.retire()
+    );
+    this.identity = '';
+    this.canWorkflows = false;
+    this.createWorkflow = false;
+    this.inventory = [];
+    this.byKey.clear();
+    this.catalog.clear();
+    this.workflows = [];
     this.expandedTool = '';
     this.canSimulate = false;
     this.proposalVersion++;
     this.busy = false;
     this.baseline = '';
     this.storedModel = undefined;
-    this.generatedYaml = '';
+    this.generated = undefined;
     this.duplicate = undefined;
     this.search = '';
     this.server = this.params.get('server') || '';
@@ -400,13 +483,25 @@ export class ToolRulePage extends LitElement {
     const activityId = params.get('from_activity');
     const modelId = params.get('model');
     const ruleId = params.get('rule');
-    this.back = approvalId ? '/console/approvals' : ruleReturnHref(params);
+    this.back = approvalId
+      ? consoleHref('/console/approvals')
+      : consoleHref(ruleReturnHref(params));
     try {
       const [profile, features] = await Promise.all([
-        getUserProfile(),
+        editorProfile(),
         getFeatures().catch(() => null),
       ]);
-      if (version !== this.loadVersion) return;
+      if (!this.current(version)) return;
+      if (renewed && !this.review.matches(profile)) {
+        this.retire();
+        return;
+      }
+      if (
+        profile.permissions === undefined &&
+        (!features || features.features?.rbac === true)
+      )
+        throw new Error('Your current permissions are unavailable.');
+      this.identity = editorIdentity(profile);
       this.canSimulate =
         features?.features?.policy_simulation === true &&
         hasPermission(profile.permissions, 'view_policies');
@@ -418,6 +513,7 @@ export class ToolRulePage extends LitElement {
         features?.features?.rbac === true &&
         hasPermission(profile.permissions, 'view_policies') &&
         !hasPermission(profile.permissions, 'manage_policies');
+      if (this.proposing) this.canWorkflows = false;
       this.canTools = this.proposing
         ? hasPermission(profile.permissions, 'view_tools')
         : canWriteToolRules(profile.permissions);
@@ -426,6 +522,14 @@ export class ToolRulePage extends LitElement {
         (hasPermission(profile.permissions, 'manage_policies') &&
           hasPermission(profile.permissions, 'view_policies'));
       if (
+        [
+          'from_approval',
+          'from_activity',
+          'model',
+          'rule',
+          'tool',
+          'source',
+        ].some((key) => params.getAll(key).length > 1) ||
         [approvalId, activityId, modelId, name].filter(Boolean).length > 1 ||
         (ruleId && !name)
       )
@@ -440,10 +544,22 @@ export class ToolRulePage extends LitElement {
             ? 'You need permission to view and manage policies.'
             : 'You need permission to manage tools.'
         );
+      const allowModelFallback =
+        this.proposing && !name && !approvalId && !activityId && !modelId;
+      let inventoryFailed = false;
       const [tools, servers, flows, defaults, request, models] =
         await Promise.all([
-          this.canTools && !modelId ? (getTools() as Promise<Tool[]>) : [],
           this.canTools && !modelId
+            ? (getTools() as Promise<Tool[]>).catch((error) => {
+                if (!allowModelFallback) throw error;
+                inventoryFailed = true;
+                return [];
+              })
+            : [],
+          this.canTools &&
+          !modelId &&
+          (!this.proposing ||
+            hasPermission(profile.permissions, 'view_mcp_servers'))
             ? getMCPServers().catch((error) => {
                 if (this.proposing) return [];
                 throw error;
@@ -452,8 +568,11 @@ export class ToolRulePage extends LitElement {
           this.proposing &&
           !hasPermission(profile.permissions, 'view_approvals')
             ? []
-            : getApprovalWorkflows(),
-          this.canTools
+            : getApprovalWorkflows().catch((error) => {
+                if (this.proposing) return [];
+                throw error;
+              }),
+          this.canTools && !modelId
             ? getAccountGovernanceDefaults().catch(() => null)
             : null,
           approvalId
@@ -463,10 +582,15 @@ export class ToolRulePage extends LitElement {
             ? listModelIORules()
             : [],
         ]);
-      if (version !== this.loadVersion) return;
-      this.storedModel = models.find((m) => m.id === modelId);
-      if (modelId && !this.storedModel)
+      if (!this.current(version)) return;
+      if (inventoryFailed) {
+        this.canTools = false;
+        this.storageWarning =
+          'Tools are unavailable. You can still propose a model rule.';
+      }
+      if (modelId && models.filter((m) => m.id === modelId).length !== 1)
         throw new Error('The model rule is no longer available.');
+      this.storedModel = models.find((m) => m.id === modelId);
       this.workflows = flows;
       this.models = models;
       this.mcpDefault = defaults?.mcp_default ?? null;
@@ -481,15 +605,23 @@ export class ToolRulePage extends LitElement {
         if (seen.has(tool.name)) this.duplicateNames.add(tool.name);
         seen.add(tool.name);
       }
-      const writable = new Set(
-        servers.filter((s) => !s.is_shared && !s.read_only).map((s) => s.id)
-      );
-      this.inventory = tools.filter(
-        (t) =>
-          (ruleId
-            ? t.access_rules?.some((r) => r.id === ruleId)
-            : !t.missing_tool && !t.shadowed && t.is_supported !== false) &&
-          (t.source !== 'mcp' || writable.has(t.source_id))
+      this.inventory = writableTools(tools, servers).filter(
+        (tool) =>
+          (ruleId && !this.proposing
+            ? true
+            : !tool.missing_tool &&
+              !tool.shadowed &&
+              tool.is_supported !== false) &&
+          (!ruleId ||
+            tool.access_rules?.filter((r) => r.id === ruleId).length === 1) &&
+          (!this.proposing ||
+            (tool.source !== 'http' &&
+              !(
+                tool.source === 'mcp' &&
+                ['builtin', 'agent', 'mcp', 'http'].includes(
+                  tool.source_name.toLowerCase()
+                )
+              )))
       );
       this.byKey = new Map(this.inventory.map((t) => [toolKey(t), t]));
       const matches = this.inventory.filter((t) =>
@@ -505,7 +637,7 @@ export class ToolRulePage extends LitElement {
       const activity = activityId
         ? await activityCall(activityId, this.inventory)
         : undefined;
-      if (version !== this.loadVersion) return;
+      if (!this.current(version)) return;
       const tool =
         activity?.tool || (matches.length === 1 ? matches[0] : undefined);
       if ((name || approvalId || ruleId) && !tool)
@@ -516,9 +648,7 @@ export class ToolRulePage extends LitElement {
       const draft = initialDraft(tool, this.editing);
       if (!this.canTools) draft.target = 'model.request';
       if (this.storedModel) {
-        const flow = flows.find(
-          (w) => w.name === this.storedModel?.approval_workflow
-        );
+        const flow = uniqueWorkflow(flows, this.storedModel.approval_workflow);
         Object.assign(draft, loadModelDraft(this.storedModel, flow?.id || ''));
       }
       if (activity)
@@ -556,10 +686,11 @@ export class ToolRulePage extends LitElement {
           : 'every';
         draft.reached = 2;
       }
-      if (!this.storedModel?.approval_workflow)
+      if (!this.storedModel && !this.editing?.approval_workflow_id)
         draft.workflow ||= flows.find((w) => w.is_default)?.id || '';
       this.storageKey = [
-        'preloop.rule.v2',
+        'preloop.rule.v3',
+        this.proposing ? 'proposal' : 'direct',
         profile.account_id,
         profile.id,
         this.session,
@@ -569,7 +700,14 @@ export class ToolRulePage extends LitElement {
       let saved: RuleDraft | undefined;
       try {
         const raw = sessionStorage.getItem(this.storageKey);
-        if (raw) saved = JSON.parse(raw);
+        if (raw) {
+          const recovery = JSON.parse(raw);
+          if (recovery.review === this.reviewKey(recovery.draft))
+            saved = recovery.draft;
+          else
+            this.storageWarning =
+              'The saved draft is out of date. Review the current rule.';
+        }
       } catch {
         this.storageWarning = 'Draft recovery is unavailable in this tab.';
       }
@@ -577,7 +715,10 @@ export class ToolRulePage extends LitElement {
       if (
         saved &&
         (saved.target === 'tool'
-          ? !this.canTools || modelId
+          ? !this.canTools ||
+            modelId ||
+            ((this.editing || this.pinned) &&
+              JSON.stringify(saved.keys) !== JSON.stringify(draft.keys))
           : !this.canModels ||
             ruleId ||
             this.pinned ||
@@ -695,7 +836,10 @@ export class ToolRulePage extends LitElement {
     return this.draft.target !== 'tool';
   }
   private get workflow(): ApprovalWorkflow | undefined {
-    return this.workflows.find((w) => w.id === this.draft.workflow);
+    const flow = this.workflows.find((w) => w.id === this.draft.workflow);
+    return flow && uniqueWorkflow(this.workflows, flow.name) === flow
+      ? flow
+      : undefined;
   }
   private get groups(): Tool[] {
     return this.tools.slice(this.groupPage * 3, this.groupPage * 3 + 3);
@@ -753,6 +897,22 @@ export class ToolRulePage extends LitElement {
         .finally(() => this.loadingCalls.delete(key));
     }
   }
+  private reviewKey(draft: RuleDraft): string {
+    return JSON.stringify([
+      this.identity,
+      this.anchor?.id,
+      draft.target === 'tool'
+        ? draft.keys.map((key) => {
+            const tool = this.byKey.get(key);
+            return tool && toolSnapshot(tool);
+          })
+        : this.storedModel,
+      draft.action === 'require_approval'
+        ? this.workflows.find((flow) => flow.id === draft.workflow)?.name
+        : null,
+    ]);
+  }
+
   private persist(): void {
     if (this.dirty) window.addEventListener('beforeunload', this.beforeUnload);
     else window.removeEventListener('beforeunload', this.beforeUnload);
@@ -762,18 +922,34 @@ export class ToolRulePage extends LitElement {
         sessionStorage.removeItem(this.storageKey);
         return;
       }
-      sessionStorage.setItem(this.storageKey, JSON.stringify(this.draft));
+      sessionStorage.setItem(
+        this.storageKey,
+        JSON.stringify({
+          draft: this.draft,
+          review: this.reviewKey(this.draft),
+        })
+      );
     } catch {
       this.storageWarning =
         'This browser cannot restore your draft after reload.';
     }
   }
   private patch(change: Partial<RuleDraft>): void {
-    if (this.saving) return;
+    if (this.saving || !this.ready || this.receipt) return;
     this.error = '';
     this.proposalVersion++;
     this.busy = false;
     this.duplicate = undefined;
+    if (change.keys || change.words !== undefined || change.target) {
+      this.generated = undefined;
+      change.proposed = undefined;
+      change.proposedAction = undefined;
+      change.proposedWorkflow = undefined;
+      change.proposedWriteWarning = undefined;
+      change.proposalScope = undefined;
+      change.checks = [];
+      change.warnings = [];
+    }
     if (change.keys) {
       this.groupPage = 0;
       this.expandedTool = '';
@@ -857,7 +1033,9 @@ export class ToolRulePage extends LitElement {
         !this.scoped &&
         !['every', 'call'].includes(d.mode)
       )
-        return 'Use an inspection preset or choose Every call.';
+        return this.proposing
+          ? 'Choose Every call for this tool.'
+          : 'Use an inspection preset or choose Every call.';
       try {
         if ((this.expression?.length || 0) > 10000)
           return 'Shorten the expression to 10,000 characters.';
@@ -868,6 +1046,12 @@ export class ToolRulePage extends LitElement {
     if (step === 'decision') {
       if (!this.model && !isToolDecision(d.action))
         return 'Choose a decision for tool calls.';
+      if (
+        d.action === 'require_approval' &&
+        this.sharedWorkflow &&
+        this.workflow?.name !== this.storedModel?.approval_workflow
+      )
+        return 'This workflow also applies to other conditions. Keep the original workflow.';
       if (d.action === 'require_approval' && !this.workflow)
         return 'Choose an approval workflow.';
       if (
@@ -898,6 +1082,11 @@ export class ToolRulePage extends LitElement {
     }
     return '';
   }
+  private get sharedWorkflow(): boolean {
+    return !!this.storedModel?.conditions
+      .slice(1)
+      .some((c) => c.action === 'require_approval');
+  }
   private get invalid(): Step | undefined {
     return steps.find((step) => this.problem(step));
   }
@@ -909,7 +1098,7 @@ export class ToolRulePage extends LitElement {
     }
     const params = new URLSearchParams(this.params);
     params.set('step', step);
-    Router.go('/console/rule-editor?' + params);
+    Router.go(consoleHref('/console/rule-editor?' + params));
   }
   private focusStep(): void {
     const heading = this.renderRoot.querySelector('h2');
@@ -926,7 +1115,9 @@ export class ToolRulePage extends LitElement {
     );
   }
   private async changeStep(step: Step): Promise<void> {
+    const version = this.loadVersion;
     await transitionRules(this.parts(), async () => {
+      if (!this.current(version) || this.saving || this.receipt) return {};
       this.step = step;
       this.patch({
         reached: Math.max(this.draft.reached, steps.indexOf(step)),
@@ -938,6 +1129,7 @@ export class ToolRulePage extends LitElement {
     });
   }
   private next(): void {
+    if (!this.ready || this.receipt || this.busy || this.saving) return;
     const index = steps.indexOf(this.step);
     const invalid = this.invalid;
     if (invalid && steps.indexOf(invalid) <= index) {
@@ -1076,7 +1268,24 @@ export class ToolRulePage extends LitElement {
   private async propose(): Promise<void> {
     const d = this.draft;
     const tool = this.tools[0];
-    if (!tool || this.busy || !d.words.trim()) return;
+    if (
+      !tool ||
+      this.busy ||
+      this.saving ||
+      !this.ready ||
+      this.receipt ||
+      !d.words.trim()
+    )
+      return;
+    const load = this.loadVersion;
+    if (!this.current(load)) return;
+    this.patch({
+      proposed: undefined,
+      proposedWriteWarning: undefined,
+      checks: [],
+      warnings: [],
+    });
+    this.generated = undefined;
     const version = ++this.proposalVersion;
     this.busy = true;
     this.error = '';
@@ -1085,12 +1294,14 @@ export class ToolRulePage extends LitElement {
       if (tool.source !== 'mcp' || this.tools.length > 1)
         throw new Error('Use the condition builder for this scope.');
       const result = await generatePolicy({
+        ...reviewedWrite,
         prompt: d.words,
         scopeMcpServerName: tool.source_name,
         scopeToolName: tool.name,
         includeCurrentConfig: true,
       });
-      if (version !== this.proposalVersion) return;
+      if (!(await this.verified(load)) || version !== this.proposalVersion)
+        return;
       const changes =
         result.changes?.flatMap((c) =>
           c.rules
@@ -1098,8 +1309,21 @@ export class ToolRulePage extends LitElement {
             .map((rule) => ({ rule, tool: c.tool, server: c.server }))
         ) || [];
       const first = changes[0];
+      // Coverage includes unchanged tools and earlier conditional decisions.
+      // Only the single new rule can become an edit in this writer.
+      const match = result.tool_matches?.find(
+        (m) =>
+          m.server === tool.source_name &&
+          m.tool === tool.name &&
+          m.action === first?.rule.action
+      );
       if (
         changes.length !== 1 ||
+        result.changes?.length !== 1 ||
+        result.already?.length ||
+        (result.tool_matches && !match) ||
+        result.tool_matches?.some((m) => m.server !== tool.source_name) ||
+        !first.rule.expression?.trim() ||
         first.tool !== tool.name ||
         first.server !== tool.source_name ||
         !isToolDecision(first.rule.action as Decision)
@@ -1109,23 +1333,19 @@ export class ToolRulePage extends LitElement {
             'Describe a single additional rule for this tool.'
         );
       const rule = first.rule;
-      this.generatedYaml = result.yaml;
+      this.generated = result;
       this.patch({
         warnings: result.warnings,
         proposed: rule.expression ?? '',
         proposedAction: rule.action as Decision,
-        proposedWriteWarning: result.tool_matches?.find(
-          (m) =>
-            m.tool === tool.name &&
-            m.server === tool.source_name &&
-            m.action === 'allow'
-        )?.write_warning,
+        proposedWorkflow: rule.approval_workflow,
+        proposedWriteWarning: match?.allow_warning || match?.write_warning,
         proposalScope,
         action: rule.action as Decision,
-        workflow: rule.approval_workflow
-          ? this.workflows.find((w) => w.name === rule.approval_workflow)?.id ||
-            ''
-          : d.workflow,
+        workflow:
+          rule.action === 'require_approval'
+            ? uniqueWorkflow(this.workflows, rule.approval_workflow)?.id || ''
+            : d.workflow,
         checks: result.checks?.map(
           (c) =>
             c.label + ' · ' + c.outcome_text + (c.ok ? '' : ' · unexpected')
@@ -1147,7 +1367,60 @@ export class ToolRulePage extends LitElement {
       this.storedModel
     );
   }
+  private async verifyReview(
+    version: number,
+    remove = false
+  ): Promise<boolean> {
+    if (this.scoped) return true;
+    if (!this.current(version)) return false;
+    return !!(await this.review?.read((fresh) =>
+      this.checkReview(version, remove, fresh)
+    ));
+  }
+
+  private async checkReview(
+    version: number,
+    remove: boolean,
+    fresh: () => boolean
+  ): Promise<boolean> {
+    const profile = await editorProfile();
+    if (!fresh() || !this.current(version)) return false;
+    if (editorIdentity(profile) !== this.identity) {
+      this.retire();
+      return false;
+    }
+    if (this.proposing && this.model) {
+      const { rules } = await readCurrent<{ rules: ModelIORule[] }>(
+        '/policies/model-io-rules'
+      );
+      const id = this.storedModel?.id ?? this.draft.modelId.trim();
+      const matches = rules.filter((r) => r.id === id);
+      if (
+        JSON.stringify(matches) !==
+        JSON.stringify(this.storedModel ? [this.storedModel] : [])
+      )
+        throw new ReviewChanged(
+          'The model rule changed. Reopen the editor to review it.'
+        );
+    } else if (
+      !this.model &&
+      (this.proposing || this.draft.mode === 'words' || this.review?.revision)
+    ) {
+      await checkTools(this.tools);
+    }
+    if (!fresh() || !this.current(version)) return false;
+    if (!remove && this.draft.action === 'require_approval' && this.workflow)
+      await checkWorkflow(this.workflow);
+    return this.current(version);
+  }
+
+  private async verified(version: number): Promise<boolean> {
+    if (!this.scoped) await this.review?.verified();
+    return this.current(version);
+  }
+
   private async submitProposal(
+    version: number,
     remove: boolean,
     description?: string | null
   ): Promise<void> {
@@ -1157,23 +1430,29 @@ export class ToolRulePage extends LitElement {
       : this.editing || this.storedModel
         ? 'replace'
         : 'add';
+    const workflowId =
+      !remove && d.action === 'require_approval'
+        ? this.workflow?.id
+        : undefined;
+    const target = this.editing ?? this.anchor;
     const body = this.model
       ? {
           op,
+          expected_rule: this.storedModel,
+          workflow_id: workflowId,
           model_id: this.storedModel?.id ?? this.modelRule.id,
           rule: remove ? undefined : this.modelRule,
         }
       : {
+          workflow_id: workflowId,
+          expected_targets: this.tools.map((tool) => ({
+            server_id: tool.source === 'mcp' ? tool.source_id : null,
+            config_id: tool.config_id,
+            rule: target,
+          })),
           operations: this.tools.map((tool) => {
-            const target = this.editing ?? this.anchor;
-            const index = target
-              ? (tool.access_rules ?? []).findIndex(
-                  (rule) => rule.id === target.id
-                )
-              : undefined;
-            if (index === -1)
-              throw new Error('The original rule is unavailable.');
-            const expression = this.expression || 'true';
+            const index = reviewedIndex(tool, target);
+            const expression = remove ? '' : this.expression || 'true';
             return {
               op,
               tool: tool.name,
@@ -1198,27 +1477,53 @@ export class ToolRulePage extends LitElement {
             };
           }),
         };
+    const unconfirmed =
+      'Could not confirm submission. Check with a policy manager before trying again.';
     const response = await fetchWithAuth(
       REST_API_PREFIX + '/policies/proposals',
       {
+        ...reviewedWrite,
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       }
-    );
+    ).catch(() => {
+      throw new Error(unconfirmed);
+    });
+    if (response.status >= 500) throw new Error(unconfirmed);
     if (!response.ok) {
-      const detail = (await response.json().catch(() => ({}))).detail;
+      const detail = (await response.json().catch(() => ({})))?.detail;
+      if (response.status === 409)
+        throw new ReviewChanged(
+          typeof detail === 'string'
+            ? detail
+            : 'The rule changed. Reopen the editor.'
+        );
       throw new Error(
         typeof detail === 'string'
           ? detail
           : 'Could not submit this proposal. Check the rule and try again.'
       );
     }
-    this.finish('Proposal sent to the Inbox for review.');
+    const result = await response.json().catch(() => null);
+    if (!(await this.verified(version))) return;
+    if (
+      response.status !== 201 ||
+      result?.status !== 'pending' ||
+      typeof result.id !== 'string' ||
+      !result.id.trim()
+    )
+      throw new Error(unconfirmed);
+    this.clearDraft();
+    this.receipt = result.id;
+    await this.updateComplete;
+    if (this.current(version)) this.focusStep();
   }
 
   private async save(): Promise<void> {
-    if (this.saving || this.invalid) return;
+    const version = this.loadVersion;
+    if (!this.ready || this.receipt || this.busy || this.saving || this.invalid)
+      return;
     const d = this.draft;
     const expression = this.expression;
     const workflow = d.action === 'require_approval' ? this.workflow : null;
@@ -1233,23 +1538,33 @@ export class ToolRulePage extends LitElement {
     this.saving = true;
     this.error = '';
     try {
+      if (!(await this.verifyReview(version)) || !this.current(version)) return;
       if (this.proposing) {
-        await this.submitProposal(false, description);
+        await this.submitProposal(version, false, description);
         return;
       }
       if (d.target !== 'tool') {
         if (this.storedModel)
-          await updateModelIORule(this.storedModel.id, this.modelRule);
-        else await createModelIORule(this.modelRule);
+          await updateModelIORule(
+            this.storedModel.id,
+            this.modelRule,
+            reviewedWrite
+          );
+        else await createModelIORule(this.modelRule, reviewedWrite);
       } else if (isToolDecision(d.action)) {
         for (const tool of this.tools) {
+          if (!(await this.verified(version))) return;
           if (!tool.config_id && !this.scoped) {
-            const config = await createToolConfiguration({
-              tool_name: tool.name,
-              upstream_name: tool.upstream_name,
-              tool_source: tool.source,
-              mcp_server_id: tool.source_id,
-            });
+            const config = await createToolConfiguration(
+              {
+                tool_name: tool.name,
+                upstream_name: tool.upstream_name,
+                tool_source: tool.source,
+                mcp_server_id: tool.source_id,
+              },
+              reviewedWrite
+            );
+            if (!(await this.verified(version))) return;
             tool.config_id = config.id;
           }
           const payload = {
@@ -1280,25 +1595,36 @@ export class ToolRulePage extends LitElement {
             this.dispatchEvent(new CustomEvent('close'));
             return;
           }
-          if (this.editing) await updateAccessRule(this.editing.id, payload);
+          if (this.editing)
+            await updateAccessRule(this.editing.id, payload, reviewedWrite);
           else
-            await createAccessRule(tool.config_id!, {
-              ...payload,
-              priority: null,
-              ...(this.anchor
-                ? {
-                    before_approval_rule_id: this.anchor.id,
-                    before_rule_action: this.anchor.action,
-                  }
-                : {}),
-            });
+            await createAccessRule(
+              tool.config_id!,
+              {
+                ...payload,
+                priority: null,
+                ...(this.anchor
+                  ? {
+                      before_approval_rule_id: this.anchor.id,
+                      before_rule_action: this.anchor.action,
+                    }
+                  : {}),
+              },
+              reviewedWrite
+            );
           completed.add(toolKey(tool));
         }
       }
+      if (!(await this.verified(version))) return;
       this.finish(
         completed.size > 1 ? completed.size + ' rules saved.' : 'Rule saved.'
       );
     } catch (error) {
+      if (!this.current(version)) return;
+      if (error instanceof ReviewChanged) {
+        this.retire(error.message);
+        return;
+      }
       this.saving = false;
       if (completed.size) {
         this.patch({ keys: d.keys.filter((k) => !completed.has(k)) });
@@ -1310,7 +1636,7 @@ export class ToolRulePage extends LitElement {
           ? completed.size + ' saved. Only the remaining tools are selected. '
           : '') + (error instanceof Error ? error.message : String(error));
     } finally {
-      this.saving = false;
+      if (this.current(version)) this.saving = false;
     }
   }
 
@@ -1757,10 +2083,13 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       </div>
       ${
         code
-          ? html`<p class="help">${CODE_RULE_GUIDANCE}</p>
+          ? html`<p class="help">
+                ${this.proposing ? 'Argument rules cannot reliably distinguish reads from writes in free-form code. Consider requiring approval for every call.' : CODE_RULE_GUIDANCE}
+              </p>
               ${
                 code.source_id &&
                 !this.editing &&
+                !this.proposing &&
                 !this.scoped &&
                 this.tools.length === 1
                   ? html`<h3>Inspection presets</h3>
@@ -1838,7 +2167,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                       rows="3"
                       placeholder="What should happen, and when?"
                       .value=${live(d.words)}
-                      @input=${(e: Event) => this.patch({ words: valueOf(e), proposed: undefined, checks: [], warnings: [] })}
+                      @input=${(e: Event) => this.patch({ words: valueOf(e) })}
                     ></textarea>
                   </label>
                   <button
@@ -1853,14 +2182,15 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                       ? html`<p>
                             ${ruleWords(d.proposed)} → ${this.decisionLabel}
                           </p>
-                          ${d.proposedAction && d.proposedAction !== d.action ? html`<p class="warning">The examples and YAML below describe the original ${ruleActionLabel(d.proposedAction)} decision. Check the revised decision before saving.</p>` : nothing}
+                          ${d.proposedAction && this.revisedGeneration ? html`<p class="warning">The preview, examples and YAML below describe the original ${ruleActionLabel(d.proposedAction)} decision. Check the revised decision before saving.</p>` : nothing}
                           ${d.warnings?.map((w) => html`<p class="warning">${w}</p>`)}
+                          ${toolMatchPreview(this.generated?.tool_matches ?? [])}
                           ${d.checks?.length ? html`<h3>Checked against</h3>` : nothing}
                           ${
-                            this.generatedYaml
+                            this.generated?.yaml
                               ? html`<details>
                                   <summary>Full generated YAML</summary>
-                                  <pre tabindex="0">${this.generatedYaml}</pre>
+                                  <pre tabindex="0">${this.generated.yaml}</pre>
                                 </details>`
                               : html`<p class="help">
                                   Draft and check again to view the generated
@@ -1926,15 +2256,17 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                   ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${w.name}</option>`)}
                 </select></label
               >
+              ${!this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval workflow or a different decision.</p>` : nothing}
+              ${this.sharedWorkflow ? html`<p class="help">Other conditions also use this rule’s workflow. Keep the original destination.</p>` : nothing}
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
-              ${!this.model ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
+              ${!this.model && !this.proposing ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
               ${
-                this.canWorkflows
+                this.canWorkflows && !this.proposing
                   ? html`<button class="link" @click=${this.openWorkflow}>
                         Create workflow
                       </button>
                       <a
-                        href=${'/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : '')}
+                        href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
                         target="_blank"
                         rel="noopener"
                         >Manage workflows ↗</a
@@ -1973,8 +2305,8 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                   </div>
                 </details>
                 <p class="help">
-                  Saves one independent rule per selected tool, in sequence. New
-                  tools will not be added automatically.
+                  ${this.proposing ? 'Proposes one rule per selected tool.' : 'Saves one independent rule per selected tool, in sequence.'}
+                  New tools will not be added automatically.
                 </p>`
             : nothing
       }
@@ -2107,6 +2439,71 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       ${order.some((r, i) => i < (index < 0 ? order.length : index) && r.is_enabled && (!r.condition_expression || r.condition_expression === 'true')) ? html`<p class="warning">An earlier rule already matches every call.</p>` : nothing}
     </section>`;
   }
+  private get revisedGeneration(): boolean {
+    const d = this.draft;
+    return (
+      d.proposedAction !== d.action ||
+      !d.enabled ||
+      (d.action === 'require_approval' &&
+        !!this.workflow &&
+        d.proposedWorkflow !== this.workflow.name)
+    );
+  }
+
+  private generatedReview(): TemplateResult | typeof nothing {
+    const d = this.draft;
+    const [tool] = this.tools;
+    if (
+      this.model ||
+      d.mode !== 'words' ||
+      d.proposed === undefined ||
+      d.proposalScope !== JSON.stringify(d.keys) ||
+      !tool ||
+      this.tools.length !== 1
+    )
+      return nothing;
+    const risk =
+      tool.destructive_hint === true
+        ? 'Server marks this tool as destructive'
+        : tool.read_only_hint === false
+          ? 'Server marks this tool as writable'
+          : d.proposedWriteWarning;
+    return html`
+      ${
+        d.action === 'require_approval' && d.proposedWorkflow && !this.workflow
+          ? html`<p class="warning">
+              The generated rule names “${d.proposedWorkflow}”. Choose an
+              available workflow before continuing.
+            </p>`
+          : nothing
+      }
+      ${
+        this.revisedGeneration
+          ? html`<p class="help">
+              The generated examples and YAML describe the original decision.
+              Review the revised rule below.
+            </p>`
+          : nothing
+      }
+      ${
+        !d.enabled || !tool.is_enabled
+          ? html`<p class="help">
+              ${serverName(tool)} / ${tool.name} ·
+              ${!d.enabled ? 'Rule disabled' : 'Tool disabled'}
+            </p>`
+          : toolMatchPreview([
+              {
+                server: serverName(tool),
+                tool: tool.name,
+                action: d.action,
+                conditional: d.proposed.trim().toLowerCase() !== 'true',
+                write_warning: d.action === 'allow' ? risk : null,
+              },
+            ])
+      }
+    `;
+  }
+
   private preview(): TemplateResult {
     const d = this.draft;
     const count = this.tools.length;
@@ -2152,8 +2549,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                     ></policy-simulator>`
                   : this.simulationUnavailable()
               }`
-          : html`${d.mode === 'words' && d.proposed !== undefined && d.proposalScope === JSON.stringify(d.keys) && count === 1 ? toolMatchPreview([{ server: serverName(this.tools[0]), tool: this.tools[0].name, action: d.action, write_warning: d.action === 'allow' ? d.proposedWriteWarning : null }]) : nothing}
-            ${count > 1 ? html`<h3>Effect on recent calls</h3>` : nothing}
+          : html` ${count > 1 ? html`<h3>Effect on recent calls</h3>` : nothing}
             ${
               count > 3
                 ? html`<div class="split">
@@ -2197,12 +2593,24 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       ? html`<b>Scoped override</b>`
       : html`<a class="back" href=${this.back}
           ><sl-icon name="arrow-left"></sl-icon
-          >${this.back.startsWith('/console/policies') ? 'Policies' : this.params.has('from_activity') ? 'Activity' : this.params.has('from_approval') ? 'Approvals' : 'Tools'}</a
+          >${this.back.startsWith('/console/rules') ? 'Rules' : this.back.startsWith('/console/policies') ? 'Policies' : this.params.has('from_activity') ? 'Activity' : this.params.has('from_approval') ? 'Approvals' : 'Tools'}</a
         >`;
     if (!this.ready)
       return html`<main>
         ${back}
         <p role="status">${this.error || 'Opening rule…'}</p>
+      </main>`;
+    if (this.receipt)
+      return html`<main>
+        ${back}
+        <section class="editor" role="status">
+          <h2 tabindex="-1">Pending review</h2>
+          <p>Proposal <code>${this.receipt}</code> was sent to the Inbox.</p>
+          <p>
+            The live policy is unchanged. A policy manager can review this
+            proposal.
+          </p>
+        </section>
       </main>`;
     return html`<main data-motion="page" class=${showPreview ? 'wide' : ''}>
       <header>
@@ -2220,9 +2628,10 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
             ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
           </fieldset>
           ${this.storageWarning ? html`<p role="status">${this.storageWarning}</p>` : nothing}
-          ${this.error ? html`<p role="alert">${this.error} ${this.duplicate ? html`<a href=${this.duplicate.href}>Open existing rule</a>` : nothing}</p>` : nothing}
+          ${this.error ? html`<p role="alert">${this.error} ${this.duplicate ? html`<a href=${consoleHref(this.duplicate.href)}>Open existing rule</a>` : nothing}</p>` : nothing}
           ${invalid && steps.indexOf(invalid) < steps.indexOf(active) ? html`<button class="link" @click=${() => this.navigate(invalid)}>${this.problem(invalid)} Review ${invalid}</button>` : nothing}
           ${!this.scoped && (this.editing || this.storedModel) ? html`<button class="link deny" ?disabled=${this.saving} @click=${this.removeRule}>${this.proposing ? 'Propose removal' : 'Delete rule'}</button>` : nothing}
+          ${active === 'decision' || active === 'check' ? this.generatedReview() : nothing}
           <footer>
             <button
               class="link"
@@ -2236,14 +2645,14 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               ?disabled=${this.busy || this.saving}
               @click=${this.next}
             >
-              ${this.saving ? 'Saving…' : active === 'check' ? (this.proposing ? 'Propose change' : !this.model && this.tools.length > 1 ? 'Save ' + this.tools.length + ' rules' : 'Save rule') : active === 'decision' ? 'Check rule' : 'Continue'}
+              ${this.saving ? (this.proposing ? 'Submitting…' : 'Saving…') : active === 'check' ? (this.proposing ? 'Propose change' : !this.model && this.tools.length > 1 ? 'Save ' + this.tools.length + ' rules' : 'Save rule') : active === 'decision' ? 'Check rule' : 'Continue'}
               ${active === 'check' ? nothing : html`<sl-icon name="arrow-right"></sl-icon>`}
             </button>
           </footer>
         </section>
         ${showPreview ? this.preview() : nothing}
         ${
-          this.canWorkflows && this.createWorkflow
+          !this.proposing && this.canWorkflows && this.createWorkflow
             ? html`<approval-workflow-dialog
                 open
                 .existingPolicies=${this.workflows}

@@ -85,15 +85,6 @@ class OAuthContextError(ValueError):
 
 
 @dataclass(frozen=True)
-class RegistrationFallback:
-    """Bind the one permitted registration retry to the original browser grant."""
-
-    user_id: UUID
-    auth_generation: int
-    metadata: dict[str, Any] = field(repr=False)
-
-
-@dataclass(frozen=True)
 class OAuthSnapshot:
     """Internal credential snapshot; never serialize or log its config."""
 
@@ -109,7 +100,10 @@ class OAuthSnapshot:
     switch_shared: bool = False
     agent_id: UUID | None = None
     api_key_id: UUID | None = None
-    fallback: RegistrationFallback | None = None
+    assignment_id: str | None = None
+    initiator_id: UUID | None = None
+    auth_generation: int | None = None
+    fallback_metadata: dict[str, Any] | None = field(default=None, repr=False)
     discovery_only: bool = False
 
 
@@ -148,6 +142,25 @@ def public_auth_config(value: Any) -> Any:
     if isinstance(value, list):
         return [public_auth_config(item) for item in value]
     return value
+
+
+def _check_server_access(
+    db: Session, server: models.MCPServer, actor: models.User
+) -> None:
+    """Recheck the issuing member's edit rights before exchange and attachment."""
+    from preloop.utils.permissions import user_holds_permission
+    from .tool_sets import can_manage
+
+    if server.connection_mode == "per_member" and not can_manage(db, actor):
+        raise OAuthContextError(
+            "An account administrator must authorize this connection."
+        )
+    if user_holds_permission(db, actor, "edit_mcp_servers"):
+        return
+    if server.owner_user_id != actor.id or not user_holds_permission(
+        db, actor, "manage_own_mcp_servers"
+    ):
+        raise OAuthContextError("Server edit permission required.")
 
 
 def _check_service_access(
@@ -370,9 +383,25 @@ class CRUDUpstreamMCPOAuth:
             server.url,
             server.transport,
             self._config(db, server, row),
+            discovery_only=server.connection_mode == "per_member",
         )
         db.commit()
         return snapshot
+
+    @staticmethod
+    def _service_binding(
+        db: Session,
+        server: models.MCPServer,
+        row: models.UpstreamConnection,
+        expected: str | None,
+    ) -> str:
+        """Reject a superseded assignment even if its grant still exists."""
+        from .upstream_connections import service_assignment_id
+
+        binding = service_assignment_id(db, server, row)
+        if binding is None or (expected is not None and str(binding) != expected):
+            raise OAuthContextError("Service assignment changed. Start sign-in again.")
+        return str(binding)
 
     def member_setup(
         self,
@@ -381,6 +410,9 @@ class CRUDUpstreamMCPOAuth:
         account_id: UUID,
         user_id: UUID,
         service_id: UUID | None = None,
+        *,
+        assignment_id: str | None = None,
+        expected_grant_revision: str | None = None,
     ) -> OAuthSnapshot:
         """Start from the server registration without copying its discovery grant."""
         from . import upstream_connections as connections
@@ -388,7 +420,22 @@ class CRUDUpstreamMCPOAuth:
         server = self._server(db, server_id, account_id)
         if server.connection_mode != "per_member":
             raise OAuthContextError("Member sign-in is unavailable.")
+        if expected_grant_revision is not None and expected_grant_revision != str(
+            server.grant_revision
+        ):
+            raise OAuthContextError("Server settings changed. Start sign-in again.")
         actor = connections.member(db, server, user_id)
+        # Loading the registration can create or invalidate a connection.
+        row: models.UpstreamConnection | models.UpstreamMCPOAuthConnection | None = None
+        if service_id is not None:
+            row = self._selected(db, server, service_id)
+            if (
+                not isinstance(row, models.UpstreamConnection)
+                or row.user_id is not None
+            ):
+                raise OAuthContextError("Service connection unavailable.")
+            assignment_id = self._service_binding(db, server, row, assignment_id)
+            _check_service_access(db, server, row, actor)
         shared = self._connection(db, server)
         registration = self._config(db, server, shared)
         config = {
@@ -408,15 +455,7 @@ class CRUDUpstreamMCPOAuth:
                 "token_endpoint_auth_method",
             }
         }
-        if service_id is not None:
-            row = self._selected(db, server, service_id)
-            if (
-                not isinstance(row, models.UpstreamConnection)
-                or row.user_id is not None
-            ):
-                raise OAuthContextError("Service connection unavailable.")
-            _check_service_access(db, server, row, actor)
-        else:
+        if service_id is None:
             row = connections.owned(db, server, {"user_id": user_id}, create=True)
         assert row is not None
         snapshot = OAuthSnapshot(
@@ -427,6 +466,7 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             config,
             connection_id=row.id,
+            assignment_id=assignment_id,
         )
         db.commit()
         return snapshot
@@ -456,6 +496,92 @@ class CRUDUpstreamMCPOAuth:
             server.last_error = f"{INCOMPLETE_SIGN_IN} {reason}"
         db.commit()
 
+    @staticmethod
+    def _initiator(
+        db: Session, server: models.MCPServer, user_id: UUID, generation: int | None
+    ) -> models.User:
+        """Read current membership and identity even if the session has cached them."""
+        user = (
+            db.query(models.User)
+            .join(models.Account, models.User.account_id == models.Account.id)
+            .join(models.Person, models.User.person_id == models.Person.id)
+            .filter(
+                models.User.id == user_id,
+                models.User.account_id == server.account_id,
+                models.User.is_active,
+                models.Account.is_active,
+                models.Person.identity_status == "active",
+            )
+            .populate_existing()
+            .one_or_none()
+        )
+        if user is None or (
+            generation is not None and (user.auth_generation or 0) != generation
+        ):
+            raise OAuthContextError("OAuth initiating principal is unavailable.")
+        return user
+
+    def _check_grant(
+        self,
+        db: Session,
+        server: models.MCPServer,
+        row: models.UpstreamConnection | models.UpstreamMCPOAuthConnection,
+        user: models.User,
+        assignment_id: str | None,
+    ) -> None:
+        """Check the same purpose and authority at each browser grant boundary."""
+        from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
+
+        if not isinstance(row, models.UpstreamConnection):
+            _check_server_access(db, server, user)
+        elif row.user_id is not None:
+            if row.user_id != user.id or not filter_viewable(
+                db, user, VISIBLE_MCP_SERVER, [server]
+            ):
+                raise OAuthContextError("Member connection unavailable.")
+        else:
+            if not assignment_id:
+                raise OAuthContextError(
+                    "Service assignment missing. Start sign-in again."
+                )
+            _check_service_access(db, server, row, user)
+            self._service_binding(db, server, row, assignment_id)
+
+    def check_registration_retry(self, db: Session, snapshot: OAuthSnapshot) -> None:
+        """Recheck a rejected exchange before registration, releasing locks for I/O."""
+        server = self._server(db, snapshot.server_id, snapshot.account_id)
+        row = self._selected(db, server, snapshot.connection_id)
+        self._check_callback(db, server, row, snapshot)
+        db.commit()
+
+    def _check_callback(
+        self,
+        db: Session,
+        server: models.MCPServer,
+        row: models.UpstreamConnection | models.UpstreamMCPOAuthConnection,
+        snapshot: OAuthSnapshot,
+    ) -> models.User:
+        """Reject superseded browser results, including changes during registration."""
+        per_member = (
+            snapshot.connection_id is not None
+            or snapshot.discovery_only
+            or snapshot.switch_shared
+        )
+        if (
+            snapshot.initiator_id is None
+            or snapshot.auth_generation is None
+            or row.version != snapshot.version
+            or row.lease_id != snapshot.lease_id
+            or row.state != "connecting"
+            or (server.connection_mode == "per_member") != per_member
+        ):
+            raise OAuthContextError("OAuth authorization context changed.")
+        user = self._initiator(
+            db, server, snapshot.initiator_id, snapshot.auth_generation
+        )
+        self._check_grant(db, server, row, user, snapshot.assignment_id)
+        return user
+
     def begin(
         self,
         db: Session,
@@ -469,29 +595,35 @@ class CRUDUpstreamMCPOAuth:
         switch_shared: bool = False,
         server_url: str | None = None,
         fallback_metadata: dict[str, Any] | None = None,
+        auth_generation: int | None = None,
     ) -> None:
+        """Start consent or atomically replace a consumed document attempt once."""
         server = self._server(db, snapshot.server_id, snapshot.account_id)
         row = self._selected(db, server, snapshot.connection_id)
         if row.version != snapshot.version:
             raise OAuthContextError(
                 "OAuth configuration changed. Start authorization again."
             )
-        user = (
-            db.query(models.User)
-            .filter_by(id=user_id, account_id=server.account_id, is_active=True)
-            .populate_existing()
-            .one_or_none()
-        )
-        if user is None:
-            raise OAuthContextError("OAuth initiating principal is unavailable.")
-        if snapshot.fallback and (
-            user.id != snapshot.fallback.user_id
-            or user.auth_generation != snapshot.fallback.auth_generation
-            or row.lease_id != snapshot.lease_id
-            or row.state != "connecting"
-            or fallback_metadata is not None
-        ):
-            raise OAuthContextError("OAuth registration context changed.")
+        if snapshot.initiator_id is not None:
+            if (
+                not snapshot.fallback_metadata
+                or fallback_metadata is not None
+                or user_id != snapshot.initiator_id
+                or switch_shared != snapshot.switch_shared
+                or server_url != snapshot.url
+                or config["issuer"] != snapshot.config["issuer"]
+                or config["redirect_uri"] != snapshot.config["redirect_uri"]
+            ):
+                raise OAuthContextError("OAuth registration context changed.")
+            user = self._check_callback(db, server, row, snapshot)
+        else:
+            user = self._initiator(db, server, user_id, auth_generation)
+            if (switch_shared and not snapshot.discovery_only) or (
+                snapshot.connection_id is None
+                and snapshot.discovery_only != (server.connection_mode == "per_member")
+            ):
+                raise OAuthContextError("Connection mode changed. Start sign-in again.")
+            self._check_grant(db, server, row, user, snapshot.assignment_id)
         if server_url and server_url != server.url:
             # Member consent must never change the account's transport.
             if snapshot.connection_id is not None:
@@ -515,7 +647,7 @@ class CRUDUpstreamMCPOAuth:
             # leaving the console, in the same commit as the pending grant.
             if config.get("client_id") == client_metadata_url(config["redirect_uri"]):
                 method = "Client metadata document (CIMD)."
-            elif snapshot.config.get("client_id") and not snapshot.fallback:
+            elif snapshot.config.get("client_id") and not snapshot.fallback_metadata:
                 method = "Saved client ID."
             else:
                 method = "Dynamic registration (DCR)."
@@ -547,7 +679,9 @@ class CRUDUpstreamMCPOAuth:
                             "config": context,
                             "verifier": verifier,
                             "switch_shared": switch_shared,
+                            "connection_mode": server.connection_mode,
                             "server_url": server_url,
+                            "assignment_id": snapshot.assignment_id,
                             "fallback_metadata": fallback_metadata,
                         }
                     )
@@ -589,25 +723,7 @@ class CRUDUpstreamMCPOAuth:
         )
         if transaction is None:
             raise OAuthContextError("OAuth state has already been consumed.")
-        user = (
-            db.query(models.User)
-            .filter_by(
-                id=transaction.user_id,
-                account_id=transaction.account_id,
-                is_active=True,
-            )
-            .one_or_none()
-        )
         context = json.loads(decrypt_value(transaction.context_encrypted))
-        if isinstance(row, models.UpstreamConnection) and not row.user_id and user:
-            _check_service_access(db, server, row, user)
-        if context.get("switch_shared"):
-            from .tool_sets import can_manage
-
-            if user is None or not can_manage(db, user):
-                raise OAuthContextError(
-                    "An account administrator must authorize this connection."
-                )
         if (
             (
                 context["config"].get("authorization_response_iss_parameter_supported")
@@ -618,15 +734,28 @@ class CRUDUpstreamMCPOAuth:
             or not hmac.compare_digest(transaction.browser_hash, digest(browser_nonce))
             or transaction.redirect_uri != redirect_uri
             or transaction.version != row.version
+            or row.state != "connecting"
+            or context.get("connection_mode", server.connection_mode)
+            != server.connection_mode
+            or (
+                context.get("switch_shared")
+                and (
+                    server.connection_mode != "per_member"
+                    or transaction.connection_id is not None
+                )
+            )
             or (issuer is not None and issuer != transaction.issuer)
             or (account_id is not None and transaction.account_id != account_id)
             or (server_id is not None and transaction.server_id != server_id)
-            or user is None
-            or (user.auth_generation or 0) != transaction.auth_generation
         ):
             raise OAuthContextError(
                 "OAuth authorization context is expired or mismatched."
             )
+        user = self._initiator(
+            db, server, transaction.user_id, transaction.auth_generation
+        )
+        binding = context.get("assignment_id")
+        self._check_grant(db, server, row, user, binding)
         # Consuming the one-use transaction precedes network I/O. Give the
         # exchange a bounded lease so open tabs keep watching until it finishes.
         if isinstance(row, models.UpstreamConnection):
@@ -640,15 +769,12 @@ class CRUDUpstreamMCPOAuth:
             server.transport,
             context["config"],
             verifier=context["verifier"],
-            fallback=RegistrationFallback(
-                transaction.user_id,
-                transaction.auth_generation,
-                context["fallback_metadata"],
-            )
-            if context.get("fallback_metadata")
-            else None,
+            fallback_metadata=context.get("fallback_metadata"),
             lease_id=row.lease_id,
             connection_id=transaction.connection_id,
+            assignment_id=binding,
+            initiator_id=user.id,
+            auth_generation=transaction.auth_generation,
             switch_shared=context.get("switch_shared") is True,
             agent_id=row.agent_id
             if isinstance(row, models.UpstreamConnection)
@@ -676,6 +802,8 @@ class CRUDUpstreamMCPOAuth:
         if row.version != snapshot.version or row.lease_id != snapshot.lease_id:
             db.commit()
             return False
+        if snapshot.initiator_id is not None:
+            self._check_callback(db, server, row, snapshot)
         if snapshot.connection_id is None:
             server.status = "active"
             server.last_error = None

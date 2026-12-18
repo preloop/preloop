@@ -1,0 +1,261 @@
+import {
+  focusConsoleHeading,
+  navigateConsoleOutlet,
+} from '../console-transition';
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+import type { LoadingRenderer } from '../router';
+import type { ConsoleCount } from '../console-paging';
+import { type ConsoleColumn } from './console-windowed-list';
+import './console-windowed-list';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { reducedMotionStyles } from '../styles/reduced-motion';
+
+interface Link {
+  label: string;
+  href: string;
+}
+/** Lightweight metadata available before the route module or any reads. */
+export interface ConsoleRouteShape {
+  heading: string;
+  state?: string;
+  action?: Link;
+  tabs?: readonly Link[];
+  filters?: readonly string[];
+  tools?: readonly Link[];
+  columns?: readonly ConsoleColumn[];
+}
+
+export function skeletonStroke(): unknown {
+  return html`<span class="stroke" aria-hidden="true"></span>`;
+}
+
+/** Keep all slots in place on fill. Only the body and unknown values change. */
+@customElement('console-route-skeleton')
+export class ConsoleRouteSkeleton extends LitElement {
+  @property({ attribute: false }) shape: ConsoleRouteShape = { heading: '' };
+  @property({ attribute: false }) count?: ConsoleCount;
+  @property({ attribute: false }) retry?: () => void;
+  @property({ type: Boolean }) busy = true;
+  @property({ type: Boolean }) empty = false;
+
+  focusHeading(): void {
+    const heading = this.renderRoot.querySelector('h1');
+    if (heading) focusConsoleHeading(heading);
+  }
+
+  render(): unknown {
+    const { heading, state, action, tabs, filters, columns, tools } =
+      this.shape;
+    return html`<section aria-busy=${this.busy && !this.retry}>
+      <header>
+        <div>
+          <h1 part="heading" tabindex="-1">${heading || skeletonStroke()}</h1>
+          <div class="state">${state ?? skeletonStroke()}</div>
+        </div>
+        <div class="actions">
+          <slot name="actions"></slot>
+          ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
+        </div>
+      </header>
+      ${
+        tabs?.length
+          ? html`<nav aria-label=${heading}>
+              ${tabs.map((tab) => html`<a href=${tab.href} aria-current=${tab.label === heading ? 'page' : 'false'}>${tab.label}</a>`)}
+            </nav>`
+          : nothing
+      }
+      ${
+        this.retry
+          ? html`<div role="alert">
+              This page could not load.
+              <button @click=${this.retry}>Retry</button>
+            </div>`
+          : html`
+              ${
+                !this.empty && (filters || columns || tools)
+                  ? html`<div part="toolbar" class="toolbar">
+                      <slot name="filters"
+                        >${filters?.map((label) => html`<span class="placeholder" aria-hidden="true">${label}</span>`)}</slot
+                      >
+                      ${tools?.map((link) => html`<a class="tool" href=${link.href}>${link.label}</a>`)}
+                      <span
+                        part="count"
+                        class="count"
+                        role="status"
+                        data-skeleton-count
+                        >${
+                          this.count && (this.count.total || !this.busy)
+                            ? this.count.matched === this.count.total
+                              ? this.count.total.toLocaleString() +
+                                ' ' +
+                                heading.toLowerCase()
+                              : this.count.matched.toLocaleString() +
+                                ' of ' +
+                                this.count.total.toLocaleString()
+                            : this.busy
+                              ? skeletonStroke()
+                              : nothing
+                        }</span
+                      >
+                    </div>`
+                  : nothing
+              }
+              <slot name="notice"></slot>
+              ${this.busy && columns ? html`<console-windowed-list loading .columns=${columns} .label=${heading}></console-windowed-list>` : html`<slot></slot>`}
+            `
+      }
+    </section>`;
+  }
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+        min-width: 0;
+        font-size: var(--console-text-body);
+        color: var(--console-body-color);
+        --hit: 32px;
+      }
+      .actions,
+      header,
+      nav,
+      .toolbar {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-medium);
+        flex-wrap: wrap;
+      }
+      .actions {
+        gap: var(--sl-spacing-small);
+      }
+      header {
+        justify-content: space-between;
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      h1 {
+        margin: 0;
+        font-size: var(--console-text-h1);
+        line-height: 1.25;
+      }
+      .state,
+      .count {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .state {
+        margin-top: var(--sl-spacing-x-small);
+        min-height: 1.25rem;
+      }
+      nav {
+        border-bottom: 1px solid var(--console-hairline);
+        gap: var(--sl-spacing-small);
+      }
+      nav a {
+        color: var(--console-meta-color);
+        min-width: var(--hit);
+        border-bottom: 2px solid transparent;
+      }
+      nav a[aria-current='page'] {
+        color: var(--console-body-color);
+        border-color: var(--console-action);
+      }
+      a,
+      button,
+      .placeholder {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: var(--hit);
+        box-sizing: border-box;
+        font: inherit;
+      }
+      button,
+      .tool,
+      .primary,
+      .placeholder {
+        border: 1px solid var(--console-button-border);
+        border-radius: var(--sl-border-radius-medium);
+        padding-inline: var(--sl-spacing-small);
+      }
+      button,
+      .tool {
+        cursor: pointer;
+        background: var(--console-button-face);
+        color: inherit;
+      }
+      .primary {
+        background: var(--console-action);
+        color: var(--sl-color-neutral-0);
+        border: none;
+        font-weight: var(--sl-font-weight-semibold);
+      }
+      .toolbar {
+        min-height: var(--hit);
+        gap: var(--sl-spacing-small);
+        margin-block: var(--sl-spacing-medium);
+      }
+      .count {
+        margin-inline-start: auto;
+        min-width: 8rem;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      .stroke,
+      .placeholder {
+        background: var(--console-hairline);
+        border-radius: var(--sl-border-radius-small);
+        color: transparent;
+      }
+      .stroke {
+        display: inline-block;
+        width: 10ch;
+        height: 0.75em;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        :host {
+          --hit: 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        header {
+          flex-direction: column;
+          align-items: flex-start;
+        }
+        nav {
+          font-size: var(--console-text-meta);
+        }
+      }
+    `,
+    reducedMotionStyles,
+  ];
+}
+
+/** Install only for opted-in authenticated routes. The router owns cancellation. */
+export function consoleLoadingRenderer(
+  shape: () => ConsoleRouteShape,
+  retry: () => void
+): LoadingRenderer {
+  return {
+    pending({ parent, isCurrent }) {
+      if (isCurrent && !isCurrent()) return () => {};
+      const element = new ConsoleRouteSkeleton();
+      element.shape = shape();
+      const stop = navigateConsoleOutlet(parent as HTMLElement, element, () =>
+        element.focusHeading()
+      );
+      return () => {
+        stop();
+        element.remove();
+      };
+    },
+    failed({ parent }) {
+      const element = new ConsoleRouteSkeleton();
+      element.shape = shape();
+      element.retry = retry;
+      parent.replaceChildren(element);
+      void element.updateComplete.then(() => element.focusHeading());
+    },
+  };
+}

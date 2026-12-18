@@ -12,12 +12,30 @@ import './tools-view';
 import './flow-executions-view';
 import type { ToolsView } from './tools-view';
 import type { FlowExecutionsView } from './flow-executions-view';
+import type { UserProfile } from '../../api';
 import type { ResourceActions } from '../../components/resource-actions';
+import type { ToolSetsPanel } from '../../components/tool-sets-panel';
+import type { MemberAccess } from '../../services/tool-sets';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 
+const profile: UserProfile = {
+  id: 'member-1',
+  account_id: 'account-1',
+  username: 'member',
+  email: 'member@example.com',
+  email_verified: true,
+  team_ids: [],
+  permissions: [
+    'view_flows',
+    'view_tools',
+    'view_mcp_servers',
+    'manage_account',
+  ],
+};
+const access: MemberAccess = { can_manage: true, assignments: [] };
 const tools = [true, false].map((enabled) => ({
   name: enabled ? 'search_documents' : 'update_issue',
   description: 'Example project tool',
@@ -50,11 +68,10 @@ describe('Mobile tools and execution lists', () => {
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = new URL(String(input), window.location.origin);
       let body: unknown = [];
+      if (url.pathname.endsWith('/auth/users/me')) body = profile;
       if (url.pathname.endsWith('/tools/summary')) body = tools;
-      if (url.pathname.endsWith('/tool-sets/mine'))
-        body = { can_manage: true, assignments: [] };
+      if (url.pathname.endsWith('/tool-sets/mine')) body = access;
       if (url.pathname.endsWith('/features')) body = { features: {} };
-      if (url.pathname.endsWith('/profile')) body = { is_superuser: true };
       if (url.pathname.endsWith('/flows/executions')) body = executions;
       return new Response(JSON.stringify(body), {
         headers: { 'Content-Type': 'application/json' },
@@ -88,7 +105,7 @@ describe('Mobile tools and execution lists', () => {
       expect(toggle.getAttribute('aria-expanded')).to.equal('false');
       expect(toggle.getBoundingClientRect().height).to.be.at.least(44);
       if (width <= 640) {
-        const panel = root.querySelector('tool-sets-panel')!;
+        const panel = root.querySelector<ToolSetsPanel>('tool-sets-panel')!;
         const intro =
           panel.shadowRoot!.querySelector<HTMLElement>('.introduction')!;
         const about =
@@ -262,6 +279,14 @@ describe('Mobile tools and execution lists', () => {
         expect(root.querySelector('.execution-summaries')).to.not.exist;
         expect(root.querySelectorAll('resource-actions')).to.have.length(3);
       }
+      const costs = root.querySelectorAll(
+        'tbody td[title="Spend is restricted"]'
+      );
+      expect([...costs].map((cell) => cell.textContent?.trim())).to.deep.equal([
+        '-',
+        '-',
+        '-',
+      ]);
     });
   }
 });

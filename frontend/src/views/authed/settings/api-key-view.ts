@@ -1,4 +1,5 @@
-import '../../../components/upstream-connections';
+import { consoleHref } from '../../../console-route-aliases';
+import { keyPrincipal } from '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
@@ -353,7 +354,7 @@ export class ApiKeyView extends LitElement {
 
     try {
       await deleteApiKey(this.keyId);
-      Router.go('/console/settings/api-keys');
+      Router.go(consoleHref('/console/settings/api-keys'));
     } catch (err: any) {
       console.error('Error revoking API key:', err);
       showToast(err.message || 'Failed to revoke API key', 'danger');
@@ -710,9 +711,19 @@ export class ApiKeyView extends LitElement {
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <strong>Error loading API key</strong><br />
             ${this.error}
+            ${
+              new URLSearchParams(location.search).has('assign')
+                ? html`<p>
+                    Ask the key owner and an account administrator to check the
+                    assignment.
+                  </p>`
+                : nothing
+            }
           </sl-alert>
           <div style="margin-top: var(--sl-spacing-medium)">
-            <sl-button @click=${() => Router.go('/console/settings/api-keys')}>
+            <sl-button
+              @click=${() => Router.go(consoleHref('/console/settings/api-keys'))}
+            >
               Back to API keys
             </sl-button>
           </div>
@@ -725,6 +736,9 @@ export class ApiKeyView extends LitElement {
     }
 
     const displayName = apiKeyDisplayName(this.apiKey.name);
+    const principal =
+      this.apiKey.id === this.keyId ? keyPrincipal(this.apiKey) : null;
+    const returnedToKey = new URLSearchParams(location.search).has('assign');
     return html`
       <div class="container">
         <view-header headerText=${displayName.name}>
@@ -737,7 +751,7 @@ export class ApiKeyView extends LitElement {
             <sl-button
               variant="text"
               size="small"
-              href="/console/settings/api-keys"
+              href=${consoleHref('/console/settings/api-keys')}
               style="margin-left: -12px;"
             >
               <sl-icon slot="prefix" name="arrow-left"></sl-icon>
@@ -868,10 +882,23 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
-            <upstream-connections
-              kind="key"
-              .principalId=${this.keyId || ''}
-            ></upstream-connections>
+            ${
+              principal && this.keyId
+                ? principal !== this.keyId && returnedToKey
+                  ? html`<p role="status">
+                      This key now uses an agent assignment.
+                      <a
+                        href=${consoleHref('/console/agents/' + encodeURIComponent(principal) + '?tab=tools')}
+                        >Review the agent’s connections</a
+                      >
+                    </p>`
+                  : html`<upstream-connections
+                      .kind=${principal === this.keyId ? 'key' : 'agent'}
+                      .sourceKeyId=${this.keyId}
+                      .principalId=${principal}
+                    ></upstream-connections>`
+                : nothing
+            }
             <sl-card>
               <h2 class="section-header">Session observer</h2>
               <preloop-session-observer

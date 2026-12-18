@@ -1060,7 +1060,31 @@ def test_fallback_server_actions(
     for action in ("scan", "oauth/authorize-token", "oauth/disconnect"):
         assert client.post(f"{path}/{action}").status_code == 403
     assert client.delete(path).status_code == 403
+    orphan = crud_mcp_server.create(
+        people.db,
+        obj_in={
+            "account_id": people.dev.account_id,
+            "name": "Unowned",
+            "url": "https://example.com/unowned",
+            "auth_type": "none",
+        },
+    )
     as_user(people.dev)
+    orphan_path = f"{API}/mcp-servers/{orphan.id}"
+    assert client.put(orphan_path, json={"name": "Claim"}).status_code == 403
+    assert client.post(f"{orphan_path}/scan").status_code == 403
+    assert client.delete(orphan_path).status_code == 403
+    assert (
+        client.put(
+            path,
+            json={
+                "connection_mode": "per_member",
+                "auth_type": "oauth",
+                "agent_key_header": "X-Service",
+            },
+        ).status_code
+        == 403
+    )
     assert client.put(path, json={"name": "Changed"}).is_success
     assert client.post(f"{path}/scan").is_success
     assert client.post(f"{path}/oauth/authorize-token").is_success

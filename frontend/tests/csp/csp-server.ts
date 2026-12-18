@@ -150,6 +150,7 @@ export async function startConsoleServer(options: {
   dist: string;
   policy: string;
   analyticsTags?: string;
+  api: (pathname: string) => unknown;
 }): Promise<RunningServer> {
   const dist = path.resolve(options.dist);
   if (!fs.existsSync(path.join(dist, 'index.html'))) {
@@ -157,6 +158,17 @@ export async function startConsoleServer(options: {
   }
   const server = http.createServer((request, response) => {
     const url = new URL(request.url || '/', 'http://localhost');
+    // Playwright request routing disables Chromium's HTTP cache, even for
+    // unrelated static files. Serve the synthetic API on the same origin.
+    if (url.pathname.startsWith('/api/')) {
+      response.writeHead(200, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+        'Content-Security-Policy': options.policy,
+      });
+      response.end(JSON.stringify(options.api(url.pathname)));
+      return;
+    }
     const file = resolve(dist, decodeURIComponent(url.pathname));
     const type = TYPES[path.extname(file)] || 'application/octet-stream';
     let body: Buffer | string = fs.readFileSync(file);
@@ -168,7 +180,11 @@ export async function startConsoleServer(options: {
     response.writeHead(200, {
       'Content-Type': type,
       'Content-Security-Policy': options.policy,
-      'Cache-Control': 'no-store',
+      // Only compiled resources can be reused. Every URL still loads a
+      // fresh document with this server's policy and analytics settings.
+      'Cache-Control': type.startsWith('text/html')
+        ? 'no-store'
+        : 'public, max-age=3600',
     });
     response.end(body);
   });

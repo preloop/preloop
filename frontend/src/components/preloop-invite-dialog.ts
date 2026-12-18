@@ -2,12 +2,23 @@ import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   ApiError,
-  getTeams,
+  fetchWithAuth,
+  getUserProfile,
+  hasPermission,
+  onApiCachesInvalidated,
+  type UserProfile,
   getRoles,
   getFeatures,
   createInvitation,
 } from '../api';
-import { startTeamTrial, takeInviteDraft } from './invitation-checkout';
+import { REST_API_PREFIX } from '../api-path';
+import { visibleHost } from '../controllers/invitation-access';
+import {
+  canInvite,
+  startTeamTrial,
+  takeInviteDraft,
+  type InvitePage,
+} from './invitation-checkout';
 import type { Team, Role } from '../types';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
@@ -24,6 +35,25 @@ import { roleLabel } from '../utils/role-label';
 export { permissionNames } from './role-picker';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Only an ordinary Teams refusal can leave the picker unavailable. */
+async function readTeamOptions(current: () => boolean): Promise<Team[] | null> {
+  // getTeams discards the status, including sign-in and step-up challenges.
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/teams?skip=0&limit=100`,
+    { isCurrent: current }
+  );
+  if (response.status === 403) {
+    const body = await response.json().catch(() => null);
+    const code = body?.detail?.code ?? body?.code;
+    if (!code || code === 'permission_denied' || code === 'forbidden')
+      return null;
+  }
+  if (!response.ok) throw new Error('Could not load teams.');
+  const { teams } = await response.json();
+  if (!Array.isArray(teams)) throw new Error('Could not verify teams.');
+  return teams;
+}
 
 /** One address the last send could not invite, and why. */
 interface FailedInvite {
@@ -52,13 +82,18 @@ export class PreloopInviteDialog extends LitElement {
         line-height: 1.5;
       }
 
+      .team-status {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+      }
+
       .error-alert {
         display: block;
         overflow-wrap: anywhere;
       }
 
-      .success-alert,
-      .unsent-alert {
+      .success-alert {
         margin-top: 1rem;
       }
 
@@ -90,7 +125,7 @@ export class PreloopInviteDialog extends LitElement {
   private selectedTeamIds: string[] = [];
 
   @state()
-  private teams: Team[] = [];
+  private teams: Team[] | null = [];
 
   @state()
   private roles: Role[] = [];
@@ -115,50 +150,141 @@ export class PreloopInviteDialog extends LitElement {
   @state()
   private unsentInvites: FailedInvite[] = [];
 
+  private createdCount = 0;
   @state() private teamRequired = false;
   private closeTimer?: number;
   /** Whether the teams and roles have been asked for. */
   private dataRequested = false;
   @state() private loadFailed = false;
 
+  /** Only the settings page named by the return may claim a checkout draft. */
+  @property() resume?: InvitePage;
+  @state() private reviewAccess = false;
+  private generation = 0;
+  // Closing retires the editor. Renewing only supersedes access reads and
+  // request retries, so replies to an already dispatched batch can settle.
+  private revision = 0;
+  private validation?: Promise<void>;
+  private session: string | null = null;
+  private owner?: UserProfile;
+  private unsubscribe?: () => void;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.session = localStorage.getItem('accessToken');
+    this.unsubscribe = onApiCachesInvalidated((reason) => {
+      this.session = localStorage.getItem('accessToken');
+      if (reason === 'refresh' && this.session && visibleHost(this)) {
+        if (this.open) void this.loadData();
+        // An unopened return may still be verifying its stored draft.
+        else if (this.dataRequested || this.owner) this.resetAccess();
+        return;
+      }
+      this.resetAccess();
+      if (this.open) this.handleClose();
+    });
+  }
+
+  disconnectedCallback(): void {
+    this.unsubscribe?.();
+    this.resetAccess();
+    this.open = false;
+    super.disconnectedCallback();
+  }
+
+  private resetAccess(): void {
+    ++this.generation;
+    this.validation = undefined;
+    window.clearTimeout(this.closeTimer);
+    this.dataRequested = false;
+    this.owner = undefined;
+    this.roles = [];
+    this.teams = [];
+    this.isSending = false;
+    this.isLoading = false;
+    this.loadFailed = false;
+  }
+
   protected async firstUpdated(): Promise<void> {
-    const draft = await takeInviteDraft().catch(() => null);
-    if (!draft || !this.isConnected || this.open) return;
+    if (!this.resume || this.open) return;
+    const generation = this.generation;
+    const current = (): boolean =>
+      generation === this.generation &&
+      visibleHost(this) &&
+      !this.open &&
+      this.session === localStorage.getItem('accessToken');
+    let owner: UserProfile | undefined;
+    const draft = await takeInviteDraft(this.resume, current, (profile) => {
+      owner = profile;
+    }).catch(() => null);
+    if (!draft || !owner || !current()) return;
+    this.owner = owner;
     this.emailsText = draft.emails;
     this.selectedRoleIds = draft.roleIds;
     this.selectedTeamIds = draft.teamIds;
     this.open = true;
   }
 
+  private current(generation: number): boolean {
+    return (
+      generation === this.generation &&
+      this.open &&
+      this.session === localStorage.getItem('accessToken') &&
+      visibleHost(this)
+    );
+  }
+
   protected updated(changed: Map<string, unknown>): void {
-    if (changed.has('error') && this.error) {
+    const alert = this.error ? '.error-alert' : '.unsent-alert';
+    if (
+      (changed.has('error') && this.error) ||
+      (changed.has('unsentInvites') && this.unsentInvites.length)
+    ) {
       // Wait until Shoelace has rendered the alert inside the scrolling body.
       requestAnimationFrame(() =>
-        this.renderRoot
-          .querySelector('.error-alert')
-          ?.scrollIntoView({ block: 'start' })
+        this.renderRoot.querySelector(alert)?.scrollIntoView({ block: 'start' })
       );
     }
   }
 
   private async checkout(): Promise<void> {
-    if (this.isSending) return;
+    const generation = this.generation;
+    const revision = this.revision;
+    const current = (): boolean =>
+      revision === this.revision && this.current(generation);
+    if (
+      this.isSending ||
+      this.isLoading ||
+      this.loadFailed ||
+      this.reviewAccess ||
+      !this.teamRequired ||
+      !this.owner ||
+      !this.current(generation)
+    )
+      return;
     this.isSending = true;
     try {
-      const message = await startTeamTrial({
-        emails: this.emailsText,
-        roleIds: this.selectedRoleIds,
-        teamIds: this.selectedTeamIds,
-      });
+      const message = await startTeamTrial(
+        {
+          emails: this.emailsText,
+          roleIds: this.selectedRoleIds,
+          teamIds: this.selectedTeamIds,
+        },
+        this.owner,
+        current,
+        this.resume
+      );
+      if (!current()) return;
       if (message) {
         this.teamRequired = false;
         this.error = message;
       }
     } catch (error) {
+      if (!current()) return;
       this.error =
         error instanceof Error ? error.message : 'Could not open checkout.';
     } finally {
-      this.isSending = false;
+      if (generation === this.generation) this.isSending = false;
     }
   }
 
@@ -170,6 +296,10 @@ export class PreloopInviteDialog extends LitElement {
    */
   protected willUpdate(changed: Map<string, unknown>): void {
     if (changed.has('open') && !this.open) {
+      ++this.generation;
+      this.reviewAccess = false;
+      this.isSending = false;
+      if (this.isLoading) this.resetAccess();
       window.clearTimeout(this.closeTimer);
       // A host may close the dialog by setting open=false directly; start the
       // next opening without the previous run's messages.
@@ -181,35 +311,113 @@ export class PreloopInviteDialog extends LitElement {
       this.successMessage = null;
       this.failedInvites = [];
       this.unsentInvites = [];
+      this.createdCount = 0;
     }
     if (changed.has('open') && this.open && !this.dataRequested) {
       void this.loadData();
     }
   }
 
-  async loadData(): Promise<void> {
+  loadData(): Promise<void> {
+    const generation = this.generation;
+    const revision = ++this.revision;
+    const current = (): boolean =>
+      revision === this.revision && this.current(generation);
+    this.isLoading = true;
     this.dataRequested = true;
     this.loadFailed = false;
-    this.isLoading = true;
-    try {
-      const features = await getFeatures();
-      this.advancedRolesEnabled = features.features?.rbac === true;
-      const [teamsRes, rolesRes] = await Promise.all([
-        getTeams(0, 100).catch(() => ({ teams: [] })),
-        this.advancedRolesEnabled ? getRoles() : Promise.resolve({ roles: [] }),
-      ]);
-      this.teams = teamsRes.teams || [];
-      this.roles = rolesRes.roles || [];
-      if (this.advancedRolesEnabled && !this.roles.length) {
-        this.loadFailed = true;
+    // The cache reset finishes after the invalidation listeners run.
+    this.validation = Promise.resolve().then(async () => {
+      try {
+        if (current()) await this.readAccess(current);
+      } catch {
+        if (!current()) return;
         this.dataRequested = false;
+        this.loadFailed = true;
+      } finally {
+        if (generation === this.generation && revision === this.revision) {
+          this.isLoading = false;
+          this.validation = undefined;
+        }
       }
-    } catch {
-      this.dataRequested = false;
-      this.loadFailed = true;
-    } finally {
-      this.isLoading = false;
+    });
+    return this.validation;
+  }
+
+  private async readAccess(current: () => boolean): Promise<void> {
+    const [features, profile] = await Promise.all([
+      getFeatures().catch(() => undefined),
+      getUserProfile().catch(() => undefined),
+    ]);
+    if (!current()) return;
+    if (
+      !profile ||
+      !canInvite(profile, this.owner, this.resume) ||
+      !features?.features ||
+      features.features.user_management === false
+    ) {
+      this.resetAccess();
+      this.handleClose();
+      return;
     }
+    this.owner = profile;
+    const advanced = features.features.rbac === true;
+    const [teams, rolesRes] = await Promise.all([
+      hasPermission(profile.permissions, 'view_teams')
+        ? readTeamOptions(current)
+        : [],
+      advanced ? getRoles(current) : { roles: [] },
+    ]);
+    if (!current()) return;
+    // Keep saved choices intact until the required options can be verified.
+    if (
+      teams === null &&
+      (this.selectedTeamIds.length ||
+        this.teamRequired ||
+        typeof features.features.rbac !== 'boolean')
+    )
+      throw new Error('Could not verify access options.');
+    if (
+      !Array.isArray(rolesRes.roles) ||
+      (advanced && !rolesRes.roles.length) ||
+      rolesRes.roles.some(
+        (role) =>
+          !role.id?.trim() ||
+          !role.name?.trim() ||
+          ('account_id' in role &&
+            role.account_id !== profile.account_id &&
+            !(role.account_id === null && role.is_system_role === true))
+      ) ||
+      teams?.some(
+        (team) =>
+          !team.id?.trim() ||
+          !team.name?.trim() ||
+          (team.account_id !== undefined &&
+            team.account_id !== profile.account_id)
+      )
+    )
+      throw new Error('Could not verify access options.');
+
+    const changed =
+      this.selectedRoleIds.some((id) => {
+        const before = this.roles.find((role) => role.id === id);
+        const after = rolesRes.roles.find((role) => role.id === id);
+        return (
+          !after ||
+          (before &&
+            JSON.stringify(permissionNames(before).sort()) !==
+              JSON.stringify(permissionNames(after).sort()))
+        );
+      }) ||
+      this.selectedTeamIds.some((id) => !teams?.some((team) => team.id === id));
+    if (changed) {
+      this.selectedRoleIds = [];
+      this.selectedTeamIds = [];
+      this.reviewAccess = true;
+    }
+    this.advancedRolesEnabled = advanced;
+    this.teams = teams;
+    this.roles = rolesRes.roles;
   }
 
   /**
@@ -263,13 +471,16 @@ export class PreloopInviteDialog extends LitElement {
   }
 
   async handleSendInvitations(): Promise<void> {
-    if (this.isLoading || this.loadFailed || this.isSending) return;
-    this.teamRequired = false;
-    this.error = null;
-    this.successMessage = null;
-    this.failedInvites = [];
-    this.unsentInvites = [];
-
+    const generation = this.generation;
+    if (
+      !this.current(generation) ||
+      !this.owner ||
+      this.reviewAccess ||
+      this.isLoading ||
+      this.loadFailed ||
+      this.isSending
+    )
+      return;
     const { valid: emails, invalid } = this.parseEmails();
     if (invalid.length > 0) {
       this.error = `${invalid.length === 1 ? 'This is' : 'These are'} not ${invalid.length === 1 ? 'an email address' : 'email addresses'}: ${invalid.join(', ')}. Fix or remove ${invalid.length === 1 ? 'it' : 'them'}, then send again.`;
@@ -285,8 +496,33 @@ export class PreloopInviteDialog extends LitElement {
       return;
     }
 
+    const requested = this.revision;
     this.isSending = true;
     try {
+      const profile = await getUserProfile();
+      // The profile check itself can renew the token. No invitation has
+      // been requested yet. Wait for the matching options before dispatch.
+      while (this.current(generation) && this.validation) await this.validation;
+      if (!this.current(generation) || this.loadFailed || this.reviewAccess)
+        return;
+      const verified = requested === this.revision ? profile : this.owner;
+      if (
+        !verified ||
+        !canInvite(verified, this.owner, this.resume) ||
+        (this.selectedTeamIds.length &&
+          !hasPermission(verified.permissions, 'view_teams'))
+      ) {
+        this.resetAccess();
+        this.handleClose();
+        return;
+      }
+      if (this.advancedRolesEnabled && !this.selectedRoleIds.length) {
+        this.reviewAccess = true;
+        return;
+      }
+      const revision = this.revision;
+      const current = (): boolean =>
+        revision === this.revision && this.current(generation);
       const results = await Promise.allSettled(
         emails.map((email) =>
           createInvitation(
@@ -300,10 +536,17 @@ export class PreloopInviteDialog extends LitElement {
                   ? this.selectedTeamIds
                   : undefined,
             },
-            { passive: true }
+            { passive: true, isCurrent: current }
           )
         )
       );
+      // Never replay a batch. Keep its actual outcomes only if this same
+      // editor survived every intervening membership check.
+      while (this.current(generation) && this.validation) await this.validation;
+      if (!this.current(generation)) return;
+      this.error = null;
+      this.teamRequired = false;
+      this.successMessage = null;
       const failed: FailedInvite[] = [];
       const unsent: FailedInvite[] = [];
       results.forEach((result, index) => {
@@ -330,17 +573,20 @@ export class PreloopInviteDialog extends LitElement {
           });
         }
       });
-      const sent = emails.length - failed.length;
-      this.unsentInvites = unsent;
+      const created = emails.length - failed.length;
+      this.failedInvites = failed;
+      this.createdCount += created;
+      this.unsentInvites = [...this.unsentInvites, ...unsent];
+      const undelivered = this.unsentInvites.length;
 
-      if (sent > 0) {
+      if (created > 0) {
         this.dispatchEvent(
           new CustomEvent('invitations-sent', {
             bubbles: true,
             composed: true,
             // partial keeps the host's dialog open: failed addresses stay to
             // retry, and unsent emails need a warning the admin can read.
-            detail: { partial: failed.length > 0 || unsent.length > 0 },
+            detail: { partial: failed.length > 0 || undelivered > 0 },
           })
         );
       }
@@ -348,24 +594,26 @@ export class PreloopInviteDialog extends LitElement {
       if (failed.length > 0) {
         // Keep only the failed addresses, so a retry does not invite the
         // others twice.
-        if (sent > 0)
+        if (created > 0)
           this.emailsText = failed.map((entry) => entry.email).join('\n');
-        this.failedInvites = failed;
+        const summary = undelivered
+          ? this.creationSummary
+          : `Sent ${this.createdCount}`;
         this.error =
-          sent > 0
-            ? `Sent ${sent} · ${failed.length} failed. The failed ${failed.length === 1 ? 'address is' : 'addresses are'} left in the form to retry.`
-            : `No invitations were sent.`;
+          this.createdCount > 0
+            ? `${summary} · ${failed.length} failed. The failed ${failed.length === 1 ? 'address is' : 'addresses are'} left in the form to retry.`
+            : `No invitations were sent. ${failed.length} failed.`;
         return;
       }
 
       this.emailsText = '';
       this.selectedRoleIds = [];
       this.selectedTeamIds = [];
-      if (unsent.length > 0) {
+      if (undelivered > 0) {
         // Stay open: the admin has to tell these people another way.
         return;
       }
-      this.successMessage = `Sent ${sent} invitation${sent === 1 ? '' : 's'}.`;
+      this.successMessage = `Sent ${this.createdCount} invitation${this.createdCount === 1 ? '' : 's'}.`;
 
       // Auto close after a short delay so user sees the success state
       this.closeTimer = window.setTimeout(() => {
@@ -376,11 +624,17 @@ export class PreloopInviteDialog extends LitElement {
         );
       }, 1500);
     } catch (e) {
+      if (!this.current(generation) || requested !== this.revision) return;
       this.error =
         e instanceof Error ? e.message : 'Failed to send invitations.';
     } finally {
-      this.isSending = false;
+      if (generation === this.generation) this.isSending = false;
     }
+  }
+
+  private get creationSummary(): string {
+    const count = this.unsentInvites.length;
+    return `Created ${this.createdCount} (${count} ${count === 1 ? 'email' : 'emails'} not sent)`;
   }
 
   private handleClose(): void {
@@ -395,6 +649,7 @@ export class PreloopInviteDialog extends LitElement {
   }
 
   render(): ReturnType<typeof html> {
+    const locked = this.isLoading || this.loadFailed || this.isSending;
     return html`
       <sl-dialog
         label="Invite people"
@@ -433,6 +688,7 @@ export class PreloopInviteDialog extends LitElement {
                             <sl-button
                               variant="primary"
                               size="small"
+                              ?disabled=${locked || this.reviewAccess}
                               ?loading=${this.isSending}
                               @click=${this.checkout}
                               >Start Team trial</sl-button
@@ -442,6 +698,50 @@ export class PreloopInviteDialog extends LitElement {
                     }
                   </sl-alert>
                 `
+              : ''
+          }
+          ${
+            this.unsentInvites.length > 0
+              ? html`
+                  <sl-alert
+                    variant="warning"
+                    open
+                    class="unsent-alert"
+                    role="status"
+                  >
+                    <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                    ${!this.failedInvites.length ? html`<strong>${this.creationSummary} · 0 failed</strong><br />` : ''}
+                    ${
+                      this.unsentInvites.length === 1
+                        ? 'The invitation was created, but the email was not sent.'
+                        : 'The invitations were created, but the emails were not sent.'
+                    }
+                    Ask an administrator to check the mail settings, then use
+                    Resend invitation on the pending invitation.
+                    <ul class="failure-list">
+                      ${this.unsentInvites.map(
+                        (entry) =>
+                          html`<li>${entry.email}: ${entry.reason}</li>`
+                      )}
+                    </ul>
+                  </sl-alert>
+                `
+              : ''
+          }
+          ${
+            this.reviewAccess
+              ? html`<sl-alert variant="warning" open role="alert">
+                  Some saved access choices are unavailable. Review roles and
+                  teams before sending.
+                  <sl-button
+                    size="small"
+                    ?disabled=${locked}
+                    @click=${() => {
+                      if (!locked) this.reviewAccess = false;
+                    }}
+                    >Confirm access</sl-button
+                  >
+                </sl-alert>`
               : ''
           }
           <div class="role-hint">
@@ -454,9 +754,9 @@ export class PreloopInviteDialog extends LitElement {
             rows="2"
             .value=${this.emailsText}
             @sl-input=${(e: any) => {
-              this.emailsText = e.target.value;
+              if (!locked) this.emailsText = e.target.value;
             }}
-            ?disabled=${this.isSending}
+            ?disabled=${locked}
           ></sl-textarea>
 
           ${
@@ -474,6 +774,8 @@ export class PreloopInviteDialog extends LitElement {
                       ids: this.selectedRoleIds,
                       disabled: this.isSending,
                       toggle: (id, checked) => {
+                        if (this.isLoading || this.isSending || !this.open)
+                          return;
                         this.selectedRoleIds = checked
                           ? [...this.selectedRoleIds, id]
                           : this.selectedRoleIds.filter(
@@ -504,7 +806,7 @@ export class PreloopInviteDialog extends LitElement {
                     `
           }
           ${
-            this.showPermissionWarning
+            !this.isLoading && !this.loadFailed && this.showPermissionWarning
               ? html`
                   <sl-alert
                     variant="neutral"
@@ -518,50 +820,43 @@ export class PreloopInviteDialog extends LitElement {
                 `
               : ''
           }
-
-          <sl-select
-            label="Teams (optional)"
-            placeholder="Select teams for the invited users"
-            multiple
-            clearable
-            .value=${this.selectedTeamIds}
-            @sl-change=${(e: any) => {
-              this.selectedTeamIds = e.target.value;
-            }}
-            ?disabled=${
-              this.isSending || this.isLoading || this.teams.length === 0
-            }
-          >
-            ${this.teams.map(
-              (team) => html`
-                <sl-option .value=${team.id}>${team.name}</sl-option>
-              `
-            )}
-          </sl-select>
-
           ${
-            this.unsentInvites.length > 0
-              ? html`
-                  <sl-alert
-                    variant="warning"
-                    open
-                    class="unsent-alert"
-                    role="status"
+            this.teams === null && !this.isLoading && !this.loadFailed
+              ? html`<div class="role-hint team-status">
+                  <span role="status"
+                    >Team options are unavailable. You can invite people without
+                    a team.</span
                   >
-                    <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                    ${this.unsentInvites.length === 1 ? 'The invitation was' : 'These invitations were'}
-                    created, but the email was not sent. Ask an administrator to
-                    check the mail settings, then use Resend invitation on the
-                    pending invitation.
-                    <ul class="failure-list">
-                      ${this.unsentInvites.map(
-                        (entry) =>
-                          html`<li>${entry.email}: ${entry.reason}</li>`
-                      )}
-                    </ul>
-                  </sl-alert>
-                `
-              : ''
+                  <sl-button
+                    size="small"
+                    ?disabled=${locked}
+                    @click=${this.loadData}
+                    >Reload teams</sl-button
+                  >
+                </div>`
+              : html`<sl-select
+                  label="Teams (optional)"
+                  placeholder="Select teams for the invited users"
+                  multiple
+                  clearable
+                  .value=${this.selectedTeamIds}
+                  @sl-change=${(e: any) => {
+                    if (!locked) this.selectedTeamIds = e.target.value;
+                  }}
+                  ?disabled=${locked || !this.teams?.length}
+                >
+                  ${
+                    this.isLoading || this.loadFailed
+                      ? ''
+                      : this.teams?.map(
+                          (team) => html`
+                            <sl-option .value=${team.id}
+                              >${team.name}</sl-option
+                            >
+                          `
+                        )
+                  }
+                </sl-select>`
           }
           ${
             this.successMessage
@@ -585,7 +880,7 @@ export class PreloopInviteDialog extends LitElement {
           variant="primary"
           @click=${this.handleSendInvitations}
           ?loading=${this.isSending}
-          ?disabled=${this.isLoading || this.loadFailed}
+          ?disabled=${this.isLoading || this.loadFailed || this.reviewAccess}
         >
           Send invitations
         </sl-button>

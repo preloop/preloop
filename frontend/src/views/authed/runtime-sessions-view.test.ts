@@ -318,6 +318,11 @@ describe('RuntimeSessionsView', () => {
     fetchStub.callsFake(async (input: FetchInput, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
 
+      if (url.endsWith('/auth/users/me')) {
+        return new Response(
+          JSON.stringify({ id: 'member', permissions: null })
+        );
+      }
       if (url === SEARCH_URL) {
         return new Response(JSON.stringify(searchResponse()), {
           status: 200,
@@ -893,6 +898,27 @@ describe('RuntimeSessionsView', () => {
     expect((element as any).selectedSessionId).to.equal('rs-9');
   });
 
+  it('ignores a late runner list after Find loses access', async () => {
+    const element = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    let reply!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/runners?purpose=sessions')
+      .returns(new Promise<Response>((resolve) => (reply = resolve)));
+    let allowed = true;
+    const opening = element.openNewSession(() => allowed);
+    allowed = false;
+    reply(new Response(JSON.stringify([{ id: 'one', status: 'online' }])));
+    await opening;
+    await element.updateComplete;
+    const dialog = element.shadowRoot!.querySelector(
+      'new-runner-session-dialog'
+    )!;
+    expect(dialog.open).to.be.false;
+    expect(dialog.runners).to.be.empty;
+  });
+
   it('tells the user to install a runner when there is none', async () => {
     fetchStub.callsFake(
       async () =>
@@ -1035,6 +1061,32 @@ describe('RuntimeSessionsView', () => {
     } finally {
       window.removeEventListener('show-upgrade-modal', onUpgrade);
     }
+  });
+
+  it('does not restore a listed price from a later search projection or event', async () => {
+    const el = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    await waitUntil(() => !!(el as any).sessions?.items.length);
+    const view = el as any;
+    const listed = view.sessions.items[0];
+    view.foundSessions = {
+      items: [{ id: listed.id, token_usage: listed.token_usage }],
+    };
+    expect(view.searchResultSessions()[0].estimated_cost).to.be.undefined;
+    view.selectedSessionId = listed.id;
+    view.sessions = { items: [{ ...listed, cost_withheld: true }] };
+    view.gatewayEvents = [];
+    view.handleGatewayActivity({
+      type: 'model_gateway_call',
+      payload: {
+        runtime_session_id: listed.id,
+        estimated_cost: 3.25,
+        total_tokens: 123,
+      },
+    });
+    expect(view.gatewayEvents[0].payload.estimated_cost).to.be.undefined;
+    expect(view.gatewayEvents[0].payload.total_tokens).to.equal(123);
   });
 
   it('renders runtime session list without blocking on session detail', async () => {

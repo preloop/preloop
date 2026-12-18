@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 /**
  * Pure helpers for the records console.
  *
@@ -144,11 +145,13 @@ export function holdResourceHref(
 ): string | null {
   switch (resourceType) {
     case 'execution':
-      return `/console/flows/executions/${resourceId}`;
+      return consoleHref(`/console/flows/executions/${resourceId}`);
     case 'approval':
-      return `/console/approval/${resourceId}`;
+      return consoleHref(`/console/approval/${resourceId}`);
     case 'runtime_session':
-      return `/console/runtime-sessions?sessionId=${encodeURIComponent(resourceId)}`;
+      return consoleHref(
+        `/console/runtime-sessions?sessionId=${encodeURIComponent(resourceId)}`
+      );
     default:
       return null;
   }
@@ -233,7 +236,9 @@ export function sessionExportHref(session: {
     params.set('start', isoDate(start));
     params.set('end', isoDate(end));
   }
-  return `/console/settings/records?${params.toString()}#period-exports`;
+  return consoleHref(
+    `/console/settings/records?${params.toString()}#period-exports`
+  );
 }
 
 export function filenameFromDisposition(

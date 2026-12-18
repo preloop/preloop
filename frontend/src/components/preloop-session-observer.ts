@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { Router } from '../router';
 import { sessionSearchPath } from '../utils/session-search-context';
 import {
@@ -90,11 +91,16 @@ import type {
   SessionObserverScope,
   SessionReplayMode,
 } from '../utils/session-observer';
+import { SessionCostAccess } from '../controllers/session-cost-access';
 import { agentStateChip, turnInfoFromSession } from '../utils/agent-status';
 import {
   formatCost,
   formatNumber,
   normalizeObservedSessions,
+  sessionCostWithheld,
+  withoutSessionCost,
+  withoutCostMetadata,
+  WITHHELD_SESSION_COST,
 } from '../utils/session-observer';
 import type { RuntimeSessionActionResource } from '../actions/runtime-session-actions';
 import {
@@ -136,6 +142,10 @@ import {
 } from '../utils/session-artifacts';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { isUuid, sessionExportHref } from '../utils/records-format';
+
+function withoutEventCost(event: FlowGatewayEvent): FlowGatewayEvent {
+  return { ...event, payload: withoutCostMetadata(event.payload) };
+}
 
 type SessionInput = RuntimeSessionSummary | Record<string, unknown>;
 type EventPageState = {
@@ -253,6 +263,25 @@ export class PreloopSessionObserver extends LitElement {
 
   @property({ type: Boolean })
   hideSidebar = false;
+
+  /** The host may have received a refusal independently of this page. */
+  @property({ type: Boolean }) hideCost = false;
+  private readonly sessionCosts = new SessionCostAccess(this);
+  private listRequest = 0;
+  @state() private costRefused = false;
+
+  private get restricted(): boolean {
+    return (
+      this.hideCost ||
+      (this.scope === 'managed_agent' && !!this.talkAgent?.cost_withheld) ||
+      this.costRefused ||
+      !this.sessionCosts.allowed
+    );
+  }
+
+  private get hideActiveCost(): boolean {
+    return this.restricted || sessionCostWithheld(this.activeSession?.raw);
+  }
 
   /**
    * Hides the sidebar's own search field.
@@ -598,7 +627,10 @@ export class PreloopSessionObserver extends LitElement {
   // Whole-session prompt-cache rollup per session id. Sent with every requests
   // page (it covers the session, not the page), so the latest response wins.
   @state()
-  private requestCacheSummary: Record<string, RuntimeSessionCacheSummary> = {};
+  private requestCacheSummary: Record<
+    string,
+    RuntimeSessionCacheSummary | undefined
+  > = {};
 
   // Subscription workload and its API-equivalent estimate per session id,
   // whole-session like the cache rollup (#2592).
@@ -761,9 +793,15 @@ export class PreloopSessionObserver extends LitElement {
       );
       this.foundSnippets = page.matching_snippets ?? {};
       this.foundTurns = page.matching_turns ?? {};
-      const known = new Set(this.observedSessions.map((row) => row.id));
+      const known = new Map(this.observedSessions.map((row) => [row.id, row]));
+      this.foundSessions = this.foundSessions.map((row) =>
+        sessionCostWithheld(known.get(row.id)?.raw)
+          ? withoutSessionCost(row)
+          : row
+      );
+      const matches = new Map(this.foundSessions.map((row) => [row.id, row]));
       this.observedSessions = [
-        ...this.observedSessions,
+        ...this.observedSessions.map((row) => matches.get(row.id) ?? row),
         ...this.foundSessions.filter((row) => !known.has(row.id)),
       ];
       this.searchNotice =
@@ -1297,6 +1335,7 @@ export class PreloopSessionObserver extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    ++this.listRequest;
     clearTimeout(this.finderDebounce);
     this.finderSequence++;
     this.finderController?.abort();
@@ -1321,6 +1360,17 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   willUpdate(changed: Map<string | number | symbol, unknown>): void {
+    // When the authorized detail replaces its loading region, transfer
+    // focus only if the reader still owns it and the same session won.
+    if (
+      (changed.has('activeSessionId') || changed.has('pinnedSessionPending')) &&
+      this.selectedSessionId &&
+      this.activeSessionId === this.selectedSessionId &&
+      !this.pinnedSessionPending &&
+      this.shadowRoot?.activeElement?.id === 'session-detail'
+    ) {
+      void this.focusDetail();
+    }
     if (
       changed.has('selectedSessionId') &&
       changed.get('selectedSessionId') !== undefined
@@ -1349,7 +1399,13 @@ export class PreloopSessionObserver extends LitElement {
       this.pinnedSessionError = null;
       this.failedPinnedSessionId = null;
       this.observedSessions = [];
+      this.costRefused = false;
+      ++this.listRequest;
       this.activeSessionId = null;
+    }
+    if (changed.has('sessions') && this.sessions) {
+      ++this.listRequest;
+      this.loading = false;
     }
     if (
       changed.has('sessions') ||
@@ -1585,7 +1641,14 @@ export class PreloopSessionObserver extends LitElement {
       const currentEvents = this.loadedEvents[sessionId] || [];
       this.loadedEvents = {
         ...this.loadedEvents,
-        [sessionId]: this.mergeEvents([event], currentEvents),
+        [sessionId]: this.mergeEvents(
+          [
+            this.hideActiveCost || sessionCostWithheld(payload)
+              ? withoutEventCost(event)
+              : event,
+          ],
+          currentEvents
+        ),
       };
       const currentPage = this.loadedEventPages[sessionId];
       if (currentPage) {
@@ -1637,9 +1700,13 @@ export class PreloopSessionObserver extends LitElement {
   private async loadSessions(
     options: { preserveSelection?: boolean; soft?: boolean } = {}
   ): Promise<void> {
+    const request = ++this.listRequest;
     // Parent views often pass `.sessions`: reuse them and skip a second list
     // fetch (events still load on selection).
     if (this.sessions) {
+      // Replaying the parent's old page on a socket tick can undo a newer
+      // search refusal. Parent-owned lists refresh through their own reads.
+      if (options.soft) return;
       this.applySessions(this.sessions, options.preserveSelection ?? true);
       return;
     }
@@ -1647,12 +1714,14 @@ export class PreloopSessionObserver extends LitElement {
     this.error = null;
     try {
       let rows: SessionInput[] = [];
+      let refused = false;
       if (this.scope === 'runtime_session' && this.scopeId) {
         const detail = await getAccountRuntimeSessionDetail(this.scopeId);
         rows = [detail.session, ...(detail.related_sessions ?? [])];
       } else if (this.scope === 'managed_agent' && this.scopeId) {
         const detail = await getAccountAgent(this.scopeId);
-        rows = detail.sessions;
+        rows = detail.sessions ?? [];
+        refused = sessionCostWithheld(detail.agent);
       } else if (this.scope === 'api_key' && this.scopeId) {
         const summary = await getApiKeyGatewayUsageSummary(this.scopeId);
         rows = summary.usage_by_session as unknown as SessionInput[];
@@ -1669,13 +1738,17 @@ export class PreloopSessionObserver extends LitElement {
         });
         rows = sessions.items;
       }
+      if (request !== this.listRequest) return;
+      this.costRefused = refused;
       this.applySessions(rows, options.preserveSelection);
     } catch (error) {
+      if (request !== this.listRequest) return;
+      this.costRefused = true;
       console.error('Failed to load session observer data:', error);
       this.error =
         error instanceof Error ? error.message : 'Failed to load sessions';
     } finally {
-      this.loading = false;
+      if (request === this.listRequest) this.loading = false;
     }
   }
 
@@ -1688,13 +1761,34 @@ export class PreloopSessionObserver extends LitElement {
     rows: SessionInput[] | null,
     preserveSelection = true
   ): void {
-    const pinned = this.observedSessions.find(
+    let pinned = this.observedSessions.find(
       (session) => session.id === this.selectedSessionId
     );
     if (rows !== null) {
       this.observedSessions = normalizeObservedSessions(rows, {
         preserveOrder: this.serverOrdered,
       });
+      // A pinned row or search hit can outlive the page it came from.
+      const refused = rows.some(sessionCostWithheld);
+      if (refused && pinned) pinned = withoutSessionCost(pinned);
+      if (this.foundSessions) {
+        const fresh = new Map(
+          this.observedSessions.map((row) => [row.id, row])
+        );
+        this.foundSessions = this.foundSessions.map(
+          (row) =>
+            fresh.get(row.id) ?? (refused ? withoutSessionCost(row) : row)
+        );
+      }
+      if (
+        this.pinnedSessionPending &&
+        this.observedSessions.some(
+          (row) => row.id === this.pinnedSessionPending
+        )
+      ) {
+        ++this.pinnedSessionRequest;
+        this.pinnedSessionPending = null;
+      }
     }
     if (
       pinned &&
@@ -1764,15 +1858,23 @@ export class PreloopSessionObserver extends LitElement {
         (this.scope === 'managed_agent' && session.agent_id !== scopeId)
       )
         throw new Error('Session belongs to another agent');
+      const refused =
+        this.hideCost ||
+        (this.scope === 'managed_agent' && this.talkAgent?.cost_withheld) ||
+        this.sessions?.some(sessionCostWithheld) ||
+        session.cost_withheld;
+      const pin = refused ? { ...session, ...WITHHELD_SESSION_COST } : session;
+      const known = new Set(this.observedSessions.map((row) => row.id));
+      const related = related_sessions.filter((row) => !known.has(row.id));
       this.observedSessions = [
-        ...normalizeObservedSessions([session, ...related_sessions]),
+        ...normalizeObservedSessions([pin, ...related]),
         ...this.observedSessions.filter((row) => row.id !== sessionId),
-      ];
+      ].map((row) => (refused ? withoutSessionCost(row) : row));
       // Share the authorized pinned row with the account page without a
       // second detail read when the linked session is outside its list.
       if (this.scope === 'account') {
         this.dispatchEvent(
-          new CustomEvent('pinned-session-loaded', { detail: session })
+          new CustomEvent('pinned-session-loaded', { detail: pin })
         );
       }
       await this.selectSession(sessionId);
@@ -2189,12 +2291,10 @@ export class PreloopSessionObserver extends LitElement {
         ...this.requestSubscriptionUsage,
         [sessionId]: response.subscription_usage ?? null,
       };
-      if (response.cache_summary) {
-        this.requestCacheSummary = {
-          ...this.requestCacheSummary,
-          [sessionId]: response.cache_summary,
-        };
-      }
+      this.requestCacheSummary = {
+        ...this.requestCacheSummary,
+        [sessionId]: response.cache_summary,
+      };
     } catch (error) {
       console.error('Failed to load session requests:', error);
       this.error =
@@ -2735,34 +2835,50 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   private get activeSession(): ObservedSession | null {
-    return (
-      this.observedSessions.find(
-        (session) => session.id === this.activeSessionId
-      ) || null
+    const session = this.observedSessions.find(
+      (row) => row.id === this.activeSessionId
     );
+    return session && this.restricted
+      ? withoutSessionCost(session)
+      : (session ?? null);
   }
 
   private get filteredSessions(): ObservedSession[] {
     const query = this.searchQuery.trim().toLowerCase();
-    if (!query) return this.observedSessions;
-    return (
-      this.foundSessions ??
-      this.observedSessions.filter((row) =>
-        row.title.toLowerCase().includes(query)
-      )
-    );
+    const rows = !query
+      ? this.observedSessions
+      : (this.foundSessions ??
+        this.observedSessions.filter((row) =>
+          row.title.toLowerCase().includes(query)
+        ));
+    return this.restricted ? rows.map(withoutSessionCost) : rows;
   }
 
   private get activeEvents(): FlowGatewayEvent[] {
-    return this.activeSessionId
-      ? this.loadedEvents[this.activeSessionId] || []
+    const events = this.activeSessionId
+      ? (this.loadedEvents[this.activeSessionId] ?? [])
       : [];
+    return this.hideActiveCost ? events.map(withoutEventCost) : events;
+  }
+
+  private get activeTimelineEvents(): FlowGatewayEvent[] {
+    const events = this.activeSessionId
+      ? (this.loadedReplayMetadata[this.activeSessionId] ?? [])
+      : [];
+    return this.hideActiveCost ? events.map(withoutEventCost) : events;
   }
 
   private get activeActivity(): RuntimeSessionActivityItem[] {
-    return this.activeSessionId
-      ? this.loadedActivity[this.activeSessionId] || []
+    const activity = this.activeSessionId
+      ? (this.loadedActivity[this.activeSessionId] ?? [])
       : [];
+    return this.hideActiveCost
+      ? activity.map((item) => ({
+          ...item,
+          estimated_cost: null,
+          metadata: item.metadata && withoutCostMetadata(item.metadata),
+        }))
+      : activity;
   }
 
   /**
@@ -3271,9 +3387,9 @@ export class PreloopSessionObserver extends LitElement {
     if (!session || (session.totalRequests || 0) < 1) return nothing;
     const tokens = session.tokenUsage?.total_tokens || 0;
     if (tokens <= 0) return nothing;
-    const cost = session.estimatedCost || 0;
+    const cost = session.estimatedCost;
     const ledger =
-      cost > 0
+      cost !== null && cost > 0
         ? `This session used ${formatNumber(tokens)} tokens (${formatCost(cost)}).`
         : `This session used ${formatNumber(tokens)} tokens.`;
     return html`
@@ -3535,8 +3651,8 @@ export class PreloopSessionObserver extends LitElement {
   /**
    * Whether the row carried real ledger fields, not just identity.
    *
-   * Normalizing a reconstructed search hit fills tokens and cost with zero.
-   * The toolbar must not print that as a measured $0.00.
+   * Normalizing a reconstructed search hit fills tokens with zero.
+   * The toolbar must not report those as measured tokens.
    */
   private sessionRowHasLedger(session: ObservedSession): boolean {
     const raw = session.raw;
@@ -3674,7 +3790,7 @@ export class PreloopSessionObserver extends LitElement {
             ? html`<div>
                 <a
                   data-parent-session
-                  href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(parentId)}`}
+                  href=${consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(parentId)}`)}
                 >
                   Parent: ${parent?.title || parentId.slice(0, 8)}</a
                 >
@@ -3685,7 +3801,7 @@ export class PreloopSessionObserver extends LitElement {
           (row) =>
             html`<div>
               <a
-                href=${`/console/runtime-sessions?sessionId=${encodeURIComponent(row.id)}`}
+                href=${consoleHref(`/console/runtime-sessions?sessionId=${encodeURIComponent(row.id)}`)}
               >
                 ${row.parentSessionId === session.id ? 'Subagent' : 'Sibling'}:
                 ${row.title || row.id.slice(0, 8)}</a
@@ -3744,12 +3860,17 @@ export class PreloopSessionObserver extends LitElement {
                 </dd>
               </div>
               ${
-                (session.raw as Record<string, unknown>).cost_is_known !== false
+                sessionCostWithheld(session.raw)
                   ? html`<div>
-                      <dt>Cost est.</dt>
-                      <dd>${formatCost(session.estimatedCost)}</dd>
+                      <dt>Cost</dt>
+                      <dd title="Spend is restricted">Withheld</dd>
                     </div>`
-                  : nothing
+                  : session.estimatedCost !== null
+                    ? html`<div>
+                        <dt>Cost est.</dt>
+                        <dd>${formatCost(session.estimatedCost)}</dd>
+                      </div>`
+                    : nothing
               }
             </dl>`
           : nothing
@@ -4102,6 +4223,7 @@ export class PreloopSessionObserver extends LitElement {
           this.requestsView
             ? html`
                 <session-request-timeline
+                  .hideCost=${this.hideActiveCost}
                   .requests=${
                     this.activeSessionId
                       ? this.loadedRequests[this.activeSessionId] || []
@@ -4213,11 +4335,7 @@ export class PreloopSessionObserver extends LitElement {
           .session=${this.activeSession}
           .emptyText=${this.replayEmptyText}
           .events=${this.activeEvents}
-          .timelineEvents=${
-            this.activeSessionId
-              ? this.loadedReplayMetadata[this.activeSessionId] || []
-              : []
-          }
+          .timelineEvents=${this.activeTimelineEvents}
           .activity=${this.activeActivity}
           .recordingSync=${this.recordingSync}
           .recordingEnabled=${this.recordingEnabled}
@@ -4233,7 +4351,16 @@ export class PreloopSessionObserver extends LitElement {
             this.loadingSessionId === this.activeSessionId
           }
           .rawPayloads=${this.enabledFeatures.rawPayloads}
-          .eventDetails=${this.loadedEventDetails}
+          .eventDetails=${
+            this.hideActiveCost
+              ? Object.fromEntries(
+                  Object.entries(this.loadedEventDetails).map(([id, event]) => [
+                    id,
+                    withoutEventCost(event),
+                  ])
+                )
+              : this.loadedEventDetails
+          }
           .loadingEventDetails=${this.loadingEventDetails}
           .interactionSummaries=${this.loadedInteractionSummaries}
           .loadingInteractionSummaries=${this.loadingInteractionSummaries}

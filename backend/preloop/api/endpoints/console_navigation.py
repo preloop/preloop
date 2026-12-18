@@ -1,0 +1,191 @@
+"""Project permitted destinations before asking which of them have content."""
+
+from datetime import UTC, datetime
+from hashlib import sha256
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from preloop.api.auth import get_current_active_user
+from preloop.api.auth.permissions import get_user_permissions
+from preloop.api.endpoints.features import policies_console_enabled
+from preloop.models import models
+from preloop.models.crud import (
+    console_navigation,
+    console_preference,
+    crud_approval_request,
+)
+from preloop.models.db.session import get_db_session
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.plugins.base import get_plugin_manager
+from preloop.services.member_scope import own_work_user_id
+from preloop.utils.permissions import members_have_full_access
+
+router = APIRouter()
+
+
+class ConsoleNavigation(BaseModel):
+    """Children in display order. Missing entries are unavailable."""
+
+    scope: str
+    permission_revision: str
+    children: dict[str, list[str]]
+    exists: dict[str, bool]
+    sections: list[str]
+
+
+def operator_id(
+    request: Request,
+    response: Response,
+    user: models.User = Depends(get_current_active_user),
+) -> UUID | None:
+    """Use only the verified delegation set by session authentication."""
+    response.headers["Cache-Control"] = "private, no-store"
+    if getattr(user, "_auth_api_key", None) is not None:
+        raise HTTPException(403, "Sign in to use the console.")
+    operator = getattr(request.state, "impersonated_by", None)
+    return UUID(str(operator)) if operator is not None else None
+
+
+def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
+    """Intersect the active membership's permissions, authorizer and route flags."""
+    features = get_plugin_manager().get_enabled_features()["features"]
+    permissions = (
+        None if members_have_full_access() else set(get_user_permissions(user, db))
+    )
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+    checked: dict[str, bool] = {}
+
+    def can(action: str) -> bool:
+        if action not in checked:
+            checked[action] = (
+                permissions is None or action in permissions
+            ) and authorize(context, action).allowed
+        return checked[action]
+
+    users = features.get("user_management") is True
+    teams = features.get("team_management") is True
+    flows = can("view_flows")
+    policies = can("view_policies")
+    sessions = can("view_runtime_sessions")
+    audit = can("view_audit_logs")
+    cost = can("view_cost")
+    agents = can("view_agents")
+    invite = (users or teams) and can("invite_users")
+    children: dict[str, list[str]] = {}
+
+    def add(entry: str, child: str, allowed: bool = True) -> None:
+        if allowed:
+            children.setdefault(entry, []).append(child)
+
+    add("home", "briefing")
+    add("inbox", "attention")
+    add("inbox", "approvals", can("view_approvals"))
+    add("agents", "agents", agents)
+    add("people", "members", users and can("view_users"))
+    add("people", "roles", features.get("rbac") is True and can("view_users"))
+    add("people", "teams", teams and can("view_teams"))
+    add("people", "invitations", invite or ((users or teams) and can("view_users")))
+    add(
+        "people",
+        "grants",
+        # The grants list is served to people who may manage users.
+        features.get("account_hierarchy") is True and can("manage_users"),
+    )
+    add(
+        "devices",
+        "devices",
+        features.get("fleet_coverage") is True and can("view_device_fleet"),
+    )
+    add("tools", "tools", can("view_tools") or policies)
+    add("models", "models", can("view_ai_models"))
+    add(
+        "rules",
+        "rules",
+        policies
+        and (
+            user.is_superuser
+            or features.get("policies_console", policies_console_enabled())
+        ),
+    )
+    add("flows", "flows", flows)
+    add("flows", "trackers", can("view_trackers"))
+    add("flows", "runners", flows)
+    add("runs", "runs", flows)
+    add("sessions", "sessions", sessions)
+    add("audit", "events", audit)
+    add("audit", "records", audit or policies)
+    add("audit", "artifacts", sessions)
+    add("spend", "spend", cost)
+    add("reports", "delivery", flows)
+    add(
+        "reports",
+        "weekly",
+        features.get("governance_review") is True and (policies or cost),
+    )
+    add("reports", "compliance", agents)
+    add("invite", "invite", invite)
+    add("settings", "account", can("manage_account") or can("view_billing"))
+    add("settings", "personal")
+    add("emergency", "emergency", can("manage_kill_switch"))
+    return children
+
+
+@router.get("/navigation")
+def read_navigation(
+    user: models.User = Depends(get_current_active_user),
+    operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> ConsoleNavigation:
+    """Return one scoped navigation mask without mutating presentation."""
+    children = permitted_children(db, user)
+    scope = console_preference.scope_key(user, operator)
+    owner = own_work_user_id(db, user)
+    revision = sha256(f"{scope}:{owner}:{children}".encode()).hexdigest()
+    bits, sections = console_navigation.existence(db, user, children, owner)
+    return ConsoleNavigation(
+        scope=scope,
+        permission_revision=revision,
+        children=children,
+        exists=bits,
+        sections=sections,
+    )
+
+
+class WaitingCount(BaseModel):
+    """Pending decisions in the effective member's Inbox."""
+
+    scope: str
+    count: int
+    next_expiry: datetime | None
+
+
+@router.get("/inbox/count")
+def read_waiting_count(
+    request: Request,
+    user: models.User = Depends(get_current_active_user),
+    operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> WaitingCount:
+    """Count the pending Inbox preview independently of its first page."""
+    from preloop.api.endpoints.approval_requests import (
+        check_global_approval_permission,
+        consent_viewer,
+    )
+
+    check_global_approval_permission(
+        "view_approvals", current_user=user, db=db, request=request
+    )
+    count, expiry = crud_approval_request.waiting_count(
+        db,
+        user=user,
+        viewer_id=consent_viewer(user),
+        now=datetime.now(UTC).replace(tzinfo=None),
+    )
+    return WaitingCount(
+        scope=console_preference.scope_key(user, operator),
+        count=count,
+        next_expiry=expiry.replace(tzinfo=UTC) if expiry else None,
+    )

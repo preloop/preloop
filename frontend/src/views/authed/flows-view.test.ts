@@ -1,4 +1,8 @@
 import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
+import {
   html,
   fixture,
   fixtureSync,
@@ -122,6 +126,29 @@ describe('FlowsView', () => {
     );
     expect(link?.textContent?.trim()).to.equal('View executions');
     expect(el.shadowRoot!.querySelector('.active-executions')).to.not.exist;
+  });
+
+  it('opens Flow settings from the page menu and links to Runs in the new frame', async () => {
+    fetchStub = createFetchStub();
+    const go = sinon.stub(Router, 'go').returns(true);
+    setNewConsoleForTest(true);
+    try {
+      const el = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+      await waitUntil(() => !el['isLoading']);
+      const header = el.shadowRoot!.querySelector('view-header')!;
+      expect(
+        header
+          .querySelector('sl-button[href="/console/runs"]')
+          ?.textContent?.trim()
+      ).to.equal('View runs');
+      const item = header.querySelector('sl-menu-item')!;
+      expect(item.textContent?.trim()).to.equal('Flow settings');
+      item.click();
+      expect(go.calledWith('/console/flows/settings')).to.equal(true);
+    } finally {
+      go.restore();
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('renders flow rows before execution requests finish', async () => {
@@ -1060,6 +1087,12 @@ describe('FlowsView', () => {
               headers: { 'Content-Type': 'application/json' },
             });
 
+          if (url.includes('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
+            });
           if (url.includes('/api/v1/flows/presets')) {
             return json([{ id: 'preset-review', name: 'PR Review' }]);
           }
@@ -1447,7 +1480,7 @@ describe('FlowsView', () => {
     it('shows the last run, the counts in range and the estimated spend', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => row.cost > 0),
+        () => element.rows.some((row: FlowListRow) => (row.cost ?? 0) > 0),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1469,7 +1502,7 @@ describe('FlowsView', () => {
     it('states tokens before cost over the same window', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => row.cost > 0),
+        () => element.rows.some((row: FlowListRow) => (row.cost ?? 0) > 0),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1544,7 +1577,7 @@ describe('FlowsView', () => {
       // the window. One period, one story: the cell says nothing rather than
       // printing money next to "No run in the last 30d".
       expect(nightly?.runs).to.equal(0);
-      expect(nightly?.cost).to.equal(0);
+      expect(nightly?.cost).to.equal(null);
 
       const row = [
         ...(element.shadowRoot?.querySelectorAll('tbody tr.flow-row') || []),
@@ -1569,6 +1602,12 @@ describe('FlowsView', () => {
             new Response(JSON.stringify(data), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
+            });
+          if (url.includes('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
             });
           if (url.includes('/api/v1/flows/presets')) return json([]);
           if (url.includes('/api/v1/flows/executions')) {
@@ -1912,6 +1951,12 @@ describe('FlowsView', () => {
               headers: { 'Content-Type': 'application/json' },
             });
 
+          if (url.includes('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
+            });
           if (url.includes('/api/v1/flows/presets')) return json([]);
           if (url.includes('/api/v1/flows/executions')) {
             return json(url.includes('status=') ? [] : options.executions);
@@ -2117,6 +2162,44 @@ describe('FlowsView', () => {
     }
 
     const FLOWS = [{ id: 'flow-1', name: 'Nightly Sync', is_enabled: true }];
+
+    it('keeps private history out of cards, table links and in-flight actions', async () => {
+      const sample = {
+        id: 'private-run',
+        flow_id: 'flow-1',
+        status: 'RUNNING',
+        start_time: new Date().toISOString(),
+      };
+      const element = await renderCards(
+        [
+          { ...FLOWS[0], execution_stats: null },
+          { id: 'legacy', name: 'Legacy', is_enabled: true },
+        ],
+        [sample, { ...sample, id: 'visible-run', flow_id: 'legacy' }]
+      );
+      element['activeExecutions'] = [sample];
+      await element.updateComplete;
+      const root = element.shadowRoot!;
+      const card = root.querySelector('[data-selection-id="flow-1"]')!;
+      expect(card.querySelector('a[href="/console/flows/flow-1"]')).to.exist;
+      expect(card.textContent).to.contain('Last run unavailable');
+      expect(card.textContent).not.to.match(/\d+\s+runs|No run yet/);
+      expect(root.querySelector('[href*="private-run"]')).to.be.null;
+      expect(root.querySelector('[href*="visible-run"]')).to.exist;
+      element['currentView'] = 'list';
+      await element.updateComplete;
+      const row = Array.from(root.querySelectorAll('tbody tr')).find((tr) =>
+        tr.textContent?.includes('Nightly Sync')
+      )!;
+      expect(row.textContent).to.include('Last run unavailable');
+      const numbers = Array.from(row.querySelectorAll('td.numeric'), (cell) =>
+        cell.textContent?.trim()
+      );
+      expect(numbers.slice(0, 2)).to.deep.equal(['—', '—']);
+      expect(element['executionActions'](sample)).to.deep.equal([]);
+      expect(root.querySelector('[href*="private-run"]')).to.be.null;
+      expect(root.querySelector('[href*="visible-run"]')).to.exist;
+    });
 
     it('keeps one primary button on the page when cards are shown', async () => {
       const element = await renderCards(FLOWS, []);

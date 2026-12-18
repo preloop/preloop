@@ -14,8 +14,8 @@ bound is applied in SQL on every read here.
 
 Sharing is explicit. A saved search is private until its author sets
 ``visibility`` to ``account``, and only its author may rename, edit, share or
-delete it. Everyone else in the account may run a shared one, which is the
-point of sharing it.
+delete it. Running a private or shared question also requires the reader's
+current content search permission.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Dict, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -48,11 +48,16 @@ from preloop.schemas.session_saved_search import (
     SessionSavedSearchUpdate,
 )
 from preloop.services import session_saved_search as saved_search_service
-from preloop.services.session_search_fusion import ranking_identity
+from preloop.services import session_search_audit
 from preloop.services.member_scope import (
     own_session_principals,
     restrict_search_results,
 )
+from preloop.services.runtime_session_visibility import (
+    can_search_session_content,
+    require_session_reader,
+)
+from preloop.services.session_search_fusion import ranking_identity
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -83,7 +88,12 @@ def _ensure_can_share(db: Session, *, account: Account, user: User) -> None:
 
 
 def _load_visible(
-    db: Session, *, account: Account, user: User, saved_search_id: UUID
+    db: Session,
+    *,
+    account: Account,
+    user: User,
+    saved_search_id: UUID,
+    for_update: bool = False,
 ) -> SessionSavedSearch:
     """Load a saved search the caller may see, or refuse with a 404.
 
@@ -96,6 +106,7 @@ def _load_visible(
         account_id=account.id,
         user_id=user.id,
         saved_search_id=saved_search_id,
+        for_update=for_update,
     )
     if saved is None:
         raise HTTPException(
@@ -155,13 +166,14 @@ def _create(
             max_snippets_per_session=payload.max_snippets_per_session,
             include_snippet_text=payload.include_snippet_text,
             visibility=payload.visibility,
-            commit=True,
         )
     except SessionSavedSearchNameConflictError as conflict:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return saved_search_service.to_read(saved, caller_user_id=user.id)
+    response = saved_search_service.to_read(saved, caller_user_id=user.id)
+    crud_session_saved_search.commit(db)
+    return response
 
 
 def _update(
@@ -203,14 +215,15 @@ def _update(
         # edit. Nothing is pinned either way.
         values["ranking_identity"] = ranking_identity()
     try:
-        updated = crud_session_saved_search.update_owned(
-            db, saved=saved, values=values, commit=True
-        )
+        updated = crud_session_saved_search.update_owned(db, saved=saved, values=values)
     except SessionSavedSearchNameConflictError as conflict:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    return saved_search_service.to_read(updated, caller_user_id=user.id)
+    # Snapshot this edit before releasing the lock to a newer writer.
+    response = saved_search_service.to_read(updated, caller_user_id=user.id)
+    crud_session_saved_search.commit(db)
+    return response
 
 
 def _changes_the_question(values: Dict[str, Any]) -> bool:
@@ -233,20 +246,38 @@ def _run(
     user: User,
     saved_search_id: UUID,
     paging: SessionSavedSearchRunRequest,
+    actor: session_search_audit.SearchActor,
+    withhold_gateway_cost: bool,
 ) -> SessionSavedSearchRunResponse:
-    """Re-run a saved search and commit its run counters."""
+    """Authorize each visible question before resolving filters or ranking."""
     saved = _load_visible(
-        db, account=account, user=user, saved_search_id=saved_search_id
+        db, account=account, user=user, saved_search_id=saved_search_id, for_update=True
     )
+    if not can_search_session_content(db, user):
+        session_search_audit.record_search(
+            db,
+            account_id=account.id,
+            actor=actor,
+            query=saved.query,
+            mode=saved.mode,
+            status=session_search_audit.STATUS_DENIED,
+            reason="permission:search_session_content",
+            limit=paging.limit,
+            offset=paging.offset,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions. Required: search_session_content",
+        )
     response = saved_search_service.run_saved_search(
         db,
         account_id=account.id,
-        caller_user_id=user.id,
+        actor=actor,
         saved=saved,
         paging=paging,
         visible_principals=own_session_principals(db, user),
+        withhold_gateway_cost=withhold_gateway_cost,
     )
-    db.commit()
     restrict_search_results(db, user, response.search)
     return response
 
@@ -407,6 +438,8 @@ def delete_saved_session_search(
 def run_saved_session_search(
     saved_search_id: UUID,
     account: Annotated[Account, Depends(get_account_for_user)],
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     paging: Optional[SessionSavedSearchRunRequest] = None,
@@ -422,7 +455,12 @@ def run_saved_session_search(
     The body is optional: it carries paging only, because the saved search
     owns everything else about the question.
     """
-    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    can_view_cost = require_session_reader(db, current_user, response)
+    actor = session_search_audit.user_actor(
+        current_user,
+        ip_address=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
     # An absent body is an empty body: the defaults on the paging model are
     # the first page.
     requested = paging or SessionSavedSearchRunRequest.model_validate({})
@@ -432,6 +470,8 @@ def run_saved_session_search(
         user=current_user,
         saved_search_id=saved_search_id,
         paging=requested,
+        actor=actor,
+        withhold_gateway_cost=not can_view_cost,
     )
 
 

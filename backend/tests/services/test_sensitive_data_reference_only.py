@@ -711,7 +711,7 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
     from preloop.api.endpoints import approval_requests as api
 
     request.status = "pending"
-    mocker.patch.object(api.crud_approval_request, "get", return_value=request)
+    mocker.patch.object(api.crud_approval_request, "get_visible", return_value=request)
     user = MagicMock()
     user.account_id = request.account_id
     response = Response()

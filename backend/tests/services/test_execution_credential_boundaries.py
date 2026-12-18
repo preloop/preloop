@@ -9,9 +9,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
 from preloop.utils.execution_credentials import CredentialMasker
+from tests.flow_fixtures import flow_run
 
 TOKEN = "synthetic-unprefixed-execution-credential-123456789"
 
@@ -44,6 +47,9 @@ async def test_streamed_line_reuses_fresh_masking_snapshot_for_delivery() -> Non
                 CredentialMasker.from_values([TOKEN, later]),
             ],
         ) as lookup,
+        patch(
+            "preloop.services.realtime_visibility.can_share_event", return_value=True
+        ),
         patch("preloop.services.execution_realtime.run_db_async", side_effect=run_db),
         patch(
             "preloop.services.execution_realtime.crud_realtime.allocate_sequence",
@@ -83,19 +89,37 @@ def test_log_persistence_masks_messages_and_metadata() -> None:
     assert row.metadata_ == {"output": "[REDACTED]"}
 
 
-def test_gateway_masks_before_provider_entry_and_does_not_trust_body() -> None:
-    """The authenticated key binds masking; a request field cannot select it."""
-    from preloop.services.openai_gateway import gateway_database_scope
+@pytest.fixture
+def gateway_service(db_session: Session, test_user: models.User) -> SimpleNamespace:
+    """Bind the request to an ordinary run in the authenticated account."""
+    from preloop.services.model_gateway_auth import (
+        NO_BEARER_TOKEN,
+        ModelGatewayAuthContext,
+    )
 
-    bound = str(uuid4())
-    service = SimpleNamespace(
-        auth_context=SimpleNamespace(
-            api_key=SimpleNamespace(context_data={"flow_execution_id": bound})
+    _, execution = flow_run(db_session, test_user.account_id)
+    key = models.ApiKey(
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        context_data={"flow_execution_id": str(execution.id)},
+    )
+    return SimpleNamespace(
+        auth_context=ModelGatewayAuthContext(
+            token=NO_BEARER_TOKEN, user=test_user, api_key=key
         ),
-        db=MagicMock(),
+        db=db_session,
         release_db_for_wait=MagicMock(),
         _close_owned_db=MagicMock(),
     )
+
+
+def test_gateway_masks_before_provider_entry_and_does_not_trust_body(
+    gateway_service: SimpleNamespace,
+) -> None:
+    """The authenticated key binds masking; a request field cannot select it."""
+    from preloop.services.openai_gateway import gateway_database_scope
+
+    bound = gateway_service.auth_context.api_key.context_data["flow_execution_id"]
     seen = []
 
     @gateway_database_scope
@@ -108,14 +132,14 @@ def test_gateway_masks_before_provider_entry_and_does_not_trust_body() -> None:
         return_value=CredentialMasker.from_values([TOKEN]),
     ) as lookup:
         upstream(
-            service,
+            gateway_service,
             {
                 "input": [{"type": "function_call_output", "output": TOKEN}],
                 "flow_execution_id": str(uuid4()),
             },
         )
     assert seen[0]["input"][0]["output"] == "[REDACTED]"
-    lookup.assert_called_once_with(service.db, bound)
+    lookup.assert_called_once_with(gateway_service.db, bound)
 
 
 def test_artifact_read_capability_ends_with_execution() -> None:
@@ -229,19 +253,10 @@ def test_live_event_masks_before_delivery() -> None:
     assert safe["payload"]["line"] == "[REDACTED]"
 
 
-def test_gateway_masks_error_details() -> None:
+def test_gateway_masks_error_details(gateway_service: SimpleNamespace) -> None:
     """Rendered errors and exception strings use the execution's masker."""
     from preloop.services.openai_gateway import gateway_database_scope
     from preloop.services.model_gateway_errors import ModelGatewayAPIError
-
-    service = SimpleNamespace(
-        auth_context=SimpleNamespace(
-            api_key=SimpleNamespace(context_data={"flow_execution_id": str(uuid4())})
-        ),
-        db=MagicMock(),
-        release_db_for_wait=MagicMock(),
-        _close_owned_db=MagicMock(),
-    )
 
     @gateway_database_scope
     def upstream(self: object, payload: dict) -> dict:
@@ -258,25 +273,19 @@ def test_gateway_masks_error_details() -> None:
         return_value=CredentialMasker.from_values([TOKEN]),
     ):
         with pytest.raises(ModelGatewayAPIError) as error:
-            upstream(service, {})
+            upstream(gateway_service, {})
     assert str(error.value) == "[REDACTED]"
     assert error.value.message == "[REDACTED]"
     assert error.value.provider_detail == "[REDACTED]"
     assert error.value.cause == {"message": "[REDACTED]"}
 
 
-def test_gateway_does_not_forward_when_inventory_read_fails() -> None:
+def test_gateway_does_not_forward_when_inventory_read_fails(
+    gateway_service: SimpleNamespace,
+) -> None:
     """An unavailable masking registry cannot turn into an unmasked request."""
     from preloop.services.openai_gateway import gateway_database_scope
 
-    service = SimpleNamespace(
-        auth_context=SimpleNamespace(
-            api_key=SimpleNamespace(context_data={"flow_execution_id": str(uuid4())})
-        ),
-        db=MagicMock(),
-        release_db_for_wait=MagicMock(),
-        _close_owned_db=MagicMock(),
-    )
     seen = []
 
     @gateway_database_scope
@@ -289,9 +298,9 @@ def test_gateway_does_not_forward_when_inventory_read_fails() -> None:
         side_effect=RuntimeError("unavailable"),
     ):
         with pytest.raises(RuntimeError, match="unavailable"):
-            upstream(service, {"output": TOKEN})
+            upstream(gateway_service, {"output": TOKEN})
     assert not seen
-    service._close_owned_db.assert_called_once()
+    gateway_service._close_owned_db.assert_called_once()
 
 
 @pytest.mark.parametrize(
@@ -462,6 +471,9 @@ async def test_large_live_event_truncates_normalized_payload() -> None:
         patch(
             "preloop.models.crud.execution_credentials.for_execution",
             return_value=CredentialMasker.from_values([TOKEN]),
+        ),
+        patch(
+            "preloop.services.realtime_visibility.can_share_event", return_value=True
         ),
         patch("preloop.services.execution_realtime.run_db_async", side_effect=run_db),
         patch(

@@ -27,6 +27,8 @@ from preloop.services.delivery_report_actions import (
     ActionContext,
     ReportActionError,
 )
+from preloop.services.execution_event_cost import without_result_cost
+from preloop.services.execution_visibility import can_view_execution_cost
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 router = APIRouter(prefix="/delivery-reports", tags=["Delivery Reports"])
@@ -48,8 +50,13 @@ def list_delivery_reports(
     rows, total = crud_flow_execution.list_delivery_reports(
         db, account_id=str(account.id), skip=offset, limit=limit, since=since
     )
+    items = [delivery_report_views.report_row(row) for row in rows]
+    if not can_view_execution_cost(db, current_user):
+        for item in items:
+            item.cost_usd = None
+            item.cost_withheld = True
     return DeliveryReportList(
-        items=[delivery_report_views.report_row(row) for row in rows],
+        items=items,
         total=total,
         failing_flows=delivery_report_views.failing_report_flows(
             db, account_id=str(account.id)
@@ -85,9 +92,14 @@ def get_delivery_report(
         and execution.status not in {"FAILED", "TIMEOUT", "TIMED_OUT"}
     ):
         raise HTTPException(status_code=404, detail="Delivery report not found")
-    return delivery_report_views.report_detail(
+    detail = delivery_report_views.report_detail(
         db, account_id=account.id, execution=execution
     )
+    if not can_view_execution_cost(db, current_user):
+        detail.cost_usd = None
+        detail.cost_withheld = True
+        detail.report = without_result_cost(detail.report, delivery_report=True)
+    return detail
 
 
 class DeliveryReportActionRequest(BaseModel):

@@ -30,6 +30,10 @@ from preloop.models.crud.ci_subscription import (
     is_ci_endpoint,
     is_github_dispatch,
 )
+from preloop.models.crud.completion_visibility import (
+    blocked_completions,
+    withhold_completion,
+)
 from preloop.models.models.webhook_endpoint import (
     SOURCE_APPROVAL_WORKFLOW,
 )
@@ -322,9 +326,14 @@ def claim_batch(db, *, now: Optional[datetime] = None) -> list[PreparedDelivery]
     """
     moment = now or outbox._utcnow()
     claimed = outbox.claim_due_deliveries(db, now=moment)
+    blocked = blocked_completions(db, claimed)
     prepared: list[PreparedDelivery] = []
     probing: set[Any] = set()
     for delivery in claimed:
+        if delivery.id in blocked:
+            # Even a paused endpoint must not recover this copy after retention.
+            withhold_completion(delivery)
+            continue
         endpoint = db.get(models.WebhookEndpoint, delivery.endpoint_id)
         if endpoint is None:
             delivery.status = "dead"
@@ -345,7 +354,7 @@ def claim_batch(db, *, now: Optional[datetime] = None) -> list[PreparedDelivery]
                 continue
             probing.add(endpoint.id)
         if not crud.crud_flow_execution.prepare_completion_delivery(
-            db, delivery=delivery, endpoint=endpoint, now=moment
+            db, delivery=delivery, endpoint=endpoint, now=moment, blocked=blocked
         ):
             continue
         item = prepare_claimed(delivery, endpoint)

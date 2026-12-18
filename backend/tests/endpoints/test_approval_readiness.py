@@ -125,7 +125,7 @@ def test_foreign_pending_request_returns_404(
 ) -> None:
     """The request lookup always receives the authenticated account boundary."""
     get = MagicMock(return_value=None)
-    monkeypatch.setattr(approval_requests.crud_approval_request, "get", get)
+    monkeypatch.setattr(approval_requests.crud_approval_request, "get_visible", get)
     response = readiness_client.get(f"/api/v1/approval-requests/{uuid4()}/readiness")
     assert response.status_code == 404
     assert get.call_args.kwargs["account_id"] == test_user.account_id

@@ -1,3 +1,6 @@
+import { SessionCostAccess } from '../../../controllers/session-cost-access';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { consoleHref, legacyConsolePath } from '../../../console-route-aliases';
 import {
   modelFailureShareText,
   modelHealthLabel,
@@ -7,6 +10,11 @@ import { formatCount, formatCountExact } from '../../../utils/count-format';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
 import { formatUsd, formatUsdExact } from '../../../utils/money';
+import {
+  canReadModelSpend,
+  modelSpendRefused,
+  renderModelSpend,
+} from '../../../utils/model-spend';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
@@ -55,6 +63,8 @@ import {
   extractErrorMessage,
   fetchAIModelPricingFromProvider,
   fetchWithAuth,
+  ApiError,
+  onApiCachesInvalidated,
   getAIModel,
   getAIModelPricing,
   getAIModelGatewayUsageSearch,
@@ -78,8 +88,6 @@ import type {
   AIModelGatewayUsageSummaryResponse,
   AIModelRuntimeSessionListResponse,
   AIModelUsedByResponse,
-  GatewayUsageByDay,
-  GatewayUsageSearchResultItem,
   RuntimeSessionSummary,
 } from '../../../types';
 import { unifiedWebSocketManager } from '../../../services/unified-websocket-manager';
@@ -166,6 +174,7 @@ export function pinsUpstreamProvider(routing: unknown): boolean {
 
 @customElement('ai-model-detail-view')
 export class AIModelDetailView extends LitElement {
+  private readonly sessionCosts = new SessionCostAccess(this);
   private readonly accessibilityStatus = new ConsoleStatus(this);
   private readonly editPermissions = new EditPermissions(this);
   @property({ type: String })
@@ -176,6 +185,16 @@ export class AIModelDetailView extends LitElement {
 
   @state()
   private summary: AIModelGatewayUsageSummaryResponse | null = null;
+  @state() private spendWithheld = true;
+  private unsubscribeModelUsage?: () => void;
+
+  private resetModelUsage(): void {
+    ++this.loadGeneration;
+    ++this.interactionsRequestId;
+    this.spendWithheld = true;
+    this.summary = null;
+    this.interactions = null;
+  }
 
   /**
    * Failures this account has acknowledged, read with the same call the
@@ -766,11 +785,24 @@ export class AIModelDetailView extends LitElement {
     `,
   ];
 
-  onBeforeEnter(location: { params: { modelId?: string } }) {
+  onBeforeEnter(location: { params: { modelId?: string }; search?: string }) {
     const nextModelId = location.params.modelId ?? '';
     const changed = this.modelId !== nextModelId;
     this.modelId = nextModelId;
 
+    if (this.initialized) {
+      this.pendingPricingEdit =
+        new URLSearchParams(location.search).get('pricing') === 'edit';
+      if (
+        !changed &&
+        this.pendingPricingEdit &&
+        this.pricing &&
+        this.canEditPrice
+      ) {
+        this.pendingPricingEdit = false;
+        this.openPriceEditor();
+      }
+    }
     if (this.initialized && changed) {
       ++this.loadGeneration;
       void this.loadData();
@@ -780,6 +812,13 @@ export class AIModelDetailView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this.connectRealtime();
+    this.unsubscribeModelUsage = onApiCachesInvalidated(() => {
+      this.resetModelUsage();
+      queueMicrotask(() => {
+        if (this.isConnected && localStorage.getItem('accessToken'))
+          void this.loadData({ preserveLoadingState: true });
+      });
+    });
     // The attention list links here with ?pricing=edit, so "Set price" lands
     // on the form rather than on a page with a form somewhere down it.
     this.pendingPricingEdit =
@@ -795,8 +834,9 @@ export class AIModelDetailView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    ++this.loadGeneration;
-    ++this.interactionsRequestId;
+    this.unsubscribeModelUsage?.();
+    this.resetModelUsage();
+    this.initialized = false;
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
@@ -902,9 +942,14 @@ export class AIModelDetailView extends LitElement {
     this.refreshInFlight = true;
     this.lastLoadStartedAt = Date.now();
     const generation = ++this.loadGeneration;
+    ++this.interactionsRequestId;
     const modelId = this.modelId;
     const isCurrent = () =>
       generation === this.loadGeneration && modelId === this.modelId;
+    const permission = canReadModelSpend().then((allowed) => {
+      if (!allowed && isCurrent()) this.spendWithheld = true;
+      return allowed;
+    });
     if (this.model?.id !== modelId) {
       this.summary = null;
       this.sessions = null;
@@ -965,12 +1010,22 @@ export class AIModelDetailView extends LitElement {
     try {
       const params = this.buildSummaryParams();
       const summaryLoaded = getAIModelGatewayUsageSummary(this.modelId, params)
-        .then((summary) => {
-          if (isCurrent()) this.summary = summary;
+        .then(async (summary) => {
+          const refused = modelSpendRefused(summary, [
+            ...(summary.requests_by_day ?? []),
+            ...(summary.usage_by_session ?? []),
+          ]);
+          const allowed = !refused && (await permission);
+          if (!isCurrent()) return;
+          // A newly authorized summary cannot revive an earlier search page.
+          if (this.spendWithheld && allowed) this.interactions = null;
+          this.spendWithheld = !allowed;
+          this.summary = summary;
         })
         .catch((error: unknown) => {
           if (!isCurrent()) return;
           this.summary = null;
+          this.spendWithheld = true;
           this.error =
             error instanceof Error
               ? error.message
@@ -1066,13 +1121,8 @@ export class AIModelDetailView extends LitElement {
    * inbox use, and keyed by the alias the gateway records on every request so
    * a marker made here is the marker they read.
    *
-   * The model-scoped summary carries no unpriced count and this page will not
-   * pull the account-wide overview for one model (that is the request that
-   * emptied the connection pool on 2026-09-03), so "unpriced" is read from the
-   * data the page already has: either no price is in force, or a non-zero
-   * price is in force and the window still recorded no cost, which is the
-   * model priced after the fact with "Apply to past usage" not yet run. A
-   * price of zero is the zero-priced question, not this one, and is left out.
+   * New summaries report unpriced usage independently. For older replies
+   * only infer it from a visible, known amount or a missing tariff.
    */
   private get unpricedState(): UnpricedAttentionState {
     const gatewayAlias = this.getGatewayConfig()?.model_alias;
@@ -1090,6 +1140,8 @@ export class AIModelDetailView extends LitElement {
 
   /** Requests in the window that carry no cost, by the rule above. */
   private unpricedRequestsInWindow(): number {
+    if (typeof this.summary?.unpriced_request_count === 'number')
+      return this.summary.unpriced_request_count;
     const requests = this.summary?.total_requests || 0;
     if (requests <= 0) return 0;
     // Before the price loads (or when that request failed) the page says
@@ -1105,7 +1157,9 @@ export class AIModelDetailView extends LitElement {
       price.request_price,
     ].some((value) => typeof value === 'number' && value > 0);
     if (!priced) return 0;
-    return this.summary?.estimated_cost ? 0 : requests;
+    return !this.spendWithheld && this.summary?.estimated_cost === 0
+      ? requests
+      : 0;
   }
 
   /**
@@ -1118,18 +1172,33 @@ export class AIModelDetailView extends LitElement {
     if (!this.modelId || state.status !== 'failing' || !state.markerFailureAt) {
       return;
     }
+    const generation = this.loadGeneration;
     try {
       const split = await getAIModelGatewayUsageSummary(this.modelId, {
         ...this.buildSummaryParams(),
         failedSince: state.markerFailureAt,
       });
+      if (generation !== this.loadGeneration) return;
+      if (
+        modelSpendRefused(split, [
+          ...(split.requests_by_day ?? []),
+          ...(split.usage_by_session ?? []),
+        ])
+      )
+        this.spendWithheld = true;
       if (typeof split.failed_requests_since === 'number' && this.summary) {
         this.summary = {
           ...this.summary,
           failed_requests_since: split.failed_requests_since,
         };
       }
-    } catch {
+    } catch (error) {
+      if (
+        generation === this.loadGeneration &&
+        error instanceof ApiError &&
+        [401, 403].includes(error.status)
+      )
+        this.spendWithheld = true;
       // The page still says Attention; it just cannot add "N failed since".
     }
   }
@@ -1537,14 +1606,22 @@ export class AIModelDetailView extends LitElement {
     this.interactionsLoading = true;
 
     try {
+      const permission = canReadModelSpend().then((allowed) => {
+        if (!allowed && request === this.interactionsRequestId)
+          this.spendWithheld = true;
+        return allowed;
+      });
       const results = await getAIModelGatewayUsageSearch(this.modelId, {
         ...this.buildSummaryParams(),
         query: this.interactionQuery.trim() || undefined,
         limit: 10,
       });
+      const refused =
+        modelSpendRefused(results, results.items) || !(await permission);
       if (request !== this.interactionsRequestId) {
         return;
       }
+      if (refused) this.spendWithheld = true;
       this.interactions = results;
       this.interactionsError = null;
     } catch (error) {
@@ -1552,6 +1629,8 @@ export class AIModelDetailView extends LitElement {
       if (request !== this.interactionsRequestId) {
         return;
       }
+      if (error instanceof ApiError && [401, 403].includes(error.status))
+        this.spendWithheld = true;
       this.interactionsError =
         error instanceof Error
           ? error.message
@@ -2182,7 +2261,7 @@ export class AIModelDetailView extends LitElement {
       });
       this.isDeleteConfirmOpen = false;
       this.deleteRefusal = null;
-      Router.go('/console/ai-models');
+      Router.go(consoleHref('/console/ai-models'));
     } catch (error) {
       if (error instanceof ModelInUseError && !this.deleteRefusal) {
         this.deleteRefusal = error;
@@ -2354,7 +2433,9 @@ export class AIModelDetailView extends LitElement {
     return `${days} days · ${this.formatDate(this.summary.period_start)} to ${this.formatDate(this.summary.period_end)}`;
   }
 
-  private renderDailyUsage(days: GatewayUsageByDay[]) {
+  private renderDailyUsage(
+    days: AIModelGatewayUsageSummaryResponse['requests_by_day']
+  ) {
     if (days.length === 0) {
       return html`
         <div class="empty-state">
@@ -2382,7 +2463,7 @@ export class AIModelDetailView extends LitElement {
                 ${this.formatNumber(day.request_count)} req
               </div>
               <div class="cell-numeric">
-                ${html`<span title=${formatUsdExact(day.estimated_cost)}>${formatUsd(day.estimated_cost)}</span>`}
+                ${renderModelSpend(day.estimated_cost, this.spendWithheld)}
               </div>
             </div>
           `
@@ -2410,7 +2491,7 @@ export class AIModelDetailView extends LitElement {
                 <div class="session-title">
                   <a
                     class="session-link"
-                    href=${`/console/runtime-sessions?sessionId=${session.id}`}
+                    href=${consoleHref(`/console/runtime-sessions?sessionId=${session.id}`)}
                   >
                     ${this.getSessionDisplayName(session)}
                   </a>
@@ -2431,7 +2512,7 @@ export class AIModelDetailView extends LitElement {
                           Flow execution
                           <a
                             class="session-link"
-                            href=${`/console/flows/executions/${session.flow_execution_id}`}
+                            href=${consoleHref(`/console/flows/executions/${session.flow_execution_id}`)}
                           >
                             ${session.flow_execution_id}
                           </a>
@@ -2447,7 +2528,7 @@ export class AIModelDetailView extends LitElement {
                 ${this.formatNumber(session.token_usage.total_tokens)}
               </div>
               <div class="cell-numeric">
-                ${html`<span title=${formatUsdExact(session.estimated_cost)}>${formatUsd(session.estimated_cost)}</span>`}
+                ${this.sessionCosts.figure(session, { cost_withheld: this.spendWithheld })}
               </div>
               <div>
                 ${this.formatDateTime(
@@ -2461,7 +2542,9 @@ export class AIModelDetailView extends LitElement {
     `;
   }
 
-  private renderInteraction(item: GatewayUsageSearchResultItem) {
+  private renderInteraction(
+    item: AIModelGatewayUsageSearchResponse['items'][number]
+  ) {
     return html`
       <div class="interaction-row">
         <div class="interaction-header">
@@ -2480,7 +2563,7 @@ export class AIModelDetailView extends LitElement {
                       ·
                       <a
                         class="session-link"
-                        href=${`/console/runtime-sessions?sessionId=${item.runtime_session_id}`}
+                        href=${consoleHref(`/console/runtime-sessions?sessionId=${item.runtime_session_id}`)}
                       >
                         Open runtime session
                       </a>
@@ -2500,7 +2583,7 @@ export class AIModelDetailView extends LitElement {
         <div class="interaction-excerpt">${item.excerpt}</div>
         <div class="interaction-meta">
           ${this.formatNumber(item.token_usage.total_tokens)} tokens ·
-          ${html`<span title=${formatUsdExact(item.estimated_cost)}>${formatUsd(item.estimated_cost)}</span>`}
+          ${renderModelSpend(item.estimated_cost, this.spendWithheld)}
           ${item.flow_name ? html` · ${item.flow_name}` : ''}
           ${
             item.runtime_principal_name
@@ -2842,6 +2925,7 @@ export class AIModelDetailView extends LitElement {
               : html` <preloop-session-observer
                   scope="ai_model"
                   .scopeId=${this.modelId}
+                  .hideCost=${this.spendWithheld || !this.sessionCosts.allowed}
                   .sessions=${this.sessions?.items || []}
                   layout="embedded"
                   .autoSelect=${false}
@@ -2884,9 +2968,7 @@ export class AIModelDetailView extends LitElement {
           )}
           ${this.renderStat(
             '$ est.',
-            html`<span title=${formatUsdExact(this.summary.estimated_cost)}
-              >${formatUsd(this.summary.estimated_cost)}</span
-            >`,
+            renderModelSpend(this.summary.estimated_cost, this.spendWithheld),
             `${this.formatPercent(this.summary.successful_requests, this.summary.total_requests)} success rate`
           )}
           ${this.renderStat(
@@ -3277,8 +3359,29 @@ export class AIModelDetailView extends LitElement {
     `;
   }
 
+  /** Only a model list or Spend can supply a pricing return link. */
+  private returnLink(): { href: string; label: string } {
+    const back = new URLSearchParams(location.search).get('back');
+    if (back?.startsWith('/console/')) {
+      const url = new URL(back, location.origin);
+      const path = legacyConsolePath(url.pathname);
+      if (
+        url.origin === location.origin &&
+        ['/console/ai-models', '/console/cost/spend'].includes(path)
+      )
+        return {
+          href: consoleHref(url.pathname + url.search + url.hash),
+          label:
+            path === '/console/ai-models' ? 'Back to models' : 'Back to Spend',
+        };
+    }
+    return { href: consoleHref('/console/ai-models'), label: 'Back to models' };
+  }
+
   render() {
-    const headerText = this.model?.name || 'AI Model';
+    const back = this.returnLink();
+    const headerText =
+      this.model?.name || (isNewConsole() ? 'Model' : 'AI Model');
 
     return html`
       <view-header headerText=${headerText} width="extra-wide">
@@ -3286,11 +3389,11 @@ export class AIModelDetailView extends LitElement {
           <sl-button
             variant="text"
             size="small"
-            href="/console/ai-models"
+            href=${back.href}
             style="margin-left: -12px;"
           >
             <sl-icon slot="prefix" name="arrow-left"></sl-icon>
-            Back to models
+            ${back.label}
           </sl-button>
         </div>
         <div

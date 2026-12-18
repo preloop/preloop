@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.models.crud.ci_execution import _identity
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.schemas.ci_execution import CiReviewBinding
@@ -92,6 +93,7 @@ def _source(
         .populate_existing()
         .join(models.Flow, models.Flow.id == models.FlowExecution.flow_id)
         .filter(
+            ordinary_flow(),
             models.FlowExecution.id == execution_id,
             models.Flow.account_id == context.account_id,
         )

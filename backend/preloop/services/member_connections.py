@@ -128,6 +128,19 @@ def select_connection(
         server.auth_type
     )
     if row.is_service_key:
+        if (
+            server.auth_type != "oauth"
+            or not assignment
+            or assignment.mode != "service"
+            or row.user_id
+        ):
+            raise SignInRequiredError(
+                str(server.id),
+                server.name,
+                reason="assignment_required",
+                agent_id=agent,
+                key_id=key,
+            )
         required = "api_key"
     if not required or not auth.get(required):
         # A "connected" row without a token means the provider never completed

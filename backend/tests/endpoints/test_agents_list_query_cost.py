@@ -297,4 +297,5 @@ def test_mcp_activity_ranks_agent_without_changing_latest_model(
         db_session, account_id=account_id, agent_id=str(agent.id), start_date=since
     )
     assert recent and recent["total_requests"] == 2
+    assert recent["successful_requests"] == recent["failed_requests"] == 1
     assert recent["estimated_cost"] == 0

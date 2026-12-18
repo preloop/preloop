@@ -1,4 +1,12 @@
-import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
+import { consoleHref } from '../../console-route-aliases';
+import {
+  LitElement,
+  html,
+  css,
+  unsafeCSS,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
@@ -8,13 +16,14 @@ import {
 } from '../../delivery-reports-api';
 import { PermissionError } from '../../permissions';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
-import { formatUsd } from '../../utils/money';
+import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
   collectionFailed,
   failureLabel,
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
+import { ClassicReportAccess, projectReport } from './delivery-report-access';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -44,9 +53,22 @@ function storedViewMode(): ViewMode {
   }
 }
 
-/** Money as the console prints it; unknown spend is a dash, never $0.00. */
+/** Only format an actual measurement as money. */
 export function spendLabel(value: number | null | undefined): string {
-  return typeof value === 'number' ? `${formatUsd(value)} est.` : '—';
+  return Number.isFinite(value) ? `${formatUsd(value)} est.` : '—';
+}
+
+/** Use the same price and explanation in every view of a report. */
+export function reportSpend(row: DeliveryReportRow): TemplateResult {
+  if (row.cost_withheld)
+    return html`<span title="Spend is restricted">Withheld</span>`;
+  if (typeof row.cost_usd === 'number' && Number.isFinite(row.cost_usd))
+    return html`<span title=${formatUsdExact(row.cost_usd)}
+      >${spendLabel(row.cost_usd)}</span
+    >`;
+  return row.cost_withheld === false
+    ? html`<span title="No price was recorded for this run">Unknown</span>`
+    : html`<span title="Spend unavailable">Unavailable</span>`;
 }
 
 /**
@@ -165,6 +187,13 @@ export class DeliveryReportsView extends LitElement {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
         font-variant-numeric: tabular-nums;
+        text-wrap: balance;
+      }
+      .cards .spend {
+        display: flex;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-2x-small);
+        color: var(--console-body-color);
       }
       .empty {
         display: flex;
@@ -215,6 +244,8 @@ export class DeliveryReportsView extends LitElement {
     this.narrow = Boolean(this.media?.matches);
   };
 
+  private access?: ClassicReportAccess;
+
   connectedCallback(): void {
     super.connectedCallback();
     if (typeof window.matchMedia === 'function') {
@@ -222,10 +253,21 @@ export class DeliveryReportsView extends LitElement {
       this.narrow = this.media.matches;
       this.media.addEventListener?.('change', this.onMedia);
     }
+    this.access = new ClassicReportAccess(
+      this,
+      () => this.withhold(),
+      (error) => {
+        this.clearReport();
+        this.permissionError = error;
+      }
+    );
     void this.load();
   }
 
   disconnectedCallback(): void {
+    this.access?.disconnect();
+    this.access = undefined;
+    this.clearReport();
     this.media?.removeEventListener?.('change', this.onMedia);
     super.disconnectedCallback();
   }
@@ -236,27 +278,54 @@ export class DeliveryReportsView extends LitElement {
     return new Date(Date.now() - days * 86400000).toISOString();
   }
 
+  private withhold(): void {
+    this.rows = this.rows.map((row) => projectReport(row, false));
+  }
+
+  private clearReport(): void {
+    this.rows = [];
+    this.failing = [];
+    this.total = this.offset = 0;
+    this.project = this.search = '';
+    this.range = '30';
+    this.loading = false;
+  }
+
   async load(): Promise<void> {
+    if (!this.access?.active) return;
     this.loading = true;
     this.error = null;
-    try {
-      const page = await listDeliveryReports({
-        limit: PAGE_SIZE,
-        offset: this.offset,
-        since: this.since(),
-      });
-      this.rows = page.items;
-      this.total = page.total;
-      this.failing = page.failing_flows ?? [];
-    } catch (error) {
-      if (error instanceof PermissionError) {
-        this.permissionError = error;
-      } else {
-        this.error = 'Could not load delivery reports.';
+    this.permissionError = null;
+    await this.access.read(
+      (signal) =>
+        listDeliveryReports(
+          {
+            limit: PAGE_SIZE,
+            offset: this.offset,
+            since: this.since(),
+          },
+          signal
+        ),
+      (page, priced) => {
+        this.rows = page.items.map((row) => projectReport(row, priced));
+        this.total = page.total;
+        this.failing = page.failing_flows ?? [];
+        this.loading = false;
+      },
+      (error) => {
+        this.loading = false;
+        if (error instanceof PermissionError) {
+          if (error.requiredPermission === 'view_cost' && this.rows.length) {
+            this.withhold();
+            return;
+          }
+          this.clearReport();
+          this.permissionError = error;
+        } else {
+          this.error = 'Could not load delivery reports.';
+        }
       }
-    } finally {
-      this.loading = false;
-    }
+    );
   }
 
   private visibleRows(): DeliveryReportRow[] {
@@ -327,7 +396,7 @@ export class DeliveryReportsView extends LitElement {
             (row) =>
               html`<tr data-testid="report-row">
                 <td>
-                  <a href="/console/delivery-reports/${row.id}"
+                  <a href=${consoleHref(`/console/delivery-reports/${row.id}`)}
                     >${runLabel(row.window, row.started_at)}</a
                   >
                   ${this.renderStatus(row)}
@@ -342,7 +411,7 @@ export class DeliveryReportsView extends LitElement {
                     : html`<td class="num">${row.shipped}</td>
                         <td class="num">${row.closed_unverified}</td>
                         <td class="num">${row.proposals}</td>
-                        <td class="num">${spendLabel(row.cost_usd)}</td>`
+                        <td class="num">${reportSpend(row)}</td>`
                 }
                 <td>${this.renderTime(row.started_at)}</td>
               </tr>`
@@ -355,7 +424,9 @@ export class DeliveryReportsView extends LitElement {
   private renderFailure(row: DeliveryReportRow) {
     return html`<span class="failure"
       >Unavailable ·
-      <a href="/console/delivery-reports/${row.id}">View collection failure</a>
+      <a href=${consoleHref(`/console/delivery-reports/${row.id}`)}
+        >View collection failure</a
+      >
     </span>`;
   }
 
@@ -372,7 +443,7 @@ export class DeliveryReportsView extends LitElement {
       ${rows.map(
         (row) =>
           html`<li data-testid="report-row">
-            <a href="/console/delivery-reports/${row.id}"
+            <a href=${consoleHref(`/console/delivery-reports/${row.id}`)}
               >${runLabel(row.window, row.started_at)}</a
             >
             ${this.renderStatus(row)}
@@ -381,9 +452,10 @@ export class DeliveryReportsView extends LitElement {
               ${
                 collectionFailed(row)
                   ? this.renderFailure(row)
-                  : html`${row.shipped} shipped · ${row.closed_unverified}
-                    unverified closes · ${row.proposals} proposals ·
-                    ${spendLabel(row.cost_usd)}`
+                  : html`${row.shipped} shipped ·
+                      ${row.closed_unverified}&nbsp;unverified closes ·
+                      ${row.proposals} proposals
+                      <span class="spend">Spend ${reportSpend(row)}</span>`
               }
             </div>
           </li>`
@@ -392,13 +464,18 @@ export class DeliveryReportsView extends LitElement {
   }
 
   private renderBody() {
+    if (this.access?.needsRetry && !this.rows.length) return nothing;
     if (this.loading && this.rows.length === 0) {
       return html`<div class="empty">Loading…</div>`;
     }
     if (this.error) {
       return html`<div class="empty" role="alert">${this.error}</div>`;
     }
-    const rows = this.visibleRows();
+    const visible = this.visibleRows();
+    const rows =
+      !this.loading && this.access?.can('view_cost')
+        ? visible
+        : visible.map((row) => projectReport(row, false));
     if (rows.length === 0) {
       return html`<div class="empty">
         ${
@@ -453,7 +530,8 @@ export class DeliveryReportsView extends LitElement {
             succeeded in its last ${flow.consecutive_failures} scheduled runs.
             ${flow.reason}
           </span>
-          <a href="/console/delivery-reports/${flow.latest_execution_id}"
+          <a
+            href=${consoleHref(`/console/delivery-reports/${flow.latest_execution_id}`)}
             >View the latest run</a
           >
         </div>`
@@ -485,6 +563,19 @@ export class DeliveryReportsView extends LitElement {
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${
+            this.access?.needsRetry
+              ? html`<div role="alert">
+                  Could not verify report access.
+                  <sl-button
+                    size="small"
+                    data-testid="retry-report"
+                    @click=${() => void this.load()}
+                    >Retry</sl-button
+                  >
+                </div>`
+              : nothing
+          }
           ${this.renderFailing()}
           <div class="filter-bar">
             <sl-input

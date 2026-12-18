@@ -1,3 +1,4 @@
+import { consoleHref } from './console-route-aliases';
 /**
  * Devices that report discovery, and the people behind them.
  *
@@ -225,21 +226,25 @@ export const isFingerprint = (key: string): boolean =>
   /^[0-9a-f]{64}$/.test(key);
 
 export const deviceHref = (fingerprint: string): string =>
-  `/console/settings/compliance/devices/${encodeURIComponent(fingerprint)}`;
+  consoleHref(
+    `/console/settings/compliance/devices/${encodeURIComponent(fingerprint)}`
+  );
 
 export const personHref = (id: string): string =>
-  `/console/settings/users/${encodeURIComponent(id)}`;
+  consoleHref(`/console/settings/users/${encodeURIComponent(id)}`);
 
 export const extensionHref = (
   key: Pick<ExtensionKey, 'agent_kind' | 'extension_kind' | 'extension_id'>
 ): string =>
-  `/console/settings/compliance/extensions/${[
-    key.agent_kind,
-    key.extension_kind,
-    key.extension_id,
-  ]
-    .map(encodeURIComponent)
-    .join('/')}`;
+  consoleHref(
+    `/console/settings/compliance/extensions/${[
+      key.agent_kind,
+      key.extension_kind,
+      key.extension_id,
+    ]
+      .map(encodeURIComponent)
+      .join('/')}`
+  );
 
 /** Index a device list by fingerprint and its people by id. */
 export function indexDirectory(devices: DiscoveryDevice[]): {

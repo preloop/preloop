@@ -1,4 +1,9 @@
 import {
+  consoleSessionReady,
+  currentConsoleSession,
+  publishInboxAdvisories,
+} from '../../console-session';
+import {
   setBulkExtensionApproval,
   type ExtensionKey,
 } from '../../extension-inventory-api';
@@ -11,6 +16,7 @@ import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { isNewConsole } from '../../utils/console-preferences';
 import { repeat } from 'lit/directives/repeat.js';
 
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -32,6 +38,7 @@ import '../../components/policy-proposals';
 
 import {
   AuthedElement,
+  APPROVAL_DECIDED,
   approveRequest,
   declineRequest,
   dismissAttentionItem,
@@ -693,6 +700,9 @@ export class AttentionView extends AuthedElement {
           font-size: 2.5rem;
         }
 
+        .approvals-link {
+          margin-right: var(--sl-spacing-small);
+        }
         .updated-at {
           color: var(--console-meta-color);
           font-size: var(--sl-font-size-small);
@@ -753,7 +763,12 @@ export class AttentionView extends AuthedElement {
 
   private connectRealtime(): void {
     const scheduleRefresh = () => this.scheduleRefresh();
+    const onDecision = (): void => {
+      if (currentConsoleSession()?.enabled) scheduleRefresh();
+    };
+    window.addEventListener(APPROVAL_DECIDED, onDecision);
     const unsubscribers = [
+      () => window.removeEventListener(APPROVAL_DECIDED, onDecision),
       unifiedWebSocketManager.subscribe('approvals', scheduleRefresh),
       unifiedWebSocketManager.subscribe('managed_agents', scheduleRefresh),
       unifiedWebSocketManager.subscribe('flow_executions', scheduleRefresh),
@@ -840,6 +855,8 @@ export class AttentionView extends AuthedElement {
   }
 
   private async performFetchAll(generation: number): Promise<void> {
+    const source = (await consoleSessionReady())?.cache;
+    if (generation !== this.refreshGeneration || !this.isConnected) return;
     // Exactly the same loader the Overview uses, so the hero count and this
     // page can never be computed from differently shaped data.
     const [inputs, features] = await Promise.all([
@@ -850,6 +867,7 @@ export class AttentionView extends AuthedElement {
           // intact until the whole batch is ready.
           if (
             !this.loading ||
+            source !== currentConsoleSession()?.cache ||
             generation !== this.refreshGeneration ||
             !this.isConnected
           )
@@ -858,7 +876,11 @@ export class AttentionView extends AuthedElement {
           this.dismissals = dismissals;
         },
         onApprovalsLoaded: (approvals) => {
-          if (generation !== this.refreshGeneration || !this.isConnected)
+          if (
+            generation !== this.refreshGeneration ||
+            !this.isConnected ||
+            source !== currentConsoleSession()?.cache
+          )
             return;
           this.approvals = this.withRecordedAnswers(approvals);
           this.approvalsReady = true;
@@ -869,6 +891,7 @@ export class AttentionView extends AuthedElement {
     ]);
 
     if (generation !== this.refreshGeneration || !this.isConnected) return;
+    if (source !== currentConsoleSession()?.cache) return;
     // A row answered elsewhere keeps showing the recorded answer until the
     // page is left, instead of vanishing under the person reading it.
     this.approvals = this.withRecordedAnswers(
@@ -900,6 +923,7 @@ export class AttentionView extends AuthedElement {
     this.loading = false;
     // The header's bell has no budget for these nine requests; it states the
     // counts this page just derived.
+    publishInboxAdvisories(this, source, this.items);
     publishAttentionSummary(this.items.filter((item) => item.kind !== 'mcp'));
   }
 
@@ -1076,11 +1100,16 @@ export class AttentionView extends AuthedElement {
             (kind !== 'mcp' || this.mcpFindingsEnabled) &&
             (grouped.get(kind)?.length || 0) > 0
         ).map((kind) => {
-          const count = grouped.get(kind)?.length || 0;
+          const session = currentConsoleSession();
+          const count =
+            kind === 'approval' && session?.enabled
+              ? session.waiting
+              : grouped.get(kind)?.length;
+          if (count === 0) return nothing;
           return html`
             <button class="chip" @click=${() => this.scrollToSection(kind)}>
               <sl-icon name=${ATTENTION_KIND_META[kind].icon}></sl-icon>
-              ${attentionKindChipLabel(kind, count)}
+              ${count === undefined ? ATTENTION_KIND_META[kind].plural : attentionKindChipLabel(kind, count)}
             </button>
           `;
         })}
@@ -1556,11 +1585,19 @@ export class AttentionView extends AuthedElement {
     renderRow: (row: T) => unknown,
     key: (row: T) => string
   ) {
+    const session = currentConsoleSession();
+    const preview =
+      lane.key !== 'answered' &&
+      session?.enabled &&
+      (session.waiting === undefined ||
+        session.waiting > this.approvals.length);
     return html`
       <div class="needs-you-lane" data-lane=${lane.key}>
         <div class="lane-title">
           ${lane.title}
-          <span class="lane-count">${lane.total}</span>
+          <span class="lane-count"
+            >${lane.total}${preview ? ' in preview' : ''}</span
+          >
         </div>
         <div class="list">${repeat(lane.rows, key, renderRow)}</div>
         ${
@@ -1578,13 +1615,15 @@ export class AttentionView extends AuthedElement {
    */
   private renderNeedsYou({ open, answered, count }: NeedsYouSection) {
     if (open.length === 0 && !answered) return nothing;
+    const session = currentConsoleSession();
+    const waiting = session?.enabled ? session.waiting : count;
     return html`
       <sl-card class="content-card needs-you" id=${this.sectionId('approval')}>
         <div slot="header" class="card-header-with-action">
           <div class="section-title">
             <sl-icon name=${ATTENTION_KIND_META.approval.icon}></sl-icon>
             Needs you
-            <sl-badge variant="neutral" pill>${count}</sl-badge>
+            ${waiting ? html`<sl-badge variant="neutral" pill>${waiting}</sl-badge>` : nothing}
           </div>
         </div>
         ${open.map((lane) =>
@@ -1969,7 +2008,8 @@ export class AttentionView extends AuthedElement {
         zeroPriced.length > 0
           ? html`<div class="evidence-line">
               These requests used tokens and recorded $0 in spend.
-              Subscription-covered requests are excluded.
+              Subscription-covered requests and client cancellations (HTTP 499)
+              are excluded.
             </div>`
           : nothing
       }
@@ -2687,7 +2727,11 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                 </div>`
               : nothing
           }
-          <a href="/console">Back to Overview</a>
+          ${
+            isNewConsole()
+              ? html`<a href="/console">Go Home</a>`
+              : html`<a href="/console">Back to Overview</a>`
+          }
         </div>
       </sl-card>
     `;
@@ -2696,20 +2740,31 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
   render() {
     const { items, dismissed, needsYou } = this.derived;
     const grouped = groupAttentionItems(items);
+    const session = currentConsoleSession();
+    const showApprovals =
+      (session?.enabled ?? isNewConsole()) &&
+      this.permissionsReady &&
+      hasPermission(this.permissions, 'view_approvals') &&
+      (!session || hasPermission(session.permissions, 'view_approvals'));
 
     return html`
       <view-header headerText="Needs attention" width="wide">
         ${
           // The session rule is off until someone sets a threshold, so the
           // settings need an entry point even when no spend card is open.
-          this.canEditSpendSettings
+          this.canEditSpendSettings || showApprovals
             ? html`<div slot="main-column">
-                <sl-button
-                  size="small"
-                  class="spend-settings-button"
-                  @click=${() => (this.showSpendSettings = true)}
-                  >Spend alerts</sl-button
-                >
+                ${showApprovals ? html`<a class="approvals-link" href="/console/inbox/approvals">View all approvals</a>` : nothing}
+                ${
+                  this.canEditSpendSettings
+                    ? html`<sl-button
+                        size="small"
+                        class="spend-settings-button"
+                        @click=${() => (this.showSpendSettings = true)}
+                        >Spend alerts</sl-button
+                      >`
+                    : nothing
+                }
               </div>`
             : nothing
         }

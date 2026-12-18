@@ -2,7 +2,7 @@ import '../components/mcp-server-form';
 import '../components/mcp-setup-dialog';
 import '../components/tools-editor-component';
 import { expect, fixture, html } from '@open-wc/testing';
-import { memberConnection, isConnected } from './mcp-sign-in';
+import { memberConnection, isConnected, incompleteSignIn } from './mcp-sign-in';
 import '../components/mcp-server-card';
 import type { MCPServer } from '../components/mcp-server-card';
 
@@ -54,6 +54,24 @@ describe('Member sign-in', () => {
     expect(memberConnection('connected', 'expired').label).to.equal(
       'Connected'
     );
+  });
+
+  it('only displays known diagnostics and recognizes missing state', () => {
+    expect(
+      memberConnection('reconnect_required', 'private detail').label
+    ).to.equal('Sign-in not completed');
+    expect(
+      memberConnection('reconnect_required', 'constructor').label
+    ).to.equal('Sign-in not completed');
+    expect(memberConnection('future' as never).label).to.equal('Unavailable');
+    expect(
+      incompleteSignIn({
+        ...server,
+        status: 'error',
+        connection_state: 'connecting',
+        last_error: 'Sign-in not completed. private detail',
+      })
+    ).to.equal('Sign-in not completed.');
   });
 
   for (const tag of ['directory', 'card', 'group', 'edit', 'dialog']) {

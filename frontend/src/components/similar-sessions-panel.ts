@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -209,9 +210,11 @@ export class SimilarSessionsPanel extends LitElement {
 
   /** Where an entry points when the host does not take the click. */
   private hrefFor(result: SimilarSessionResult): string {
-    return `/console/runtime-sessions?sessionId=${encodeURIComponent(
-      result.runtime_session_id
-    )}`;
+    return consoleHref(
+      `/console/runtime-sessions?sessionId=${encodeURIComponent(
+        result.runtime_session_id
+      )}`
+    );
   }
 
   private onEntryClick(event: MouseEvent, result: SimilarSessionResult): void {

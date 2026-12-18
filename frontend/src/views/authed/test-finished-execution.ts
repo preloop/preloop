@@ -1,3 +1,24 @@
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+
+/** Set explicit access for fixtures that display the run's estimated cost. */
+export function usePricedExecutions(): void {
+  beforeEach(() => {
+    setConsoleSession({
+      enabled: false,
+      permissions: ['view_flows', 'view_cost', 'execute_flows'],
+      cache: new ConsoleReadCache({
+        account: 'account',
+        person: 'member',
+        effectivePerson: 'member',
+        scope: 'scope',
+        accessRevision: 'priced',
+      }),
+    });
+  });
+  afterEach(() => setConsoleSession(null));
+}
+
 /**
  * One finished execution, shared by the executions list and the execution
  * page tests.

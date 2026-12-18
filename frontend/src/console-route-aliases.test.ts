@@ -1,0 +1,241 @@
+import { expect } from '@open-wc/testing';
+import { Router, flattenRoutes, type Route } from './router';
+import {
+  CONSOLE_ROUTE_ALIASES,
+  legacyConsolePath,
+  withConsoleAliases,
+} from './console-route-aliases';
+import { consoleChildRoutes } from './components/lit-app';
+import { CAPABILITY_ROUTES, CapabilityRouteGate } from './lazy-routes';
+import type { CapabilitySet } from './capabilities';
+
+/** A concrete address for a pattern: every `:param` becomes `<param>-1`. */
+function sample(path: string): { url: string; params: Record<string, string> } {
+  const params: Record<string, string> = {};
+  const url = path.replace(/:([A-Za-z]+)/g, (_m, key: string) => {
+    params[key] = `${key}-1`;
+    return params[key]!;
+  });
+  return { url: `/console/${url}`, params };
+}
+
+function table(): Route[] {
+  return [
+    {
+      path: '/console',
+      component: 'console-shell',
+      children: withConsoleAliases(consoleChildRoutes()),
+    },
+    { path: '(.*)', component: 'not-found-view' },
+  ];
+}
+
+describe('console route aliases', () => {
+  let outlet: HTMLElement;
+  let router: Router;
+  let routes: Route[];
+
+  beforeEach(async () => {
+    outlet = document.createElement('div');
+    document.body.append(outlet);
+    router = new Router(outlet);
+    routes = table();
+    await router.setRoutes(routes, true);
+  });
+
+  afterEach(() => {
+    router.unsubscribe();
+    outlet.remove();
+    window.history.replaceState({}, '', '/');
+  });
+
+  function leaf(): HTMLElement & { location?: { params: object } } {
+    const shell = outlet.querySelector('console-shell');
+    expect(shell, 'one console-shell').to.exist;
+    expect(outlet.querySelectorAll('console-shell').length).to.equal(1);
+    expect(shell!.children.length, 'one routed child').to.equal(1);
+    return shell!.firstElementChild as HTMLElement & {
+      location?: { params: object };
+    };
+  }
+
+  it('lists every moved page once, new paths unique', () => {
+    const paths = CONSOLE_ROUTE_ALIASES.map((alias) => alias.path);
+    expect(new Set(paths).size).to.equal(paths.length);
+    for (const alias of CONSOLE_ROUTE_ALIASES) {
+      expect(alias.path).to.not.equal(alias.legacy);
+    }
+  });
+
+  it('reserves Roles for the role catalogue without taking over person links', async () => {
+    for (const segment of ['roles', '%72oles']) {
+      await router.render(`/console/people/${segment}?filter=a%2Fb#section`);
+      expect(leaf().localName).to.equal('roles-view');
+      expect(leaf().location?.params).not.to.have.property('userId');
+      expect(legacyConsolePath(router.location!.pathname)).to.equal(
+        '/console/settings/roles'
+      );
+      expect(router.location!.search).to.equal('?filter=a%2Fb');
+      expect(router.location!.hash).to.equal('#section');
+    }
+    await router.render('/console/people/roles-1');
+    expect(leaf().localName).to.equal('user-detail-view');
+    expect(leaf().location?.params).to.deep.include({ userId: 'roles-1' });
+  });
+
+  for (const alias of CONSOLE_ROUTE_ALIASES.filter((a) => !a.capability)) {
+    it(`mounts ${alias.component} at /console/${alias.path} and its old path`, async () => {
+      const next = sample(alias.path);
+      const legacy = sample(alias.legacy);
+      await router.render(`${next.url}?filter=open#row-2`);
+      const element = leaf();
+      // The governance list resolves through its guard: a plain visit
+      // redirects to Rules on both paths.
+      if (alias.legacy === 'governance') return;
+      expect(element.localName).to.equal(alias.component);
+      expect(element.location?.params).to.deep.include(next.params);
+      expect(router.location!.search).to.equal('?filter=open');
+      expect(router.location!.hash).to.equal('#row-2');
+
+      await router.render(`${legacy.url}?filter=open#row-2`);
+      const old = leaf();
+      expect(old.localName).to.equal(alias.component);
+      expect(old.location?.params).to.deep.include(legacy.params);
+      expect(router.location!.pathname).to.equal(legacy.url);
+    });
+  }
+
+  it('maps every new path back to the page it mounts', () => {
+    for (const alias of CONSOLE_ROUTE_ALIASES) {
+      const next = sample(alias.path);
+      const legacy = sample(alias.legacy);
+      expect(legacyConsolePath(next.url), alias.path).to.equal(legacy.url);
+    }
+    expect(legacyConsolePath('/console/agents')).to.equal('/console/agents');
+    expect(legacyConsolePath('/console/sessions/s-1')).to.equal(
+      '/console/runtime-sessions/s-1'
+    );
+  });
+
+  it('never lets an alias shadow an old path', () => {
+    const compiled = flattenRoutes(table());
+    for (const route of flattenRoutes([
+      { path: '/console', children: consoleChildRoutes() },
+    ])) {
+      const leafRoute = route.chain[route.chain.length - 1]!;
+      if (!leafRoute.component || leafRoute.path === '(.*)') continue;
+      const probe = route.pattern.source
+        .replace(/^\^/, '')
+        .replace(/\$$/, '')
+        .replace(/\(\[\^\/\]\+\)/g, 'x-1')
+        .replace(/\\/g, '');
+      // The two lists intentionally share a pathname. Probe each one with
+      // its own explicit selection, independently of the frame default.
+      const params = new URLSearchParams(
+        leafRoute.component === 'runtime-sessions-view' ? 'view=all' : ''
+      );
+      const first = compiled.find(
+        (entry) =>
+          entry.pattern.test(probe) &&
+          (entry.chain.at(-1)?.matchesSearch?.(params) ?? true)
+      );
+      expect(first?.chain.at(-1)?.component, probe).to.equal(
+        leafRoute.component
+      );
+    }
+  });
+
+  it('keeps static children ahead of parameters', async () => {
+    await router.render('/console/flows/trackers/issues');
+    expect(leaf().localName).to.equal('issues-view');
+    await router.render('/console/flows/runners');
+    expect(leaf().localName).to.equal('runners-view');
+    await router.render('/console/flows/settings');
+    expect(leaf().localName).to.equal('flows-settings-view');
+    await router.render('/console/flows/f-1');
+    expect(leaf().localName).to.equal('flow-view');
+    await router.render('/console/sessions/worker-results');
+    expect(leaf().localName).to.equal('worker-results-view');
+  });
+
+  it('opens a session path in the full list with its position', async () => {
+    await router.render('/console/sessions/s-1?runId=r-1&turn=3#live');
+    expect(router.location!.pathname).to.equal('/console/runtime-sessions');
+    const params = new URLSearchParams(router.location!.search);
+    expect(params.get('sessionId')).to.equal('s-1');
+    expect(params.get('runId')).to.equal('r-1');
+    expect(params.get('turn')).to.equal('3');
+    expect(router.location!.hash).to.equal('#live');
+    // Continuable conversations keep their own list in phase 1.
+    await router.render('/console/sessions');
+    expect(leaf().localName).to.equal('agent-sessions-view');
+  });
+
+  it('keeps a decision-token approval link and the singular path', async () => {
+    await router.render('/console/approvals/req-1?token=t-1');
+    expect(leaf().localName).to.equal('approval-view');
+    expect(router.location!.search).to.equal('?token=t-1');
+    await router.render('/console/approval/req-1?token=t-1');
+    expect(leaf().localName).to.equal('approval-view');
+    // The list keeps its old path too.
+    await router.render('/console/approvals');
+    expect(leaf().localName).to.equal('approvals-view');
+  });
+
+  it('serves both wildcards: in the shell under /console, bare outside', async () => {
+    await router.render('/console/no-such-page');
+    expect(leaf().localName).to.equal('not-found-view');
+    await router.render('/no-such-page');
+    expect(outlet.querySelector('console-shell')).to.equal(null);
+    expect(outlet.firstElementChild?.localName).to.equal('not-found-view');
+  });
+
+  it('withholds a disabled extension and serves it once reported', async () => {
+    await router.render('/console/people/access');
+    expect(leaf().localName).to.equal('not-found-view');
+    await router.render('/console/devices');
+    // Like the old path: the console home without the fleet capability.
+    expect(router.location!.pathname).to.equal('/console');
+
+    const consoleRoute = routes.find((r) => r.path === '/console')!;
+    const gate = new CapabilityRouteGate(
+      router,
+      consoleRoute,
+      async () =>
+        new Set(['account_hierarchy', 'fleet_coverage']) as CapabilitySet,
+      CAPABILITY_ROUTES,
+      {}
+    );
+    await gate.sync({ render: false });
+    await router.render('/console/people/access');
+    expect(leaf().localName).to.equal('access-grants-view');
+    await router.render('/console/settings/access-grants');
+    expect(leaf().localName).to.equal('access-grants-view');
+    await router.render('/console/devices');
+    expect(leaf().localName).to.equal('device-fleet-view');
+    // A person id still resolves beside the static Access page.
+    await router.render('/console/people/u-1');
+    expect(leaf().localName).to.equal('user-detail-view');
+  });
+
+  it('registers a capability alias for every capability route that moves', () => {
+    for (const alias of CONSOLE_ROUTE_ALIASES.filter((a) => a.capability)) {
+      expect(
+        CAPABILITY_ROUTES.some(
+          (route) =>
+            route.path === alias.path &&
+            route.capability === alias.capability &&
+            route.component === alias.component
+        ),
+        alias.path
+      ).to.equal(true);
+    }
+  });
+
+  it('reuses the shell across old and new paths (no second instance)', async () => {
+    await router.render('/console/settings/users');
+    const shell = outlet.querySelector('console-shell');
+    await router.render('/console/people');
+    expect(outlet.querySelector('console-shell')).to.equal(shell);
+  });
+});

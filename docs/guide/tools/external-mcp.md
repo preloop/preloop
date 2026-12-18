@@ -125,8 +125,9 @@ After adding the server:
 
 If a server supplies `readOnlyHint` annotations, look for **Reads run, writes
 need approval** in **Tool access** after discovery. For an existing server,
-open **Tools → MCP tools → Actions for your server → Write rules for multiple
-tools**. This works for custom servers, including OAuth connections.
+open **Tools → MCP tools → Actions for your server → Review read-only
+preset**. This works for custom servers, including OAuth connections.
+Choose **Write rules for multiple tools** when you want suggestions.
 
 Expand **Run without approval** and **Need approval** to review the tool names
 before choosing **Apply preset**. Only an explicit `readOnlyHint: true` gets

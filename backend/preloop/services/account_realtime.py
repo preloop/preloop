@@ -64,6 +64,21 @@ def build_account_event(
     **fields: Any,
 ) -> dict[str, Any]:
     """Build one normalized account-scoped realtime event."""
+    if topic == ACCOUNT_TOPIC_MANAGED_AGENTS and payload:
+        # A summary goes to the whole topic, including readers whose cost
+        # grant differs from the writer's. Only scoped reads carry spend.
+        payload = {
+            key: value
+            for key, value in payload.items()
+            if key
+            not in {
+                "estimated_cost",
+                "cost_unpriced_requests",
+                "cost_withheld",
+                "subscription_usage",
+                "subscription_usage_computed",
+            }
+        }
     event: dict[str, Any] = {
         "account_id": str(account_id),
         "topic": topic,

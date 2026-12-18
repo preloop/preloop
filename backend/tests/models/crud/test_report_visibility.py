@@ -1,0 +1,704 @@
+"""Accounting and identifying reports have different visibility contracts."""
+
+import csv
+import io
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+import pytest
+from sqlalchemy import and_
+from sqlalchemy.orm import Session
+
+from preloop.models import crud, models
+from preloop.models.crud import fleet_activity, flow_visibility
+from preloop.models.crud.base import CRUDBase
+from preloop.services.fleet_code_activity import build_code_activity
+from preloop.services.fleet_usage import build_fleet_usage
+from preloop.services.model_gateway_usage import ModelGatewayUsageService
+
+NOW = datetime.now(UTC)
+START = NOW - timedelta(hours=1)
+END = NOW + timedelta(minutes=1)
+
+
+def _reserve(db: Session, flow: models.Flow, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Supply one reserved id on schemas whose ORM has no reservation field."""
+    original = flow_visibility.ordinary_flow
+    hidden_id = flow.id
+    monkeypatch.setattr(
+        flow_visibility,
+        "ordinary_flow",
+        lambda: and_(original(), models.Flow.id != hidden_id),
+    )
+
+
+def _run(
+    db: Session, account_id: UUID, name: str, minutes: int
+) -> models.FlowExecution:
+    """Store inert history, without launching a flow."""
+    flow = CRUDBase(models.Flow).create(
+        db,
+        obj_in=dict(
+            account_id=account_id,
+            name=name,
+            prompt_template="",
+            agent_config={},
+            is_enabled=False,
+        ),
+    )
+    return CRUDBase(models.FlowExecution).create(
+        db,
+        obj_in=dict(
+            flow_id=flow.id,
+            status="SUCCEEDED",
+            start_time=NOW.replace(tzinfo=None) - timedelta(minutes=minutes),
+            agent_session_reference=name,
+        ),
+    )
+
+
+def _session(db: Session, **fields: Any) -> models.RuntimeSession:
+    """Seed history independently of live session registration checks."""
+    return CRUDBase(models.RuntimeSession).create(db, obj_in=fields)
+
+
+def _usage(
+    db: Session, account_id: UUID, minutes: int, **links: Any
+) -> models.ApiUsage:
+    """Store a priced row and an existing searchable document."""
+    row = crud.crud_api_usage.create(
+        db,
+        obj_in=dict(
+            account_id=account_id,
+            action_type="model_gateway",
+            endpoint="/example",
+            method="POST",
+            status_code=429,
+            duration=0.1,
+            model_alias="sample",
+            provider_name="example",
+            prompt_tokens=8,
+            completion_tokens=2,
+            total_tokens=10,
+            estimated_cost=links.pop("estimated_cost", 1.25),
+            cache_creation_tokens=2,
+            timestamp=NOW.replace(tzinfo=None) - timedelta(minutes=minutes),
+            **links,
+        ),
+    )
+    crud.crud_gateway_usage_search_document.upsert_for_api_usage(
+        db,
+        api_usage=row,
+        searchable_text="sample " + (row.runtime_principal_name or ""),
+    )
+    return row
+
+
+@pytest.fixture
+def history(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """Two ordinary keys behind newer rows with independent private links."""
+    db = db_session
+    account = crud.crud_account.get(db, id=test_user.account_id)
+    assert account is not None
+    model = CRUDBase(models.AIModel).create(
+        db,
+        obj_in=dict(
+            account_id=account.id,
+            name="Sample",
+            provider_name="example",
+            model_identifier="sample",
+        ),
+    )
+    visible = _run(db, account.id, "Ordinary", 9)
+    hidden = _run(db, account.id, "Withheld", 1)
+    _reserve(db, hidden.flow, monkeypatch)
+    session = _session(
+        db,
+        account_id=account.id,
+        session_source_type="flow_execution",
+        session_source_id=f"{hidden.id}:client",
+        session_reference="Withheld",
+        runtime_principal_type="flow_execution",
+        runtime_principal_id=str(hidden.id),
+        runtime_principal_name="Withheld",
+        started_at=NOW,
+    )
+    plain = _session(
+        db,
+        account_id=account.id,
+        session_source_type="custom",
+        session_source_id="plain",
+        runtime_principal_type="custom",
+        runtime_principal_id="plain",
+        runtime_principal_name="Ordinary",
+        started_at=NOW,
+    )
+    first = _usage(
+        db,
+        account.id,
+        8,
+        ai_model_id=model.id,
+        flow_id=visible.flow_id,
+        flow_execution_id=visible.id,
+    )
+    second = _usage(
+        db, account.id, 9, ai_model_id=model.id, runtime_session_id=plain.id
+    )
+    private_links: tuple[dict[str, Any], ...] = (
+        dict(flow_id=hidden.flow_id),
+        dict(flow_execution_id=hidden.id),
+        dict(runtime_session_id=session.id),
+        dict(flow_id=visible.flow_id, flow_execution_id=hidden.id),
+        dict(
+            runtime_principal_type="flow_execution",
+            runtime_principal_id=f"{hidden.id}:idle",
+        ),
+    )
+    for index, links in enumerate(private_links):
+        _usage(
+            db,
+            account.id,
+            index + 1,
+            ai_model_id=model.id,
+            runtime_principal_name="Withheld",
+            **links,
+        )
+    return dict(
+        account=account,
+        model=model,
+        visible=visible,
+        hidden=hidden,
+        session=session,
+        plain=plain,
+        first=first,
+        second=second,
+    )
+
+
+@pytest.mark.parametrize("walk,scan", [(2000, 20000), (2000, 1), (0, 1)])
+def test_session_pages_and_model_totals(
+    db_session: Session,
+    history: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    walk: int,
+    scan: int,
+) -> None:
+    """The recency walk, fallback, deep pages and model slices agree."""
+    usage = crud.crud_api_usage
+    monkeypatch.setattr(usage, "_SESSION_PAGE_WALK_MAX", walk)
+    monkeypatch.setattr(usage, "_SESSION_KEY_SCAN_MAX_ROWS", scan)
+    service = ModelGatewayUsageService(db_session)
+    account = history["account"]
+    window: dict[str, Any] = dict(start_date=START, end_date=END)
+    first = service.get_account_summary(account=account, session_limit=1, **window)
+    assert first.total_requests == 7
+    assert first.estimated_cost == first.budget.current_spend_usd == 8.75
+    assert first.token_usage.total_tokens == 70
+    assert first.usage_by_model[0].request_count == 7
+    assert first.total_sessions == 2
+    assert [r.flow_execution_id for r in first.usage_by_session] == [
+        str(history["visible"].id)
+    ]
+    assert [
+        (r.flow_name, r.request_count) for r in first.usage_by_flow if r.flow_id
+    ] == [("Ordinary", 1)]
+    second = service.get_account_summary(
+        account=account,
+        session_limit=1,
+        session_offset=1,
+        breakdowns={"sessions"},
+        **window,
+    )
+    assert second.total_sessions is None
+    assert [r.runtime_session_id for r in second.usage_by_session] == [
+        str(history["plain"].id)
+    ]
+    summary = service.get_ai_model_summary(
+        ai_model=history["model"], can_view_cost=True, **window
+    )
+    assert summary.estimated_cost == 8.75
+    assert len(summary.usage_by_session) == 2
+    assert "Withheld" not in summary.model_dump_json()
+    assert (
+        usage.get_gateway_spend(db_session, account_id=str(account.id), start=START)
+        == 8.75
+    )
+
+
+def test_search_counts_and_lookahead(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Both the text query and the bounded model id probe page visible hits."""
+    service = ModelGatewayUsageService(db_session)
+    options: dict[str, Any] = dict(
+        account=history["account"], start_date=START, end_date=END, limit=1
+    )
+    for query in ("sample", None):
+        model = None if query else str(history["model"].id)
+        page = service.search_account_interactions(
+            **options, query=query, ai_model_id=model
+        )
+        assert [hit.api_usage_id for hit in page.items] == [str(history["first"].id)]
+        assert page.has_more and page.total == (2 if query else None)
+        last = service.search_account_interactions(
+            **options, query=query, ai_model_id=model, offset=1
+        )
+        assert not last.has_more and last.total == 2
+        assert last.items[0].api_usage_id == str(history["second"].id)
+    assert service.search_account_interactions(**options, query="Withheld").total == 0
+    assert not service.search_account_interactions(
+        **options, runtime_session_id=str(history["session"].id), include_total=False
+    ).items
+
+
+def test_cost_and_rate_limit_breakdowns(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Preserve billed amounts and model totals while withholding private links."""
+    usage = crud.crud_api_usage
+    filters: dict[str, Any] = dict(
+        account_id=str(history["account"].id), start_date=START, end_date=END
+    )
+    rows = usage.get_cost_attribution(
+        db_session, **filters, runtime_principal_id=None, exclude_retries=False
+    )
+    assert sum(row["estimated_cost"] for row in rows) == 8.75
+    assert {row["key"]: row["request_count"] for row in rows} == {
+        "other": 5,
+        f"flow:{history['visible'].flow_id}": 1,
+        'principal:["custom", "plain"]': 1,
+    }
+    limits = usage.get_rate_limit_summary(db_session, **filters)
+    assert limits["totals"]["rate_limited_requests"] == 7
+    assert limits["by_model"][0]["rate_limited_requests"] == 7
+    assert sum(r["rate_limited_requests"] for r in limits["by_session"]) == 2
+    assert "Withheld" not in str(limits)
+    assert not usage.get_gateway_usage_by_execution(
+        db_session, flow_id=str(history["hidden"].flow_id), **filters
+    )
+
+
+def test_fleet_sources_and_totals(
+    db_session: Session, history: dict[str, Any], test_user: models.User
+) -> None:
+    """Backfill capped named sources without changing provider accounting."""
+    filters: dict[str, Any] = dict(
+        account_id=test_user.account_id, since=START, until=END, limit=1
+    )
+    runs = fleet_activity.flow_runs(db_session, **filters)
+    ordinary = history["visible"].flow_id
+    assert [r.flow_id for r in runs] == [ordinary]
+    activity = build_code_activity(db_session, user=test_user, now=END)
+    assert [f.resource_id for f in activity.flows] == [str(ordinary)]
+    assert activity.flows[0].run_count == 1
+    totals = build_fleet_usage(db_session, user=test_user, now=END)
+    assert set(totals.flows) == {f"flow:{ordinary}"}
+    assert totals.flows[f"flow:{ordinary}"].request_count == 1
+    assert totals.providers["provider:example"].request_count == 7
+    for result in (activity, totals):
+        assert str(history["hidden"].flow_id) not in result.model_dump_json()
+        assert "Withheld" not in result.model_dump_json()
+
+
+def test_cost_links_and_aggregate_coverage(
+    db_session: Session, history: dict[str, Any], test_user: models.User
+) -> None:
+    """Issue billing and work attribution keep the cost of unnamed contributors."""
+    from preloop.services import issue_cost_rollup, work_item_cost
+
+    account_id = test_user.account_id
+    tracker = CRUDBase(models.Tracker).create(
+        db_session,
+        obj_in=dict(account_id=account_id, name="Sample", tracker_type="jira"),
+    )
+    rollup = crud.crud_issue_cost.get_or_create_rollup(
+        db_session, account_id=account_id, tracker_id=tracker.id, issue_key="TEST-1"
+    )
+    for run in (history["hidden"], history["visible"]):
+        crud.crud_issue_cost.upsert_fact(
+            db_session,
+            values=dict(
+                account_id=account_id,
+                execution_id=run.id,
+                flow_id=run.flow_id,
+                rollup_id=rollup.id,
+                link="lifecycle",
+                status="FAILED",
+                start_time=NOW,
+                estimated_cost=1.25,
+                total_tokens=10,
+                failure_category="timeout",
+            ),
+        )
+    crud.crud_issue_cost.recompute_rollup(db_session, rollup_id=rollup.id)
+    issue = issue_cost_rollup.build_report(
+        db_session,
+        account_id=account_id,
+        include_execution_ids=True,
+        include_failure_categories=True,
+    )
+    assert issue.issues[0].estimated_cost == 2.5
+    assert issue.issues[0].run_count == 2
+    assert issue.issues[0].failure_categories == {"timeout": 2}
+    assert issue.issues[0].execution_ids == [history["visible"].id]
+    assert sum(row.estimated_cost for row in issue.by_flow) == 2.5
+    assert {row.id for row in issue.by_flow} == {None, history["visible"].flow_id}
+    filtered = issue_cost_rollup.build_report(
+        db_session, account_id=account_id, flow_id=history["hidden"].flow_id
+    )
+    assert filtered.flow_id is None
+    assert filtered.issues[0].estimated_cost == 1.25
+    details = issue_cost_rollup.list_issue_executions(
+        db_session, account_id=account_id, rollup_id=rollup.id
+    )
+    assert details and [r.execution_id for r in details] == [history["visible"].id]
+    work = work_item_cost.build_report(
+        db_session, account_id=account_id, user=test_user, start=START, end=END
+    )
+    assert work.estimated_cost == 3.75
+    assert [(row.label, row.estimated_cost) for row in work.groups[0].flows] == [
+        ("Ordinary", 1.25)
+    ]
+    for result in (issue, work):
+        assert str(history["hidden"].flow_id) not in result.model_dump_json()
+        assert "Withheld" not in result.model_dump_json()
+
+
+def test_linked_reports_and_inert_activity(
+    db_session: Session, history: dict[str, Any], test_user: models.User
+) -> None:
+    """Tool and imported rows retain their totals and only ordinary links."""
+    from preloop.models.crud.weekly_report_data import usage_snapshot
+
+    account_id = test_user.account_id
+    usage = crud.crud_api_usage
+    for name in ("plain", "session"):
+        session = history[name]
+        usage.create(
+            db_session,
+            obj_in=dict(
+                action_type=usage.IMPORTED_USAGE_ACTION_TYPE,
+                account_id=account_id,
+                endpoint="/import",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                runtime_session_id=session.id,
+                conversation_id=name,
+                cost_basis="estimated",
+                estimated_cost=1.5,
+                timestamp=NOW.replace(tzinfo=None)
+                - timedelta(minutes=int(name == "plain")),
+            ),
+        )
+        crud.crud_runtime_session_activity.create(
+            db_session,
+            obj_in=dict(
+                account_id=account_id,
+                runtime_session_id=session.id,
+                timestamp=NOW,
+                activity_type="tool_call",
+                tool_name="create_issue",
+                status="succeeded",
+                flow_execution_id=history["hidden"].id if name == "session" else None,
+            ),
+        )
+    filters: dict[str, Any] = dict(
+        account_id=str(account_id), start_date=START, end_date=END
+    )
+    rows = usage.get_imported_usage_by_conversation(db_session, **filters, limit=1)
+    assert [r["conversation_id"] for r in rows] == ["plain"]
+    assert usage.get_imported_usage_summary(db_session, **filters)["event_count"] == 2
+    summary = ModelGatewayUsageService(db_session).get_account_summary(
+        account=history["account"], start_date=START, end_date=END, breakdowns={"tools"}
+    )
+    tool = summary.usage_by_tool[0]
+    assert tool.invocation_count == 2
+    assert [r.runtime_principal_id for r in tool.usage_by_agent] == ["plain"]
+    window: dict[str, Any] = dict(account_id=account_id, start=START, end=END)
+    snapshot = usage_snapshot(db_session, **window)
+    assert snapshot["request_count"] == 7
+    assert "Withheld" not in str(snapshot)
+    assert [row["request_count"] for row in snapshot["flows"]] == [1]
+    top = usage.list_top_sessions_by_cache_write(db_session, **window)
+    assert [r["runtime_session_id"] for r in top] == [str(history["plain"].id)]
+
+
+def test_cross_account_links(db_session: Session, history: dict[str, Any]) -> None:
+    """Neither a foreign resource nor its name can grant access through a bad link."""
+    other = crud.crud_account.create(
+        db_session, obj_in={"organization_name": "Another"}
+    )
+    run = _run(db_session, other.id, "Foreign", 1)
+    session = _session(
+        db_session,
+        account_id=other.id,
+        session_source_type="custom",
+        session_source_id="test",
+        session_reference="Foreign",
+        started_at=NOW,
+    )
+    for links in (
+        dict(flow_id=run.flow_id),
+        dict(flow_execution_id=run.id),
+        dict(runtime_session_id=session.id),
+    ):
+        _usage(db_session, history["account"].id, 1, **links)
+    _usage(db_session, other.id, 1, flow_id=run.flow_id, flow_execution_id=run.id)
+    service = ModelGatewayUsageService(db_session)
+    scope: dict[str, Any] = dict(start_date=START, end_date=END, session_limit=10)
+    ours = service.get_account_summary(account=history["account"], **scope)
+    assert (ours.total_requests, ours.total_sessions) == (10, 2)
+    assert "Foreign" not in ours.model_dump_json()
+    assert service.search_account_interactions(account=history["account"]).total == 2
+    theirs = service.get_account_summary(account=other, **scope)
+    assert (theirs.total_requests, theirs.total_sessions) == (1, 1)
+    assert theirs.usage_by_session[0].flow_name == "Foreign"
+
+
+def test_authorized_readers_share_safe_cached_pages(
+    db_session: Session,
+    history: dict[str, Any],
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A same-account reader gets ordinary details and a denial precedes cache hits."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from preloop.api.auth import get_current_active_user
+    from preloop.api.endpoints import ai_models, cost
+    from preloop.models.db.session import get_db_session
+    from preloop.plugins import account_hooks
+
+    peer = CRUDBase(models.User).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="peer",
+            email="peer@example.com",
+            is_active=True,
+        ),
+    )
+    app = FastAPI()
+    app.include_router(cost.router)
+    app.include_router(ai_models.router)
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    monkeypatch.setattr(cost, "_SUMMARY_CACHE", {})
+    paths = ("/cost/summary", f"/ai-models/{history['model'].id}/summary")
+    dates = dict(start_date=START.isoformat(), end_date=END.isoformat())
+    app.dependency_overrides[get_current_active_user] = lambda: app.state.reader
+    with TestClient(app) as client:
+        for reader in (test_user, peer):
+            app.state.reader = reader
+            for path in paths:
+                response = client.get(path, params=dates)
+                assert response.status_code == 200
+                assert response.json()["estimated_cost"] == 8.75
+                assert len(response.json()["usage_by_session"]) == 2
+                assert "Withheld" not in response.text
+                assert str(history["hidden"].id) not in response.text
+        assert len(cost._SUMMARY_CACHE) == 1
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda ctx, action, resource: account_hooks.Decision("deny"),
+        )
+        for path in paths:
+            assert client.get(path, params=dates).status_code == 403
+        assert not build_code_activity(db_session, user=peer, now=END).flows
+
+
+def test_additional_runtime_links(db_session: Session, history: dict[str, Any]) -> None:
+    """A separate association can make otherwise unmarked history private."""
+    account = history["account"]
+    for source in ("activity", "usage", "child", "principal"):
+        session = _session(
+            db_session,
+            account_id=account.id,
+            session_source_type="custom",
+            session_source_id=source,
+            started_at=NOW,
+            parent_session_id=history["session"].id if source == "child" else None,
+        )
+        _usage(db_session, account.id, 1, runtime_session_id=session.id)
+        if source == "activity":
+            crud.crud_runtime_session_activity.create(
+                db_session,
+                obj_in=dict(
+                    account_id=account.id,
+                    runtime_session_id=session.id,
+                    flow_execution_id=history["hidden"].id,
+                    activity_type="model_call",
+                    timestamp=NOW,
+                ),
+            )
+        elif source == "usage":
+            _usage(
+                db_session,
+                account.id,
+                90,
+                runtime_session_id=session.id,
+                flow_id=history["hidden"].flow_id,
+            )
+        elif source == "principal":
+            _usage(
+                db_session,
+                account.id,
+                90,
+                runtime_session_id=session.id,
+                runtime_principal_type="flow_execution",
+                runtime_principal_id=f"{str(history['hidden'].id).upper()}:client",
+            )
+    summary = ModelGatewayUsageService(db_session).get_account_summary(
+        account=account, start_date=START, end_date=END, session_limit=5
+    )
+    assert summary.total_requests == 11
+    assert summary.total_sessions == len(summary.usage_by_session) == 2
+
+
+def test_fleet_keeps_model_evidence_and_scopes(
+    db_session: Session, history: dict[str, Any], test_user: models.User
+) -> None:
+    """The model stays active even if all its calls lack a visible host."""
+    from preloop.services.fleet_map import build_fleet_map
+
+    model = CRUDBase(models.AIModel).create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            name="Second",
+            provider_name="example",
+            model_identifier="second",
+        ),
+    )
+    _usage(
+        db_session,
+        test_user.account_id,
+        1,
+        ai_model_id=model.id,
+        flow_execution_id=history["hidden"].id,
+    )
+    graph = build_fleet_map(
+        db_session, user=test_user, now=END, active_within_minutes=60
+    )
+    assert "model:second" in {node.id for node in graph.nodes}
+    activity = build_code_activity(db_session, user=test_user, now=END)
+    assert activity.flows[0].model_node_ids == ["model:sample"]
+    assert str(history["hidden"].flow_id) not in graph.model_dump_json()
+    scoped = build_fleet_usage(
+        db_session, user=test_user, now=END, user_ids=[str(test_user.id)]
+    )
+    assert not scoped.flows
+    assert not any(row.request_count for row in scoped.models.values())
+
+
+def test_accounting_and_stored_search_documents(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """An unpriced request stays unknown and a covered call keeps its estimate."""
+    from preloop.services.gateway_usage_export import export_gateway_usage
+
+    account, run = history["account"], history["hidden"]
+    missing = _usage(
+        db_session, account.id, 1, flow_execution_id=run.id, estimated_cost=None
+    )
+    _usage(
+        db_session,
+        account.id,
+        2,
+        flow_id=run.flow_id,
+        cost_source="subscription",
+        estimated_cost=0.0,
+        meta_data={"api_equivalent_cost": 4.5},
+    )
+    usage = crud.crud_api_usage
+    totals = usage.get_gateway_usage_summary(
+        db_session, account_id=str(account.id), start_date=START, end_date=END
+    )
+    assert (totals["request_count"], totals["estimated_cost"]) == (9, 8.75)
+    assert (totals["unpriced_requests"], totals["unpriced_tokens"]) == (1, 10)
+    assert (
+        usage.get_subscription_absorbed_cost(
+            db_session, account_id=account.id, start=START, end=END
+        )
+        == 4.5
+    )
+    exported = export_gateway_usage(
+        db_session, account=account, start_date=START, end_date=END
+    )
+    records = list(csv.DictReader(io.StringIO(exported)))
+    assert len(records) == 9
+    costs = {row["id"]: row["estimated_cost"] for row in records}
+    assert costs[str(missing.id)] == ""
+    assert sum(float(value) for value in costs.values() if value) == 8.75
+    assert str(run.id) not in exported and "Withheld" not in exported
+    search = crud.crud_gateway_usage_search_document
+    assert (
+        search.search_account_documents(db_session, account_id=str(account.id))["total"]
+        == 2
+    )
+    assert (
+        search.get_by_api_usage_id(db_session, api_usage_id=str(missing.id)) is not None
+    )
+
+
+def test_ordinary_principal_with_similar_label(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """An ordinary execution retains its labels even when the words overlap."""
+    account, run = history["account"], history["visible"]
+    row = _usage(
+        db_session,
+        account.id,
+        1,
+        runtime_principal_type="flow_execution",
+        runtime_principal_id=f"{str(run.id).upper()}-client",
+        runtime_principal_name="Withheld",
+    )
+    page = ModelGatewayUsageService(db_session).search_account_interactions(
+        account=account, query="Withheld", start_date=START, end_date=END
+    )
+    assert [item.api_usage_id for item in page.items] == [str(row.id)]
+
+
+def test_cached_breakdown_tracks_resource_visibility(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same warm worker must not serve an obsolete identifying projection."""
+    from preloop.api.endpoints import cost
+
+    monkeypatch.setattr(cost, "_SUMMARY_CACHE", {})
+    run = _run(db_session, test_user.account_id, "Example", 1)
+    _usage(
+        db_session,
+        test_user.account_id,
+        1,
+        flow_id=run.flow_id,
+        flow_execution_id=run.id,
+    )
+
+    def summary() -> Any:
+        return cost._cached_cost_summary(
+            db_session,
+            account=test_user.account,
+            start_date=START,
+            end_date=END,
+            runtime_principal_id=None,
+            exclude_retries=False,
+            include_breakdown=True,
+            breakdown=None,
+        )
+
+    before = summary()
+    assert [group.flow_execution_id for group in before.usage_by_session] == [
+        str(run.id)
+    ]
+    _reserve(db_session, run.flow, monkeypatch)
+    after = summary()
+    assert after.estimated_cost == before.estimated_cost == 1.25
+    assert not after.usage_by_session
+    assert str(run.flow_id) not in after.model_dump_json()

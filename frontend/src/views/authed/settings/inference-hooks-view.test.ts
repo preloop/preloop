@@ -124,14 +124,20 @@ describe('Inference hook console', () => {
   it('registers its lazy route only for the server capability', () => {
     expect(
       capabilityRoutesFor(new Set<Capability>()).some(
-        (r) => r.path === 'settings/inference-hooks'
+        (r) =>
+          r.path === 'settings/inference-hooks' ||
+          r.path === 'settings/integrations/inference-hooks'
       )
     ).to.equal(false);
     expect(
       capabilityRoutesFor(
         new Set<Capability>(['anthropic_inference_hooks'])
       ).map((r) => r.path)
-    ).to.eql(['settings/inference-hooks']);
+      // The phase 1 alias registers under the same capability.
+    ).to.eql([
+      'settings/inference-hooks',
+      'settings/integrations/inference-hooks',
+    ]);
   });
 
   it('hides and sends no integration or profile request when disabled', async () => {

@@ -582,3 +582,242 @@ def test_console_native_condition(
         t.source == "agent" and t.name == "Bash" and t.conditions
         for t in policy.tools or []
     )
+
+
+@pytest.mark.parametrize("model_rule", [False, True])
+def test_review_requires_current_manager(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    model_rule: bool,
+) -> None:
+    """Losing review access after opening a diff leaves the proposal pending."""
+    from preloop.models.crud import crud_permission, crud_role, crud_user_role
+    from preloop.utils import permissions
+
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    reviewer = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reviewer",
+            "email": "reviewer@example.com",
+            "is_active": True,
+        },
+    )
+    role = crud_role.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Reviewer"}
+    )
+    permission = crud_permission.get_by_name(db_session, name="manage_policies")
+    assert permission is not None
+    crud_role.assign_permission(
+        db_session, role_id=role.id, permission_id=permission.id
+    )
+    crud_user_role.assign_role(db_session, user_id=reviewer.id, role_id=role.id)
+    reader = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reader",
+            "email": "reader@example.com",
+            "is_active": True,
+        },
+    )
+    read_role = crud_role.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Reader"}
+    )
+    for name in ("view_tools", "view_policies"):
+        grant = crud_permission.get_by_name(db_session, name=name)
+        assert grant is not None
+        crud_role.assign_permission(
+            db_session, role_id=read_role.id, permission_id=grant.id
+        )
+    crud_user_role.assign_role(db_session, user_id=reader.id, role_id=read_role.id)
+    vars(reader)["_auth_session_digest"] = "proposal-session"
+    body = (
+        {
+            "op": "add",
+            "model_id": "example",
+            "rule": {
+                "id": "example",
+                "target": "model.response",
+                "conditions": [{"expression": "true", "action": "deny"}],
+            },
+        }
+        if model_rule
+        else {"operations": [ADD]}
+    )
+    app.dependency_overrides[get_current_active_user] = lambda: reader
+    result = client.post(ROOT, json=body)
+    assert result.status_code == 201
+    pid = result.json()["id"]
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 403
+    vars(reviewer)["_auth_session_digest"] = "review-session"
+    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    review = client.get(ROOT, params={"proposal": pid}).json()[0]
+    assert review["diff"]["changes"]
+    crud_user_role.remove_role(db_session, user_id=reviewer.id, role_id=role.id)
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 403
+    assert client.get(ROOT).status_code == 403
+    crud_user_role.assign_role(db_session, user_id=reviewer.id, role_id=role.id)
+    assert client.get(ROOT).json()[0] == review
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 200
+
+
+def test_console_tool_precondition(
+    caller: UserContext, client: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """Reject a stale index, changed rule, or missing ID before queueing."""
+    from preloop.models.crud import crud_tool_access_rule
+
+    vars(test_user)["_auth_session_digest"] = "session"
+    account = test_user.account_id
+    config = crud_tool_configuration.get_by_tool_name_and_source(
+        db_session, str(account), ADD["tool"], "builtin"
+    )
+    assert config
+    rules = [
+        crud_tool_access_rule.create(
+            db_session,
+            obj_in=dict(
+                account_id=account,
+                tool_configuration_id=config.id,
+                priority=i,
+                condition_expression="true" if i else "false",
+                condition_type="simple",
+                action="allow",
+                is_enabled=True,
+            ),
+        )
+        for i in range(2)
+    ]
+    operation = {**ADD, "op": "replace", "index": 1}
+    expected = dict(
+        id=str(rules[1].id),
+        priority=1,
+        action="allow",
+        condition_expression="true",
+        condition_type="simple",
+        is_enabled=True,
+    )
+    target = {"config_id": str(config.id), "rule": expected}
+    body = {"operations": [operation], "expected_targets": [target]}
+    assert client.post(ROOT, json=body).status_code == 201
+    for field, value in (("id", str(uuid4())), ("action", "deny")):
+        wrong = {**target, "rule": {**expected, field: value}}
+        assert (
+            client.post(ROOT, json={**body, "expected_targets": [wrong]}).status_code
+            == 409
+        )
+    ids = [r.id for r in rules]
+    crud_tool_access_rule.reorder(
+        db_session,
+        config_id=config.id,
+        account_id=account,
+        previous=ids,
+        ordered=ids[::-1],
+    )
+    assert client.post(ROOT, json=body).status_code == 409
+    operation.pop("rule")
+    operation["op"] = "remove"
+    assert client.post(ROOT, json=body).status_code == 409
+    crud_tool_access_rule.remove(db_session, id=str(ids[1]), account_id=str(account))
+    assert client.post(ROOT, json=body).status_code == 409
+    assert len(client.get(ROOT).json()) == 1
+
+
+def test_console_model_precondition(
+    caller: UserContext, client: TestClient, test_user: models.User
+) -> None:
+    """Only the model being edited has to match the editor's snapshot."""
+    vars(test_user)["_auth_session_digest"] = "session"
+    path = "/api/v1/policies/model-io-rules"
+    rule = {
+        "id": "review",
+        "target": "model.response",
+        "conditions": [{"expression": "true", "action": "deny"}],
+    }
+    assert client.post(path, json=rule).is_success
+    assert client.post(path, json={**rule, "id": "other"}).is_success
+    body = {"op": "remove", "model_id": "review", "expected_rule": rule}
+    assert client.post(ROOT, json=body).status_code == 201
+    approval = {
+        **rule,
+        "conditions": [{"expression": "true", "action": "require_approval"}],
+    }
+    assert (
+        client.post(ROOT, json={**body, "op": "replace", "rule": approval}).status_code
+        == 422
+    )
+    assert client.put(f"{path}/review", json={**rule, "enabled": False}).is_success
+    assert client.post(ROOT, json=body).status_code == 409
+    assert len(client.get(ROOT).json()) == 1
+
+
+def test_console_rule_destination(
+    caller: UserContext, client: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """Bind the workflow and server by ID without changing tool defaults."""
+    from preloop.models.crud import (
+        crud_approval_workflow,
+        crud_mcp_server,
+        crud_mcp_tool,
+    )
+
+    vars(test_user)["_auth_session_digest"] = "session"
+    account = test_user.account_id
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(account),
+        obj_in={"name": "Review", "approval_type": "manual"},
+    )
+    server = crud_mcp_server.create(
+        db_session,
+        obj_in=dict(name="Records", url="https://example.com/mcp", account_id=account),
+    )
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(
+                name="update",
+                discovered_at="2026-01-01T00:00:00Z",
+                input_schema={"type": "object"},
+            )
+        ],
+    )
+    operation = {
+        "op": "add",
+        "server": "Records",
+        "tool": "update",
+        "rule": {
+            "expression": "true",
+            "action": "require_approval",
+            "approval_workflow": "Review",
+        },
+    }
+    body = {
+        "operations": [operation],
+        "expected_targets": [{"server_id": str(server.id)}],
+    }
+    assert client.post(ROOT, json=body).status_code == 422
+    assert (
+        client.post(ROOT, json={**body, "workflow_id": str(uuid4())}).status_code == 409
+    )
+    body["workflow_id"] = str(workflow.id)
+    assert (
+        client.post(
+            ROOT, json={**body, "expected_targets": [{"server_id": str(uuid4())}]}
+        ).status_code
+        == 409
+    )
+    result = client.post(ROOT, json=body)
+    assert result.status_code == 201, result.text
+    assert client.post(f"{ROOT}/{result.json()['id']}/apply").status_code == 200
+    policy = export_current_policy(db_session, account_id=account)
+    [updated] = [t for t in policy.tools or [] if t.name == "update"]
+    assert updated.approval_workflow is None
+    assert updated.conditions and updated.conditions[0].approval_workflow == "Review"

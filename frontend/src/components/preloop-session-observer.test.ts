@@ -1,3 +1,4 @@
+import { invalidateApiCaches, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
 import { takeSessionSearch } from '../utils/session-search-context';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
@@ -345,6 +346,7 @@ describe('PreloopSessionObserver', () => {
 
   beforeEach(async () => {
     await setViewport({ width: 1440, height: 1000 });
+    invalidateUserProfileCache();
     PENDING_APPROVALS.length = 0;
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -355,6 +357,11 @@ describe('PreloopSessionObserver', () => {
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me')) {
+        return new Response(
+          JSON.stringify({ id: 'member', permissions: null })
+        );
+      }
       if (url.includes('/gateway-events/') && url.includes('/summary')) {
         return new Response(
           JSON.stringify({
@@ -656,6 +663,195 @@ describe('PreloopSessionObserver', () => {
       () => !!panel.shadowRoot!.textContent?.includes('No sessions matched')
     );
     expect(find.callCount).to.equal(2);
+  });
+
+  it('masks a retained pin, cached activity and later live charges on refusal', async () => {
+    const older = { ...session, id: 'older-session', agent_id: 'agent-1' };
+    fetchStub
+      .withArgs('/api/v1/runtime-sessions/older-session')
+      .resolves(new Response(JSON.stringify({ session: older })));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        .scopeId=${'agent-1'}
+        .sessions=${[session]}
+        .selectedSessionId=${older.id}
+      ></preloop-session-observer>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(
+      () =>
+        !!root.querySelector('.session-facts')?.textContent?.includes('$0.42')
+    );
+    const replay = root.querySelector('session-replay-panel')!;
+    await waitUntil(() => !!replay.shadowRoot?.textContent?.includes('$0.42'));
+    el.sessions = [
+      {
+        ...session,
+        estimated_cost: null,
+        cost_withheld: true,
+        cost_is_known: false,
+      },
+    ];
+    await el.updateComplete;
+    const gateway = subscribeStub
+      .getCalls()
+      .find((call) => call.args[0] === 'gateway_activity')!;
+    gateway.args[1]({
+      id: 'late',
+      type: 'model_gateway_call',
+      payload: {
+        runtime_session_id: older.id,
+        managed_agent_id: 'agent-1',
+        estimated_cost: 9.87,
+        model_alias: 'Small model',
+        total_tokens: 321,
+        outcome: 'success',
+        conversation_preview: {
+          messages: [{ role: 'user', text: 'Keep this text' }],
+        },
+      },
+    });
+    await el.updateComplete;
+    expect(root.querySelector('.session-facts')!.textContent).to.contain(
+      'Withheld'
+    );
+    expect(root.querySelector('.session-facts')!.textContent).to.contain(
+      '1.3K'
+    );
+    expect(replay.shadowRoot!.textContent).not.to.match(/\$[0-9]/);
+    expect(replay.shadowRoot!.textContent).to.contain('Keep this text');
+    expect(
+      root.querySelector('session-list-panel')!.shadowRoot!.textContent
+    ).not.to.contain('$0.42');
+  });
+
+  it('honors an agent header refusal without replacing the session page', async () => {
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        scope="managed_agent"
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    const facts = (): string =>
+      el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
+    await waitUntil(() => facts().includes('$0.42'));
+    el.talkAgent = { id: 'agent-1', cost_withheld: true } as NonNullable<
+      typeof el.talkAgent
+    >;
+    await el.updateComplete;
+    expect(facts()).to.include('Withheld');
+    expect(facts()).to.include('1.3K');
+    expect(facts()).not.to.include('$');
+    el.talkAgent = null;
+    el.hideCost = true;
+    await el.updateComplete;
+    expect(facts()).not.to.include('$');
+  });
+
+  it('rechecks expired access on activity and recovers without polling', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    const team = {
+      id: 'member',
+      account_id: 'account',
+      permissions: ['view_cost', 'view_runtime_sessions'],
+    };
+    const profile = fetchStub.withArgs('/api/v1/auth/users/me');
+    profile.callsFake(async () => Response.json(team));
+    try {
+      const el = await fixture<PreloopSessionObserver>(
+        html`<preloop-session-observer
+          .sessions=${[session]}
+        ></preloop-session-observer>`
+      );
+      const facts = (): string =>
+        el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
+      await waitUntil(() => facts().includes('$0.42'));
+      let finish!: (response: Response) => void;
+      profile
+        .onSecondCall()
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      clock.tick(46000);
+      expect(profile.callCount).to.equal(1);
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(facts()).to.include('Withheld');
+      el.sessions = [{ ...session, estimated_cost: 12.34 }];
+      await el.updateComplete;
+      expect(facts()).not.to.include('$');
+      expect(profile.callCount).to.equal(2);
+      finish(Response.json(team));
+      await waitUntil(() => facts().includes('$12.34'));
+      clock.tick(46000);
+      profile.onThirdCall().resolves(new Response(null, { status: 503 }));
+      el.requestUpdate();
+      await el.updateComplete;
+      await waitUntil(() => profile.callCount === 3);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(facts()).not.to.include('$');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(profile.callCount).to.equal(3);
+      clock.tick(46000);
+      expect(profile.callCount).to.equal(3);
+      el.sessions = [{ ...session, estimated_cost: 0 }];
+      await waitUntil(() => facts().includes('$0.00'));
+      expect(profile.callCount).to.equal(4);
+      el.sessions = [{ ...session, cost_withheld: true }];
+      await el.updateComplete;
+      expect(facts()).to.include('Withheld');
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('does not trust an unavailable profile even with a priced row', async () => {
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .resolves(new Response('{}', { status: 403 }));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.session-facts'));
+    const facts = el.shadowRoot!.querySelector('.session-facts')!.textContent;
+    expect(facts).to.include('Withheld');
+    expect(facts).not.to.include('$');
+  });
+
+  it('uses the verified profile without a choice and never transfers money across identities', async () => {
+    let profile: Record<string, unknown> = {
+      id: 'member',
+      permissions: ['view_runtime_sessions'],
+    };
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () => new Response(JSON.stringify(profile)));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        .sessions=${[session]}
+      ></preloop-session-observer>`
+    );
+    const facts = (): string =>
+      el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
+    await waitUntil(() => facts().includes('Withheld'));
+    expect(facts()).not.to.contain('$');
+    profile = { id: 'member' };
+    invalidateApiCaches('refresh');
+    await waitUntil(() => facts().includes('$0.42'));
+    profile = { id: 'other', permissions: null };
+    invalidateApiCaches();
+    await el.updateComplete;
+    await waitUntil(
+      () =>
+        fetchStub
+          .getCalls()
+          .filter((call) => String(call.args[0]).endsWith('/auth/users/me'))
+          .length >= 3
+    );
+    await el.updateComplete;
+    expect(facts()).not.to.contain('$');
   });
 
   it('resolves a pinned session beyond the first page without selecting the newest', async () => {

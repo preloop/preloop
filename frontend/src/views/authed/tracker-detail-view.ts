@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { REST_API_PREFIX } from '../../api-path';
 import {
   renderTrackerStatus,
@@ -623,10 +624,16 @@ export class TrackerDetailView extends LitElement {
   }
 
   private _updateUrl() {
-    if (!window.location.pathname.includes('/console/trackers/')) {
+    // Both the old path and its Flows path (new navigation) mount this view.
+    const path = window.location.pathname;
+    if (
+      !path.includes('/console/trackers/') &&
+      !path.includes('/console/flows/trackers/')
+    ) {
       return;
     }
-    const params = new URLSearchParams();
+    const params = new URLSearchParams(window.location.search);
+    for (const key of ['tab', 'project', 'status']) params.delete(key);
     if (this._activeTab === 'issues') {
       params.set('tab', 'issues');
       if (this._selectedProjectId) {
@@ -643,7 +650,11 @@ export class TrackerDetailView extends LitElement {
     const next = query
       ? `${window.location.pathname}?${query}`
       : window.location.pathname;
-    window.history.replaceState({}, '', next);
+    window.history.replaceState(
+      window.history.state,
+      '',
+      next + window.location.hash
+    );
   }
 
   /**
@@ -1713,7 +1724,7 @@ export class TrackerDetailView extends LitElement {
       projectIds && projectIds.length > 0
         ? projectIds.map((id) => this._shortProjectId(id)).join(',')
         : this._getProjectIds();
-    const base = `/console/issues${subpath}`;
+    const base = consoleHref(`/console/issues${subpath}`);
     return ids ? `${base}?projects=${ids}` : base;
   }
 
@@ -1738,7 +1749,7 @@ export class TrackerDetailView extends LitElement {
     this._loading = true;
     try {
       await deleteTracker(this._trackerId);
-      Router.go('/console/trackers');
+      Router.go(consoleHref('/console/trackers'));
     } catch (error) {
       this._error =
         error instanceof Error ? error.message : 'Failed to delete tracker';
@@ -1937,7 +1948,7 @@ export class TrackerDetailView extends LitElement {
                                 </td>
                                 <td>
                                   <a
-                                    href="/console/trackers/${this._trackerId}/issues/${issue.id}"
+                                    href=${consoleHref(`/console/trackers/${this._trackerId}/issues/${issue.id}`)}
                                   >
                                     ${issue.key}
                                   </a>
@@ -2146,7 +2157,7 @@ export class TrackerDetailView extends LitElement {
             <sl-button
               variant="text"
               size="small"
-              href="/console/trackers"
+              href=${consoleHref('/console/trackers')}
               style="margin-left: -12px;"
             >
               <sl-icon slot="prefix" name="arrow-left"></sl-icon> Back to
@@ -2195,7 +2206,7 @@ export class TrackerDetailView extends LitElement {
           <sl-button
             variant="text"
             size="small"
-            href="/console/trackers"
+            href=${consoleHref('/console/trackers')}
             style="margin-left: -12px;"
           >
             <sl-icon slot="prefix" name="arrow-left"></sl-icon> Back to trackers

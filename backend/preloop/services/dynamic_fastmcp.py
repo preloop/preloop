@@ -895,6 +895,11 @@ async def _prepare_grant_dispatch(
                         {
                             "connection_id": identity["connection_id"],
                             "connection_version": version,
+                            **(
+                                {"grant_revision": server.grant_revision}
+                                if identity.get("credential_kind") == "key"
+                                else {}
+                            ),
                         }
                         if "connection_id" in identity
                         else {}

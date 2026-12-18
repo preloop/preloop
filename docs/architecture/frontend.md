@@ -205,6 +205,54 @@ phone panes. Toolbar actions use a separate slot from the live result count.
 
 Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
 
+### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
+
+Each person can switch to the new console frame from the person menu
+(`console-frame-switch`). The choice is stored per person, never per browser,
+and the old frame stays the default. The router and shell share one in-memory
+read of the choice, profile and features. Only a verified member who opted
+in starts the new navigation and account label reads. The opening page can
+reuse a matching account response once. Classic pages still request their
+own account data when needed.
+
+The neutral loading header stays up while the frame resolves. If the optional
+choice takes longer than 500 ms, startup continues in Classic with the usual
+identity and permission checks. A late reply cannot switch the open page.
+The next full load checks again.
+
+A bare `/console/sessions` opens conversations in Classic and runtime sessions
+in the new frame. On that path `view=continue` selects conversations and
+`view=all` selects runtime sessions in either frame. An explicit `sessionId`
+takes precedence over the view so a shared link keeps its selection.
+`/console/runtime-sessions` remains the runtime reader in both frames.
+
+- **Review Inbox** in the person menu (Alt+I) opens pending requests, notices
+  and active runs over the current page. Help is in the same menu.
+  `GET /api/v1/console/inbox/count` counts unexpired pending decisions routed
+  to the current member who has yet to vote. The approval preview uses the
+  same filter with `inbox=true`. Home and Inbox add the distinct advisory
+  groups they display to the navigation total for the current scope.
+  The Approvals count always refers to decisions alone.
+- **Find** (Cmd/Ctrl+K) searches permitted pages, tabs, previous names and Add
+  actions locally. It also looks up agent and flow names and session titles
+  when permitted. Selecting a session focuses its title.
+  Selecting an action opens its destination for review.
+- `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
+  entries and Show everything. `PATCH /api/v1/console/me` saves sparse
+  changes. Writes made while impersonating are refused, and those changes
+  last only for the session.
+- `GET /api/v1/console/navigation` returns a scoped mask of which permitted
+  sidebar entries have anything in them. The sidebar grows from it, and empty
+  places wait under More.
+- New paths (`/console/inbox`, `/console/runs`, ...) are aliases of today's
+  routes (`src/console-route-aliases.ts`). Old URLs keep working in both
+  frames.
+- In the new frame the shell publishes a `ConsoleSession`
+  (`src/console-session.ts`) with a `ConsoleReadCache` scoped to the person,
+  account, scope, impersonation and permissions. Changing any of these
+  replaces the cache. A token refresh only drops its saved reads. Sign-out or
+  a new identity disposes it.
+
 ### Tools Page (`src/views/authed/tools-view.ts`)
 
 The Tools page has three tabs. MCP and Native use a summary strip of filterable counts and the shared `list-toolbar`.

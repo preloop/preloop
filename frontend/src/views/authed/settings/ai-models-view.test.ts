@@ -1,4 +1,8 @@
 import { invalidateApiCaches } from '../../../api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 import { formatUsd } from '../../../utils/money';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -21,10 +25,18 @@ describe('AIModelsView', () => {
   let overviewGate: Promise<void> | null;
   let catalogueGate: Promise<void> | null;
   let accountId: string;
+  let permissions: string[] | null;
+  let spend: number | null;
+  let unpricedRequests: number;
+  let withheld: boolean | undefined;
 
   beforeEach(() => {
     overviewGate = catalogueGate = null;
     accountId = 'models-account';
+    permissions = null;
+    spend = 12.34;
+    unpricedRequests = 0;
+    withheld = undefined;
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
@@ -37,7 +49,7 @@ describe('AIModelsView', () => {
           JSON.stringify({
             id: 'models-reader',
             account_id: accountId,
-            permissions: null,
+            permissions,
           }),
           {
             status: 200,
@@ -80,6 +92,7 @@ describe('AIModelsView', () => {
           JSON.stringify({
             period_start: '2026-02-09T00:00:00Z',
             period_end: '2026-03-09T23:59:59Z',
+            cost_withheld: withheld,
             prior_period_estimated_cost: url.includes(
               'include_prior_period=true'
             )
@@ -101,8 +114,8 @@ describe('AIModelsView', () => {
                   completion_tokens: 800,
                   total_tokens: 2000,
                 },
-                estimated_cost: 12.34,
-                unpriced_request_count: 0,
+                estimated_cost: spend,
+                unpriced_request_count: unpricedRequests,
                 active_session_count: 3,
                 last_request_at: '2026-03-09T18:30:00Z',
                 pricing_source: 'override',
@@ -137,6 +150,75 @@ describe('AIModelsView', () => {
     subscribeStub.restore();
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.clear();
+  });
+
+  for (const choice of ['off', 'unset']) {
+    it(`respects the current profile on an old ${choice} reply`, async () => {
+      if (choice === 'off') setNewConsoleForTest(false);
+      try {
+        permissions = ['view_ai_models'];
+        const el = await fixture<AIModelsView>(
+          html`<ai-models-view></ai-models-view>`
+        );
+        await waitUntil(() => el['usageReady']);
+        await el.updateComplete;
+        expect(el['fleetRequestCount']).to.equal(42);
+        expect(el['fleetSpend']).to.equal(null);
+        expect(el['priorFleetSpend']).to.equal(null);
+        expect(el.shadowRoot!.textContent).to.contain('Spend withheld');
+        expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
+        expect(el.shadowRoot!.innerHTML).not.to.contain('$0.00');
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
+  it('omits legacy spend totals and deltas for partially priced traffic', async () => {
+    unpricedRequests = 1;
+    const el = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => el['usageReady']);
+    await el.updateComplete;
+    expect(el['fleetRequestCount']).to.equal(42);
+    expect(el['fleetSpend']).to.equal(null);
+    expect(el['fleetSpendDelta']).to.equal(null);
+    expect(el.shadowRoot!.textContent).to.contain('Spend unavailable');
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
+  });
+
+  it('forgets saved spend and the prior window after an independent veto', async () => {
+    permissions = ['view_ai_models', 'view_cost'];
+    const el = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => el['priorFleetSpend'] === 1.25);
+    expect(el['fleetSpend']).to.equal(12.34);
+    const key = Object.keys(localStorage).find((key) =>
+      key.endsWith('models:v1:usage:30d')
+    )!;
+    expect(localStorage.getItem(key)).not.to.contain('12.34');
+    withheld = true;
+    await el.fetchModels({ preserveLoadingState: true });
+    await el.updateComplete;
+    expect(el['priorFleetSpend']).to.equal(null);
+    expect(el['fleetSpendDelta']).to.equal(null);
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
+    withheld = false;
+    spend = null;
+    await el.fetchModels();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('Spend unavailable');
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$0.00');
+    spend = 0;
+    await el.fetchModels();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('$0.00');
+    permissions = ['view_ai_models'];
+    invalidateApiCaches('refresh');
+    await waitUntil(() => !el['refreshInFlight']);
+    expect(el['fleetSpend']).to.equal(null);
   });
 
   it('shows catalogue rows before analytics on the first visit', async () => {
@@ -448,6 +530,54 @@ describe('AIModelsView', () => {
     ).to.deep.equal(['model-1', 'model-2']);
     expect(filterModels(models, '', '', 'enabled')).to.deep.equal([]);
   });
+
+  for (const choice of [null, false, true]) {
+    it(`only restores the URL search in the new console (choice ${choice})`, async () => {
+      const start = location.href;
+      try {
+        if (choice !== null) setNewConsoleForTest(choice);
+        const path = choice ? '/console/models' : '/console/ai-models';
+        history.replaceState({}, '', path + '?q=absent#list');
+        const element = await fixture<AIModelsView>(
+          html`<ai-models-view></ai-models-view>`
+        );
+        await waitUntil(() => element.modelTable.rows.length > 0);
+        element.onAfterEnter();
+        await element.updateComplete;
+        const root = element.shadowRoot!;
+        const toolbar = root.querySelector('list-toolbar')!;
+        expect(toolbar.search).to.equal(choice ? 'absent' : '');
+        expect(!!root.querySelector('.model-row')).to.equal(!choice);
+        if (!choice) {
+          expect(
+            root.querySelector(
+              'a.model-link[href="/console/ai-models/model-1"]'
+            )
+          ).to.exist;
+          expect(root.querySelector('.model-row resource-actions')).to.exist;
+        }
+        toolbar.dispatchEvent(
+          new CustomEvent('search-change', { detail: { value: 'primary' } })
+        );
+        await element.updateComplete;
+        expect(location.search + location.hash).to.equal(
+          choice ? '?q=primary#list' : '?q=absent#list'
+        );
+        element.onAfterEnter();
+        await element.updateComplete;
+        expect(toolbar.search).to.equal('primary');
+        const href = root.querySelector('a.model-link')!.getAttribute('href')!;
+        expect(href.split('?')[0]).to.equal(path + '/model-1');
+        if (choice)
+          expect(
+            new URL(href, location.origin).searchParams.get('back')
+          ).to.equal(path + '?q=primary#list');
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', start);
+      }
+    });
+  }
 
   it('narrows list rows when search matches one model', async () => {
     fetchStub.restore();
@@ -901,6 +1031,7 @@ describe('AIModelsView attention dismissals', () => {
   let dismissalsSupported: boolean;
   let dismissalWrites: { url: string; method: string; body: any }[];
   let overviewRequests: string[];
+  let fallbackRefused = false;
   let lastFailureAt: string;
   let failedRequestsSince: number;
   /** #848: what the window says this model served with no price at all. */
@@ -965,6 +1096,7 @@ describe('AIModelsView attention dismissals', () => {
     dismissalsSupported = true;
     dismissalWrites = [];
     overviewRequests = [];
+    fallbackRefused = false;
     lastFailureAt = '2026-09-14T09:00:00Z';
     failedRequestsSince = 2;
     unpricedRequestCount = 0;
@@ -1032,8 +1164,10 @@ describe('AIModelsView attention dismissals', () => {
           ]);
         }
 
+        if (url.endsWith('/auth/users/me')) return json({ permissions: null });
         if (url.startsWith('/api/v1/ai-models/overview/failure-counts')) {
           overviewRequests.push(url);
+          if (fallbackRefused) return new Response(null, { status: 404 });
           return json({ 'model-1': 2 });
         }
 
@@ -1042,6 +1176,7 @@ describe('AIModelsView attention dismissals', () => {
           return json({
             period_start: '2026-08-15T00:00:00Z',
             period_end: '2026-09-14T23:59:59Z',
+            cost_withheld: fallbackRefused && url.includes('failed_since'),
             models: [overviewRow(url.includes('failed_since'))],
           });
         }
@@ -1214,6 +1349,28 @@ describe('AIModelsView attention dismissals', () => {
 
     // Dismissing a failure says nothing about a missing price.
     expect((element as any).modelsNeedingAttentionCount).to.equal(1);
+  });
+
+  it('keeps new failure counts but honors a refusal on the fallback overview', async () => {
+    fallbackRefused = true;
+    dismissalsResponse = [
+      {
+        id: 'dismissal-1',
+        item_id: 'model:example/reviewer',
+        fingerprint: 'last:2026-09-13T08:00:00Z',
+        reason: 'fixed',
+        snooze_until: null,
+        dismissed_by_user_id: 'user-1',
+        dismissed_by_username: 'Jane Doe',
+        created_at: '2026-09-13T08:30:00Z',
+      },
+    ];
+    const element = await mount();
+    await waitUntil(
+      () => element['modelOverview'].get('model-1')?.failed_requests_since === 2
+    );
+    expect(element['fleetSpend']).to.equal(null);
+    expect(element['priorFleetSpend']).to.equal(null);
   });
 
   it('flags the model again after a newer failure and counts only the new ones', async () => {

@@ -1,3 +1,4 @@
+import { consoleHref } from './console-route-aliases';
 import { REST_API_PREFIX } from './api-path';
 import { fetchWithAuth, getFeatures, getUserProfile } from './api';
 import type { UserProfile } from './api';
@@ -170,8 +171,10 @@ export interface FleetDeviceCredential {
   expires_at: string;
 }
 export const fleetHref = (key?: string): string =>
-  '/console/settings/device-fleet' +
-  (key ? `?device=${encodeURIComponent(key)}` : '');
+  consoleHref(
+    '/console/settings/device-fleet' +
+      (key ? `?device=${encodeURIComponent(key)}` : '')
+  );
 
 /** No fleet endpoint is contacted until capability and permission resolve. */
 export async function fleetAccess(): Promise<{

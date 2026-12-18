@@ -21,6 +21,13 @@ from sqlalchemy.exc import (
 from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
+from preloop.services.execution_event_cost import (
+    EventAccess,
+    ExecutionRecipient,
+    cost_event_scope,
+    without_execution_cost,
+)
+from preloop.services.realtime_visibility import can_share_event
 from preloop.services.account_realtime import (
     ACCOUNT_REALTIME_TOPICS,
     ACCOUNT_TOPIC_PRESENCE,
@@ -365,25 +372,9 @@ async def persist_execution_log(execution_id: str, log_data: dict) -> None:
     NATS runs each subscription's callbacks in its own worker. Waiting here
     pauses only the persister, not the client reader or realtime subscriptions.
     """
-    persistence_id = str(uuid.uuid4())
-    payload = log_data.get("payload") or {}
-    container_id, ordinal = (
-        payload.get("docker_container_id"),
-        payload.get("docker_log_ordinal"),
-    )
-    if (
-        log_data.get("type") == "agent_log_line"
-        and isinstance(container_id, str)
-        and len(container_id) == 64
-        and type(ordinal) is int
-        and ordinal > 0
-    ):
-        from preloop.models.crud.flow_execution_log import docker_log_id
+    from preloop.services.execution_realtime import log_entry
 
-        persistence_id = docker_log_id(execution_id, container_id, ordinal)
-    await get_log_queue().put(
-        (execution_id, {**log_data, "_persistence_id": persistence_id})
-    )
+    await get_log_queue().put(log_entry(execution_id, log_data))
 
 
 @dataclass(frozen=True)
@@ -438,7 +429,7 @@ class WebSocketManager:
     Manages WebSocket connections for real-time updates with account-based filtering.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.active_connections: Dict[str, WebSocket] = {}
         self.connection_accounts: Dict[str, str] = {}  # connection_id -> account_id
         self.approval_visibility: Dict[str, bool] = {}
@@ -446,6 +437,7 @@ class WebSocketManager:
         self.presence_visibility: Dict[str, bool] = {}
         # connection_id -> authenticated user id, for the own-row exception
         self.connection_users: Dict[str, str] = {}
+        self.execution_recipients: dict[str, ExecutionRecipient] = {}
         self.connection_topics: Dict[str, Set[str]] = {}  # connection_id -> topics
         # connection_id -> filter, for sockets attached to one session
         self.session_streams: Dict[str, "SessionStreamFilter"] = {}
@@ -686,7 +678,7 @@ class WebSocketManager:
             return True
         return topic in topics
 
-    def disconnect(self, connection_id: str):
+    def disconnect(self, connection_id: str) -> None:
         """
         Disconnects a WebSocket and removes account association.
         """
@@ -699,6 +691,7 @@ class WebSocketManager:
         self.approval_visibility.pop(connection_id, None)
         self.presence_visibility.pop(connection_id, None)
         self.connection_users.pop(connection_id, None)
+        self.execution_recipients.pop(connection_id, None)
         self.connection_topics.pop(connection_id, None)
         self.session_streams.pop(connection_id, None)
 
@@ -712,6 +705,16 @@ class WebSocketManager:
             message: Message to broadcast
             account_id: If provided, only send to connections with matching account_id
         """
+        # Structured updates must pass through the same checks as the relay.
+        if message.lstrip().startswith("{"):
+            try:
+                data = json.loads(message)
+            except ValueError:
+                # A truncated frame may still contain private identifiers.
+                return
+            await self.broadcast_json(data, account_id=account_id)
+            return
+
         sent_count = 0
         for connection_id, connection in list(self.active_connections.items()):
             # If account_id is specified, only send to connections with matching account
@@ -746,7 +749,7 @@ class WebSocketManager:
         """
         return sum(1 for acc in self.connection_accounts.values() if acc == account_id)
 
-    async def broadcast_json(self, data: dict, account_id: str = None):
+    async def broadcast_json(self, data: dict, account_id: str | None = None) -> None:
         """
         Broadcasts a JSON message to connected clients, optionally filtered by account_id.
 
@@ -795,15 +798,34 @@ class WebSocketManager:
                         f"Broadcasting {msg_type} to account_id={account_id}, "
                         f"matching_connections=0"
                     )
+                    return
         else:
             logger.info(
                 f"Broadcasting {msg_type} to all {len(self.active_connections)} connections"
             )
 
+        if not self.active_connections:
+            return
+
         topic = self.resolve_topic(data)
-        sent_count = 0
         encoded = json.dumps(data)
-        for connection_id, connection in list(self.active_connections.items()):
+        public = without_execution_cost(data)
+        scope = None
+        if public is data:
+            if not await can_share_event(data, account_id):
+                return
+            connections = list(self.active_connections.items())
+        else:
+            connections = list(self.active_connections.items())
+            scope = await cost_event_scope(data, account_id)
+            if scope is None:
+                return
+            masked = json.dumps(public)
+
+        sent_count = 0
+        for connection_id, connection in connections:
+            if self.active_connections.get(connection_id) is not connection:
+                continue
             if account_id is not None:
                 conn_account = self.connection_accounts.get(connection_id)
                 if conn_account != account_id:
@@ -821,8 +843,30 @@ class WebSocketManager:
             stream = self.session_streams.get(connection_id)
             if stream is not None and not stream.accepts(data, topic):
                 continue
+            message = encoded
+            if scope is not None:
+                recipient = self.execution_recipients.get(connection_id)
+                if recipient is None or str(recipient.account_id) != account_id:
+                    continue
+                access = await recipient.event_access(
+                    scope, stream.runtime_session_id if stream else None
+                )
+                if access is EventAccess.MASKED:
+                    message = masked
+                elif access is not EventAccess.FULL:
+                    continue
+                # The connection may have closed or changed while waiting for
+                # an earlier recipient or for this recipient's authorization.
+                if (
+                    self.active_connections.get(connection_id) is not connection
+                    or self.connection_accounts.get(connection_id) != account_id
+                    or self.execution_recipients.get(connection_id) is not recipient
+                    or self.session_streams.get(connection_id) is not stream
+                    or not self._accepts_topic(connection_id, topic)
+                ):
+                    continue
             try:
-                await connection.send_text(encoded)
+                await connection.send_text(message)
                 sent_count += 1
             except Exception as e:
                 logger.warning(
@@ -905,17 +949,19 @@ async def nats_consumer(manager: "WebSocketManager"):
             # Extract account_id for filtering
             account_id = data.get("account_id")
 
-            # Broadcast to WebSocket clients with account filtering
-            # Only clients with matching account_id will receive the message
+            # Only unscoped activity has a legacy global audience. Reject
+            # inconsistent routing before considering the socket registry.
+            if msg.subject.startswith("flow-updates."):
+                run = data.get("execution_id")
+                if not run or msg.subject != f"flow-updates.{run}":
+                    return
+            if msg.subject.startswith("account-updates.") and (
+                msg.subject != f"account-updates.{account_id}"
+            ):
+                return
             if account_id:
                 await manager.broadcast_json(data, account_id=str(account_id))
-            else:
-                # If no account_id in message, log warning but still broadcast
-                # (for backward compatibility during migration)
-                logger.warning(
-                    f"Flow update message missing account_id: {data.get('type')} "
-                    f"for execution {data.get('execution_id')}"
-                )
+            elif msg.subject == "admin.activity":
                 await manager.broadcast_json(data)
 
         except json.JSONDecodeError:

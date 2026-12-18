@@ -9,14 +9,80 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from sqlalchemy import String, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import Session, defer
 
+from preloop.models.crud.report_visibility import ordinary_usage
 from ..models.api_usage import ApiUsage
 from ..models.api_key import ApiKey
 from ..models.flow import Flow
 from ..models.flow_execution import FlowExecution
 from ..models.gateway_usage_search_document import GatewayUsageSearchDocument
 from ..models.runtime_session import RuntimeSession
-from .api_usage import cache_split_for_usage_row
+from .api_usage import ModelSessionScope, cache_split_for_usage_row
 from .base import CRUDBase
+
+
+_USAGE_AMOUNTS = {
+    "estimated_cost",
+    "estimated_cost_usd",
+    "previous_estimated_cost",
+    "api_equivalent_cost",
+    "api_equivalent_cost_usd",
+    "cost",
+    "cost_usd",
+    "total_cost",
+    "cost_details",
+    "upstream_inference_cost",
+    "estimated_request_cost_usd",
+    "pricing_snapshot",
+    "budget",
+    "budget_used",
+    "current_spend_usd",
+}
+_USAGE_ENVELOPES = {
+    "meta_data",
+    "usage",
+    "usage_details",
+    "provider_usage",
+    "provider_cost_lookup",
+    "token_usage",
+    "usage_metadata",
+    "usageMetadata",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+    "input_tokens_details",
+    "output_tokens_details",
+    "cache_creation",
+    "response_payload",
+    "response",
+    "stream_events",
+    "choices",
+    "delta",
+    "message",
+    "data",
+}
+
+
+def without_model_charges(value: Any) -> Any:
+    """Filter metering envelopes only, preserving prompts, content and tools."""
+    if isinstance(value, list):
+        return [without_model_charges(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    return {
+        key: without_model_charges(item) if key in _USAGE_ENVELOPES else item
+        for key, item in value.items()
+        if key not in _USAGE_AMOUNTS
+    }
+
+
+# The index encodes each provider field on a separate line with its full
+# path. Match only generated response paths, never prose or request fields.
+_CHARGE_LINE = (
+    r"^response\.(?:(?:"
+    + "|".join(sorted(_USAGE_ENVELOPES))
+    + r"|[0-9]+)\.)*(?:"
+    + "|".join(sorted(_USAGE_AMOUNTS))
+    + r")([.:].*)$"
+)
 
 
 class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
@@ -146,6 +212,8 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         include_total: bool = True,
         api_usage_ids: Optional[List[Any]] = None,
         usage_meta_keys: Optional[Sequence[str]] = None,
+        withhold_cost: bool = False,
+        session_scope: ModelSessionScope | None = None,
     ) -> Dict[str, Any]:
         """Return account-scoped gateway interaction search hits.
 
@@ -199,12 +267,18 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             if slim_usage_meta is not None
             else []
         )
+        # Filtering after matching or clipping would still reveal a charge
+        # through result counts, or an excerpt starting inside the amount.
+        indexed_text = GatewayUsageSearchDocument.searchable_text
+        text = (
+            func.regexp_replace(indexed_text, _CHARGE_LINE, "", "gn")
+            if withhold_cost
+            else indexed_text
+        )
         base_query = (
             db.query(
                 GatewayUsageSearchDocument.id.label("document_id"),
-                func.substring(
-                    GatewayUsageSearchDocument.searchable_text, 1, 1000
-                ).label("text_preview"),
+                func.substring(text, 1, 1000).label("text_preview"),
                 GatewayUsageSearchDocument.meta_data.label("document_meta_data"),
                 ApiUsage,
                 Flow.name.label("flow_name"),
@@ -223,9 +297,12 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             .filter(
                 ApiUsage.action_type == "model_gateway",
                 ApiUsage.account_id == account_id,
+                ordinary_usage(account_id),
             )
         )
 
+        if session_scope is not None:
+            base_query = base_query.filter(session_scope.condition(account_id))
         if slim_usage_meta is not None:
             base_query = base_query.options(defer(ApiUsage.meta_data))
         if start_date:
@@ -236,9 +313,9 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         normalized_query = " ".join(query.strip().split()) if query else None
         if normalized_query:
             base_query = base_query.filter(
-                func.to_tsvector(
-                    "simple", GatewayUsageSearchDocument.searchable_text
-                ).op("@@")(func.websearch_to_tsquery("simple", normalized_query))
+                func.to_tsvector("simple", text).op("@@")(
+                    func.websearch_to_tsquery("simple", normalized_query)
+                )
             )
         if ai_model_id:
             base_query = base_query.filter(ApiUsage.ai_model_id == ai_model_id)
@@ -341,6 +418,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                     "api_key_id": str(usage.api_key_id) if usage.api_key_id else None,
                     "api_key_name": row.api_key_name,
                     "estimated_cost": float(usage.estimated_cost or 0.0),
+                    "cost_is_known": usage.estimated_cost is not None,
                     "prompt_tokens": int(usage.prompt_tokens or 0),
                     "completion_tokens": int(usage.completion_tokens or 0),
                     "total_tokens": int(usage.total_tokens or 0),
@@ -377,6 +455,8 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         end_date: datetime,
         limit: int = 20,
         offset: int = 0,
+        withhold_cost: bool = False,
+        session_scope: ModelSessionScope | None = None,
     ) -> Dict[str, Any]:
         """Newest indexed interactions for one model, without counting them.
 
@@ -393,6 +473,8 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             end_date: Exclusive upper bound on ``api_usage.timestamp``.
             limit: Page size.
             offset: Rows to skip.
+            withhold_cost: Exclude generated charges from previews.
+            session_scope: Restrict linked receipts before lookahead and hydration.
 
         Returns:
             ``total`` (exact only when the page is the last one, else None),
@@ -403,17 +485,19 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             .filter(GatewayUsageSearchDocument.api_usage_id == ApiUsage.id)
             .exists()
         )
+        probe = db.query(ApiUsage.id).filter(
+            ApiUsage.account_id == account_id,
+            ApiUsage.ai_model_id == ai_model_id,
+            ApiUsage.action_type == "model_gateway",
+            ApiUsage.timestamp >= start_date,
+            ApiUsage.timestamp < end_date,
+            ordinary_usage(account_id),
+            has_document,
+        )
+        if session_scope is not None:
+            probe = probe.filter(session_scope.condition(account_id))
         id_rows = (
-            db.query(ApiUsage.id)
-            .filter(
-                ApiUsage.account_id == account_id,
-                ApiUsage.ai_model_id == ai_model_id,
-                ApiUsage.action_type == "model_gateway",
-                ApiUsage.timestamp >= start_date,
-                ApiUsage.timestamp < end_date,
-                has_document,
-            )
-            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            probe.order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
             .limit(limit + 1)
             .offset(offset)
             .all()
@@ -436,6 +520,8 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             offset=0,
             include_total=False,
             api_usage_ids=usage_ids,
+            withhold_cost=withhold_cost,
+            session_scope=session_scope,
         )
         total = None if has_more else offset + len(hydrated["items"])
         return {

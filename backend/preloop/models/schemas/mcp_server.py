@@ -314,6 +314,9 @@ class MCPServerCreate(MCPServerBase):
 class MCPServerUpdate(MCPServerBase):
     """Schema for updating an MCP server."""
 
+    expected_grant_revision: UUID | None = None
+    expected_connection_review: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+
     @model_validator(mode="after")
     def introspection_requires_delegated_auth(self) -> "MCPServerUpdate":
         """Check the pair only when the update names the authentication type.
@@ -328,6 +331,17 @@ class MCPServerUpdate(MCPServerBase):
         if error:
             raise ValueError(error)
         return self
+
+
+class ReviewedMCPServerUpdate(MCPServerUpdate, extra="forbid"):
+    """Match the server revision and review any reset of individual access."""
+
+    expected_grant_revision: UUID = Field(...)
+    expected_connection_review: str | None = Field(
+        None,
+        pattern="^[0-9a-f]{64}$",
+        description="Digest from mode-change, required to switch modes or reset individual grants.",
+    )
 
 
 def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
@@ -373,6 +387,7 @@ class MCPServerResponse(MCPServerBase):
     last_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    grant_revision: UUID | None = None
     owner_user_id: UUID | None = None
     added_by: str | None = Field(None, description="Recorded server creator")
     connection_state: ConnectionState | None = Field(

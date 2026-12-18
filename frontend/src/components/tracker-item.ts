@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { renderTrackerStatus } from '../utils/tracker-status';
 import { LitElement, html, css } from 'lit';
 import { relativeTime } from '../utils/relative-time';
@@ -132,7 +133,7 @@ export class TrackerItem extends LitElement {
 
   private _navigateToDetail() {
     if (!this.tracker) return;
-    Router.go(`/console/trackers/${this.tracker.id}`);
+    Router.go(consoleHref(`/console/trackers/${this.tracker.id}`));
   }
 
   private _editTracker() {

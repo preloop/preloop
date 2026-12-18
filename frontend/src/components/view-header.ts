@@ -1,5 +1,14 @@
-import { LitElement, html, css, unsafeCSS, type PropertyValues } from 'lit';
-import { customElement, property } from 'lit/decorators.js';
+import type { ConsolePage } from './console-page';
+import type { ConsoleShell } from '../views/authed/console-shell';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { pageTitle } from '../utils/page-title';
 import { lastInputModality, trackInputModality } from '../utils/input-modality';
@@ -17,9 +26,53 @@ export class ViewHeader extends LitElement {
   @property({ type: String })
   width = '';
 
+  /** Optional counts beside page tabs, keyed by tab label. */
+  @property({ attribute: false })
+  tabCounts: Readonly<Record<string, number | string>> = {};
+
   connectedCallback(): void {
     super.connectedCallback();
     trackInputModality();
+    // Only the routed view participates. An embedded view may also use a
+    // header, but it does not own the page title or the section links.
+    const shell = this.routedShell();
+    if (shell) {
+      this.shell = shell as ConsoleShell;
+      this.shell.addEventListener('console-page-changed', this.readPage);
+      this.readPage();
+    }
+  }
+
+  /**
+   * The shell when this header belongs to the routed view, else null. A view
+   * that renders into its own light DOM (no shadow root) is found as the
+   * light ancestor placed directly in the shell.
+   *
+   * @returns The console shell hosting the routed view, or null.
+   */
+  private routedShell(): HTMLElement | null {
+    const isShell = (el: Element | null | undefined): el is HTMLElement =>
+      el?.localName === 'console-shell';
+    for (let el = this.parentElement; el; el = el.parentElement) {
+      if (isShell(el.parentElement)) return el.parentElement;
+    }
+    const root = this.getRootNode();
+    const host = root instanceof ShadowRoot ? root.host.parentElement : null;
+    return isShell(host) ? host : null;
+  }
+
+  private shell?: ConsoleShell;
+  @state() private page?: ConsolePage;
+  private readPage = (): void => {
+    const more = this.renderRoot?.querySelector('details');
+    if (more) more.open = false;
+    this.page = this.shell?.pageNavigation;
+  };
+
+  disconnectedCallback(): void {
+    this.shell?.removeEventListener('console-page-changed', this.readPage);
+    this.shell = undefined;
+    super.disconnectedCallback();
   }
 
   private _onHeadingFocus(event: FocusEvent): void {
@@ -73,6 +126,70 @@ export class ViewHeader extends LitElement {
         font-weight: 600;
         letter-spacing: -0.01em;
       }
+      nav {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 var(--sl-spacing-medium);
+        margin-top: var(--sl-spacing-small);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      nav a,
+      nav summary {
+        display: inline-flex;
+        align-items: center;
+        min-height: 32px;
+        min-width: 44px;
+        box-sizing: border-box;
+        text-decoration: none;
+        color: var(--console-help-color);
+        border-bottom: 2px solid transparent;
+        font-size: var(--console-text-body);
+      }
+      nav summary {
+        cursor: pointer;
+      }
+      nav summary::after {
+        content: '▾';
+        margin-left: var(--sl-spacing-2x-small);
+      }
+      nav details[open] summary::after {
+        transform: rotate(180deg);
+      }
+      nav details a {
+        display: flex;
+        border: none;
+      }
+      nav summary:hover,
+      nav summary:focus-visible,
+      nav a:hover,
+      nav a:focus-visible,
+      nav a[aria-current] {
+        color: var(--console-link-color);
+      }
+      nav a[aria-current] {
+        border-color: currentColor;
+        font-weight: 600;
+      }
+      .tab-count {
+        margin-left: 6px;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        font-weight: 400;
+        font-variant-numeric: tabular-nums;
+      }
+      nav.sections {
+        border-bottom: none;
+      }
+      nav.sections a {
+        font-size: var(--console-text-meta);
+        border: none;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        nav a,
+        nav summary {
+          min-height: 44px;
+        }
+      }
       .description,
       ::slotted([slot='description']) {
         margin: var(--sl-spacing-2x-small) 0 0;
@@ -112,10 +229,10 @@ export class ViewHeader extends LitElement {
    * can name the browser tab after the page. Without it every tab, history
    * entry and bookmark carried the marketing tagline.
    */
-  protected updated(changed: PropertyValues<this>): void {
+  protected updated(changed: PropertyValues): void {
     super.updated(changed);
-    if (changed.has('headerText') && this.headerText) {
-      document.title = pageTitle(this.headerText);
+    if ((changed.has('headerText') || changed.has('page')) && this.headerText) {
+      document.title = pageTitle(this.page?.title ?? this.headerText);
       this.dispatchEvent(
         new CustomEvent('console-view-heading-ready', {
           bubbles: true,
@@ -123,6 +240,44 @@ export class ViewHeader extends LitElement {
         })
       );
     }
+  }
+
+  private closeMore(event: KeyboardEvent): void {
+    const details = event.currentTarget as HTMLDetailsElement;
+    if (event.key !== 'Escape' || !details.open) return;
+    event.stopPropagation();
+    details.open = false;
+    details.querySelector('summary')?.focus();
+  }
+
+  private navigation(
+    sections = false
+  ): ReturnType<typeof html> | typeof nothing {
+    const links = sections ? this.page?.sections : this.page?.tabs;
+    if (!links?.length) return nothing;
+    const active = sections ? this.page?.section : this.page?.current;
+    const more = sections ? undefined : this.page?.more;
+    return html`<nav
+      class=${sections ? 'sections' : 'tabs'}
+      aria-label=${sections ? 'Page sections' : 'Page tabs'}
+    >
+      ${links.map((item) => {
+        const count = sections ? undefined : this.tabCounts[item.label];
+        return html`<a
+          href=${item.href}
+          aria-current=${item.label === active ? 'page' : nothing}
+          >${item.label}${count === undefined ? nothing : html`<span class="tab-count">${count}</span>`}</a
+        >`;
+      })}
+      ${
+        more?.length
+          ? html`<details @keydown=${this.closeMore}>
+              <summary>More</summary>
+              ${more.map((item) => html`<a href=${item.href}>${item.label}</a>`)}
+            </details>`
+          : nothing
+      }
+    </nav>`;
   }
 
   render() {
@@ -137,7 +292,8 @@ export class ViewHeader extends LitElement {
               @blur=${this._onHeadingBlur}
               style="display: flex; align-items: center; gap: 12px;"
             >
-              <slot name="title-prefix"></slot>${this.headerText}
+              <slot name="title-prefix"></slot
+              >${this.page?.title ?? this.headerText}
             </h1>
             <slot name="main-column"></slot>
             <slot name="meta"></slot>
@@ -147,6 +303,7 @@ export class ViewHeader extends LitElement {
               ? html`<p class="description">${this.description}</p>`
               : html`<slot name="description"></slot>`
           }
+          ${this.navigation()} ${this.navigation(true)}
         </div>
       </div>
     `;

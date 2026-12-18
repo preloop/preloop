@@ -10,6 +10,7 @@ from sqlalchemy import select, or_, and_, case, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.models.crud.audit_chain import postgres_sqlstate
 
 from .base import CRUDBase
@@ -165,6 +166,7 @@ class CRUDChat:
             db.query(models.Flow)
             .filter(
                 models.Flow.account_id == account_id,
+                ordinary_flow(),
                 models.Flow.chat_alias.is_not(None),
                 models.Flow.is_enabled.is_(True),
             )
@@ -183,6 +185,7 @@ class CRUDChat:
         """Resolve one enabled chat flow without loading the account catalog."""
         query = db.query(models.Flow).filter(
             models.Flow.account_id == account_id,
+            ordinary_flow(),
             models.Flow.chat_alias.is_not(None),
             models.Flow.is_enabled.is_(True),
         )
@@ -288,7 +291,7 @@ class CRUDChat:
         query = (
             db.query(models.FlowExecution)
             .join(models.Flow)
-            .filter(models.Flow.account_id == parent.account_id)
+            .filter(ordinary_flow(), models.Flow.account_id == parent.account_id)
         )
         if parent.run_execution_id is not None:
             query = query.filter(models.FlowExecution.id == parent.run_execution_id)

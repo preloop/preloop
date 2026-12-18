@@ -1,3 +1,4 @@
+import { isNewConsole } from './console-preferences';
 import { pendingPolicyProposals } from '../policy-proposals-api';
 import { loadExtensionAttentionItems } from './attention-extension';
 import { loadMCPFindings } from '../mcp-findings-api';
@@ -163,6 +164,7 @@ export async function loadAttentionInputs(
       ? Promise.resolve(prefetched.approvals)
       : listApprovalRequests({
           status: 'pending',
+          ...(isNewConsole() && { inbox: true }),
           limit: ATTENTION_QUERY.approvalsLimit,
         })
   ).then((approvals) => {

@@ -3,9 +3,8 @@
  * (#2280).
  *
  * The sweep must visit every route the router knows, including routes added
- * after it was written, so the list is derived from `src/components/lit-app.ts`
- * (the `const routes: Route[] = [...]` table) and `src/lazy-routes.ts`
- * (`CAPABILITY_ROUTES`) instead of being typed out here. The reader is a small
+ * after it was written. Read the public and authenticated tables in lit-app,
+ * the console aliases and the lazy capability routes. The reader is a small
  * scanner over the object literals: it tracks `path:` keys, `children:` arrays
  * and `redirect:` entries, and skips strings and comments.
  */
@@ -150,29 +149,38 @@ function concreteUrl(pattern: string): string {
     .replace(/:[A-Za-z]+/g, 'csp-sweep');
 }
 
+function routeTable(
+  file: string,
+  marker: RegExp,
+  prefix = '/console'
+): string[] {
+  const source = fs.readFileSync(path.join(FRONTEND, 'src', file), 'utf-8');
+  const match = marker.exec(source);
+  if (!match) throw new Error(`Missing route table in ${file}: ${marker}`);
+  return readRouteArray(source, match.index + match[0].length - 1, prefix);
+}
+
 /** Every leaf route of the console router, public and authenticated. */
 export function consoleRoutes(): SweepRoute[] {
-  const litApp = fs.readFileSync(
-    path.join(FRONTEND, 'src', 'components', 'lit-app.ts'),
-    'utf-8'
-  );
-  const marker = 'const routes: Route[] = [';
-  const start = litApp.indexOf(marker);
-  if (start < 0) throw new Error(`lit-app.ts no longer contains "${marker}"`);
-  const patterns = readRouteArray(litApp, start + marker.length - 1);
-
-  const lazy = fs.readFileSync(
-    path.join(FRONTEND, 'src', 'lazy-routes.ts'),
-    'utf-8'
-  );
-  const lazyMarker = 'CAPABILITY_ROUTES: readonly CapabilityRoute[] = [';
-  const lazyStart = lazy.indexOf(lazyMarker);
-  if (lazyStart < 0) {
-    throw new Error(`lazy-routes.ts no longer contains "${lazyMarker}"`);
-  }
-  patterns.push(
-    ...readRouteArray(lazy, lazyStart + lazyMarker.length - 1, '/console')
-  );
+  const app = 'components/lit-app.ts';
+  const patterns = [
+    ...routeTable(app, /const routes: Route\[\] = \[/, ''),
+    ...routeTable(
+      app,
+      /function consoleChildRoutes\(\): Route\[\] \{\s*return \[/
+    ),
+    ...routeTable(
+      'console-route-aliases.ts',
+      /const CONSOLE_ROUTE_ALIASES:[^=]+= \[/
+    ),
+    // Redirect-only aliases (including Sessions detail) live outside the
+    // component table and must be visited as incoming URLs too.
+    ...routeTable(
+      'console-route-aliases.ts',
+      /function redirectAliases\(\): Route\[\] \{\s*return \[/
+    ),
+    ...routeTable('lazy-routes.ts', /const LEGACY_CAPABILITY_ROUTES:[^=]+= \[/),
+  ];
 
   const seen = new Set<string>();
   return patterns
