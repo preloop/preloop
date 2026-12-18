@@ -27,6 +27,7 @@ import {
 import './session-case-view';
 import { formatEstimate, retentionText } from '../../work-case-api';
 import { NEW_SESSION_WAITING } from '../../components/session-new-dialog';
+import { costText } from '../../components/session-case-blocks';
 
 const ID = '10420000-0000-4000-8000-000000000001';
 const AGENT = 'a0000000-0000-4000-8000-00000000000a';
@@ -843,6 +844,23 @@ describe('session-case-view', () => {
     const unpriced = sessionFacts(cached, { ...cost, visible: true });
     expect(unpriced).not.to.include('Est. $12.34');
     expect(unpriced).to.include('Price unknown');
+  });
+
+  it('keeps the request count without adding multiple currencies', () => {
+    const cost = {
+      visible: true,
+      metered: true,
+      estimated_cost: null,
+      currency: 'MIXED',
+      requests: 3,
+      unpriced_requests: 1,
+      spend_href: '/console/spend',
+    };
+    const facts = sessionFacts(row({ estimated_cost: 12.34 }), cost);
+    expect(facts).to.include('Multiple currencies');
+    expect(facts.join(' ')).not.to.contain('12.34');
+    expect(costText(cost)).to.equal('3 model requests · Multiple currencies');
+    expect(costText({ ...cost, visible: false })).not.to.contain('currencies');
   });
 
   it('puts the secondary buttons first and the primary last', async () => {

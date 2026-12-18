@@ -1150,7 +1150,9 @@ def read_session_case(
     if len(session_id) > 64:
         raise HTTPException(404, "Session not found")
     scope = session_reader.reader_scope(db, current_user)
-    row = session_reader.resolve(db, current_user, session_id, scope=scope)
+    row, hosted_usage = session_reader.resolve_with_usage(
+        db, current_user, session_id, scope=scope
+    )
     account_id = current_user.account_id
     visible = _naming(db, current_user)
 
@@ -1257,11 +1259,12 @@ def read_session_case(
     )
 
     if scope.costs:
-        usage = crud_work_case.session_usage(
+        # A hosted row already includes every explicitly linked run. The
+        # standalone case also supports historical, non-gateway usage.
+        usage = hosted_usage or crud_work_case.session_usage(
             db,
             account_id=account_id,
             runtime_session_id=row.runtime_session_id,
-            execution_id=row.execution_id if conversation is not None else None,
         )
         cost = SessionCost(
             estimated_cost=usage.spend,

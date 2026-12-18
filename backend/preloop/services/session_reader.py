@@ -12,9 +12,12 @@ from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import crud_flow, crud_runtime_session, session_collection
 from preloop.models.crud.session_collection import ReaderScope
+from preloop.models.crud.work_case import SessionUsageTotals
 from preloop.plugins.account_hooks import (
     VISIBLE_FLOW,
     VISIBLE_MANAGED_AGENT,
+    AuthorizationContext,
+    authorize,
     filter_viewable,
     get_authorizer,
 )
@@ -81,7 +84,14 @@ def reader_scope(db: Session, user: models.User) -> ReaderScope:
         configured=configured,
         control=user_holds_permission(db, user, "control_managed_agent"),
         execute=user_holds_permission(db, user, "execute_flows"),
-        costs=user_holds_permission(db, user, "view_cost"),
+        costs=(
+            user.is_active
+            and user_holds_permission(db, user, "view_cost")
+            and authorize(
+                AuthorizationContext(account_id=account, db=db, user=user),
+                "view_cost",
+            ).allowed
+        ),
     )
 
 
@@ -181,7 +191,21 @@ def read_page(
     include_opening: bool = True,
 ) -> SessionPage:
     """Pin the ordering epoch, never the reader's rights, in a signed cursor."""
-    scope = scope or reader_scope(db, user)
+    page, _ = _read_page(
+        db, user, request, scope or reader_scope(db, user), subject, include_opening
+    )
+    return page
+
+
+def _read_page(
+    db: Session,
+    user: models.User,
+    request: SessionQuery,
+    scope: ReaderScope,
+    subject: str | None,
+    include_opening: bool = True,
+) -> tuple[SessionPage, dict[str, dict[str, Any]]]:
+    """Keep pricing coverage from the same receipt snapshot for the case."""
     if request.filters.sort == "cost" and not scope.costs:
         raise HTTPException(403, "Cost is unavailable")
     now = snapshot = datetime.now(UTC)
@@ -251,29 +275,46 @@ def read_page(
             total_matched=total,
             limit=request.limit,
         )
-    return page
+    return page, facts
 
 
 def resolve(
     db: Session, user: models.User, session_id: str, *, scope: ReaderScope | None = None
 ) -> SessionRow:
     """Resolve a typed alias or exact runtime, without falling back to latest."""
+    row, _ = resolve_with_usage(db, user, session_id, scope=scope)
+    return row
+
+
+def resolve_with_usage(
+    db: Session, user: models.User, session_id: str, *, scope: ReaderScope | None = None
+) -> tuple[SessionRow, SessionUsageTotals | None]:
+    """Resolve the row and its authorized hosted totals without another read."""
     prefix = "thread-" if session_id.startswith("thread-") else ""
     try:
         subject = prefix + str(UUID(session_id.removeprefix(prefix)))
     except ValueError as exc:
         raise HTTPException(404, "Session not found") from exc
     scope = scope or reader_scope(db, user)
-    page = read_page(
+    page, facts = _read_page(
         db,
         user,
         SessionQuery.model_validate({"limit": 1}),
         subject=subject,
         scope=scope,
     )
-    if not page.items:
+    if page.total != 1 or not page.items:
         raise HTTPException(404, "Session not found")
     row = page.items[0]
+    usage = None
+    if row.conversation_id and scope.costs:
+        fact = facts[f"thread-{row.conversation_id}"]
+        usage = SessionUsageTotals(
+            requests=row.request_count,
+            priced=fact.get("priced", 0),
+            spend=row.estimated_cost,
+            currency=fact.get("currency"),
+        )
     # The collection checks plugin availability in bulk. Only the single
     # authorized case can ask the routing service about a terminal channel.
     if (
@@ -309,4 +350,4 @@ def resolve(
                 row.control.version = hashlib.sha256(
                     row.control.model_dump_json().encode()
                 ).hexdigest()[:20]
-    return row
+    return row, usage
