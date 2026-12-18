@@ -1422,7 +1422,6 @@ export class AgentDetailView extends LitElement {
   @state() private pageNotice = '';
   private pageGeneration = 0;
   private pageActivityController: AbortController | null = null;
-  private releaseScope?: () => void;
   @state() private assignmentTarget = '';
   @state() private assignmentStatus: 'checking' | 'ready' | 'unavailable' =
     'checking';
@@ -1556,13 +1555,13 @@ export class AgentDetailView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
+    const retire = (): void => {
       ++this.pageGeneration;
       ++this.newestGeneration;
       ++this.detailLoadGeneration;
       ++this.spendGeneration;
       this.pageActivityController?.abort();
-      this.agent = null;
+      this.clearSpend();
       this.pageActivity = null;
       this.aggregate = null;
       this.newestSession = null;
@@ -1575,11 +1574,18 @@ export class AgentDetailView extends LitElement {
       this.modelCostWithheld = false;
       this.loadedSections.delete('usage_by_model');
       this.requestUpdate();
-    });
+    };
     this.stopWatchingAccess = watchAgentAccess((reason) => {
       forgetAgentSnapshots(this.access?.scope ?? null);
       this.clearSpend();
-      if (reason !== 'refresh') {
+      const keepPage = reason === 'cost' && !!this.agent && !this.loading;
+      if (keepPage) {
+        // Re-read the sections without unmounting the observer or editors.
+        // Existing rows remain masked until their own replies arrive.
+        this.spendWithheld = false;
+        this.loadedSections.clear();
+        this.sessionsChain = null;
+      } else if (reason !== 'refresh') {
         this.clearSessions();
         this.agent = null;
       }
@@ -1594,9 +1600,9 @@ export class AgentDetailView extends LitElement {
           this.agentId &&
           generation === this.detailLoadGeneration
         )
-          void this.loadData();
+          void this.loadData(keepPage);
       });
-    });
+    }, retire);
     this.connectRealtime();
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     if (!this.initialized) {
@@ -1639,7 +1645,6 @@ export class AgentDetailView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.releaseScope?.();
     this.pageActivityController?.abort();
     ++this.pageGeneration;
     ++this.newestGeneration;

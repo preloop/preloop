@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
 from preloop.models.crud import fleet_activity
+from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.base import CRUDBase
 from preloop.services.fleet_code_activity import build_code_activity
 from preloop.services.fleet_usage import build_fleet_usage
@@ -67,7 +68,7 @@ def _usage(
             action_type="model_gateway",
             endpoint="/example",
             method="POST",
-            status_code=429,
+            status_code=links.pop("status_code", 429),
             duration=0.1,
             model_alias="sample",
             provider_name="example",
@@ -245,6 +246,51 @@ def test_search_counts_and_lookahead(
     assert not service.search_account_interactions(
         **options, runtime_session_id=str(history["session"].id), include_total=False
     ).items
+
+
+def test_model_probe_combines_private_sources_and_session_scope(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Skip newer protected flows and ordinary linked rows before lookahead."""
+    db = db_session
+    account, model = history["account"], history["model"]
+    zero = _usage(
+        db,
+        account.id,
+        10,
+        ai_model_id=model.id,
+        status_code=200,
+        estimated_cost=0.0,
+        cost_source="override",
+    )
+    unknown = _usage(
+        db, account.id, 11, ai_model_id=model.id, status_code=200, estimated_cost=None
+    )
+    read = ModelGatewayUsageService(db).search_account_interactions
+    options: dict[str, Any] = dict(
+        account=account,
+        ai_model_id=str(model.id),
+        start_date=START,
+        end_date=END,
+        session_scope=ModelSessionScope(allowed=False),
+        model_cost_visible=True,
+    )
+    for query in (None, "sample"):
+        first = read(**options, limit=1, query=query)
+        assert first.total == (2 if query else None) and first.has_more
+        (hit,) = first.items
+        assert hit.api_usage_id == str(zero.id)
+        assert hit.estimated_cost == 0 and hit.rate_source == "override"
+        assert not hit.unpriced
+        last = read(**options, limit=1, offset=1, query=query)
+        assert last.total == 2 and not last.has_more
+        assert [row.api_usage_id for row in last.items] == [str(unknown.id)]
+        assert last.items[0].estimated_cost is None and last.items[0].unpriced
+        count = read(**options, limit=0, query=query)
+        assert count.total == 2 and not count.items
+    unpriced = read(**options, limit=1, result="unpriced")
+    assert unpriced.total == 1 and not unpriced.has_more
+    assert [row.api_usage_id for row in unpriced.items] == [str(unknown.id)]
 
 
 def test_customer_window_checks_keys_and_earlier_session_conflicts(

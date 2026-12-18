@@ -1,9 +1,7 @@
 """Session selection combines cheap identity reads with ranked content search."""
 
-from typing import Any
-
-from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.session_search_document import MAX_SESSION_RESULTS
@@ -16,6 +14,9 @@ from preloop.schemas.session_search import (
 )
 from preloop.services import session_search, session_search_audit
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+
+_CONTENT_UNAVAILABLE = "Content search is unavailable. Showing identity matches."
+_SEARCH_UNAVAILABLE = "Search is unavailable. Try again."
 
 
 def _content_page(
@@ -90,19 +91,35 @@ def find_sessions(
     *,
     account: models.Account,
     payload: SessionFindRequest,
-    actor: Any,
+    actor: session_search_audit.SearchActor,
+    can_search_content: bool,
     owner_user_id: str | None = None,
     withhold_gateway_cost: bool = False,
 ) -> AccountRuntimeSessionListResponse:
     """Return matching rows plus bounded family context in one HTTP response.
 
-    Empty queries only read the list. Nonempty queries use the existing audited
-    relevance service. Its results are filtered through the same account, agent,
-    history, state and source restrictions as identity matches before hydration.
+    Empty queries only read the list. For a text query the caller's content
+    decision covers both the opening prompt lookup and the ranked index.
+    Both paths apply the list filters before paging.
     """
     explorer = RuntimeSessionExplorerService(db)
     query = payload.query.strip()
     filters = payload.model_dump(exclude={"query", "offset", "limit", "session_ids"})
+    content_denied = bool(query) and not can_search_content
+    if content_denied:
+        # The list can match opening prompts before it counts identity hits.
+        filters["include_opening_prompts"] = False
+        session_search_audit.record_search(
+            db,
+            account_id=account.id,
+            actor=actor,
+            query=query,
+            mode="keyword",
+            status=session_search_audit.STATUS_DENIED,
+            reason="permission:search_session_content",
+            limit=payload.limit,
+            offset=payload.offset,
+        )
     if owner_user_id is not None:
         filters["owner_user_id"] = owner_user_id
     try:
@@ -121,7 +138,7 @@ def find_sessions(
     except SQLAlchemyError:
         if not query:
             raise
-        # A failed identity predicate must not suppress a healthy content index.
+        # Retain the list bounds even when its identity predicate failed.
         page = explorer.list_account_sessions(
             account=account,
             session_ids=[],
@@ -129,9 +146,16 @@ def find_sessions(
             offset=payload.offset,
             limit=payload.limit,
         )
-        page.search_warning = "Identity search is unavailable. Showing content matches."
+        page.search_warning = (
+            _SEARCH_UNAVAILABLE
+            if content_denied
+            else "Identity search is unavailable. Showing content matches."
+        )
     page.next_offset = payload.offset + payload.limit if page.has_more else None
     if not query:
+        return page
+    if content_denied:
+        page.search_warning = page.search_warning or _CONTENT_UNAVAILABLE
         return page
     if query:
         filters["start_date"] = page.period_start
@@ -165,9 +189,7 @@ def find_sessions(
             )
         except SQLAlchemyError:
             page.search_warning = (
-                "Search is unavailable. Try again."
-                if page.search_warning
-                else "Content search is unavailable. Showing identity matches."
+                _SEARCH_UNAVAILABLE if page.search_warning else _CONTENT_UNAVAILABLE
             )
             return page
         scope_ids = (

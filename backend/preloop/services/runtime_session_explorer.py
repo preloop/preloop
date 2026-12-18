@@ -164,6 +164,7 @@ class RuntimeSessionExplorerService:
         has_artifacts: Optional[str] = None,
         owner_user_id: Optional[str] = None,
         include_related: bool = False,
+        include_opening_prompts: bool = True,
         session_ids: Optional[list[str]] = None,
         workspace_id: Optional[str] = None,
     ) -> AccountRuntimeSessionListResponse:
@@ -207,6 +208,7 @@ class RuntimeSessionExplorerService:
             has_artifacts=has_artifacts,
             session_ids=session_ids,
             prompt_since=history_window.cutoff,
+            include_opening_prompts=include_opening_prompts,
             workspace_id=workspace_id,
         )
         raw_items = results["items"]
@@ -227,6 +229,7 @@ class RuntimeSessionExplorerService:
                 account=account,
                 items=items,
                 history=history_window,
+                include_opening_prompts=include_opening_prompts,
                 start_date=start_date,
                 end_date=end_date,
             )
@@ -273,6 +276,7 @@ class RuntimeSessionExplorerService:
         account: Account,
         items: list[RuntimeSessionSummary],
         history: AnalyticsHistoryWindow | None = None,
+        include_opening_prompts: bool = True,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
     ) -> tuple[list[RuntimeSessionSummary], bool]:
@@ -302,6 +306,7 @@ class RuntimeSessionExplorerService:
             session_ids=ids,
             limit=500,
             prompt_since=history.cutoff,
+            include_opening_prompts=include_opening_prompts,
             usage_start_date=start_date,
             usage_end_date=end_date,
         )["items"]

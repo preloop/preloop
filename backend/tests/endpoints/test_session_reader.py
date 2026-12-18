@@ -831,3 +831,51 @@ def test_session_browsing_and_explicit_find_audit(
         assert event.details["query_text"] == "release"
     else:
         assert "query_text" not in event.details
+
+
+def test_personal_history_separates_titles_from_messages(
+    client: TestClient,
+    db_session: Session,
+    thread: models.FlowConversation,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A personal history link remains usable without searching its messages."""
+    from preloop.models.crud.base import CRUDBase
+    from preloop.plugins import account_hooks
+    from preloop.services import builtin_conversation as agent
+
+    flows = CRUDBase(models.Flow)
+    flow = flows.get(db_session, thread.flow_id)
+    assert flow
+    flows.update(db_session, db_obj=flow, obj_in={"builtin_agent": True})
+    monkeypatch.setattr(agent, "instance_enabled", lambda: True)
+    monkeypatch.setattr(agent, "personal", lambda user: True)
+    monkeypatch.setattr(
+        agent,
+        "eligibility",
+        lambda db, user: {"history_flow_id": flow.id, "available": False},
+    )
+    query = {"query": "amber", "filters": {"source": "preloop_agent"}}
+    alias = f"thread-{thread.id}"
+    scope = client.get("/api/v1/console/navigation").json()["scope"]
+    for allowed in (True, False):
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource, allowed=allowed: account_hooks.Decision(
+                "deny"
+                if not allowed and action == "search_session_content"
+                else "allow"
+            ),
+        )
+        for filters in (query, {"query": "amber"}):
+            result = client.post(QUERY, json=filters).json()
+            assert result["total"] == int(allowed)
+            names = client.post(QUERY, json={**filters, "find_scope": scope}).json()
+            assert names["total"] == 0
+        row = client.get(RESOLVE, params={"session_id": alias}).json()
+        assert row["id"] == alias and not row["can_continue"]
+        assert ("amber" in row["title"]) == allowed
+    monkeypatch.setattr(agent, "instance_enabled", lambda: False)
+    assert not client.post(QUERY, json={}).json()["items"]
+    assert client.get(RESOLVE, params={"session_id": alias}).status_code == 404
