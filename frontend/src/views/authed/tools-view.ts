@@ -104,7 +104,11 @@ import {
   type McpConnectionSetup,
 } from '../../components/mcp-connection-setup';
 import type { UserProfile } from '../../api';
-import { hasPermission } from '../../permissions';
+import {
+  canManageServer,
+  canWriteToolRules,
+  hasPermission,
+} from '../../permissions';
 import { canConfigureTool } from '../../utils/rule-authority';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/tools-page-header';
@@ -1833,7 +1837,7 @@ export class ToolsView extends LitElement {
    * Offer the access choice when an OAuth server returns with a connection.
    */
   private _offerPendingRuleSuggestions() {
-    if (!this.can('manage_tools')) return;
+    if (!canWriteToolRules(this.permissions)) return;
     const serverId = pendingRuleSuggestions();
     if (!serverId) return;
     const server = this.mcpServers.find((s) => s.id === serverId);
@@ -1956,7 +1960,8 @@ export class ToolsView extends LitElement {
   }
 
   private _renderAccessChoice() {
-    if (!this.accessServer || !this.can('manage_tools')) return nothing;
+    if (!this.accessServer || !canWriteToolRules(this.permissions))
+      return nothing;
     const server =
       this.mcpServers.find((row) => row.id === this.accessServer?.id) ??
       this.accessServer;
@@ -2016,7 +2021,14 @@ export class ToolsView extends LitElement {
       ${this.accessError ? html`<p role="alert">${this.accessError}</p>` : nothing}
       <div class="access-actions">
         ${
-          failed && this.canConfigure(server) && this.can('edit_mcp_servers')
+          failed &&
+          this.canConfigure(server) &&
+          canManageServer(
+            this.permissions,
+            this.currentUser?.id,
+            server,
+            'edit_mcp_servers'
+          )
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
@@ -2031,7 +2043,13 @@ export class ToolsView extends LitElement {
         }
         ${
           failed || !enabled.length
-            ? !this.canConfigure(server) || !this.can('manage_mcp_servers')
+            ? !this.canConfigure(server) ||
+              !canManageServer(
+                this.permissions,
+                this.currentUser?.id,
+                server,
+                'manage_mcp_servers'
+              )
               ? nothing
               : html`<sl-button
                   ?loading=${this.accessSaving}
@@ -2399,7 +2417,12 @@ export class ToolsView extends LitElement {
       reconnecting &&
       saved.status !== 'disabled' &&
       this.canConfigure(saved) &&
-      this.can('manage_mcp_servers')
+      canManageServer(
+        this.permissions,
+        this.currentUser?.id,
+        saved,
+        'manage_mcp_servers'
+      )
     ) {
       this.oauthAlert = null;
       this.oauthRecovery = null;
@@ -2443,16 +2466,17 @@ export class ToolsView extends LitElement {
   }
 
   private get recoverableServer(): MCPServer | undefined {
-    if (
-      !this.oauthRecovery ||
-      this.toolsContextLoading ||
-      this.refreshing ||
-      !this.can('edit_mcp_servers')
-    )
+    if (!this.oauthRecovery || this.toolsContextLoading || this.refreshing)
       return;
     return this.mcpServers.find(
       (server) =>
         server.id.toLowerCase() === this.oauthRecovery?.id.toLowerCase() &&
+        canManageServer(
+          this.permissions,
+          this.currentUser?.id,
+          server,
+          'edit_mcp_servers'
+        ) &&
         !server.is_shared &&
         !server.read_only &&
         server.status &&
@@ -2478,11 +2502,13 @@ export class ToolsView extends LitElement {
         generation !== this.toolsLoadGeneration ||
         !this.isConnected ||
         detail.id?.toLowerCase() !== id.toLowerCase() ||
-        !this.can('edit_mcp_servers') ||
-        detail.is_shared ||
-        detail.read_only ||
-        (detail.connection_mode === 'per_member' &&
-          this.memberAccess?.can_manage !== true)
+        !canManageServer(
+          this.permissions,
+          this.currentUser?.id,
+          detail,
+          'edit_mcp_servers'
+        ) ||
+        !this.canConfigure(detail)
       )
         return;
       this._rememberMcpSetupReturn('discovery', detail.id);
@@ -3643,6 +3669,7 @@ export class ToolsView extends LitElement {
       : this._getFilteredTools();
     return html`
       <tools-editor-component
+        .memberId=${this.currentUser?.id}
         .permissions=${this.permissions}
         .matchServerNames=${
           !detail &&
@@ -3674,7 +3701,7 @@ export class ToolsView extends LitElement {
         ?inert=${this.toolsContextLoading || this.toolsSchemasLoading}
         @toggle-expand=${() => this.loadToolSchemas()}
         .mcpDefault=${this.mcpDefault}
-        .serverAccess=${this.can('manage_tools') ? this._serverAccessMessages() : {}}
+        .serverAccess=${canWriteToolRules(this.permissions) ? this._serverAccessMessages() : {}}
         @choose-access=${(e: CustomEvent<string>) => {
           const server = this.mcpServers.find((item) => item.id === e.detail);
           if (server) this._chooseAccess(server);
@@ -3914,6 +3941,7 @@ export class ToolsView extends LitElement {
   private _renderNativeEditor() {
     return html`
       <tools-editor-component
+        .memberId=${this.currentUser?.id}
         .permissions=${this.permissions}
         ?filtered=${this._nativeFiltersActive()}
         .query=${this.nativeFilters.query}
@@ -4063,7 +4091,7 @@ export class ToolsView extends LitElement {
       </p>
       ${this.can('manage_policies') ? this._renderNativeApprovalDefaultsCard() : nothing}
       ${
-        this.can('manage_tools')
+        canWriteToolRules(this.permissions)
           ? html`<p>
                 <sl-button
                   size="small"
@@ -4844,7 +4872,12 @@ export class ToolsView extends LitElement {
           ${
             this.editingMCPServer &&
             this.canConfigure(this.editingMCPServer) &&
-            this.can('edit_mcp_servers')
+            canManageServer(
+              this.permissions,
+              this.currentUser?.id,
+              this.editingMCPServer,
+              'edit_mcp_servers'
+            )
               ? html`<mcp-server-form
                   .canManageDiscovery=${this.memberAccess?.can_manage === true}
                   .server=${this.editingMCPServer}

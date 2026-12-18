@@ -306,9 +306,10 @@ export function consoleChildRoutes(): Route[] {
     {
       path: 'settings/roles',
       component: 'roles-view',
-      matchesSearch: () => isNewConsole(),
+      matchesSearch: (params) =>
+        isNewConsole() && params.get('editor') !== 'custom',
     },
-    { path: 'settings/roles', component: 'user-management-view' },
+    { path: 'settings/roles', component: 'classic-roles-view' },
     {
       path: 'settings/users/:userId',
       component: 'user-detail-view',
@@ -814,7 +815,7 @@ export class LitApp extends LitElement {
               context.pathname,
               context.search,
               !!frame.profile &&
-                frame.features?.features?.user_management === true &&
+                frame.features?.features?.rbac === true &&
                 hasAnyPermission(frame.profile.permissions ?? null, [
                   'view_users',
                 ])

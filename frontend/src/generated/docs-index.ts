@@ -3059,6 +3059,9 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/users/roles/',
     headings: [
       'Overview',
+      'Create a custom role',
+      'Let developers manage their own resources',
+      'Request a rule change',
       'System Roles',
       '1. Owner',
       '2. Admin',
@@ -3079,9 +3082,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'How Team Roles Work',
       'Assigning a Role to a Team',
       'Permission Hierarchies',
-      'Role Hierarchy',
-      'Permission Combination',
-      'Approval Permissions',
     ],
     excerpt:
       'Assign roles to users and teams to control what they can do in your Preloop account. Roles and every other access control between users of an account are part of Preloop Cloud and Preloop Enterprise.',

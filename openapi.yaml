@@ -16412,6 +16412,89 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/machines:
+    get:
+      tags:
+      - Upstream connections
+      summary: List Machines
+      description: Show every eligible caller, including unassigned agents and keys.
+      operationId: list_machines_api_v1_upstream_connections__server_id__machines_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response List Machines Api V1 Upstream Connections  Server
+                  Id  Machines Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/mode-change:
+    get:
+      tags:
+      - Upstream connections
+      summary: Preview Mode Change
+      description: Explain a switch to the other connection mode without changing
+        it.
+      operationId: preview_mode_change_api_v1_upstream_connections__server_id__mode_change_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Preview Mode Change Api V1 Upstream Connections  Server
+                  Id  Mode Change Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/upstream-connections/{server_id}/authorize-token:
     post:
       tags:
@@ -16538,6 +16621,61 @@ paths:
                   type: string
                 title: Response Authorize Service Api V1 Upstream Connections  Server
                   Id  Assignments  Kind   Principal Id  Authorize Token Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm:
+    post:
+      tags:
+      - Upstream connections
+      summary: Confirm Service
+      description: Enable only the reviewed OAuth grant, under the server lock.
+      operationId: confirm_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__confirm_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - key
+          type: string
+          title: Kind
+      - name: principal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Principal Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirmation'
+      responses:
+        '204':
+          description: Successful Response
         '422':
           description: Validation Error
           content:
@@ -45198,6 +45336,47 @@ paths:
       - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/policies/proposals:
+    post:
+      tags:
+      - Policies
+      summary: Propose
+      description: Queue an editor change without giving the submitter audit replay
+        data.
+      operationId: propose_api_v1_policies_proposals_post
+      security:
+      - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/ToolEdits'
+              - $ref: '#/components/schemas/ModelEdit'
+              title: Body
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Propose Api V1 Policies Proposals Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
     get:
       tags:
       - Policies
@@ -61596,6 +61775,12 @@ components:
           - member
           - service
           title: Mode
+        expected_assignment_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Assignment Id
         user_id:
           anyOf:
           - type: string
@@ -68837,6 +69022,17 @@ components:
       - flow
       title: ConfirmFlowCreation
       description: The exact reviewed request, safe to resubmit after a network failure.
+    Confirmation:
+      properties:
+        authorization_id:
+          type: string
+          format: uuid
+          title: Authorization Id
+      type: object
+      required:
+      - authorization_id
+      title: Confirmation
+      description: The specific provider account the administrator has just reviewed.
     ConfirmedEnrollment:
       properties:
         recovery_codes:
@@ -87089,6 +87285,12 @@ components:
           type: string
           format: date-time
           title: Updated At
+        owner_user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Owner User Id
         added_by:
           anyOf:
           - type: string
@@ -88608,6 +88810,10 @@ components:
       description: Operator-driven updates for one managed agent.
     ManagedAgentUsageAggregate:
       properties:
+        model_requests:
+          type: integer
+          title: Model Requests
+          default: 0
         session_count:
           type: integer
           title: Session Count
@@ -89294,6 +89500,30 @@ components:
         Unlike QR pairing, this endpoint exists only to store a push token, so a
 
         non-blank token is required.'
+    ModelEdit:
+      properties:
+        op:
+          type: string
+          enum:
+          - add
+          - replace
+          - remove
+          title: Op
+        model_id:
+          type: string
+          minLength: 1
+          title: Model Id
+        rule:
+          anyOf:
+          - $ref: '#/components/schemas/ModelIORule'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - op
+      - model_id
+      title: ModelEdit
+      description: A single model rule edit against the current account document.
     ModelIOClassifierBinding:
       properties:
         name:
@@ -98459,6 +98689,62 @@ components:
       - href
       title: RuleDraft
       description: Match fields for a new rule. Names only, never values.
+    RuleOperation:
+      properties:
+        op:
+          type: string
+          enum:
+          - add
+          - replace
+          - remove
+          - set_default
+          title: Op
+        server:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Server
+        tool:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Tool
+        tool_set:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Tool Set
+          description: Tool set slug. Use the upstream tool name.
+        index:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Index
+          description: Zero-based condition index. Add appends by default.
+        rule:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Rule
+          description: Tool condition (expression, action) or set rule (decision).
+        defaults:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Defaults
+      additionalProperties: false
+      type: object
+      required:
+      - op
+      title: RuleOperation
+      description: Target an exposed tool, all tools of a named server, or an exact
+        set rule.
     RuleSuggestions:
       properties:
         code_presets:
@@ -109993,6 +110279,21 @@ components:
       type: object
       title: ToolConfigurationUpdate
       description: Schema for updating tool configuration.
+    ToolEdits:
+      properties:
+        operations:
+          items:
+            $ref: '#/components/schemas/RuleOperation'
+          type: array
+          maxItems: 100
+          minItems: 1
+          title: Operations
+      additionalProperties: false
+      type: object
+      required:
+      - operations
+      title: ToolEdits
+      description: Limit the rule editor to individual tool conditions.
     ToolEvidenceSummary:
       properties:
         gateway_requests:

@@ -149,6 +149,11 @@ const TREE: readonly EntrySpec[] = [
         allowed: (a) => a.feature('user_management') && a.can(['view_users']),
       },
       {
+        label: 'Roles',
+        href: '/console/people/roles',
+        allowed: (a) => a.feature('rbac') && a.can(['view_users']),
+      },
+      {
         label: 'Teams',
         href: '/console/people/teams',
         allowed: (a) => a.feature('team_management') && a.can(['view_teams']),

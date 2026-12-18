@@ -397,33 +397,15 @@ def _workflow_route(
 
 
 def _credential_stage(
-    db: Session, server: models.MCPServer, caller: _Caller
+    db: Session,
+    server: models.MCPServer,
+    caller: _Caller,
+    *,
+    subject_kind: SubjectKind | Literal["flow"],
+    proposed_owner: UUID | None = None,
 ) -> tuple[Stage, dict[str, Any]]:
-    """Resolve which upstream credential a call would use, without decrypting it."""
+    """Resolve the live grant without reading secrets or borrowing an owner."""
     auth_type = server.auth_type or "none"
-    if caller.user_id is None and caller.managed_agent_id is None:
-        if server.connection_mode != "per_member":
-            mode = "shared" if auth_type != "none" else "none"
-            return (
-                Stage(
-                    "credential",
-                    "Upstream credential",
-                    "pass",
-                    "Shared server credential"
-                    if mode == "shared"
-                    else "Server needs no credential",
-                ),
-                {"mode": mode, "auth_type": auth_type},
-            )
-        return (
-            Stage(
-                "credential",
-                "Sign-in",
-                "unknown",
-                f"Signs in to {server.name} with their own account after joining",
-            ),
-            {"mode": "pending_signin", "auth_type": auth_type},
-        )
     if server.connection_mode != "per_member":
         mode = "shared" if auth_type != "none" else "none"
         return (
@@ -437,42 +419,76 @@ def _credential_stage(
             ),
             {"mode": mode, "auth_type": auth_type},
         )
-    try:
-        row = connections.resolve(db, server, caller)
-    except connections.UnassignedKeyError:
+    if subject_kind == "invitee":
+        return (
+            Stage(
+                "credential",
+                "Sign-in",
+                "unknown",
+                f"Signs in to {server.name} with their own account after joining",
+            ),
+            {"mode": "pending_signin", "auth_type": auth_type},
+        )
+    # A flow draft has no execution key yet. Its owner supplies limits, never
+    # a personal grant. A targeted flow can resolve its actual agent assignment.
+    if subject_kind == "flow" and not caller.managed_agent_id:
         return (
             Stage(
                 "credential",
                 "Upstream credential",
                 "block",
-                "No upstream connection assigned",
+                "The run needs an explicit connection assignment",
             ),
-            {"mode": "none", "auth_type": auth_type},
+            {"mode": "none", "auth_type": auth_type, "missing": "assignment_required"},
         )
+    try:
+        row, assignment = connections.resolve(db, server, caller)
     except connections.ConnectionUnavailableError as exc:
         upstream = {"mode": "none", "auth_type": auth_type}
-        if not caller.managed_agent_id and exc.reason in {
-            "sign_in_required",
-            "authorization_incomplete",
-            "reconnect_required",
-        }:
-            upstream["missing"] = "own_sign_in"
+        personal = exc.personal or not (caller.managed_agent_id or caller.api_key_id)
+        if personal:
+            if exc.reason in {
+                "sign_in_required",
+                "authorization_incomplete",
+                "reconnect_required",
+            }:
+                upstream["missing"] = "own_sign_in"
+            detail = {
+                "authorization_incomplete": "Finish the personal sign-in",
+                "reconnect_required": "Reconnect the personal account",
+            }.get(exc.reason, str(exc))
+        else:
+            upstream["missing"] = exc.reason
+            detail = {
+                "assignment_required": "Ask an admin to assign a connection",
+                "consent_required": "Waiting for the assigned member’s consent",
+                "member_unavailable": "Ask an admin to replace the inactive member",
+                "authorization_incomplete": "The assigned sign-in is incomplete",
+                "reconnect_required": "The assigned connection needs to be renewed",
+            }.get(exc.reason, str(exc))
+        return Stage("credential", "Upstream credential", "block", detail), upstream
+
+    mode = assignment.mode if assignment else "member"
+    upstream = {"mode": mode, "auth_type": auth_type}
+    if mode == "owner" and proposed_owner is not None and row.user_id != proposed_owner:
         return (
-            Stage("credential", "Upstream credential", "block", str(exc)),
+            Stage(
+                "credential",
+                "Owner sign-in",
+                "block",
+                "Reassign the new owner's connection",
+            ),
             upstream,
         )
-    mode = "member" if row.user_id else "service"
-    if caller.managed_agent_id and row.user_id:
-        mode = "owner" if str(row.user_id) == caller.user_id else "member"
+    label = "Assigned member" if mode == "member" else mode.title()
     return (
         Stage(
             "credential",
             "Upstream credential",
             "pass",
-            f"{'Personal' if mode == 'member' else mode.title()} {auth_type} "
-            "connection",
+            f"{label if assignment else 'Personal'} {auth_type} connection",
         ),
-        {"mode": mode, "auth_type": auth_type},
+        upstream,
     )
 
 
@@ -663,10 +679,16 @@ def preview_access(
             )
             break
     surface = _surface(db, account_id, sources, proposal)
-    if agent_id and subject_kind == "agent":
-        limit = tool_sets.agent_limit(db, account_id, agent_id, owner_id=user_id)
+    if agent_id:
+        limit = tool_sets.agent_limit(
+            db,
+            account_id,
+            agent_id,
+            owner_id=agent_overlay.owner_id if agent_overlay else None,
+        )
         if limit:
-            caller.user_id = None
+            if subject_kind == "agent":
+                caller.user_id = None
             if surface:
                 limit = replace(limit, inherited=(*limit.inherited, surface))
             surface = limit
@@ -818,25 +840,13 @@ def preview_access(
                 "pending": True,
             }
         else:
-            stage, upstream = _credential_stage(db, server, caller)
-            if agent_id and upstream["mode"] in {"member", "owner"}:
-                assignment = next(
-                    (
-                        item
-                        for item in agent_access.bindings(db, account_id, agent_id)
-                        if item["server_id"] == server.id
-                    ),
-                    None,
-                )
-                if assignment and assignment["mode"] == "owner":
-                    upstream["mode"] = "owner"
-                    if assignment["user_id"] != user_id:
-                        stage = Stage(
-                            "credential",
-                            "Owner sign-in",
-                            "block",
-                            "Reassign the new owner's connection",
-                        )
+            stage, upstream = _credential_stage(
+                db,
+                server,
+                caller,
+                subject_kind=subject_kind,
+                proposed_owner=agent_overlay.owner_id if agent_overlay else None,
+            )
         if (draft or issued_key) and upstream.get("missing") == "own_sign_in":
             stage = Stage("credential", "Sign-in", "unknown", "Provider sign-in needed")
         elif (draft or issued_key) and upstream["mode"] == "shared":

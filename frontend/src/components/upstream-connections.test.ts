@@ -6,6 +6,8 @@ import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import { UpstreamConnections } from './upstream-connections';
 import './upstream-connections';
+import { answerConfirmDialog } from '../utils/test-confirm-dialog';
+import { resetConfirmDialogForTests } from './confirm-dialog';
 
 describe('Your connections', () => {
   afterEach(() => {
@@ -59,7 +61,9 @@ describe('Your connections', () => {
       );
       const root = el.shadowRoot!;
       await waitUntil(() => !!root.querySelector('sl-button'));
-      root.querySelector('sl-button')!.click();
+      Array.from(root.querySelectorAll('sl-button'))
+        .find((b) => b.textContent!.trim() === 'Replace')!
+        .click();
       await el.updateComplete;
       const field = root.querySelector<HTMLSelectElement>('[name=user_id]')!;
       expect(field.value).to.equal(available ? 'b' : '');
@@ -204,9 +208,16 @@ describe('Your connections', () => {
           mode = JSON.parse(String(init.body)).mode;
           return new Response(null, { status: 204 });
         }
-        return Response.json({ mode });
+        return Response.json({
+          mode,
+          state: mode === 'member' ? 'consent_required' : 'disconnected',
+          user_id: 'operator',
+        });
       }
-      if (String(url).endsWith('/members')) return Response.json([]);
+      if (String(url).endsWith('/members'))
+        return Response.json([
+          { user_id: 'operator', username: 'Operator', state: 'connected' },
+        ]);
       return Response.json([
         {
           server_id: 'example',
@@ -224,15 +235,15 @@ describe('Your connections', () => {
     );
     const panel = el.shadowRoot!;
     await waitUntil(() => !!panel.querySelector('sl-button'));
-    expect(panel.textContent).to.contain('No connection assigned');
+    expect(panel.textContent).to.contain('Unassigned');
     expect(panel.textContent).not.to.contain('Connected');
-    panel.querySelector('sl-button')!.click();
+    panel.querySelectorAll('sl-button')[1].click();
     await el.updateComplete;
     const select = panel.querySelector('select')!;
-    select.value = 'owner';
+    select.value = 'operator';
     select.dispatchEvent(new Event('change'));
     panel.querySelector('form')!.requestSubmit();
-    await waitUntil(() => panel.textContent!.includes('Owner connection'));
+    await waitUntil(() => panel.textContent!.includes('Awaiting consent'));
   });
 
   it('keeps the self read independent of a denied manager roster', async () => {
@@ -402,7 +413,7 @@ describe('Your connections', () => {
         expect(panel.shadowRoot!.textContent).to.contain(
           'No connection assigned'
         );
-        expect(panel.shadowRoot!.textContent).to.contain('Assign connection');
+        expect(panel.shadowRoot!.textContent).to.contain('Use own connection');
         if (target === 'example') {
           expect(scroll.calledOnce).to.equal(true);
           expect(scroll.firstCall.thisValue).to.equal(
@@ -760,7 +771,8 @@ describe('Your connections', () => {
   it('keeps the assignment draft through a passive update', async () => {
     localStorage.setItem('accessToken', 'inert');
     const fetch = sinon.stub(window, 'fetch').callsFake(async (url) => {
-      if (String(url).endsWith('/members')) return Response.json([]);
+      if (String(url).endsWith('/members'))
+        return Response.json([{ user_id: 'member', username: 'Member' }]);
       if (String(url).includes('/assignments/'))
         return Response.json({
           mode: 'service',
@@ -779,16 +791,16 @@ describe('Your connections', () => {
     await clock.tickAsync(100);
     const root = panel.shadowRoot!;
     Array.from(root.querySelectorAll('sl-button'))
-      .find((b) => b.textContent!.trim() === 'Assign connection')!
+      .find((b) => b.textContent!.trim() === 'Assign member')!
       .click();
     await panel.updateComplete;
     const draft = root.querySelector('select')!;
-    draft.value = 'owner';
+    draft.value = 'member';
     draft.dispatchEvent(new Event('change'));
     const count = fetch.callCount;
     await clock.tickAsync(30100);
     expect(fetch.callCount).to.equal(count);
-    expect(root.querySelector('select')!.value).to.equal('owner');
+    expect(root.querySelector('select')!.value).to.equal('member');
     root.querySelectorAll('form sl-button')[1].click();
     await clock.tickAsync(30100);
     expect(fetch.callCount).to.be.greaterThan(count);
@@ -854,6 +866,7 @@ describe('Your connections', () => {
     await waitUntil(() => !!root.querySelector('sl-button'));
     root.querySelector('sl-button')!.click();
     await panel.updateComplete;
+    root.querySelector('input')!.value = 'synthetic';
     binding = 'replacement';
     root.querySelector('form')!.requestSubmit();
     await waitUntil(() => !!root.querySelector('[role=alert]'));
@@ -926,7 +939,13 @@ describe('Machine connection recovery', () => {
   async function editor(
     panel: UpstreamConnections
   ): Promise<HTMLSelectElement> {
-    panel.shadowRoot!.querySelector('sl-button')!.click();
+    Array.from(panel.shadowRoot!.querySelectorAll('sl-button'))
+      .find((button) =>
+        ['Replace', 'Assign member', 'Review access'].includes(
+          button.textContent!.trim()
+        )
+      )!
+      .click();
     await panel.updateComplete;
     return panel.shadowRoot!.querySelector<HTMLSelectElement>(
       'select[name=user_id]'
@@ -960,10 +979,7 @@ describe('Machine connection recovery', () => {
     assignment = { mode: 'unassigned' };
     const panel = await mount();
     await editor(panel);
-    const mode = panel.shadowRoot!.querySelector('select')!;
-    mode.value = 'member';
-    mode.dispatchEvent(new Event('change'));
-    await panel.updateComplete;
+    expect(panel.shadowRoot!.querySelector('select')!.required).to.equal(true);
     expect(
       panel.shadowRoot!.querySelector('select[name=user_id]')
     ).to.have.property('value', '');
@@ -1101,5 +1117,202 @@ describe('Machine connection recovery', () => {
     await waitUntil(() => !!panel.shadowRoot!.querySelector('[role=alert]'));
     expect(panel.shadowRoot!.querySelector('sl-button,form')).to.be.null;
     expect(panel.shadowRoot!.textContent).not.to.include('Member B');
+  });
+});
+
+describe('Machine connection choices', () => {
+  afterEach(() => {
+    resetConfirmDialogForTests();
+    sinon.restore();
+    localStorage.clear();
+  });
+  async function load(
+    state: string,
+    mode: string,
+    server = false,
+    auth = 'oauth',
+    identity = 'Provider account'
+  ) {
+    localStorage.setItem('accessToken', 'synthetic');
+    const machine = {
+      id: mode === 'unassigned' ? null : 'binding',
+      mode,
+      state,
+      principal_name: 'Worker',
+      kind: 'agent',
+      principal_id: 'worker',
+      user_id: mode === 'service' ? undefined : 'member',
+      provider_identity: identity,
+      last_used_at: '2026-01-01T00:00:00Z',
+      authorization_id: 'revision',
+    };
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      if (init?.method === 'POST' || init?.method === 'PUT')
+        return new Response(null, { status: 204 });
+      if (String(url).endsWith('/members'))
+        return Response.json([
+          { user_id: 'member', username: 'Operator', state: 'connected' },
+        ]);
+      if (String(url).endsWith('/machines')) return Response.json([machine]);
+      if (String(url).includes('/assignments/')) return Response.json(machine);
+      return Response.json([
+        {
+          server_id: 'example',
+          name: 'Reports',
+          auth_type: auth,
+          can_administer: true,
+          state: 'disconnected',
+          assignments: [],
+        },
+      ]);
+    });
+    const panel = await fixture<UpstreamConnections>(
+      html`<upstream-connections
+        .serverId=${server ? 'example' : ''}
+        .principalId=${server ? '' : 'worker'}
+      ></upstream-connections>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => root.textContent?.includes('Reports') === true);
+    return { root, fetch, machine, panel };
+  }
+
+  for (const [state, mode, ...expected] of [
+    ['disconnected', 'unassigned', 'Use own connection', 'Assign member'],
+    ['connected', 'service', 'Replace', 'Disconnect', 'Provider account'],
+    ['connecting', 'service', 'Sign-in in progress'],
+    ['reconnect_required', 'service', 'Reconnect', 'expired or was rejected'],
+    ['consent_required', 'member', 'Operator', 'Awaiting consent'],
+    ['member_unavailable', 'member', 'Refused', 'no longer active'],
+    ['connected', 'owner', 'Legacy owner', 'no recorded consent'],
+    ['confirmation_required', 'service', 'Confirm account', 'Provider account'],
+  ])
+    it(`renders ${mode} in ${state}`, async () => {
+      const { root } = await load(state, mode);
+      for (const text of expected) expect(root.textContent).to.include(text);
+      if (state === 'disconnected')
+        expect(root.querySelector('sl-button')!.textContent).to.include(
+          'Use own connection'
+        );
+    });
+
+  for (const auth of ['api_key', 'bearer'])
+    it(`writes only a fresh ${auth} to the agent assignment`, async () => {
+      const { root, fetch } = await load(
+        'disconnected',
+        'unassigned',
+        false,
+        auth
+      );
+      root.querySelector<HTMLElement>('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('input'));
+      const input = root.querySelector('input')!;
+      expect(input.type).to.equal('password');
+      input.value = 'restricted';
+      root.querySelector('form')!.requestSubmit();
+      await waitUntil(() =>
+        fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')
+      );
+      const request = fetch
+        .getCalls()
+        .find((c) => c.args[1]?.method === 'PUT')!;
+      expect(String(request.args[0])).to.include('/assignments/agent/worker');
+      expect(JSON.parse(request.args[1]!.body as string)).to.deep.equal({
+        mode: 'service',
+        user_id: null,
+        expected_assignment_id: null,
+        token: 'restricted',
+      });
+      expect(input.value).to.equal('');
+    });
+
+  it('asks before enabling an unverified provider account and confirms only the reviewed revision', async () => {
+    const { root, fetch } = await load(
+      'confirmation_required',
+      'service',
+      false,
+      'oauth',
+      ''
+    );
+    const confirm = root.querySelector<HTMLElement>('sl-button')!;
+    confirm.click();
+    expect(await answerConfirmDialog(false)).to.include('Identity unverified');
+    expect(fetch.getCalls().some((c) => c.args[1]?.method === 'POST')).to.equal(
+      false
+    );
+    confirm.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() =>
+      fetch.getCalls().some((c) => c.args[1]?.method === 'POST')
+    );
+    const request = fetch.getCalls().find((c) => c.args[1]?.method === 'POST')!;
+    expect(String(request.args[0])).to.include(
+      '/assignments/agent/worker/confirm'
+    );
+    expect(JSON.parse(request.args[1]!.body as string)).to.deep.equal({
+      authorization_id: 'revision',
+    });
+  });
+
+  for (const action of ['Confirm account', 'Disconnect']) {
+    it(`refuses a stale ${action} after the reviewed binding changes`, async () => {
+      const { root, fetch, machine } = await load(
+        'confirmation_required',
+        'service'
+      );
+      const button = Array.from(root.querySelectorAll('sl-button')).find(
+        (b) => b.textContent!.trim() === action
+      );
+      button!.click();
+      machine.authorization_id = 'replacement';
+      await answerConfirmDialog(true);
+      await waitUntil(() => !!root.querySelector('[role=alert]'));
+      expect(root.querySelector('.machine')).to.be.null;
+      expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+        .true;
+    });
+  }
+
+  it('does not disconnect the next caller after a retarget during confirmation', async () => {
+    const { root, fetch, panel } = await load('connected', 'service');
+    const button = Array.from(root.querySelectorAll('sl-button')).find(
+      (b) => b.textContent!.trim() === 'Disconnect'
+    );
+    button!.click();
+    panel.principalId = 'next';
+    await panel.updateComplete;
+    await answerConfirmDialog(true);
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+      .true;
+  });
+
+  it('does not reassign an unknown dedicated grant as a reconnect', async () => {
+    const { root } = await load('unexpected', 'service');
+    expect(root.textContent).to.include('Status unavailable');
+    expect(root.querySelector('sl-button')).to.be.null;
+  });
+
+  it('sends the reviewed assignment ID on disconnect', async () => {
+    const { root, fetch } = await load('connected', 'service');
+    root.querySelector<HTMLElement>('sl-button[variant=text]')!.click();
+    await answerConfirmDialog(true);
+    await waitUntil(() =>
+      fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')
+    );
+    const req = fetch.getCalls().find((c) => c.args[1]?.method === 'PUT')!;
+    expect(JSON.parse(req.args[1].body)).to.eql({
+      mode: 'unassigned',
+      expected_assignment_id: 'binding',
+    });
+  });
+
+  it('lists callers separately and links to the agent credential row', async () => {
+    const { root } = await load('connected', 'service', true);
+    expect(root.textContent).to.include('Members');
+    expect(root.textContent).to.include('Agents and keys');
+    expect(
+      root.querySelector('a[href*="agents/worker"]')?.getAttribute('href')
+    ).to.include('tab=credentials&assign=example');
   });
 });

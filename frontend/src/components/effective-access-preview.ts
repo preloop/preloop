@@ -264,14 +264,31 @@ export function callPhrase(tool: string, server = ''): string {
   return server ? `${phrase} on ${server}` : phrase;
 }
 
+// The existing wire mode covers personal and explicitly assigned members.
+// Only a successful credential stage identifies the latter.
+export function assignedMember(result: EffectiveAccess): boolean {
+  const upstream = result.credential.upstream;
+  return (
+    upstream?.mode === 'member' &&
+    result.stages.some(
+      (stage) =>
+        stage.key === 'credential' &&
+        stage.outcome === 'pass' &&
+        stage.detail === `Assigned member ${upstream.auth_type} connection`
+    )
+  );
+}
+
 /** Whose provider sign-in a call would use, in plain words. */
 export function signInPhrase(result: EffectiveAccess): string {
   const upstream = result.credential.upstream;
   switch (upstream?.mode) {
     case 'member':
-      return 'It uses the caller’s own sign-in.';
+      return assignedMember(result)
+        ? 'It uses the assigned member’s sign-in.'
+        : 'It uses the caller’s own sign-in.';
     case 'owner':
-      return 'It uses the agent owner’s sign-in.';
+      return 'It uses the owner’s sign-in through a legacy assignment.';
     case 'service':
       return 'It uses a dedicated service connection.';
     case 'shared':

@@ -16,6 +16,7 @@ import type { SetInput } from '../services/tool-sets';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
   afterSignIn,
+  assignedMember,
   callPhrase,
   decidingPhrase,
   OUTCOME_WORD,
@@ -90,11 +91,13 @@ export function identityPhrase(
   const upstream = preview.credential?.upstream;
   switch (upstream?.mode) {
     case 'member':
-      return `${possessive(name)} own sign-in`;
+      return assignedMember(preview)
+        ? 'The assigned member’s sign-in'
+        : `${possessive(name)} own sign-in`;
     case 'pending_signin':
       return `${possessive(name)} own sign-in once connected`;
     case 'owner':
-      return 'The agent owner’s sign-in';
+      return 'The owner’s sign-in through a legacy assignment';
     case 'service':
       return 'A dedicated service connection';
     case 'shared':

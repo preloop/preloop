@@ -1,0 +1,662 @@
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type TemplateResult,
+} from 'lit';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { customElement, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '../../../components/view-header';
+import { confirmDialog, showToast } from '../../../components/confirm-dialog';
+import {
+  permissionGroups,
+  permissionNames,
+  renderRoles,
+  roleStyles,
+} from '../../../components/role-picker';
+import {
+  type UserProfile,
+  fetchWithAuth,
+  getFeatures,
+  getRoles,
+  getUserProfile,
+  invalidateUserProfileCache,
+  onApiCachesInvalidated,
+} from '../../../api';
+import { sameInvitationAccess } from '../../../controllers/invitation-session';
+import { currentConsoleSession } from '../../../console-session';
+import { accessChanged } from '../../../services/people-access';
+import { REST_API_PREFIX } from '../../../api-path';
+import { hasPermission, type UserPermissions } from '../../../permissions';
+import type { Role, RoleListResponse } from '../../../types';
+import { roleLabel, roleTitle } from '../../../utils/role-label';
+import consoleStyles from '../../../styles/console-styles.css?inline';
+
+type Choice = { name: string; label: string };
+
+function sameRole(saved: Role | undefined, expected: Role): boolean {
+  return (
+    saved?.is_system_role === false &&
+    Array.isArray(saved.permissions) &&
+    saved.name.trim() === expected.name.trim() &&
+    (saved.description ?? '').trim() === (expected.description ?? '').trim() &&
+    JSON.stringify(permissionNames(saved).sort()) ===
+      JSON.stringify(permissionNames(expected).sort())
+  );
+}
+
+@customElement('classic-roles-view')
+export class RolesView extends LitElement {
+  @state() private catalog?: RoleListResponse;
+  @state() private loading = true;
+  @state() private error = '';
+  @state() private busy = false;
+  @state() private editing?: Role;
+  @state() private selected = new Set<string>();
+  @state() private search = '';
+  private held: UserPermissions = [];
+  private actor?: UserProfile;
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    roleStyles,
+    css`
+      :host {
+        display: block;
+        font-size: var(--console-text-body);
+      }
+      main {
+        max-width: var(--console-container-max-width);
+        margin: auto;
+      }
+      .row,
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .row {
+        border-bottom: 1px solid var(--console-hairline);
+        padding: 16px 0;
+      }
+      .row > div:first-child {
+        flex: 1;
+        min-width: 200px;
+        overflow-wrap: anywhere;
+      }
+      p {
+        color: var(--console-meta-color);
+        line-height: 1.5;
+        margin: 6px 0;
+      }
+      strong,
+      h2,
+      legend {
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+      }
+      h2 {
+        margin: 0 0 12px;
+      }
+      form {
+        display: grid;
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+        gap: 24px;
+      }
+      aside {
+        position: sticky;
+        top: 16px;
+        align-self: start;
+        max-height: calc(100vh - 100px);
+        overflow: auto;
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+        padding: 20px;
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 32px;
+        cursor: pointer;
+      }
+      fieldset {
+        border: 0;
+        border-top: 1px solid var(--console-hairline);
+        padding: 12px 0;
+        margin: 16px 0;
+        min-width: 0;
+      }
+      legend {
+        padding-right: 12px;
+      }
+      input:not([type='checkbox']) {
+        display: block;
+        box-sizing: border-box;
+        width: 100%;
+        margin: 4px 0 12px;
+        padding: 10px;
+        font: inherit;
+        color: inherit;
+        background: var(--console-surface);
+        border: 1px solid var(--sl-input-border-color);
+        border-radius: var(--sl-border-radius-small);
+      }
+      input[type='checkbox'] {
+        width: 16px;
+        height: 16px;
+        accent-color: var(--sl-color-primary-600);
+      }
+      ul {
+        line-height: 1.6;
+        padding-left: 20px;
+        margin-top: 6px;
+      }
+      .actions {
+        margin: 16px 0;
+      }
+      [role='alert'] {
+        color: var(--sl-color-danger-700);
+      }
+      button {
+        font: inherit;
+        cursor: pointer;
+        border: none;
+        padding: 9px 16px;
+        border-radius: 4px;
+        background: var(--sl-color-primary-600);
+        color: var(--sl-color-neutral-0);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button {
+          --sl-input-height-small: 44px;
+          --sl-input-height-medium: 44px;
+        }
+        label,
+        button,
+        input:not([type='checkbox']),
+        summary,
+        a {
+          min-height: 44px;
+        }
+        a {
+          display: inline-flex;
+          align-items: center;
+        }
+        summary {
+          line-height: 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        form {
+          display: block;
+        }
+        aside {
+          position: static;
+          max-height: none;
+        }
+      }
+    `,
+  ];
+
+  private generation = 0;
+  private unsubscribe?: () => void;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.unsubscribe = onApiCachesInvalidated(() => {
+      this.reset();
+      const generation = this.generation;
+      // The API retires the shared profile after notifying listeners.
+      queueMicrotask(() => {
+        if (
+          generation === this.generation &&
+          localStorage.getItem('accessToken')
+        )
+          void this.load();
+      });
+    });
+    void this.load();
+  }
+
+  disconnectedCallback(): void {
+    this.unsubscribe?.();
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  private reset(): void {
+    ++this.generation;
+    this.catalog = undefined;
+    this.editing = undefined;
+    this.selected = new Set();
+    this.held = [];
+    this.actor = undefined;
+    this.error = '';
+    this.loading = this.busy = false;
+  }
+
+  private async load(): Promise<void> {
+    this.reset();
+    const generation = this.generation;
+    const session = currentConsoleSession();
+    const token = localStorage.getItem('accessToken');
+    const current = () =>
+      this.isConnected &&
+      generation === this.generation &&
+      !session?.cache.disposed &&
+      token === localStorage.getItem('accessToken');
+    this.loading = true;
+    try {
+      if ((await getFeatures()).features?.rbac !== true || !current()) return;
+      const profile = await getUserProfile();
+      if (
+        !current() ||
+        !profile?.id ||
+        !profile.account_id ||
+        profile.enroll_only ||
+        !hasPermission(profile.permissions, 'view_users')
+      )
+        return;
+      const catalog = await getRoles(current, true);
+      if (!current()) return;
+      this.actor = profile;
+      this.held = profile.permissions;
+      this.catalog = catalog;
+    } catch (error) {
+      if (current()) this.error = (error as Error).message;
+    } finally {
+      if (current()) this.loading = false;
+    }
+  }
+
+  private get canManage(): boolean {
+    return (
+      this.catalog?.can_manage === true &&
+      Array.isArray(this.catalog.permissions)
+    );
+  }
+
+  private get groups(): Map<string, Choice[]> {
+    const groups = new Map<string, Choice[]>();
+    for (const p of this.catalog?.permissions ?? []) {
+      const entry = Object.entries(permissionGroups).find(([, labels]) =>
+        Object.prototype.hasOwnProperty.call(labels, p.name)
+      );
+      const title = entry?.[0] ?? roleLabel(p.category);
+      const choices = groups.get(title) ?? [];
+      choices.push({
+        name: p.name,
+        label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
+      });
+      groups.set(title, choices);
+    }
+    return groups;
+  }
+
+  private open(role?: Role): void {
+    if (!this.canManage || (role && role.is_system_role !== false)) return;
+    this.error = '';
+    this.editing = role ?? {
+      id: '',
+      name: '',
+      description: '',
+      permissions: [],
+      is_system_role: false,
+    };
+    this.selected = new Set(permissionNames(this.editing));
+    this.search = '';
+  }
+
+  private canGrant(
+    name: string,
+    catalog = this.catalog,
+    held = this.held
+  ): boolean {
+    const allowed = (grant: string) =>
+      hasPermission(held, grant) &&
+      catalog?.permissions?.some((p) => p.name === grant) === true;
+    return (
+      allowed(name) &&
+      (name !== 'manage_agents' || allowed('manage_own_agents'))
+    );
+  }
+
+  private toggle(name: string, checked: boolean): void {
+    if (!this.canGrant(name) || this.busy) return;
+    const grants = new Set(this.selected);
+    if (checked) grants.add(name);
+    else grants.delete(name);
+    if (checked && name === 'manage_agents') grants.add('manage_own_agents');
+    if (!checked && name === 'manage_own_agents')
+      grants.delete('manage_agents');
+    this.selected = grants;
+  }
+
+  private async write(role: Role, form?: FormData): Promise<void> {
+    if (this.busy || role.is_system_role !== false) return;
+    const generation = this.generation;
+    let token = localStorage.getItem('accessToken');
+    const activeEditor = () =>
+      this.isConnected &&
+      this.canManage &&
+      !currentConsoleSession()?.cache.disposed &&
+      generation === this.generation &&
+      (form
+        ? this.editing === role
+        : this.catalog?.roles.includes(role) === true);
+    const current = () =>
+      activeEditor() &&
+      !!token &&
+      token === localStorage.getItem('accessToken');
+    if (!current()) return;
+    if (
+      !form &&
+      !(await confirmDialog({
+        title: 'Delete role?',
+        message: 'Delete “' + role.name + '”? This cannot be undone.',
+        confirmLabel: 'Delete role',
+        variant: 'danger',
+      }))
+    )
+      return;
+    if (!current() || this.busy) return;
+    this.busy = true;
+    this.error = '';
+    const expected: Role = {
+      ...role,
+      name: String(form?.get('name') ?? role.name),
+      description: String(form?.get('description') ?? role.description ?? ''),
+      permissions: [...this.selected],
+    };
+    try {
+      const verify = async (): Promise<boolean> => {
+        // Check the original role as well as the proposed grants. An unchanged
+        // ID does not imply the same access after another administrator's edit.
+        invalidateUserProfileCache();
+        const profile = await getUserProfile().catch(() => undefined);
+        if (!current()) return false;
+        if (
+          !profile ||
+          !this.actor ||
+          !sameInvitationAccess(this.actor, profile) ||
+          !hasPermission(profile.permissions, 'view_users')
+        ) {
+          this.reset();
+          this.error = 'Access changed. Reload before editing roles.';
+          return false;
+        }
+        const latest = await getRoles(current, true);
+        if (!current()) return false;
+        if (
+          latest.can_manage !== true ||
+          !Array.isArray(latest.permissions) ||
+          (role.id &&
+            !sameRole(
+              latest.roles.find((r) => r.id === role.id),
+              role
+            )) ||
+          (form &&
+            [...permissionNames(role), ...permissionNames(expected)].some(
+              (name) => !this.canGrant(name, latest, profile.permissions)
+            ))
+        )
+          throw new Error(
+            'The role or available permissions changed. Reload and review access before saving.'
+          );
+        return current();
+      };
+      if (!(await verify())) return;
+      const response = await fetchWithAuth(
+        REST_API_PREFIX +
+          '/roles' +
+          (role.id ? '/' + encodeURIComponent(role.id) : ''),
+        {
+          isCurrent: activeEditor,
+          verifySession: async () => {
+            // A successful step-up replaces the token. Recheck the actor,
+            // original role and every grant before the single permitted retry.
+            token = localStorage.getItem('accessToken');
+            if (await verify().catch(() => false)) return true;
+            if (activeEditor()) {
+              this.reset();
+              this.error = 'Access changed. Reload before editing roles.';
+            }
+            return false;
+          },
+          method: form ? (role.id ? 'PUT' : 'POST') : 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: form
+            ? JSON.stringify({
+                name: expected.name,
+                description: expected.description,
+                permissions: expected.permissions,
+              })
+            : undefined,
+        }
+      );
+      if (!response.ok) {
+        const detail = (await response.json().catch(() => ({}))).detail;
+        throw new Error(
+          typeof detail === 'string'
+            ? detail
+            : 'Could not save this role. Check its name and permissions.'
+        );
+      }
+      if (!current()) return;
+      const id = role.id || (await response.json().catch(() => null))?.id;
+      if (!current()) return;
+      invalidateUserProfileCache();
+      currentConsoleSession()?.cache.invalidate('roles');
+      accessChanged();
+      await this.load();
+      if (
+        !this.isConnected ||
+        this.generation !== generation + 1 ||
+        !this.catalog
+      )
+        return;
+      const saved = this.catalog.roles.find((r) => r.id === id);
+      if (
+        !id ||
+        (form
+          ? !sameRole(saved, expected)
+          : saved || this.catalog.total > this.catalog.roles.length)
+      ) {
+        this.error =
+          'Could not verify the saved roles. Reload before trying again.';
+        return;
+      }
+      showToast(form ? 'Role saved.' : 'Role deleted.', 'success');
+    } catch (error) {
+      if (current()) this.error = (error as Error).message;
+    } finally {
+      if (generation === this.generation) this.busy = false;
+    }
+  }
+
+  private preview(grants: Set<string>): TemplateResult {
+    const choices = [...this.groups.values()].flat();
+    return html`<p>Other roles and team memberships can add permissions.</p>
+      ${grants.has('manage_tools') && !grants.has('manage_policies') ? html`<p>This role also needs Change policies to edit tool configurations and rules directly.</p>` : nothing}
+      ${grants.has('view_policies') && !grants.has('manage_policies') ? html`<p>Propose rule changes for approval. Live rules stay unchanged until a policy manager approves.</p>` : nothing}
+      ${[true, false].map(
+        (can) =>
+          html`<strong>${can ? 'Can' : 'Cannot'}</strong>
+            <ul>
+              ${choices.filter((p) => grants.has(p.name) === can).map((p) => html`<li>${p.label}</li>`)}
+            </ul>`
+      )}`;
+  }
+
+  private editor(role: Role): TemplateResult {
+    return html`<form
+      @submit=${(event: SubmitEvent) => {
+        event.preventDefault();
+        void this.write(
+          role,
+          new FormData(event.currentTarget as HTMLFormElement)
+        );
+      }}
+    >
+      <div>
+        <label for="name">Role name</label>
+        <input
+          id="name"
+          name="name"
+          maxlength="100"
+          required
+          pattern=".*\\S.*"
+          .value=${role.name}
+        />
+        <label for="description">Description (optional)</label>
+        <input
+          id="description"
+          name="description"
+          maxlength="1000"
+          .value=${role.description || ''}
+        />
+        <p>You can grant only permissions you hold.</p>
+        <input
+          type="search"
+          aria-label="Find a permission"
+          placeholder="Find a permission"
+          @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value.toLowerCase())}
+        />
+        ${[...this.groups].map(([title, items]) => {
+          const visible = items.filter((p) =>
+            (title + ' ' + p.label + ' ' + p.name)
+              .toLowerCase()
+              .includes(this.search)
+          );
+          return visible.length
+            ? html`<fieldset ?disabled=${this.busy}>
+                <legend>${title}</legend>
+                ${visible.map(
+                  (p) =>
+                    html`<label
+                      ><input
+                        type="checkbox"
+                        .value=${p.name}
+                        .checked=${this.selected.has(p.name)}
+                        ?disabled=${!this.canGrant(p.name)}
+                        @change=${(event: Event) => this.toggle(p.name, (event.target as HTMLInputElement).checked)}
+                      />${p.label}</label
+                    >`
+                )}
+              </fieldset>`
+            : nothing;
+        })}
+      </div>
+      <aside>
+        <h2>Role preview</h2>
+        <div class="actions">
+          <button type="submit" ?disabled=${this.busy}>Save role</button>
+          <sl-button
+            size="small"
+            ?disabled=${this.busy}
+            @click=${() => {
+              this.editing = undefined;
+              this.error = '';
+            }}
+            >Cancel</sl-button
+          >
+        </div>
+        ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+        ${this.preview(this.selected)}
+      </aside>
+    </form>`;
+  }
+
+  render(): TemplateResult {
+    return html`${isNewConsole() ? html`<a href="/console/people/roles">Back to Roles</a>` : nothing}${this.catalogue()}`;
+  }
+
+  private catalogue(): TemplateResult {
+    if (this.loading) return html`<p role="status">Loading roles…</p>`;
+    const catalog = this.catalog;
+    if (!catalog)
+      return html`<main>
+        ${this.error || 'Role management is unavailable for this account.'}
+      </main>`;
+    if (
+      !catalog.permissions?.length ||
+      catalog.roles.some(
+        (role) =>
+          typeof role.is_system_role !== 'boolean' ||
+          !Array.isArray(role.permissions)
+      )
+    )
+      return html`<view-header headerText="Roles" width="narrow"></view-header>
+        <main>
+          <p>
+            These roles are available to compare. Role editing is unavailable.
+          </p>
+          ${renderRoles(catalog.roles)}
+        </main>`;
+    return html`<view-header
+        width="narrow"
+        headerText=${this.editing ? (this.editing.id ? 'Edit role' : 'Create role') : 'Roles'}
+      >
+        ${this.canManage && !this.editing ? html`<sl-button slot="main-column" variant="primary" ?disabled=${this.busy} @click=${() => this.open()}>Create role</sl-button>` : nothing}
+      </view-header>
+      <main>
+        ${
+          this.editing
+            ? this.editor(this.editing)
+            : html`
+                ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+                <p>
+                  Assign roles when inviting people or managing users and teams.
+                </p>
+                ${[false, true].map(
+                  (system) =>
+                    html`<section>
+                      <h2>${system ? 'System roles' : 'Custom roles'}</h2>
+                      ${!system && !catalog.roles.some((r) => !r.is_system_role) ? html`<p>No custom roles yet.</p>` : nothing}
+                      ${catalog.roles
+                        .filter((r) => r.is_system_role === system)
+                        .map(
+                          (role) =>
+                            html`<div class="row">
+                              <div>
+                                <strong>${roleTitle(role)}</strong>
+                                <p>${role.description}</p>
+                                <details>
+                                  <summary>
+                                    ${permissionNames(role).length}
+                                    ${permissionNames(role).length === 1 ? 'permission' : 'permissions'}
+                                  </summary>
+                                  ${this.preview(new Set(permissionNames(role)))}
+                                </details>
+                              </div>
+                              ${
+                                !system && this.canManage
+                                  ? html`<sl-button
+                                        size="small"
+                                        ?disabled=${this.busy}
+                                        data-edit
+                                        @click=${() => this.open(role)}
+                                        >Edit</sl-button
+                                      >
+                                      <sl-button
+                                        size="small"
+                                        ?disabled=${this.busy}
+                                        @click=${() => void this.write(role)}
+                                        >Delete</sl-button
+                                      >`
+                                  : nothing
+                              }
+                            </div>`
+                        )}
+                    </section>`
+                )}
+              `
+        }
+      </main>`;
+  }
+}

@@ -858,6 +858,7 @@ def test_reassigned_owner_and_consent(
     """A transfer cannot borrow an old owner or a member pending consent."""
     from tests.endpoints.test_session_saved_search_api import _colleague
     from preloop.models.crud import upstream_connections as connections, crud_mcp_server
+    from preloop.models.crud.base import CRUDBase
 
     other = _colleague(db_session, test_user.account_id)
     db_session.commit()
@@ -876,15 +877,31 @@ def test_reassigned_owner_and_consent(
         )
         assert row
         row.state = "connected"
-        connections.assign(
-            db_session,
-            server,
-            agent_id=agent_id,
-            key_id=None,
-            mode=mode,
-            user_id=test_user.id,
-            token=None,
-        )
+        if mode == "owner":
+            # Only historical rows can have owner mode. New requests require
+            # the named member's consent, even for the current agent owner.
+            connections.clear_machine(
+                db_session, server_id=server.id, agent_id=agent_id
+            )
+            CRUDBase(models.UpstreamAssignment).create(
+                db_session,
+                obj_in=dict(
+                    server_id=server.id,
+                    agent_id=agent_id,
+                    connection_id=row.id,
+                    mode="owner",
+                ),
+            )
+        else:
+            connections.assign(
+                db_session,
+                server,
+                agent_id=agent_id,
+                key_id=None,
+                mode=mode,
+                user_id=test_user.id,
+                token=None,
+            )
         db_session.commit()
         current = client.get(path + "/access").json()
         link = current["connections"][0]
@@ -902,6 +919,18 @@ def test_reassigned_owner_and_consent(
             "blocked" if mode == "member" else "allowed"
         )
         assert client.get(path + "/access").json() == current
+        if mode == "member":
+            (assignment,) = connections.assignments(
+                db_session, server, agent_id=agent_id
+            )
+            connections.consent(db_session, server, assignment["id"], test_user.id)
+            db_session.commit()
+            payload["revision"] = client.get(path + "/access").json()["revision"]
+            allowed = client.post(path + "/access/preview", json=payload).json()
+            for side in ("before", "preview"):
+                sample = allowed["samples"][0][side]
+                assert sample["outcome"] == "allowed"
+                assert sample["credential"]["upstream"]["mode"] == "member"
     transfer = dict(access_revision=projected["revision"], owner_user_id=str(other.id))
     assert (
         client.patch(path, json=dict(transfer, owner_user_id=None)).status_code == 422

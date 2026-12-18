@@ -22,6 +22,7 @@ from preloop.models.crud import (
     crud_api_key,
     crud_tool_access_rule,
     managed_agent_auth,
+    upstream_connections,
     tool_sets,
 )
 from preloop.models.db.session import get_db_session
@@ -443,6 +444,11 @@ def _subject(
         return Subject(kind="agent", id=str(agent.principal_id)), binding
     if context.get("credential_kind") or context.get("runtime_principal"):
         raise HTTPException(403, "Choose a personal tool-call key.")
+    try:
+        # A detached credential link cannot be treated as a personal key.
+        upstream_connections.standalone_principal(db, user.account_id, key.id)
+    except upstream_connections.ConnectionUnavailableError:
+        raise HTTPException(403, "Choose an active tool-call key.") from None
     return Subject(kind="member", id=str(user.id)), binding
 
 

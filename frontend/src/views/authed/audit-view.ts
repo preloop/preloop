@@ -1722,6 +1722,35 @@ export class AuditView extends AuthedElement {
     const identity = details?.upstream_identity as
       Record<string, unknown> | undefined;
     if (!identity) return '';
+    if (typeof identity.source === 'string') {
+      const sources: Record<string, string> = {
+        shared: 'Shared',
+        member: 'Member',
+        agent_owned: 'Agent',
+        key_owned: 'API key',
+        assigned_member: 'Assigned member',
+        none: 'None',
+      };
+      const name = sources[identity.source];
+      if (name) {
+        const owner =
+          typeof identity.owner_id === 'string'
+            ? identity.source === 'member' ||
+              identity.source === 'assigned_member'
+              ? this._getUserDisplay(identity.owner_id)
+              : identity.owner_id.slice(0, 8)
+            : '';
+        const assignment =
+          typeof identity.assignment_id === 'string'
+            ? 'assignment ' + identity.assignment_id.slice(0, 8)
+            : '';
+        const reason =
+          typeof identity.state === 'string'
+            ? identity.state.replace(/_/g, ' ')
+            : '';
+        return [name, owner, assignment, reason].filter(Boolean).join(' · ');
+      }
+    }
     if (identity.mode === 'member' && typeof identity.user_id === 'string')
       return this._getUserDisplay(identity.user_id);
     if (

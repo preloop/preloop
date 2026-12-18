@@ -50,7 +50,7 @@ async def test_service_sign_in_return(
         db=db_session,
     )
     path = (
-        f"/console/agents/{target}?tab=tools&assign={server}"
+        f"/console/agents/{target}?tab=credentials&assign={server}"
         if kind == "agent"
         else f"/console/settings/api-keys/{target}?assign={server}"
     )

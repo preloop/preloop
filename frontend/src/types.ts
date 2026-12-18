@@ -1148,6 +1148,7 @@ export interface ManagedAgentModelBindingSummary {
 }
 
 export interface ManagedAgentUsageAggregate {
+  model_requests?: number;
   session_count: number;
   total_requests: number;
   successful_requests: number;
@@ -2809,6 +2810,8 @@ export interface Role {
 }
 
 export interface RoleListResponse {
+  can_manage?: boolean;
+  permissions?: { name: string; category: string; description?: string }[];
   roles: Role[];
   total: number;
 }

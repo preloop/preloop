@@ -1200,6 +1200,8 @@
   resend_invitation_api_v1_invitations__invitation_id__resend_post
 - P POST /api/v1/invitations/accept
   accept_invitation_api_v1_invitations_accept_post
+- H POST /api/v1/invitations/accept/existing
+  join_with_existing_account_api_v1_invitations_accept_existing_post
 - H POST /api/v1/invitations/accept/sso
   accept_sso_invitation_api_v1_invitations_accept_sso_post
 - R GET /api/v1/invitations/public/{token}
@@ -1386,6 +1388,8 @@
   get_policy_notice_summary_api_v1_policies_notices_summary_get
 - H GET /api/v1/policies/proposals
   pending_api_v1_policies_proposals_get
+- H POST /api/v1/policies/proposals
+  propose_api_v1_policies_proposals_post
 - H POST /api/v1/policies/proposals/{pid}/apply
   apply_api_v1_policies_proposals__pid__apply_post
 - H POST /api/v1/policies/proposals/{pid}/decline
@@ -1808,14 +1812,20 @@
   set_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__put
 - P POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/authorize-token
   authorize_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__authorize_token_post
+- H POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm
+  confirm_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__confirm_post
 - P POST /api/v1/upstream-connections/{server_id}/authorize-token
   authorize_member_api_v1_upstream_connections__server_id__authorize_token_post
 - P POST /api/v1/upstream-connections/{server_id}/consent/{assignment_id}
   record_consent_api_v1_upstream_connections__server_id__consent__assignment_id__post
+- H GET /api/v1/upstream-connections/{server_id}/machines
+  list_machines_api_v1_upstream_connections__server_id__machines_get
 - R GET /api/v1/upstream-connections/{server_id}/members
   list_members_api_v1_upstream_connections__server_id__members_get
 - P DELETE /api/v1/upstream-connections/{server_id}/members/{user_id}
   revoke_member_api_v1_upstream_connections__server_id__members__user_id__delete
+- H GET /api/v1/upstream-connections/{server_id}/mode-change
+  preview_mode_change_api_v1_upstream_connections__server_id__mode_change_get
 - P POST /api/v1/upstream-connections/{server_id}/shared-authorize-token
   authorize_shared_api_v1_upstream_connections__server_id__shared_authorize_token_post
 - P PUT /api/v1/upstream-connections/{server_id}/token

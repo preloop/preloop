@@ -34,6 +34,9 @@ export function assignableKey(key: ApiKey): boolean {
   return (
     !!key.id &&
     boundAgent(key) !== '' &&
+    ('canCallTools' in key
+      ? key.canCallTools === true
+      : allowsToolCalls(key.scopes)) &&
     !['revoked', 'expired', 'retired', 'inactive'].includes(
       key.activity_status || ''
     ) &&

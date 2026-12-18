@@ -66,7 +66,7 @@ describe('LitApp routing', () => {
     localStorage.setItem('refreshToken', 'test-refresh-token');
     localStorage.setItem('preloop:disableTelemetry', 'true');
 
-    fetchStub.resetHistory();
+    fetchStub.reset();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.endsWith('/auth/users/me'))
@@ -717,7 +717,7 @@ describe('LitApp routing', () => {
       'checks directory access before handing Roles to ' + target,
       async () => {
         const host = permissions.length
-          ? 'user-management-view'
+          ? 'classic-roles-view'
           : 'dashboard-view';
         await prepareConsoleRoute(host);
         resetConsolePreferencesForTest();
@@ -728,7 +728,7 @@ describe('LitApp routing', () => {
               features: { user_management: true, rbac: true },
             });
           if (url.includes('/users?')) return Response.json({ users: [] });
-          if (url.endsWith('/roles')) return Response.json({ roles: [] });
+          if (url.includes('/roles?')) return Response.json({ roles: [] });
           if (url.endsWith('/auth/users/me'))
             return Response.json({
               id: 'member',
@@ -751,7 +751,7 @@ describe('LitApp routing', () => {
           await waitUntil(() =>
             app
               .shadowRoot!.querySelector(host)
-              ?.shadowRoot?.querySelector('details.people-options[open]')
+              ?.shadowRoot?.textContent?.includes('available to compare')
           );
         } else {
           expect(
@@ -964,6 +964,111 @@ describe('LitApp routing', () => {
       );
     });
   }
+
+  for (const choice of [null, false, true]) {
+    it(`opens Roles without user management and follows the alias (frame=${choice})`, async () => {
+      const { release } = holdChoice(choice);
+      fetchStub
+        .withArgs('/api/v1/roles')
+        .callsFake(async () => Response.json({ roles: [], total: 0 }));
+      fetchStub
+        .withArgs('/api/v1/features')
+        .callsFake(async () => Response.json({ features: { rbac: true } }));
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        Response.json({
+          id: 'member',
+          account_id: 'account',
+          permissions: ['view_users'],
+        })
+      );
+      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+        Response.json({
+          scope: 'one',
+          children: { people: ['roles'] },
+          exists: { people: true },
+          sections: [],
+        })
+      );
+      fetchStub
+        .withArgs('/api/v1/roles?include_permissions=true')
+        .callsFake(async () =>
+          Response.json({
+            roles: [
+              {
+                id: 'one',
+                name: 'reader',
+                is_system_role: false,
+                permissions: ['view_tools'],
+              },
+            ],
+            permissions: [{ name: 'view_tools', category: 'tools' }],
+            can_manage: true,
+          })
+        );
+      history.replaceState(
+        {},
+        '',
+        choice ? '/console/people/roles' : '/console/settings/roles'
+      );
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      release();
+      const shell = () => el.shadowRoot!.querySelector('console-shell');
+      if (choice) {
+        const link = () =>
+          shell()
+            ?.querySelector('roles-view')
+            ?.shadowRoot?.querySelector<HTMLAnchorElement>(
+              'a[href*="editor=custom"]'
+            );
+        await waitUntil(() => !!link());
+        await router.render(link()!.getAttribute('href')!);
+        expect(customElements.get('roles-view')).not.to.equal(
+          customElements.get('classic-roles-view')
+        );
+      }
+      const page = () =>
+        shell()?.querySelector('classic-roles-view')?.shadowRoot;
+      await waitUntil(
+        () => !!page()?.querySelector('[data-edit]'),
+        'role catalogue',
+        { timeout: 5000 }
+      );
+      expect(page()!.textContent).to.include('Reader');
+      expect(page()!.host.checkVisibility()).to.be.true;
+      page()!.querySelector<HTMLElement>('[data-edit]')!.click();
+      await waitUntil(() => !!page()?.querySelector('form'));
+      page()!.querySelector<HTMLElement>('form sl-button')!.click();
+      await waitUntil(() => !page()?.querySelector('form'));
+      await router.render('/console/people/%72oles?filter=tools#access', {
+        history: 'push',
+      });
+      expect(location.pathname).to.equal('/console/people/roles');
+      expect(location.hash).to.equal('#access');
+      expect(shell()!.querySelector('user-detail-view')).to.be.null;
+      expect(
+        fetchStub
+          .getCalls()
+          .some(
+            (c) =>
+              c.args[1]?.method === 'POST' &&
+              String(c.args[0]).includes('/roles')
+          )
+      ).to.be.false;
+    });
+  }
+
+  it('refuses the Roles alias without RBAC before any catalogue read', async () => {
+    const { release, calls } = holdChoice(true);
+    history.replaceState({}, '', '/console/people/roles');
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    release();
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('roles-view')
+        ?.shadowRoot?.textContent?.includes('no role controls')
+    );
+    expect(calls.some((url) => url.includes('/roles'))).to.be.false;
+  });
 
   it('resolves a cold Sessions link once, after the frame and identity', async () => {
     await prepareConsoleRoute('runtime-sessions-view');

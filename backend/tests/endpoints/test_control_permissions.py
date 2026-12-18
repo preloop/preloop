@@ -501,13 +501,17 @@ def test_control_permission_allows_primary_and_holder(
     body: dict[str, Any] | None,
     permission_name: str,
 ) -> None:
+    required = [permission_name]
+    if path.startswith("/account/governance/flows/") or path.endswith("/governance"):
+        required.append("manage_policies")
     if identity == "primary":
         row = crud_account.get(db_session, id=member.account_id)
         crud_account.update(
             db_session, db_obj=row, obj_in={"primary_user_id": member.id}
         )
     else:
-        grant_permission(db_session, member, permission_name)
+        for name in required:
+            grant_permission(db_session, member, name)
     passed: list[str] = []
 
     def check(db: Session, user: models.User, name: str) -> None:
@@ -520,7 +524,7 @@ def test_control_permission_allows_primary_and_holder(
     monkeypatch.setattr(runners, "evaluate_fleet_findings", MagicMock())
     monkeypatch.setattr(runner_sessions, "_service", None)
     response = control_client.request(method, f"/api/v1{path}", json=body)
-    assert passed == [permission_name]
+    assert passed == required
     # Referenced resources are deliberately absent; the permission must pass
     # before the route's existing resource and service availability checks.
     assert response.status_code in {200, 201, 204, 400, 404, 409, 503}, response.text
@@ -575,6 +579,9 @@ async def test_execution_commands_check_permission_before_publication(
 
     if identity == "denied_with_rbac":
         use_ee_fallback(monkeypatch)
+        if transport == "execution":
+            # Reach command authorization through the read-protected socket.
+            grant_permission(db_session, member, "view_flows")
     if identity == "primary":
         row = crud_account.get(db_session, id=member.account_id)
         crud_account.update(

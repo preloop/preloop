@@ -10,7 +10,7 @@ import {
   type ConnectedMcpClient,
   type UserProfile,
 } from '../api';
-import { hasPermission } from '../permissions';
+import { canManageServer, hasPermission } from '../permissions';
 import {
   assignmentBlocker,
   toolSetRequest,
@@ -535,7 +535,13 @@ export class McpConnectionSetup extends LitElement {
             server.status !== 'disabled' &&
             oauthPending &&
             (diagnostic || server.connection_state !== 'connecting') &&
-            this.can('edit_mcp_servers')
+            canManageServer(
+              this.user?.permissions,
+              this.user?.id,
+              server,
+              'edit_mcp_servers'
+            ) &&
+            !!this.user
               ? html`<sl-button
                   size="small"
                   @click=${() => this.send('setup-connect-server', server.id)}
@@ -546,7 +552,13 @@ export class McpConnectionSetup extends LitElement {
           ${
             canManageDiscovery &&
             server.status === 'error' &&
-            this.can('edit_mcp_servers')
+            canManageServer(
+              this.user?.permissions,
+              this.user?.id,
+              server,
+              'edit_mcp_servers'
+            ) &&
+            !!this.user
               ? html`<sl-button
                   size="small"
                   @click=${() => this.send('setup-edit-server', server.id)}
@@ -558,7 +570,13 @@ export class McpConnectionSetup extends LitElement {
             (canManageDiscovery || keepRow) &&
             server.status !== 'disabled' &&
             !oauthPending &&
-            this.can('manage_mcp_servers')
+            canManageServer(
+              this.user?.permissions,
+              this.user?.id,
+              server,
+              'manage_mcp_servers'
+            ) &&
+            !!this.user
               ? html`<sl-button
                   size="small"
                   data-discovery

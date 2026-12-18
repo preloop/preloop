@@ -84,7 +84,8 @@ export function consolePage(
         page.tabs.push({ ...(members ?? invitations)!, label: 'Members' });
       const teams = links.find((item) => item.label === 'Teams');
       if (teams) page.tabs.push(teams);
-      if (members) page.tabs.push(link('Roles', 'people/roles'));
+      const roles = links.find((item) => item.label === 'Roles');
+      if (roles) page.tabs.push(roles);
       page.tabs.push(...links.filter((item) => item.label === 'Access'));
       page.current =
         legacy === 'settings/teams'

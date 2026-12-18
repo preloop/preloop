@@ -325,7 +325,8 @@ export class ApiKeyView extends LitElement {
         Provider assignment unavailable. Ask an account admin to check the key
         and service in Connections.
       </p>`;
-    return isNewConsole()
+    return isNewConsole() &&
+      row.user_id !== currentConsoleSession()?.cache.scope.effectivePerson
       ? html`<a href=${assignmentHref(row.id, this.assignmentTarget)}
           >Review provider assignments in Connections</a
         >`
@@ -455,6 +456,14 @@ export class ApiKeyView extends LitElement {
     this.error = null;
 
     try {
+      if (this.assignmentTarget) {
+        // Assignment links use the administrator's scoped directory, never
+        // the creator's activity, cost, credentials or governance endpoints.
+        const row = await managedConnection('key:' + id);
+        if (version === this.generation && id === this.keyId)
+          this.recovery = row;
+        return;
+      }
       let startDate: string | undefined;
       const now = new Date();
       if (this.budgetTimeRange === 'day') {
@@ -531,17 +540,6 @@ export class ApiKeyView extends LitElement {
       }
     } catch (err: any) {
       if (version !== this.generation) return;
-      if (
-        this.assignmentTarget &&
-        hasPermission(session?.permissions, 'manage_account')
-      ) {
-        const row = await managedConnection('key:' + id).catch(() => undefined);
-        if (version !== this.generation || id !== this.keyId) return;
-        // Only a different owner's visible row needs the management route.
-        // Never restore the caller's own controls after a failed detail read.
-        if (row && row.user_id !== session?.cache.scope.effectivePerson)
-          this.recovery = row;
-      }
       this.apiKey = null;
       if (session?.enabled) {
         session.cache.invalidate('api-key', 'api-keys', 'api-keys.count');
@@ -974,6 +972,15 @@ export class ApiKeyView extends LitElement {
         </div>
       `;
     }
+
+    if (this.assignmentTarget)
+      return html`<div class="container">
+        <view-header headerText="API key"></view-header>
+        ${this.renderRecovery()}
+        <sl-button href=${consoleHref('/console/settings/api-keys')}
+          >Back to API keys</sl-button
+        >
+      </div>`;
 
     if (this.error) {
       return html`

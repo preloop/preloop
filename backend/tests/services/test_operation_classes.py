@@ -75,6 +75,24 @@ def test_drift(schema: dict[str, Any], path: str, method: str) -> None:
     assert not candidate.operations["unreviewed"].reviewed
 
 
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("POST", "/api/v1/invitations/accept/existing"),
+        ("POST", "/api/v1/policies/proposals"),
+        (
+            "POST",
+            "/api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm",
+        ),
+        ("GET", "/api/v1/upstream-connections/{server_id}/machines"),
+        ("GET", "/api/v1/upstream-connections/{server_id}/mode-change"),
+    ],
+)
+def test_console_decisions_are_person_only(method: str, path: str) -> None:
+    """Membership, caller and proposal decisions stay human-only."""
+    assert classify(method, path) == Kind.PERSON_ONLY
+
+
 def test_deployed_schema() -> None:
     """Check application routes, including any installed plugin routes."""
     build_manifest(create_app().openapi()).require_coverage()

@@ -58,6 +58,8 @@ from preloop.services.member_connections import (
     SignInRequiredError,
     check_dispatch,
     select_connection,
+    matches_approval,
+    machine_recovery,
 )
 from preloop.services.mcp_client_pool import get_mcp_client_pool
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
@@ -821,7 +823,12 @@ async def _prepare_grant_dispatch(
             server = _resolve_proxied_tool_server(db, account_id, tool_name)
             if server is None:
                 return None
-            identity = {"mode": "shared"}
+            identity = {
+                "mode": "shared",
+                "source": "shared",
+                "owner_kind": "server",
+                "owner_id": str(server.id),
+            }
             version = None
             per_member = getattr(server, "connection_mode", "shared") == "per_member"
             if per_member:
@@ -890,6 +897,7 @@ async def _prepare_grant_dispatch(
                 snapshot.client_config["server_id"],
                 snapshot.server_name,
                 reason=getattr(error, "reason", None) or "reconnect_required",
+                **machine_recovery(snapshot.identity, caller),
             ) from None
         snapshot.client_config["auth_config"] = current.config
     return snapshot, await _evaluate_snapshot_grant(snapshot) if introspect else None
@@ -1682,6 +1690,8 @@ _WRAPPER_NAMESPACE_KEYS = (
     "_record_grant_denial",
     "GrantResult",
     "SignInRequiredError",
+    "matches_approval",
+    "machine_recovery",
     "grant_introspector",
     "param_names",
     "logger",
@@ -2843,7 +2853,7 @@ async def proxied_tool_wrapper({params_str}):
         return _wrapper_tool_error(denial, status="refused")
     from preloop.services.dynamic_fastmcp import _approved_mcp_route, _approved_identity
     approved_route = _approved_mcp_route.get()
-    if approved_route is not None and snapshot.identity != (_approved_identity.get() or {{"mode": "shared"}}):
+    if approved_route is not None and not matches_approval(snapshot.identity, _approved_identity.get()):
         return _wrapper_tool_error("Access denied: approved upstream identity changed", status="refused")
     if approved_route is not None and (
         snapshot.client_config["server_id"] != approved_route[0]
@@ -2970,6 +2980,12 @@ async def proxied_tool_wrapper({params_str}):
         outcome = _proxied_exception_outcome(
             cause, server_id=None if snapshot.identity.get("connection_id") else locals().get("server_id"), unavailable=unavailable
         )
+        if snapshot.identity.get("assignment_id") and getattr(cause, "status_code", None) == 401:
+            error = SignInRequiredError(snapshot.client_config["server_id"], server_label,
+                reason="reconnect_required", **machine_recovery(snapshot.identity, user_context))
+            result = _wrapper_tool_error(str(error), status=outcome)
+            result.structured_content = error.details
+            return result
         if isinstance(cause, MCPToolOutcomeUnknownError):
             return _wrapper_tool_error(str(cause), status=outcome)
         from preloop.services.external_approval import scope_refusal_detail
@@ -3005,6 +3021,8 @@ async def proxied_tool_wrapper({params_str}):
             "_record_grant_denial": _record_grant_denial,
             "GrantResult": GrantResult,
             "SignInRequiredError": SignInRequiredError,
+            "matches_approval": matches_approval,
+            "machine_recovery": machine_recovery,
             "grant_introspector": grant_introspector,
             "param_names": param_names,
             "logger": logger,
@@ -4704,14 +4722,37 @@ async def proxied_tool_wrapper({params_str}):
         if outbox_enabled() and audit_fields is None:
             raise ValueError("Durable tool outcomes require audit fields")
         durable_fields = audit_fields if outbox_enabled() else None
+        agent_id = getattr(user_context, "managed_agent_id", None)
+        if getattr(user_context, "runtime_principal_type", None) == "managed_agent":
+            agent_id = user_context.runtime_principal_id
+        completed = bool(
+            agent_id and status in {TOOL_CALL_STATUS_SUCCEEDED, TOOL_CALL_STATUS_FAILED}
+        )
+
+        def record_request(db: Session) -> None:
+            """Count once at completion, whether or not a runtime session exists."""
+            if completed:
+                from preloop.models.crud import crud_managed_agent
+
+                crud_managed_agent.record_mcp_call(
+                    db,
+                    account_id=user_context.account_id,
+                    agent_id=str(agent_id),
+                    api_key_id=user_context.api_key_id,
+                    succeeded=status == TOOL_CALL_STATUS_SUCCEEDED,
+                    elapsed_ms=elapsed_ms,
+                )
+
         if not getattr(user_context, "runtime_session_id", None):
-            if durable_fields is not None:
+            if durable_fields is not None or completed:
                 from preloop.models.db.session import get_session_factory
 
                 with get_session_factory()() as db:
-                    get_audit_service().enqueue_in_transaction(
-                        db, "log_tool_call", **durable_fields
-                    )
+                    record_request(db)
+                    if durable_fields is not None:
+                        get_audit_service().enqueue_in_transaction(
+                            db, "log_tool_call", **durable_fields
+                        )
                     db.commit()
             return
 
@@ -4792,6 +4833,7 @@ async def proxied_tool_wrapper({params_str}):
         persisted_tool_name = client_tool_name
         db = next(get_db())
         try:
+            record_request(db)
             activity = crud_runtime_session_activity.log_tool_call(
                 db,
                 account_id=user_context.account_id,
@@ -5582,8 +5624,8 @@ async def proxied_tool_wrapper({params_str}):
                     }
                 ):
                     return "Access denied: approved runtime resource changed"
-                if snapshot and snapshot.identity != (
-                    approved_identity or {"mode": "shared"}
+                if snapshot and not matches_approval(
+                    snapshot.identity, approved_identity
                 ):
                     return "Access denied: approved upstream identity changed"
                 decision = await evaluate_policy_async(

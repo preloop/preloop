@@ -4076,7 +4076,10 @@ describe('AgentDetailView', () => {
         });
         const route = (tab: string) => ({
           params: { agentId: 'agent-1' },
-          search: '?tab=' + tab,
+          search:
+            '?tab=' +
+            tab +
+            (['tools', 'credentials'].includes(tab) ? '&assign=reports' : ''),
         });
         try {
           const el = document.createElement(
@@ -4096,6 +4099,10 @@ describe('AgentDetailView', () => {
             await el.updateComplete;
             await waitUntil(() => panels().length === 1);
             expect(panels()[0]).to.have.property('principalId', 'agent-1');
+            expect(panels()[0]).to.have.property(
+              'focusServer',
+              ['tools', 'credentials'].includes(tab) ? 'reports' : ''
+            );
             expect(root.querySelector('agent-credentials-card')).to.equal(card);
           }
           if (enabled) {
