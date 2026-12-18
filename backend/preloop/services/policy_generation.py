@@ -46,8 +46,9 @@ from preloop.services.policy.schema import (
     is_known_tool_source,
 )
 from preloop.services.tool_access_intent import (
-    class_actions,
+    Action,
     class_action,
+    class_actions,
     classify_tool,
     intent_problem,
 )
@@ -293,6 +294,7 @@ class PolicyGenerationService:
                 workflows=workflows,
                 include_current_config=include_current_config,
                 scope_mcp_server_name=scope_mcp_server_name,
+                scope_tool_name=scope_tool_name,
             )
         schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
         context_block = ""
@@ -350,6 +352,14 @@ class PolicyGenerationService:
         if base is None:
             return None
         server = plan.scope.server if plan.scope else None
+        if not server and not plan.include_current_config:
+            standalone = edit_scope(
+                plan.prompt,
+                base,
+                plan.inventory,
+                scope_server=plan.scope_mcp_server_name,
+            )
+            server = standalone.server if standalone else None
         if plan.scope_mcp_server_name and not server:
             server = plan.inventory._server(plan.scope_mcp_server_name)
             if not server:
@@ -362,15 +372,14 @@ class PolicyGenerationService:
         current = {tool_key(t): t for t in base.tools or []}
         entries = [server] if server else plan.inventory.servers.values()
         for entry in entries:
+            decisions = entry.class_decisions(actions)
             for tool in entry.tools.values():
                 key = (entry.name.lower(), tool.name)
-                if plan.scope and key not in plan.scope.tools:
-                    continue
                 if plan.scope_tool_name and tool.name != plan.scope_tool_name:
                     continue
-                action = class_action(actions, tool.access.kind)
+                action = decisions[tool.name]
                 old = current.get(key)
-                if not action or (old and not old.enabled):
+                if not action:
                     continue
                 scope.tools.append(key)
                 # Retain argument-specific protections and existing blocks.
@@ -394,11 +403,17 @@ class PolicyGenerationService:
             result = assemble(base, scope, Proposal(rules, {}))
         except RuleEditError as exc:
             raise PolicyGenerationError(str(exc)) from exc
+        if not plan.include_current_config and plan.current:
+            disabled = {tool_key(t) for t in plan.current.tools or [] if not t.enabled}
+            for target in result.document.tools or []:
+                if tool_key(target) in disabled:
+                    target.enabled = False
         return {
             "yaml": yaml.safe_dump(
                 result.document.model_dump(mode="json", exclude_none=True),
                 sort_keys=False,
             ),
+            "_target_servers": [entry.name for entry in entries],
             "changes": describe_edit(result, plan.inventory),
             "warnings": result.repairs,
             "unchanged_elsewhere": plan.include_current_config,
@@ -411,11 +426,17 @@ class PolicyGenerationService:
         """Review the final proposal, including model answers from either author."""
         if plan.scope is None and "changes" not in result:
             result = self._finish_document(plan, result)
+        scoped = (
+            plan.scope.server.name
+            if plan.scope and plan.scope.server
+            else plan.scope_mcp_server_name
+        )
         result["tool_matches"] = self.tool_matches(
             result["yaml"],
             plan.inventory,
             plan.current if plan.include_current_config else None,
             plan.prompt,
+            target_servers=result.pop("_target_servers", [scoped] if scoped else []),
         )
         return result
 
@@ -425,62 +446,87 @@ class PolicyGenerationService:
         inventory: ToolInventory,
         current: PolicyDocument | None,
         prompt: str,
+        *,
+        target_servers: Sequence[str] = (),
     ) -> list[dict[str, Any]]:
-        """Resolve new rules against the same snapshot used for generation."""
+        """Preview all tools on each target, including dormant and unchanged rules.
+
+        A disabled tool keeps its enabled flag. Its rules describe what would
+        happen on re-enabling it. Only new rules must satisfy the instruction.
+        """
         from preloop.services.policy_evaluator import (
             _evaluate_cel_condition_on_bindings,
         )
 
         document = PolicyDocument.model_validate(yaml.safe_load(yaml_text))
-        before = {tool_key(t): t for t in current.tools or []} if current else {}
-        matches: list[dict[str, Any]] = []
 
-        def record(source: str, name: str, action: str) -> None:
+        def by_target(
+            policy: PolicyDocument | None,
+        ) -> dict[tuple[str, str], ToolDefinition]:
+            """Resolve wildcard entries without overriding more specific routes."""
+            entries: dict[tuple[str, str], ToolDefinition] = {}
+            for entry in policy.tools or [] if policy else []:
+                key = tool_key(entry)
+                if key[0] == "mcp":
+                    owner, _ = inventory.find(*key)
+                    if owner:
+                        key = (owner.name.lower(), entry.name)
+                    entries.setdefault(key, entry)
+                else:
+                    entries[key] = entry
+            return entries
+
+        before = by_target(current)
+        after = by_target(document)
+        targets = {name.lower() for name in target_servers}
+        for key in before.keys() | after.keys():
+            if before.get(key) != after.get(key):
+                server, _ = inventory.find(*key)
+                if server:
+                    targets.add(server.name.lower())
+
+        matches: list[dict[str, Any]] = []
+        expected: dict[str, dict[str, Action | None]] = {}
+
+        def record(
+            source: str,
+            name: str,
+            action: str,
+            *,
+            new: bool = True,
+            conditional: bool = False,
+        ) -> None:
             server, tool = inventory.find(source, name)
+            source = server.name if server else source
+            key = (source.lower(), name)
+            entry = after.get(key) or before.get(key)
             access = tool.access if tool else classify_tool(name)
-            actions = class_actions(prompt, source)
-            incompatible = (
-                action != class_action(actions, access.kind)
-                if actions
-                else intent_problem(prompt, action, access.kind)
-            )
-            if incompatible:
-                raise PolicyGenerationError(
-                    f"{name} does not match the requested access class. "
-                    "Try specifying the tools or actions explicitly."
-                )
+            if new:
+                actions = class_actions(prompt, source)
+                if actions and server and tool:
+                    if source not in expected:
+                        expected[source] = server.class_decisions(actions)
+                    incompatible = action != expected[source][name]
+                elif actions:
+                    incompatible = action != class_action(actions, access.kind)
+                else:
+                    incompatible = intent_problem(prompt, action, access.kind)
+                if incompatible:
+                    raise PolicyGenerationError(
+                        f"{name} does not match the requested access class. "
+                        "Try specifying the tools or actions explicitly."
+                    )
             matches.append(
                 dict(
-                    server=server.name if server else source,
+                    server=source,
                     tool=name,
+                    enabled=entry.enabled if entry else True,
+                    shadowed=tool.shadowed if tool else False,
                     action=action,
+                    conditional=conditional,
                     write_warning=access.warning if action == "allow" else None,
                 )
             )
-
-        for entry in document.tools or []:
-            old = before.get(tool_key(entry))
-            if not entry.enabled or entry == old:
-                continue
-            for condition in entry.conditions or []:
-                if not condition.enabled or condition.expression.lower() == "false":
-                    continue
-                if (
-                    old
-                    and old.enabled
-                    and any(
-                        c.enabled and same_rule(condition, c)
-                        for c in old.conditions or []
-                    )
-                ):
-                    continue
-                record(
-                    entry.source,
-                    entry.name,
-                    str(getattr(condition.action, "value", condition.action)),
-                )
-            if not entry.conditions and entry.approval_workflow:
-                record(entry.source, entry.name, "require_approval")
 
         previous = (
             current.sensitive_data.rules if current and current.sensitive_data else []
@@ -516,11 +562,51 @@ class PolicyGenerationService:
                             "Could not preview the generated tool condition."
                         ) from exc
                     if matched:
+                        targets.add(server.name.lower())
                         record(server.name, name, rule.action_value())
             if len(matches) == initial and inventory.servers:
                 raise PolicyGenerationError(
                     f"Rule {rule.id} matches no current MCP tools."
                 )
+        for key, entry in after.items():
+            old = before.get(key)
+            server, _ = inventory.find(*key)
+            if server is None and (entry == old or not entry.enabled):
+                continue
+            if server and server.name.lower() not in targets:
+                continue
+            for condition in entry.conditions or []:
+                expression = condition.expression.strip().lower()
+                if not condition.enabled or expression == "false":
+                    continue
+                existing = (
+                    old
+                    and (old.enabled or not entry.enabled)
+                    and any(
+                        c.enabled and same_rule(condition, c)
+                        for c in old.conditions or []
+                    )
+                )
+                record(
+                    entry.source,
+                    entry.name,
+                    str(getattr(condition.action, "value", condition.action)),
+                    new=not existing,
+                    conditional=expression != "true",
+                )
+                if expression == "true":
+                    break
+            if entry.approval_workflow and not any(
+                c.enabled for c in entry.conditions or []
+            ):
+                record(entry.source, entry.name, "require_approval", new=entry != old)
+
+        covered = {(m["server"].lower(), m["tool"]) for m in matches}
+        for server in inventory.servers.values():
+            if server.name.lower() in targets:
+                for name in server.tools:
+                    if (server.name.lower(), name) not in covered:
+                        record(server.name, name, "unmatched", new=False)
         return matches
 
     def _finish_document(
@@ -702,7 +788,9 @@ class PolicyGenerationService:
     def inventory(self) -> ToolInventory:
         """The account's MCP tools, read once per service instance."""
         if self._inventory is None:
-            self._inventory = build_tool_inventory(self.db, self.account_id)
+            self._inventory = build_tool_inventory(
+                self.db, self.account_id, include_shadowed=True
+            )
         return self._inventory
 
     def _current_policy(self) -> Optional[PolicyDocument]:
