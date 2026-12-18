@@ -1479,24 +1479,6 @@ export class FlowExecutionView extends LitElement {
       this.dismissRunAction();
   }
 
-  /** Native review recovery: asking, then posting. Blocks a second click. */
-  @state()
-  private pendingAction?: {
-    controller: AbortController;
-    current: () => boolean;
-  };
-
-  private dismissRunAction(): void {
-    const action = this.pendingAction;
-    this.pendingAction = undefined;
-    action?.controller.abort();
-  }
-
-  private recheckRunAction(): void {
-    if (this.pendingAction && !this.pendingAction.current())
-      this.dismissRunAction();
-  }
-
   /**
    * Clock used to render the elapsed time of a still-running execution.
    * Advanced once a second by `durationTickIntervalId` so the Timing card
@@ -5856,13 +5838,11 @@ ${execution.resolved_input_prompt}</pre>
           }).filter(
             (action) =>
               (action.id !== 'open-session' || this.canViewSessions) &&
-              // The case reads execute rights from the server: a person who
-              // may only read the run is not offered Run again.
-              (action.id !== 'retry' || !runCase || runCase.canRetry)
+              (action.id !== 'retry' || !awaitingAccess)
           )}
         ></resource-actions>
         ${
-          this.canRecoverReview(execution)
+          this.canRecoverReview(execution) && !awaitingAccess
             ? html`<sl-button
                 size="small"
                 ?loading=${!!this.pendingAction}
@@ -7108,18 +7088,15 @@ ${log.payload.content}</pre>
       this.executionId?.toLowerCase() === id.toLowerCase() &&
       this.execution?.id === id &&
       this.execution.flow_id === flow_id &&
+      (!this.flow || this.flow.id === flow_id) &&
       this.execution.status === status &&
       this.canRecoverReview(this.execution) &&
       this.recoveryAllowed();
     if (!current()) return;
-    // Without a frame, Classic's profile can expire on either side of the
-    // request. Recheck the live grant after each asynchronous boundary.
-    const needsProfile = () =>
-      !currentConsoleSession() && !currentUserProfile();
-    const renew = () =>
-      current() && needsProfile() ? getUserProfile().catch(() => null) : null;
-    const ready = () => current() && !this.isLoading && !needsProfile();
-    this.pendingAction = { controller, current };
+    const ready = () =>
+      current() && !this.isLoading && this.hasRecoveryProfile();
+    const action: RunAction = { controller, current };
+    this.pendingAction = action;
     try {
       const confirmed = await confirmDialog({
         signal,
@@ -7134,35 +7111,100 @@ ${log.payload.content}</pre>
         returnFocusOnCancel: trigger,
         signal: abort.signal,
       });
-      if (!confirmed) return;
-      await renew();
-      if (!ready()) return;
-      const result = await recoverNativeReview(id, signal, ready);
-      await renew();
-      if (!ready()) return;
-      if (
-        typeof result?.id !== 'string' ||
-        !/^[\w-]+$/.test(result.id) ||
-        result.id.toLowerCase() === id.toLowerCase() ||
-        result.flow_id !== flow_id
-      ) {
-        showToast(
-          'The review did not return a new run. Check the executions list.',
-          'danger'
-        );
+      if (!confirmed || !current()) return;
+      if (!(await this.renewRecoveryAccess()) || !ready()) {
+        if (current())
+          showToast(
+            this.isLoading
+              ? 'The run is refreshing. No request was sent. Try again when it finishes.'
+              : 'We couldn’t verify your access. No request was sent. Try again.',
+            'warning'
+          );
         return;
       }
-      this.openRecoveredRun(result.id);
-    } catch (error) {
-      await renew();
-      if (!ready()) return;
-      showToast(
-        error instanceof Error ? error.message : 'Failed to recover the review',
-        'danger'
-      );
+
+      let outcome: RecoveryOutcome = { unknown: true };
+      action.recoverySent = true;
+      try {
+        const result = await recoverNativeReview(id, signal, ready);
+        if (
+          typeof result?.id === 'string' &&
+          /^[\w-]+$/.test(result.id) &&
+          result.id.toLowerCase() !== id.toLowerCase() &&
+          result.flow_id === flow_id
+        ) {
+          outcome = { child: result.id };
+        }
+      } catch (error) {
+        // A transport or decoding error cannot tell us whether a run exists.
+        if (
+          error instanceof Error &&
+          !(error instanceof TypeError) &&
+          !(error instanceof SyntaxError)
+        )
+          outcome = { refusal: error.message };
+      }
+      await this.finishRecovery(action, outcome);
     } finally {
-      if (this.pendingAction?.controller === controller)
-        this.pendingAction = undefined;
+      if (this.pendingAction === action) this.pendingAction = undefined;
+    }
+  }
+
+  private hasRecoveryProfile(): boolean {
+    return !!currentConsoleSession() || !!currentUserProfile();
+  }
+
+  private async renewRecoveryAccess(): Promise<boolean> {
+    if (this.hasRecoveryProfile()) return true;
+    try {
+      await getUserProfile();
+    } catch {
+      // Only a newer, accepted profile can supersede a failed read.
+      return !!currentUserProfile();
+    }
+    // A superseded response can resolve without updating the cache.
+    return this.hasRecoveryProfile();
+  }
+
+  /** Keep the result private until both the reader and the row are current. */
+  private async finishRecovery(
+    owner: RunAction,
+    outcome: RecoveryOutcome
+  ): Promise<void> {
+    if (this.pendingAction !== owner) return;
+    const { controller, current } = owner;
+    // Consume this continuation before any await, including a double click.
+    const checking = { controller, current, recoverySent: true };
+    this.pendingAction = checking;
+    try {
+      if (!current()) return;
+      const failedCheck =
+        !this.isLoading && !(await this.renewRecoveryAccess());
+      if (!current()) return;
+
+      // Either read can start while we wait for the other. Only a fresh
+      // detail can resume automatically. A failed access check needs a click.
+      if (this.isLoading || !this.hasRecoveryProfile()) {
+        const deferred: RunAction = { ...checking };
+        const resume = () => void this.finishRecovery(deferred, outcome);
+        if (this.isLoading && !failedCheck) deferred.afterRefresh = resume;
+        else deferred.checkAccess = resume;
+        this.pendingAction = deferred;
+        return;
+      }
+
+      if ('child' in outcome) {
+        this.openRecoveredRun(outcome.child);
+      } else {
+        showToast(
+          'refusal' in outcome
+            ? outcome.refusal
+            : 'Could not confirm the recovery result. Check All executions before starting another review.',
+          'danger'
+        );
+      }
+    } finally {
+      if (this.pendingAction === checking) this.pendingAction = undefined;
     }
   }
 

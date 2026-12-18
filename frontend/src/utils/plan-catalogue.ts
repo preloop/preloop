@@ -279,26 +279,3 @@ export function nextStep(steps: PlanStep[]): PlanStep | undefined {
     (step) => step.state === 'waiting' || step.state === 'unknown'
   );
 }
-
-const PHRASES: Record<OutcomeChoice, RegExp> = {
-  approve:
-    /\b(approv\w*|risky|hold\w*|refund\w*|sign[- ]?off|block\w*|tool calls?|permission\w*)\b/i,
-  review: /\b(review\w*|pull requests?|prs?|merge requests?|code review)\b/i,
-  govern:
-    /\b(govern\w*|discover\w*|extensions?|skills?|plugins?|hooks?|shadow|inventory|devices?|machines?)\b/i,
-  automate:
-    /\b(automat\w*|flows?|triage|schedul\w*|workflows?|triggers?|fix(es)? bugs?)\b/i,
-  team: /\b(teams?|roll ?out|invit\w*|colleagues?|sso|single sign[- ]?on|everyone|people)\b/i,
-};
-
-/**
- * Match plain words to the five outcomes locally. No side effects and no
- * model: the person confirms any suggestion with Continue.
- */
-export function matchOutcomes(text: string): OutcomeChoice[] {
-  const words = text.trim();
-  if (!words) return [];
-  return OUTCOME_CARDS.map((card) => card.choice).filter((choice) =>
-    PHRASES[choice].test(words)
-  );
-}
