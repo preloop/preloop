@@ -63,6 +63,7 @@ def test_find_combines_identity_content_and_parent_context(
         account=account,
         payload=SessionFindRequest(query="quasar"),
         actor=SearchActor(),
+        can_search_content=True,
     )
     assert [row.id for row in result.items] == [str(child.id)]
     assert [row.id for row in result.related_sessions] == [str(parent.id)]
@@ -73,6 +74,7 @@ def test_find_combines_identity_content_and_parent_context(
         account=account,
         payload=SessionFindRequest(query="quasar", session_ids=[parent.id]),
         actor=SearchActor(),
+        can_search_content=True,
     )
     assert scoped.items == []
     assert scoped.matching_snippets == {}
@@ -82,6 +84,7 @@ def test_find_combines_identity_content_and_parent_context(
         account=account,
         payload=SessionFindRequest(query="Catalog"),
         actor=SearchActor(),
+        can_search_content=True,
     )
     assert [row.id for row in title.items] == [str(parent.id)]
     with patch(
@@ -92,6 +95,7 @@ def test_find_combines_identity_content_and_parent_context(
             account=account,
             payload=SessionFindRequest(),
             actor=SearchActor(),
+            can_search_content=True,
         )
         search.assert_not_called()
 
@@ -130,6 +134,7 @@ def test_agent_filter_includes_registry_principal(
         account=account,
         payload=SessionFindRequest(agent=str(agent.id)),
         actor=SearchActor(),
+        can_search_content=True,
     )
     assert [row.id for row in response.items] == [str(session.id)]
 
@@ -163,6 +168,7 @@ def test_content_failure_preserves_identity_matches(
             account=account,
             payload=SessionFindRequest(query="Catalog"),
             actor=SearchActor(),
+            can_search_content=True,
         )
     assert [row.id for row in result.items] == [session_id]
     assert result.search_warning
@@ -218,6 +224,7 @@ def test_identity_failure_preserves_content_matches(
             account=account,
             payload=SessionFindRequest(query="quasar"),
             actor=SearchActor(),
+            can_search_content=True,
         )
     assert [row.id for row in result.items] == [session_id]
     assert "Identity search" in result.search_warning
@@ -348,6 +355,7 @@ def test_content_ranking_applies_scope_before_limit(
         account=account,
         payload=SessionFindRequest(query="quasar", limit=1, **filters),
         actor=SearchActor(),
+        can_search_content=True,
     )
     assert [row.id for row in result.items] == [str(rows[1].id)]
     assert not result.has_more
@@ -393,6 +401,7 @@ def test_find_large_pages_preserve_rank_and_offsets(
             account=account,
             payload=SessionFindRequest(query="quasar", limit=limit, offset=offset),
             actor=SearchActor(),
+            can_search_content=True,
         )
         assert page.next_offset == (
             offset + limit if offset + limit < len(rows) else None
