@@ -93,7 +93,7 @@ describe('MCPServerForm catalog', () => {
             status: 200,
           });
         }
-        if (url.endsWith('/mcp-servers/reports') && method === 'PUT')
+        if (url.endsWith('/mcp-servers/reports/reviewed') && method === 'PUT')
           return Response.json({
             id: 'reports',
             ...body,
@@ -123,7 +123,7 @@ describe('MCPServerForm catalog', () => {
       const el = await fixture<MCPServerForm>(
         html`<mcp-server-form
           .canManageConnections=${true}
-          .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: mode }}
+          .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: mode }}
         ></mcp-server-form>`
       );
       (el as any).connectionMode = mode === 'shared' ? 'per_member' : 'shared';
@@ -172,7 +172,7 @@ describe('MCPServerForm catalog', () => {
     const el = await fixture<MCPServerForm>(
       html`<mcp-server-form
         .canManageConnections=${true}
-        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: 'shared' }}
+        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
       ></mcp-server-form>`
     );
     (el as any).connectionMode = 'per_member';
@@ -188,7 +188,7 @@ describe('MCPServerForm catalog', () => {
     const el = await fixture<MCPServerForm>(
       html`<mcp-server-form
         .canManageConnections=${true}
-        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: 'shared' }}
+        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
       ></mcp-server-form>`
     );
     el['connectionMode'] = 'per_member';
@@ -314,6 +314,24 @@ describe('MCPServerForm catalog', () => {
     expect(requests.some((r) => r.url.endsWith('/mode-change'))).to.be.false;
   });
 
+  it('keeps the reviewed header draft on an old writer without resubmitting', async () => {
+    const el = await edit();
+    const update = fetchStub
+      .withArgs('/api/v1/mcp-servers/reports/reviewed')
+      .resolves(new Response('Do not display this', { status: 404 }));
+    el['agentKeyHeader'] = 'X-Changed';
+    await el.handleSave(true);
+    await el.handleSave();
+    expect(update.callCount).to.equal(1);
+    expect(update.firstCall.args[1].redirect).to.equal('error');
+    expect(el['errorMessage'])
+      .to.include('Refresh')
+      .and.not.contain('Do not display');
+    expect(el.opened).to.be.true;
+    expect(el['agentKeyHeader']).to.equal('X-Changed');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
   it('rejects a custom header on create without support from the catalog handler', async () => {
     fetchStub
       .withArgs('/api/v1/mcp-servers/catalog')
@@ -363,6 +381,7 @@ describe('MCPServerForm catalog', () => {
     await valid;
     const writes = requests.filter((r) => r.method === 'PUT');
     expect(writes).to.have.length(1);
+    expect(writes[0].url).to.equal('/api/v1/mcp-servers/reports/reviewed');
     expect(writes[0].body.expected_connection_review).to.equal('a'.repeat(64));
   });
 
@@ -391,7 +410,7 @@ describe('MCPServerForm catalog', () => {
 
   it('does not continue on a mismatched reply or replay a denied update', async () => {
     const el = await edit();
-    const response = fetchStub.withArgs('/api/v1/mcp-servers/reports');
+    const response = fetchStub.withArgs('/api/v1/mcp-servers/reports/reviewed');
     response
       .onFirstCall()
       .resolves(
@@ -413,7 +432,7 @@ describe('MCPServerForm catalog', () => {
 
   it('never opens OAuth on an unexpected saved method', async () => {
     const el = await edit();
-    fetchStub.withArgs('/api/v1/mcp-servers/reports').resolves(
+    fetchStub.withArgs('/api/v1/mcp-servers/reports/reviewed').resolves(
       Response.json({
         ...oauthServer,
         auth_type: 'bearer',
@@ -440,7 +459,7 @@ describe('MCPServerForm catalog', () => {
     const el = await edit();
     let release!: (response: Response) => void;
     fetchStub
-      .withArgs('/api/v1/mcp-servers/reports')
+      .withArgs('/api/v1/mcp-servers/reports/reviewed')
       .callsFake(() => new Promise((resolve) => (release = resolve)));
     const saving = el.handleSave(true);
     await waitUntil(() => !!release);
