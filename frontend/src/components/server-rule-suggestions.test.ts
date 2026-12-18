@@ -118,6 +118,32 @@ describe('ServerRuleSuggestions', () => {
 
   const text = (el: Element) => (el.textContent || '').replace(/\s+/g, ' ');
 
+  it('updates the allow warning with the selected tools', async () => {
+    answers = [
+      {
+        ...SUGGESTIONS,
+        rules: [
+          {
+            ...REFUND,
+            action: 'allow',
+            ticked: true,
+            write_warning: 'Write verb “refund”',
+          },
+        ],
+      },
+    ];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[role=alert]')!.textContent).to.contain(
+      'refund'
+    );
+    const box = root.querySelector('[data-rule-id]') as HTMLInputElement;
+    box.checked = false;
+    box.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=tool-matches]')).not.to.exist;
+  });
+
   it('offers SQL presets in multiple-tool authoring without model suggestions', async () => {
     const name = 'Read-only queries run, anything else needs approval';
     answers = [

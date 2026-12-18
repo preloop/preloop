@@ -2,6 +2,7 @@ import { invalidateApiCaches } from '../../api';
 import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { memberToken } from '../../test-helpers/member-token';
 import { pageTitle } from '../../utils/page-title';
 import type { LitElement } from 'lit';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -689,7 +690,10 @@ describe('members-view', () => {
   ]) {
     it(`validates the marked return without sending (${mode})`, async () => {
       invalidateApiCaches();
-      localStorage.setItem('accessToken', 'local');
+      localStorage.setItem(
+        'accessToken',
+        mode === 'renewal' ? memberToken(1, 'm', 'a') : 'local'
+      );
       const several = mode === 'several' || mode === 'renewal';
       let renewal = mode === 'renewal';
       if (renewal) localStorage.setItem('refreshToken', 'inert');
@@ -704,7 +708,7 @@ describe('members-view', () => {
         const path = String(input);
         if (path.endsWith('/auth/refresh'))
           return Response.json({
-            access_token: 'renewed',
+            access_token: memberToken(2, 'm', 'a'),
             refresh_token: 'inert',
           });
         if (path.endsWith('/auth/users/me')) {

@@ -1,5 +1,6 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from '../test-helpers/member-token';
 import './step-up-dialog';
 import type { StepUpDialog } from './step-up-dialog';
 import { fetchWithAuth } from '../api';
@@ -13,7 +14,7 @@ const json = (body: unknown, status = 200): Response =>
 
 describe('Shared step-up', () => {
   beforeEach(() => {
-    localStorage.setItem('accessToken', 'old');
+    localStorage.setItem('accessToken', memberToken(1));
   });
   afterEach(() => {
     document.querySelectorAll('step-up-dialog').forEach((el) => el.remove());
@@ -28,7 +29,7 @@ describe('Shared step-up', () => {
       .stub(window, 'fetch')
       .callsFake(async (input) =>
         String(input).endsWith('/step-up')
-          ? json({ access_token: 'fresh', refresh_token: 'new-refresh' })
+          ? json({ access_token: memberToken(2), refresh_token: 'new-refresh' })
           : json({ features: {} })
       );
     const dialog = await fixture<StepUpDialog>(
@@ -48,7 +49,7 @@ describe('Shared step-up', () => {
       'proof did not settle: ' + fetchStub.callCount
     );
     expect(resolved).to.equal(true);
-    expect(localStorage.getItem('accessToken')).to.equal('fresh');
+    expect(localStorage.getItem('accessToken')).to.equal(memberToken(2));
     expect(
       fetchStub
         .getCalls()
@@ -64,7 +65,7 @@ describe('Shared step-up', () => {
       .stub(window, 'fetch')
       .callsFake(async (input) =>
         String(input).endsWith('/step-up')
-          ? json({ access_token: 'fresh', refresh_token: 'new-refresh' })
+          ? json({ access_token: memberToken(2), refresh_token: 'new-refresh' })
           : json({ features: {} })
       );
     const dialog = await fixture<StepUpDialog>(
@@ -93,7 +94,10 @@ describe('Shared step-up', () => {
     let actions = 0;
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       if (String(input).endsWith('/step-up'))
-        return json({ access_token: 'fresh', refresh_token: 'new-refresh' });
+        return json({
+          access_token: memberToken(2),
+          refresh_token: 'new-refresh',
+        });
       if (String(input) !== '/api/v1/sensitive') return json({ features: {} });
       actions++;
       return json(
@@ -111,6 +115,62 @@ describe('Shared step-up', () => {
     expect((await request).status).to.equal(401);
     expect(actions).to.equal(2);
   });
+
+  for (const change of ['account', 'logout', 'replacement']) {
+    it('discards a stale step-up proof after ' + change, async () => {
+      localStorage.setItem('refreshToken', 'original');
+      let actions = 0;
+      let proofs = 0;
+      sinon.stub(window, 'fetch').callsFake(async (input) => {
+        if (String(input).endsWith('/step-up')) {
+          proofs++;
+          if (change === 'logout') localStorage.clear();
+          if (change === 'replacement')
+            localStorage.setItem('refreshToken', 'replacement');
+          return json({
+            access_token: memberToken(
+              2,
+              'member',
+              change === 'account' ? 'other' : 'account'
+            ),
+            refresh_token: 'renewed',
+          });
+        }
+        if (String(input) !== '/api/v1/sensitive')
+          return json({ features: {} });
+        actions++;
+        return json(
+          { detail: { code: 'step_up_required', methods: ['totp'] } },
+          401
+        );
+      });
+      const verifySession = sinon.spy(async () => true);
+      const request = fetchWithAuth('/api/v1/sensitive', {
+        method: 'DELETE',
+        verifySession,
+      });
+      await waitUntil(() => !!document.querySelector('step-up-dialog'));
+      const dialog = document.querySelector<StepUpDialog>('step-up-dialog')!;
+      await dialog.updateComplete;
+      dialog
+        .shadowRoot!.querySelector('form')!
+        .dispatchEvent(new Event('submit', { cancelable: true }));
+      expect((await request).status).to.equal(401);
+      expect(proofs).to.equal(1);
+      expect(actions).to.equal(1);
+      expect(verifySession.called).to.be.false;
+      expect(localStorage.getItem('accessToken')).to.equal(
+        change === 'logout' ? null : memberToken(1)
+      );
+      expect(localStorage.getItem('refreshToken')).to.equal(
+        change === 'logout'
+          ? null
+          : change === 'replacement'
+            ? 'replacement'
+            : 'original'
+      );
+    });
+  }
 
   // protects=cancel never executes the action again; fails_when=cancel retries;
   // no_claim=server responses are stubbed.

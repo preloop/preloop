@@ -194,6 +194,27 @@ def test_restricted_ci_cannot_request_native_review_recovery(
     assert response.status_code == 403
 
 
+def test_restricted_ci_cannot_check_credential_first_use(
+    client: Any,
+    ci_http: None,
+    db_session: Session,
+    ci_resources: tuple[Any, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A machine must be denied before looking up an issuance."""
+    _, _, token = provision(db_session, ci_resources)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A restricted caller reached the credential handler")
+
+    monkeypatch.setattr(crud.crud_managed_agent, "get_for_account", unexpected)
+    response = client.get(
+        f"/api/v1/agents/{uuid4()}/credentials/{uuid4()}/first-use",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403
+
+
 def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
     import json
     from pathlib import Path

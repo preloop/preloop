@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.app import create_app
 from preloop.api.auth.jwt import create_access_token, get_current_active_user
-from preloop.api.endpoints import teams
+from preloop.api.endpoints import account, teams
 from preloop.models import models
 from preloop.models.crud import agent_hold, crud_api_key, crud_audit_log, crud_team
 from preloop.models.db.session import get_db_session
@@ -78,6 +78,7 @@ def test_drift(schema: dict[str, Any], path: str, method: str) -> None:
 @pytest.mark.parametrize(
     ("method", "path"),
     [
+        ("GET", "/api/v1/agents/{agent_id}/credentials/{credential_id}/first-use"),
         ("POST", "/api/v1/invitations/accept/existing"),
         ("POST", "/api/v1/policies/proposals"),
         (
@@ -356,6 +357,24 @@ def host(
         team_id,
     )
     return result
+
+
+@pytest.mark.asyncio
+async def test_first_use_is_unavailable_to_management(host: Host) -> None:
+    """An explicit operation grant cannot expose a member's credential receipt."""
+    app = FastAPI()
+    app.include_router(account.router, prefix="/api/v1")
+    host.bridge = ManagementBridge(app, host.bridge.admit)
+    route = "/api/v1/agents/{agent_id}/credentials/{credential_id}/first-use"
+    operation = CORE_ROUTES["GET", route][0]
+    host.grant = replace(host.grant, operations=frozenset({operation}))
+    with pytest.raises(ToolError, match="role"):
+        await host.find(operation_id=operation, schema=True)
+    with pytest.raises(ToolError, match="Only a person"):
+        await host.call(
+            operation_id=operation,
+            path={"agent_id": str(uuid4()), "credential_id": str(uuid4())},
+        )
 
 
 @pytest.mark.asyncio

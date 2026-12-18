@@ -960,6 +960,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Step 1: Open Tools',
       'Step 2: Configure Server',
       'Step 3: Scan for Tools',
+      'Let reads run without approval',
       'Example: Adding the Example MCP Server',
       'Configuration',
       'Available Tools',
@@ -975,7 +976,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Prelooping External Tools',
       'Option 1: Via Web UI',
       'Option 2: Via Policy-as-Code (YAML)',
-      'Option 3: Via API',
     ],
     excerpt:
       'Add external MCP servers to Preloop and wrap their tools with approval workflows.',

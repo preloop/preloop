@@ -359,6 +359,34 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             "code_inspection": "fetch",
         }
 
+    def lock_server_rule_configs(
+        self, db: Session, *, account_id: UUID, server_id: UUID
+    ) -> list[models.ToolConfiguration]:
+        """Lock global tool switches in the same order as the batch writer.
+
+        Args:
+            db: Session holding the discovery server lock.
+            account_id: Owning account.
+            server_id: Server whose enabled inventory is being checked.
+
+        Returns:
+            Current account-wide configurations, excluding agent overrides.
+        """
+        return list(
+            db.scalars(
+                select(self.model)
+                .where(
+                    self.model.account_id == account_id,
+                    self.model.mcp_server_id == server_id,
+                    self.model.tool_source == "mcp",
+                    self.model.managed_agent_id.is_(None),
+                )
+                .order_by(self.model.tool_name)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+        )
+
     def prepare_server_rules(
         self,
         db: Session,

@@ -157,6 +157,7 @@
   "GET /api/v1/agents/{agent_id}/control/receipts/{client_request_id}": "deny",
   "GET /api/v1/agents/{agent_id}/control/start-options": "deny",
   "GET /api/v1/agents/{agent_id}/credentials": "deny",
+  "GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use": "deny",
   "GET /api/v1/agents/{agent_id}/desktop-views/{view_id}": "deny",
   "GET /api/v1/agents/{agent_id}/desktop/install/{request_id}": "deny",
   "GET /api/v1/agents/{agent_id}/enrollments": "deny",

@@ -134,6 +134,19 @@ preloop agents starter-policy github --apply --dry-run # validate only
 7. Click **Save**. The rule applies to the next call, and the confirmation
    repeats where approvals go
 
+For a request such as "Allow reads and require approval for writes", Preloop
+checks the current inventory. A destructive hint or an explicit writable hint
+identifies a write. Otherwise a read-only hint identifies a read. When those
+hints are absent, Preloop checks verbs in the tool name. Write verbs take
+priority over read verbs. Unknown tools are included for write approval and
+excluded from read grants.
+
+Review **Matched tools** before saving. The list shows the server, tool and
+action. **May change data** flags an allow when the server reports a write or
+the name contains a write verb, even when the server labels the tool read-only.
+Conditions can further limit which calls match. Newly discovered tools need
+a fresh review.
+
 While the model works the box shows its steps ("Reading Stripe's tools and
 current rules", "Writing the rule", "Checking it against example calls");
 **Cancel** stops the request.

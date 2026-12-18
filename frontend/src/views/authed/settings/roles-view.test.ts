@@ -1,5 +1,6 @@
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from '../../../test-helpers/member-token';
 import { invalidateApiCaches } from '../../../api';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import { StepUpDialog } from '../../../components/step-up-dialog';
@@ -11,7 +12,7 @@ describe('Role definitions', () => {
   let manager = true;
   beforeEach(() => {
     invalidateApiCaches();
-    localStorage.setItem('accessToken', 'test');
+    localStorage.setItem('accessToken', memberToken(1));
     entitled = manager = true;
     fetch = sinon
       .stub(window, 'fetch')
@@ -131,7 +132,7 @@ describe('Role definitions', () => {
         const prompt = sinon
           .stub(StepUpDialog.prototype, 'ask')
           .callsFake(async () => {
-            localStorage.setItem('accessToken', 'renewed');
+            localStorage.setItem('accessToken', memberToken(2));
             if (outcome !== 'same') {
               fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
                 outcome === 'refused'

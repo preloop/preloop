@@ -27,6 +27,7 @@ export {
   MODEL_IO_PRESETS,
   conditionTypeFor,
 } from '../../utils/model-rule-options';
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { openRuleEditor } from '../../utils/rule-motion';
 import { Router } from '../../router';
 import {
@@ -930,6 +931,9 @@ export class PoliciesView extends LitElement {
 
   disconnectedCallback() {
     window.removeEventListener('beforeunload', this._beforeUnload);
+    window.removeEventListener('auth-change', this._onExportAuthChange);
+    this._exportRequest?.abort();
+    this._showGenerateDialog = false;
     super.disconnectedCallback();
   }
 
@@ -963,6 +967,8 @@ export class PoliciesView extends LitElement {
     }
     this._activeTab =
       panel === 'rules' && params.get('defaults') === '1' ? 'defaults' : panel;
+    this._exportRequest?.abort();
+    this._showGenerateDialog = false;
     this.rulesAddress = address;
     this.rulesSession = session;
     this._loading = false;
@@ -971,6 +977,7 @@ export class PoliciesView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('beforeunload', this._beforeUnload);
+    window.addEventListener('auth-change', this._onExportAuthChange);
     this._activeTab = this._linkedPanel(
       new URLSearchParams(window.location.search)
     );
@@ -1286,30 +1293,50 @@ export class PoliciesView extends LitElement {
     }
   }
 
-  private async _refreshCurrentExport(): Promise<boolean> {
-    this._savedDefaults = null;
+  private _exportRequest?: AbortController;
+  private _exportIdentity: string | null = null;
+
+  private _onExportAuthChange = (): void => {
+    if (this._exportIdentity !== getConsoleAuthIdentity()) {
+      this._exportRequest?.abort();
+      this._showGenerateDialog = false;
+    }
+  };
+
+  /** A superseded export must neither open the dialog nor replace its baseline. */
+  private async _refreshCurrentExport(
+    request = new AbortController()
+  ): Promise<boolean | null> {
+    this._exportRequest?.abort();
+    this._exportRequest = request;
+    const identity = getConsoleAuthIdentity();
+    this._exportIdentity = identity;
+    const cache = currentConsoleSession()?.cache;
+    const current = () =>
+      this.isConnected &&
+      !request.signal.aborted &&
+      !cache?.disposed &&
+      identity === getConsoleAuthIdentity();
+    let yaml = '';
     try {
       const response = await fetchWithAuth(
-        REST_API_PREFIX + '/policies/export?format=yaml'
+        REST_API_PREFIX + '/policies/export?format=yaml',
+        { signal: request.signal }
       );
-      if (!response.ok) {
-        this._currentExportYaml = '';
-        this._currentExportFailed = true;
-        return false;
-      }
-      this._currentExportYaml = await response.text();
-      this._currentExportFailed = false;
-      this._savedDefaults = this._policyDefaults(this._currentExportYaml);
-      // An edited draft is the user's work: only resync when it is untouched.
-      if (!this._yamlDirty) {
-        this._yamlDraft = this._currentExportYaml;
-      }
-      return true;
+      if (!current()) return null;
+      if (response.ok) yaml = await response.text();
     } catch {
-      this._currentExportYaml = '';
-      this._currentExportFailed = true;
-      return false;
+      // Report a failed read only if it still belongs to this view.
     }
+    if (!current()) return null;
+    this._currentExportYaml = yaml;
+    this._currentExportFailed = !yaml.trim();
+    this._savedDefaults = this._currentExportFailed
+      ? null
+      : this._policyDefaults(yaml);
+    if (this._currentExportFailed) return false;
+    if (!this._yamlDirty) this._yamlDraft = yaml;
+    return true;
   }
 
   /** Nothing to validate or save: the export failed and nothing was typed. */
@@ -1331,8 +1358,18 @@ export class PoliciesView extends LitElement {
    * so the model diffs against reality rather than a stale export.
    */
   private _openGenerateDialog = async () => {
+    if (this._showGenerateDialog) return;
+    const cache = currentConsoleSession()?.cache;
     this._error = null;
-    const loaded = await this._refreshCurrentExport();
+    const request = new AbortController();
+    const loaded = await this._refreshCurrentExport(request);
+    if (
+      loaded === null ||
+      cache?.disposed ||
+      request.signal.aborted ||
+      this._exportIdentity !== getConsoleAuthIdentity()
+    )
+      return;
     if (!loaded) {
       this._error =
         'Could not load the current policy YAML, so there is nothing to ' +
@@ -1342,11 +1379,26 @@ export class PoliciesView extends LitElement {
     this._showGenerateDialog = true;
   };
 
-  /** The generate dialog saved its proposal itself; show the new state. */
-  private _onGeneratedSaved = async () => {
+  private _closeGenerateDialog = async (event: Event): Promise<void> => {
+    if (!this._showGenerateDialog) return;
     this._showGenerateDialog = false;
-    this._yamlDirty = false;
-    await this.loadData();
+    const identity = this._exportIdentity;
+    const dialog = event.currentTarget;
+    const cache = currentConsoleSession()?.cache;
+    // The file editor may hold unrelated unsaved work.
+    if (event.type === 'policy-saved') await this.loadData();
+    // Wait for the modal to release its focus trap.
+    await new Promise(requestAnimationFrame);
+    if (
+      this.isConnected &&
+      !this._showGenerateDialog &&
+      !cache?.disposed &&
+      identity === getConsoleAuthIdentity() &&
+      (!this.shadowRoot?.activeElement ||
+        this.shadowRoot.activeElement === dialog)
+    ) {
+      this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
+    }
   };
 
   private async toggleModelIOEnabled(rule: ModelIORule) {
@@ -4038,6 +4090,7 @@ defaults:
                   size="small"
                   variant="primary"
                   ?disabled=${this._loading || !this._canManagePolicies}
+                  id="generate-policy"
                   @click=${this._openGenerateDialog}
                 >
                   <sl-icon slot="prefix" name="magic"></sl-icon>
@@ -4171,8 +4224,8 @@ defaults:
                     .open=${this._showGenerateDialog}
                     .currentYaml=${this._currentExportYaml}
                     .workflows=${this._approvalPolicies}
-                    @policy-saved=${this._onGeneratedSaved}
-                    @closed=${() => (this._showGenerateDialog = false)}
+                    @policy-saved=${this._closeGenerateDialog}
+                    @closed=${this._closeGenerateDialog}
                   ></policy-generate-dialog>
                 `
           }
