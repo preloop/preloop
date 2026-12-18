@@ -27,14 +27,12 @@ describe('Review recovery', () => {
   let settled: () => Promise<void>;
   let checked: () => Promise<void>;
   let eligible: boolean;
-  let profileFailed: boolean;
-  let detailGate: Promise<void> | undefined;
-  let profileGate: Promise<void> | undefined;
-  let profileReads: number;
-  let detailReads: number;
   let requests: string[];
   let opened: string[];
   let reply: (response: Response) => void;
+  let profileReads: number;
+  let nextProfile: Promise<Response> | undefined;
+  let nextDetail: Promise<Response> | undefined;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'synthetic');
@@ -43,11 +41,10 @@ describe('Review recovery', () => {
     account = 'account';
     status = 'ERROR';
     eligible = true;
-    profileFailed = false;
-    detailGate = profileGate = undefined;
-    profileReads = detailReads = 0;
     requests = [];
     opened = [];
+    profileReads = 0;
+    nextProfile = nextDetail = undefined;
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -60,8 +57,9 @@ describe('Review recovery', () => {
         throw Error('Unexpected action');
       if (path.endsWith('/auth/users/me')) {
         profileReads++;
-        await profileGate;
-        if (profileFailed) return Response.json({}, { status: 503 });
+        const held = nextProfile;
+        nextProfile = undefined;
+        if (held) return held;
         return Response.json({
           id: member,
           account_id: account,
@@ -106,8 +104,9 @@ describe('Review recovery', () => {
         });
       }
       if (/\/executions\/run-[ab]$/.test(path)) {
-        detailReads++;
-        await detailGate;
+        const held = nextDetail;
+        nextDetail = undefined;
+        if (held) return held;
         return Response.json({
           id: path.split('/').pop(),
           flow_id: 'flow',
@@ -141,12 +140,17 @@ describe('Review recovery', () => {
     };
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     view.remove();
     setConsoleSession(null);
     resetConsolePreferencesForTest();
     resetConfirmDialogForTests();
-    document.querySelectorAll('sl-alert').forEach((el) => el.remove());
+    // Toast opens on the next frame and owns its removal on sl-after-hide.
+    // Removing it directly leaves its auto-hide timer running into later cases.
+    for (const alert of document.querySelectorAll('sl-alert')) {
+      await waitUntil(() => alert.open);
+      await alert.hide();
+    }
     sinon.restore();
     localStorage.clear();
   });
@@ -208,6 +212,431 @@ describe('Review recovery', () => {
     (await ask()).click();
     await waitUntil(() => requests.length === count + 1, 'recovery request');
   }
+
+  function deferRead(): {
+    pending: Promise<Response>;
+    resolve: (response: Response) => void;
+  } {
+    let resolve!: (response: Response) => void;
+    const pending = new Promise<Response>((done) => (resolve = done));
+    return { pending, resolve };
+  }
+
+  async function holdDetail(): Promise<
+    (changes?: Record<string, unknown> | Response) => Promise<void>
+  > {
+    const { pending, resolve } = deferRead();
+    nextDetail = pending;
+    const read = view.fetchExecution();
+    await waitUntil(() => !nextDetail, 'detail requested');
+    return async (changes = {}) => {
+      resolve(
+        changes instanceof Response
+          ? changes
+          : Response.json({
+              id: 'run-a',
+              flow_id: 'flow',
+              status,
+              native_review_recoverable: eligible,
+              start_time: '2026-03-01T10:00:00Z',
+              end_time: '2026-03-01T10:02:00Z',
+              cost_withheld: true,
+              ...changes,
+            })
+      );
+      await read;
+      await view.updateComplete;
+    };
+  }
+
+  function failRenewal(): void {
+    invalidateUserProfileCache();
+    nextProfile = Promise.resolve(new Response(null, { status: 503 }));
+  }
+
+  const checkAccess = () =>
+    view.shadowRoot!.querySelector<HTMLElement>('[data-check-recovery]');
+
+  it('opens the child once when the write finishes before the detail', async () => {
+    await enter();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    expect(opened).to.be.empty;
+    await release();
+    expect(opened).to.eql(['child']);
+    expect(requests).to.have.length(1);
+  });
+
+  it('shows a current refusal after a pending detail refresh', async () => {
+    await enter();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json({ detail: 'Already recovered' }, { status: 409 }));
+    await settled();
+    expect(document.querySelector('sl-alert')).not.to.exist;
+    await release();
+    expect(document.querySelector('sl-alert')?.textContent ?? '').to.contain(
+      'Already recovered'
+    );
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('explains a failed access check before sending', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+    await enter();
+    const confirm = await ask();
+    clock.tick(45_000);
+    nextProfile = Promise.resolve(new Response(null, { status: 503 }));
+    confirm.click();
+    await settled();
+    expect(requests).to.be.empty;
+    expect(document.querySelector('sl-alert')?.textContent ?? '').to.contain(
+      'No request was sent'
+    );
+    expect(recover()!.hasAttribute('loading')).to.equal(false);
+  });
+
+  it('rechecks access to a private result without another write', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json({ ...child, id: 'private-child' }));
+    await settled();
+    expect(opened).to.be.empty;
+    expect(view.shadowRoot!.innerHTML).not.to.contain('private-child');
+    expect(checkAccess()).to.exist;
+    expect(checkAccess()!.closest('sl-alert')!.textContent).to.contain(
+      'All executions'
+    );
+    expect(recover()).not.to.exist;
+    checkAccess()!.click();
+    await waitUntil(() => opened.length === 1);
+    expect(opened).to.eql(['private-child']);
+    expect(requests).to.have.length(1);
+  });
+
+  it('does not send while refreshing the confirmed run', async () => {
+    await enter();
+    const confirm = await ask();
+    const release = await holdDetail();
+    confirm.click();
+    await settled();
+    await release();
+    expect(requests).to.be.empty;
+    expect(opened).to.be.empty;
+    expect(document.querySelector('sl-alert')?.textContent ?? '').to.contain(
+      'No request was sent'
+    );
+  });
+
+  it('waits for the newest detail even when an older read settles first', async () => {
+    await enter();
+    await submit();
+    const older = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    const newer = await holdDetail();
+    await older();
+    expect(opened).to.be.empty;
+    await newer({ status: 'STOPPED' });
+    expect(opened).to.be.empty;
+    expect(document.querySelector('sl-alert')).not.to.exist;
+  });
+
+  it('ignores a superseded detail that outlives the accepted read', async () => {
+    await enter();
+    await submit();
+    const older = await holdDetail();
+    const newer = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    await newer();
+    expect(opened).to.eql(['child']);
+    await older({ native_review_recoverable: false });
+    expect(opened).to.eql(['child']);
+    expect(requests).to.have.length(1);
+  });
+
+  it('discards a held child when the flow changes', async () => {
+    await enter();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    await release({ flow_id: null });
+    expect(opened).to.be.empty;
+    expect(checkAccess()).not.to.exist;
+  });
+
+  it('does not trust a mismatched detail or show the held result', async () => {
+    await enter();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    await release({ id: 'run-b' });
+    expect(opened).to.be.empty;
+    expect(view.shadowRoot!.textContent).to.contain('Could not load');
+    expect(view.shadowRoot!.textContent).to.contain('All executions');
+  });
+
+  it('retires a held refusal when the latest detail loses eligibility', async () => {
+    await enter();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json({ detail: 'Old refusal' }, { status: 409 }));
+    await settled();
+    await release({ native_review_recoverable: false });
+    expect(document.querySelector('sl-alert')).not.to.exist;
+    expect(opened).to.be.empty;
+  });
+
+  it('renews an expired profile after the accepted detail', async () => {
+    const clock = sinon.useFakeTimers({ toFake: ['Date'] });
+    await enter();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    const reads = profileReads;
+    clock.tick(45_000);
+    permissions = ['view_flows', 'edit_flows'];
+    await release();
+    await waitUntil(() => opened.length === 1);
+    expect(profileReads).to.equal(reads + 1);
+    expect(view.canRetry()).to.equal(false);
+    expect(requests).to.have.length(1);
+  });
+
+  it('keeps a refusal private until access is verified again', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json({ detail: 'Review declined' }, { status: 409 }));
+    await settled();
+    expect(document.querySelector('sl-alert')).not.to.exist;
+    expect(view.shadowRoot!.textContent).not.to.contain('Review declined');
+    expect(checkAccess()).to.exist;
+    checkAccess()!.click();
+    await waitUntil(() => !!document.querySelector('sl-alert'));
+    expect(document.querySelector('sl-alert')!.textContent).to.contain(
+      'Review declined'
+    );
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('lets a failed check be repeated without submitting or redirecting twice', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json(child));
+    await settled();
+    const first = checkAccess()!;
+    const reads = profileReads;
+    const held = deferRead();
+    nextProfile = held.pending;
+    first.click();
+    first.click();
+    await waitUntil(() => profileReads === reads + 1);
+    held.resolve(new Response(null, { status: 503 }));
+    await waitUntil(() => !!checkAccess() && checkAccess() !== first);
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+    first.click();
+    checkAccess()!.click();
+    await waitUntil(() => opened.length === 1);
+    expect(profileReads).to.equal(reads + 2);
+    expect(opened).to.eql(['child']);
+    expect(requests).to.have.length(1);
+  });
+
+  it('rejects a stale renewal overtaken by a revoked grant', async () => {
+    await enter();
+    await submit();
+    const held = deferRead();
+    nextProfile = held.pending;
+    invalidateUserProfileCache();
+    reply(Response.json(child));
+    await waitUntil(() => !nextProfile);
+    const old = Response.json({ id: member, account_id: account, permissions });
+    permissions = ['view_flows', 'execute_flows'];
+    await refresh();
+    held.resolve(old);
+    await settled();
+    expect(opened).to.be.empty;
+    expect(checkAccess()).not.to.exist;
+    expect(recover()).not.to.exist;
+    expect(view.canRetry()).to.equal(true);
+  });
+
+  it('honors the accepted profile over a superseded failure', async () => {
+    await enter();
+    await submit();
+    const held = deferRead();
+    nextProfile = held.pending;
+    invalidateUserProfileCache();
+    reply(Response.json(child));
+    await waitUntil(() => !nextProfile);
+    await refresh();
+    held.resolve(new Response(null, { status: 503 }));
+    await settled();
+    expect(opened).to.eql(['child']);
+    expect(checkAccess()).not.to.exist;
+    expect(requests).to.have.length(1);
+  });
+
+  it('does not let a previous visit check the result after returning', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json(child));
+    await settled();
+    const stale = checkAccess()!;
+    await enter('run-b');
+    await enter();
+    const reads = profileReads;
+    stale.click();
+    await view.updateComplete;
+    expect(profileReads).to.equal(reads);
+    expect(opened).to.be.empty;
+    expect(checkAccess()).not.to.exist;
+    expect(requests).to.have.length(1);
+  });
+
+  it('never restores a private result after edit is withdrawn', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json(child));
+    await settled();
+    const check = checkAccess()!;
+    permissions = ['view_flows', 'execute_flows'];
+    check.click();
+    await waitUntil(() => !checkAccess() && view.canRetry() && !recover());
+    permissions = ['view_flows', 'edit_flows'];
+    await refresh();
+    check.click();
+    await view.updateComplete;
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+    expect(recover()).to.exist;
+  });
+
+  it('rejects an account switch while a check is in flight', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json(child));
+    await settled();
+    account = 'replacement';
+    checkAccess()!.click();
+    await waitUntil(
+      () => !!view.shadowRoot!.textContent?.includes('Your access changed')
+    );
+    expect(checkAccess()).not.to.exist;
+    expect(opened).to.be.empty;
+    expect(document.querySelector('sl-alert')).not.to.exist;
+  });
+
+  it('does not reuse an invalid child after an access check', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json({ ...child, flow_id: 'other' }));
+    await settled();
+    checkAccess()!.click();
+    await waitUntil(() => !!document.querySelector('sl-alert'));
+    expect(document.querySelector('sl-alert')!.textContent).to.contain(
+      'All executions'
+    );
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('reports an unverified outcome if the detail read fails', async () => {
+    await enter();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json({ ...child, id: 'private-child' }));
+    await settled();
+    await release(new Response(null, { status: 503 }));
+    expect(view.shadowRoot!.textContent).to.contain(
+      'recovery request was sent'
+    );
+    expect(view.shadowRoot!.innerHTML).not.to.contain('private-child');
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('waits for a refresh started during a profile check', async () => {
+    await enter();
+    await submit();
+    const held = deferRead();
+    nextProfile = held.pending;
+    invalidateUserProfileCache();
+    reply(Response.json(child));
+    await waitUntil(() => !nextProfile);
+    const release = await holdDetail();
+    held.resolve(
+      Response.json({ id: member, account_id: account, permissions })
+    );
+    await settled();
+    expect(opened).to.be.empty;
+    await release();
+    expect(opened).to.eql(['child']);
+    expect(requests).to.have.length(1);
+  });
+
+  it('requires an explicit check when renewal fails during a detail read', async () => {
+    await enter();
+    await submit();
+    const held = deferRead();
+    nextProfile = held.pending;
+    invalidateUserProfileCache();
+    reply(Response.json(child));
+    await waitUntil(() => !nextProfile);
+    const release = await holdDetail();
+    held.resolve(new Response(null, { status: 503 }));
+    await settled();
+    await release();
+    expect(opened).to.be.empty;
+    expect(checkAccess()).to.exist;
+    checkAccess()!.click();
+    await waitUntil(() => opened.length === 1);
+    expect(requests).to.have.length(1);
+  });
+
+  it('does not navigate on a stale check after a login replacement', async () => {
+    await enter();
+    await submit();
+    failRenewal();
+    reply(Response.json(child));
+    await settled();
+    const reads = profileReads;
+    localStorage.setItem('accessToken', 'other-reader');
+    checkAccess()!.click();
+    await view.updateComplete;
+    expect(checkAccess()).not.to.exist;
+    expect(profileReads).to.equal(reads);
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('keeps an unreadable reply out of navigation and points to executions', async () => {
+    await enter();
+    await submit();
+    reply(new Response(''));
+    await settled();
+    expect(opened).to.be.empty;
+    expect(document.querySelector('sl-alert')?.textContent ?? '').to.contain(
+      'Check All executions'
+    );
+    expect(requests).to.have.length(1);
+  });
 
   it('drops the question when the route changes', async () => {
     await enter();
@@ -480,20 +909,175 @@ describe('Review recovery', () => {
     expect(view.shadowRoot!.querySelector('work-case')?.heading).to.be.ok;
   }
 
-  async function holdDetail(): Promise<() => Promise<void>> {
-    let release!: () => void;
-    detailGate = new Promise<void>((resolve) => (release = resolve));
-    const reads = detailReads;
-    const pending = view.fetchExecution();
-    await waitUntil(() => detailReads === reads + 1);
-    return async () => {
-      release();
-      await pending;
-      await view.updateComplete;
-    };
+  const alertText = () => document.querySelector('sl-alert')?.textContent ?? '';
+  const notice = () => checkAccess()?.closest('sl-alert')?.textContent ?? '';
+
+  // Only the reader metadata is parsed. These placeholders have no signature.
+  function setLogin(sid: string): void {
+    const data = { sub: member, account_id: account, sid };
+    localStorage.setItem('accessToken', `x.${btoa(JSON.stringify(data))}.x`);
   }
 
-  const alertText = () => document.querySelector('sl-alert')?.textContent ?? '';
+  for (const shell of ['Classic', 'New']) {
+    const visit = () => (shell === 'New' ? enterCase() : enter());
+
+    it(`${shell} rejects a different login for the same reader before sending`, async () => {
+      setLogin('first');
+      await visit();
+      const confirm = await ask();
+      const held = deferRead();
+      nextProfile = held.pending;
+      invalidateUserProfileCache();
+      confirm.click();
+      await waitUntil(() => !nextProfile);
+      setLogin('second');
+      held.resolve(
+        Response.json({ id: member, account_id: account, permissions })
+      );
+      await settled();
+      expect(requests).to.be.empty;
+      expect(opened).to.be.empty;
+      expect(alertText()).to.equal('');
+    });
+
+    it(`${shell} drops a held reply after a fresh login for the same reader`, async () => {
+      setLogin('first');
+      await visit();
+      await submit();
+      const release = await holdDetail();
+      reply(Response.json(child));
+      await settled();
+      setLogin('second');
+      await refresh();
+      await release();
+      expect(opened).to.be.empty;
+      expect(checkAccess()).not.to.exist;
+      expect(requests).to.have.length(1);
+    });
+
+    it(`${shell} retires the run when the renewed profile is forbidden`, async () => {
+      await visit();
+      await submit();
+      invalidateUserProfileCache();
+      nextProfile = Promise.resolve(new Response(null, { status: 403 }));
+      reply(Response.json({ detail: 'Private refusal' }, { status: 409 }));
+      await settled();
+      expect(alertText()).to.equal('');
+      expect(view.shadowRoot!.textContent).not.to.contain('Private refusal');
+      expect(checkAccess()).not.to.exist;
+      expect(recover()).not.to.exist;
+      expect(opened).to.be.empty;
+      expect(requests).to.have.length(1);
+    });
+
+    it(`${shell} applies a delayed refusal only after the latest permitted detail`, async () => {
+      await visit();
+      await submit();
+      const older = await holdDetail();
+      const latest = await holdDetail();
+      reply(Response.json({ detail: 'Not allowed' }, { status: 403 }));
+      await settled();
+      await older();
+      expect(alertText()).to.equal('');
+      await latest();
+      await waitUntil(() => alertText().includes('Not allowed'));
+      await waitUntil(
+        () =>
+          !!view.shadowRoot!.querySelector('work-case[heading], sl-tab-group')
+      );
+      expect(recover()).not.to.exist;
+      expect(view.canRetry()).to.equal(true);
+      expect(opened).to.be.empty;
+      expect(requests).to.have.length(1);
+    });
+
+    it(`${shell} waits for access and detail before reporting unreadable results`, async () => {
+      await visit();
+      await submit();
+      const release = await holdDetail();
+      failRenewal();
+      reply(new Response(''));
+      await settled();
+      expect(alertText()).to.equal('');
+      await release();
+      await waitUntil(() => !!checkAccess());
+      expect(recover()).not.to.exist;
+      expect(alertText()).to.equal('');
+      checkAccess()!.click();
+      await checked();
+      expect(alertText()).to.contain(
+        shell === 'New' ? 'Check Runs' : 'Check All executions'
+      );
+      expect(opened).to.be.empty;
+      expect(requests).to.have.length(1);
+    });
+  }
+
+  it('explains failed access before sending from the case', async () => {
+    await enterCase();
+    const confirm = await ask();
+    failRenewal();
+    confirm.click();
+    await settled();
+    expect(alertText()).to.contain('No request was sent');
+    expect(recover()!.hasAttribute('loading')).to.equal(false);
+    expect(requests).to.be.empty;
+  });
+
+  it('leaves the case loading state if the latest detail fails after sending', async () => {
+    await enterCase();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    await release(new Response(null, { status: 503 }));
+    const frame = view.shadowRoot!.querySelector('work-case')!;
+    expect(frame.loading).to.equal(false);
+    expect(frame.error).to.contain('recovery request was sent');
+    expect(frame.error).to.contain('Check Runs');
+    expect(frame.error).not.to.contain('child');
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('explains a current refusal even when its detail is blank', async () => {
+    await enterCase();
+    await submit();
+    reply(Response.json({ detail: ' ' }, { status: 409 }));
+    await settled();
+    expect(alertText()).to.contain('The review could not be recovered');
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('drops a pending case refusal when the latest detail revokes access', async () => {
+    await enterCase();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json({ detail: 'Private refusal' }, { status: 409 }));
+    await settled();
+    await release(new Response(null, { status: 403 }));
+    expect(view.shadowRoot!.querySelector('work-case')!.noAccess).to.be.ok;
+    expect(alertText()).to.equal('');
+    expect(checkAccess()).not.to.exist;
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('honors a newer verified grant over a superseded forbidden read', async () => {
+    await enterCase();
+    await submit();
+    const held = deferRead();
+    nextProfile = held.pending;
+    invalidateUserProfileCache();
+    reply(Response.json(child));
+    await waitUntil(() => !nextProfile);
+    await refresh();
+    held.resolve(new Response(null, { status: 403 }));
+    await settled();
+    expect(opened).to.eql(['child']);
+    expect(requests).to.have.length(1);
+  });
 
   it('keeps a successful child when the POST finishes before the same run refresh', async () => {
     await enterCase();
@@ -530,54 +1114,42 @@ describe('Review recovery', () => {
     expect(recover()).not.to.exist;
   });
 
-  it('does not send while refreshing the confirmed run', async () => {
-    await enter();
-    const confirm = await ask();
-    const finish = await holdDetail();
-    confirm.click();
-    await settled();
-    await finish();
-    expect(requests).to.be.empty;
-    expect(opened).to.be.empty;
-  });
-
   it('reports failed verification before sending without starting a review', async () => {
     await enter();
     const confirm = await ask();
-    profileFailed = true;
-    invalidateUserProfileCache();
+    failRenewal();
     confirm.click();
     await settled();
-    expect(alertText()).to.contain('No review was requested');
+    expect(alertText()).to.contain('No request was sent');
     expect(requests).to.be.empty;
     expect(opened).to.be.empty;
   });
 
   async function failAfterSuccess(): Promise<HTMLElement> {
     await submit();
-    profileFailed = true;
-    invalidateUserProfileCache();
+    failRenewal();
     reply(Response.json(child));
     await settled();
     expect(opened).to.be.empty;
-    expect(alertText()).to.contain('verify access');
-    expect(alertText()).not.to.contain('child');
-    expect(recover()!.textContent).to.contain('Open recovered run');
-    return recover()!;
+    expect(notice()).to.contain('verify access');
+    expect(notice()).not.to.contain('child');
+    expect(recover()).not.to.exist;
+    expect(checkAccess()!.textContent).to.contain('Open recovered run');
+    return checkAccess()!;
   }
 
   it('only rechecks access to open a successful result after renewal fails', async () => {
     await enter();
     const button = await failAfterSuccess();
     const reads = profileReads;
+    failRenewal();
     button.click();
     await checked();
     expect(profileReads).to.equal(reads + 1);
-    expect(recover()!.textContent).to.contain('Open recovered run');
+    expect(checkAccess()!.textContent).to.contain('Open recovered run');
     expect(opened).to.be.empty;
-    profileFailed = false;
-    recover()!.click();
-    recover()!.click();
+    checkAccess()!.click();
+    checkAccess()!.click();
     await waitUntil(() => opened.length === 1);
     expect(opened).to.eql(['child']);
     expect(profileReads).to.equal(reads + 2);
@@ -588,14 +1160,15 @@ describe('Review recovery', () => {
   it('drops a held result when edit is revoked during the explicit read', async () => {
     await enterCase();
     const button = await failAfterSuccess();
-    profileFailed = false;
-    let release!: () => void;
-    profileGate = new Promise<void>((resolve) => (release = resolve));
+    const held = deferRead();
+    nextProfile = held.pending;
     const reads = profileReads;
     button.click();
     await waitUntil(() => profileReads === reads + 1);
     permissions = ['view_flows'];
-    release();
+    held.resolve(
+      Response.json({ id: member, account_id: account, permissions })
+    );
     await getUserProfile();
     publish('scope');
     await checked();
@@ -609,7 +1182,6 @@ describe('Review recovery', () => {
   it('ignores a result button retained across visits to the same run', async () => {
     await enter();
     const old = await failAfterSuccess();
-    profileFailed = false;
     await enter('run-b');
     await enter();
     old.click();
@@ -622,12 +1194,17 @@ describe('Review recovery', () => {
   it('never exposes a refusal after failed profile renewal', async () => {
     await enterCase();
     await submit();
-    profileFailed = true;
-    invalidateUserProfileCache();
+    failRenewal();
     reply(Response.json({ detail: 'Restricted response' }, { status: 409 }));
     await settled();
-    expect(alertText()).to.contain('verify access');
+    expect(notice()).to.contain('verify access');
     expect(alertText()).not.to.contain('Restricted response');
+    expect(notice()).not.to.contain('Restricted response');
+    expect(recover()).not.to.exist;
+    expect(checkAccess()!.textContent).to.contain('Check access');
+    checkAccess()!.click();
+    await checked();
+    expect(alertText()).to.contain('Restricted response');
     expect(requests).to.have.length(1);
     expect(opened).to.be.empty;
   });
@@ -676,14 +1253,16 @@ describe('Review recovery', () => {
   it('never sends on late read revocation during confirmation renewal', async () => {
     await enterCase();
     const confirm = await ask();
-    let release!: () => void;
-    profileGate = new Promise<void>((resolve) => (release = resolve));
+    const held = deferRead();
+    nextProfile = held.pending;
     const reads = profileReads;
     invalidateUserProfileCache();
     confirm.click();
     await waitUntil(() => profileReads === reads + 1);
     permissions = ['edit_flows'];
-    release();
+    held.resolve(
+      Response.json({ id: member, account_id: account, permissions })
+    );
     await settled();
     expect(requests).to.be.empty;
     expect(opened).to.be.empty;
@@ -692,7 +1271,6 @@ describe('Review recovery', () => {
   it('retires a saved child when another login replaces the reader', async () => {
     await enterCase();
     const button = await failAfterSuccess();
-    profileFailed = false;
     const reads = profileReads;
     localStorage.setItem('accessToken', 'other-reader');
     button.click();
@@ -728,7 +1306,8 @@ describe('Review recovery', () => {
       await submit();
       reply(Response.json(result));
       await settled();
-      expect(alertText()).to.contain('did not return a new run');
+      expect(alertText()).to.contain('Could not confirm the recovery result');
+      expect(alertText()).to.contain('Check Runs');
       expect(opened).to.be.empty;
       expect(requests).to.have.length(1);
     });
