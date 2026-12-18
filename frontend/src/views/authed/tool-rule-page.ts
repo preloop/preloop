@@ -9,6 +9,7 @@ import {
   type ConsoleSession,
 } from '../../console-session';
 import { isNewConsole } from '../../utils/console-preferences';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -190,6 +191,13 @@ export class ToolRulePage extends LitElement {
   private releaseScope?: () => void;
   @state() private receipt = '';
 
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.unsubscribe = onApiCachesInvalidated(() => {
+      if (!this.scoped || this.token !== this.reviewIdentity()) this.retire();
+    });
+  }
+
   private retire(
     message = 'Your session changed. Reopen the rule to review it.'
   ): void {
@@ -206,11 +214,29 @@ export class ToolRulePage extends LitElement {
 
   private current(version: number): boolean {
     if (!this.isConnected || version !== this.loadVersion) return false;
-    if (!this.scoped && !this.review?.current) {
+    if (this.token !== this.reviewIdentity()) {
       this.retire();
       return false;
     }
     return true;
+  }
+
+  private reviewIdentity(): string | null {
+    return this.scoped
+      ? getConsoleReaderIdentity()
+      : localStorage.getItem('accessToken');
+  }
+
+  private bindReview(): void {
+    this.releaseScope?.();
+    this.releaseScope = currentConsoleSession()?.cache.onDispose(() =>
+      this.retire()
+    );
+    this.token = this.reviewIdentity();
+    this.proposalVersion++;
+    this.generated = undefined;
+    this.busy = false;
+    this.error = '';
   }
 
   /** Overrides are owned by their parent. Never post them as account rules. */
@@ -222,20 +248,21 @@ export class ToolRulePage extends LitElement {
   ): void {
     this.review?.dispose();
     this.scoped = true;
+    this.bindReview();
     this.proposing = false;
     const version = ++this.loadVersion;
     this.canSimulate = false;
+    this.canWorkflows = false;
     void Promise.all([getUserProfile(), getFeatures()])
       .then(([profile, result]) => {
-        if (this.loadVersion === version)
-          this.canWorkflows = hasPermission(
-            profile.permissions,
-            'manage_approval_workflows'
-          );
-        if (this.loadVersion === version)
-          this.canSimulate =
-            result.features?.policy_simulation === true &&
-            hasPermission(profile.permissions, 'view_policies');
+        if (!this.current(version)) return;
+        this.canWorkflows = hasPermission(
+          profile.permissions,
+          'manage_approval_workflows'
+        );
+        this.canSimulate =
+          result.features?.policy_simulation === true &&
+          hasPermission(profile.permissions, 'view_policies');
       })
       .catch(() => {
         /* An optional simulation cannot block scoped edits. */
@@ -486,27 +513,11 @@ export class ToolRulePage extends LitElement {
 
   private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
-    this.releaseScope?.();
+    this.bindReview();
     const cache = currentConsoleSession()?.cache;
-    this.releaseScope = cache?.onDispose(() => this.retire());
     this.ready = false;
     this.saving = false;
     this.receipt = '';
-    this.review?.dispose();
-    this.review = new EditorSession(
-      async (review) => {
-        if (!this.ready) {
-          // Supersede an unfinished load before it can expose old controls.
-          void this.load(true);
-          return true;
-        }
-        const profile = await editorProfile();
-        return (
-          review.matches(profile) && editorIdentity(profile) === this.identity
-        );
-      },
-      () => this.retire()
-    );
     this.identity = '';
     this.canWorkflows = false;
     this.createWorkflow = false;
@@ -517,17 +528,13 @@ export class ToolRulePage extends LitElement {
     this.workflowsUnavailable = false;
     this.expandedTool = '';
     this.canSimulate = false;
-    this.proposalVersion++;
-    this.busy = false;
     this.baseline = '';
     this.storedModel = undefined;
-    this.generated = undefined;
     this.duplicate = undefined;
     this.search = '';
     this.server = this.params.get('server') || '';
     this.storageWarning = '';
     this.classifiers = [];
-    this.error = '';
     this.pinned = undefined;
     this.anchor = undefined;
     this.editing = undefined;
@@ -1447,7 +1454,7 @@ export class ToolRulePage extends LitElement {
         ),
       });
     } catch (error) {
-      if (version === this.proposalVersion)
+      if (this.current(load) && version === this.proposalVersion)
         this.error = (error as Error).message;
     } finally {
       if (version === this.proposalVersion) this.busy = false;

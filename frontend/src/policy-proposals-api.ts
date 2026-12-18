@@ -1,5 +1,12 @@
-import { fetchWithAuth, getUserProfile, hasPermission } from './api';
+import {
+  fetchWithAuth,
+  getUserProfile,
+  hasPermission,
+  type AuthFetchOptions,
+} from './api';
 import { REST_API_PREFIX } from './api-path';
+import { SectionRefused } from './console-read-cache';
+import { getConsoleReaderIdentity } from './utils/console-auth-identity';
 
 export interface PolicyProposal {
   kind: 'policy_change';
@@ -31,18 +38,56 @@ export interface PolicyProposal {
 
 export const policyProposalsEndpoint = REST_API_PREFIX + '/policies/proposals';
 
-/* The inbox previews pending reviews. Policies provides the paginated queue. */
-export async function pendingPolicyProposals(): Promise<PolicyProposal[]> {
-  const profile = await getUserProfile();
-  if (!hasPermission(profile.permissions, 'manage_policies')) return [];
+/** Keep the raw page boundary and distinguish a refused read from an empty queue. */
+export async function policyProposalPage(
+  options: Pick<AuthFetchOptions, 'signal' | 'isCurrent' | 'retryAuth'>
+): Promise<{ pending: PolicyProposal[]; partial: boolean }> {
+  const identity = getConsoleReaderIdentity();
+  const isCurrent = () =>
+    !!identity &&
+    identity === getConsoleReaderIdentity() &&
+    options.isCurrent?.() !== false;
+  if (!isCurrent()) throw new SectionRefused();
   const response = await fetchWithAuth(policyProposalsEndpoint + '?offset=0', {
     passive: true,
+    cache: 'no-store',
+    ...options,
+    isCurrent,
   });
-  if (!response.ok) return [];
-  const page: PolicyProposal[] = await response.json();
-  return Array.isArray(page)
-    ? page.filter(
-        (row) => row.kind === 'policy_change' && row.status === 'pending'
-      )
-    : [];
+  if ([401, 403, 404].includes(response.status)) throw new SectionRefused();
+  if (!response.ok) throw new Error('Could not check policy reviews.');
+  const page: unknown = await response.json();
+  options.signal?.throwIfAborted();
+  if (!isCurrent()) throw new SectionRefused();
+  if (!Array.isArray(page)) throw new Error('Invalid policy review page.');
+  const ids = new Set<string>();
+  const pending = page.filter((row) => {
+    if (
+      row?.kind !== 'policy_change' ||
+      row.status !== 'pending' ||
+      typeof row.id !== 'string' ||
+      !row.id.trim() ||
+      ids.has(row.id) ||
+      !(Date.parse(row.expires_at) > Date.now())
+    )
+      return false;
+    ids.add(row.id);
+    return true;
+  });
+  return { pending, partial: page.length >= 50 };
+}
+
+/* The inbox previews pending reviews. Policies provides the paginated queue. */
+export async function pendingPolicyProposals(
+  signal?: AbortSignal
+): Promise<PolicyProposal[]> {
+  const identity = getConsoleReaderIdentity();
+  const profile = await getUserProfile();
+  if (
+    identity !== getConsoleReaderIdentity() ||
+    !hasPermission(profile.permissions, 'manage_policies')
+  )
+    return [];
+  signal?.throwIfAborted();
+  return (await policyProposalPage({ signal })).pending;
 }

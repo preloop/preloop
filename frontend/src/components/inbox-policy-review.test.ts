@@ -180,7 +180,8 @@ describe('Pending policy reviews in the new Inbox', () => {
       )
     );
     expect(view['selected'].size).to.equal(0);
-    expect(text(view)).to.include('2 of 2');
+    expect(text(view)).to.include('3 waiting for you.');
+    expect(text(view)).to.include('Other items · 2 of 2');
   });
 
   it('retains a policy-only Home with no hide, notice, selection or decision controls', async () => {
@@ -292,6 +293,18 @@ describe('Pending policy reviews in the new Inbox', () => {
     expect(link(host)).to.be.null;
     expect(inboxBadge(previous)).to.be.undefined;
     expect(inboxBadge(cache)).to.be.undefined;
+  });
+
+  it('drops a delayed policy page when the login changes before scope disposal', async () => {
+    let reply!: (response: Response) => void;
+    answer = () => new Promise((resolve) => (reply = resolve));
+    const host = await home();
+    await waitUntil(() => reads.length === 1);
+    localStorage.setItem('accessToken', 'another-session');
+    reply(Response.json([review()]));
+    await nextFrame();
+    expect(!!link(host)).to.be.false;
+    expect(inboxBadge(cache)?.waiting).to.equal(0);
   });
 
   it('drops the policy link when a live refresh empties the queue', async () => {
