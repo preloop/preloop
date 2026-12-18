@@ -29,7 +29,11 @@ import {
   sortFlowListRows,
   type FlowListRow,
 } from './flows-view';
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
@@ -184,6 +188,99 @@ describe('FlowsView', () => {
     } finally {
       release();
     }
+  });
+
+  it('withdraws Classic usage without a preference cache, including held and saved rows', async () => {
+    let permissions = ['view_flows', 'view_cost'];
+    let cost = 12;
+    let hold = false;
+    let release!: () => void;
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const path = new URL(String(input), location.origin).pathname;
+      if (path.endsWith('/auth/users/me'))
+        return Response.json({
+          id: 'member',
+          account_id: 'account',
+          permissions,
+        });
+      if (!path.endsWith('/flows/summary')) return Response.json([]);
+      const stats = {
+        since: '2026-01-01',
+        runs: 7,
+        failed: 2,
+        cost,
+        token_usage: { total_tokens: cost * 10 },
+      };
+      if (hold) await new Promise<void>((resolve) => (release = resolve));
+      return Response.json([
+        { id: 'flow', name: 'Daily', execution_stats: stats },
+      ]);
+    });
+    const read = async (grants: string[]): Promise<void> => {
+      permissions = grants;
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await nextFrame();
+    };
+    const scope = await getConsoleSnapshotScope(['view_flows']);
+    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() => view.rows[0]?.cost === 12);
+    view.table.setSorting([
+      { id: 'cost', desc: true },
+      { id: 'runs', desc: true },
+      { id: 'tokens', desc: false },
+    ]);
+    const saved = readConsoleSnapshot(scope, 'flows-summary-v1:month');
+    expect(saved).to.exist;
+    hold = true;
+    const pending = view['refreshSummaryStats']();
+    await waitUntil(() => !!release);
+    try {
+      await read(['view_flows']);
+      expect(view.rows[0]).to.include({
+        cost: null,
+        tokenUsage: null,
+        runs: 7,
+        failed: 2,
+      });
+      expect(view.table.sorting).to.deep.equal([{ id: 'runs', desc: true }]);
+      expect(view.shadowRoot!.querySelector('token-figures')).to.equal(null);
+      expect(JSON.stringify(saved)).not.to.match(/cost|token_usage/);
+      await read(['view_flows', 'view_cost']);
+    } finally {
+      hold = false;
+      release();
+      await pending;
+    }
+    expect(view.rows[0]).to.include({ cost: null, tokenUsage: null });
+    cost = 0;
+    await view['refreshSummaryStats']();
+    await view.updateComplete;
+    expect(view.rows[0].cost).to.equal(0);
+    expect(
+      view
+        .shadowRoot!.querySelector<HTMLElement>('td[title^="Tokens,"]')
+        ?.innerText.trim()
+    ).to.equal('0');
+  });
+
+  it('keeps checked Classic rows through a verified renewal', async () => {
+    fetchStub = createFetchStub([{ id: 'flow', name: 'Daily' }]);
+    fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      Response.json({
+        id: 'member',
+        account_id: 'account',
+        permissions: null,
+      })
+    );
+    await getUserProfile();
+    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() => view.selection.order.length === 1);
+    view.selection.toggle('flow', false);
+    invalidateApiCaches('refresh');
+    await getUserProfile();
+    await nextFrame();
+    expect(view.selection.isSelected('flow')).to.equal(true);
   });
 
   it('labels a partial saved flow list and clears it when retry is refused', async () => {
@@ -1091,6 +1188,12 @@ describe('FlowsView', () => {
               headers: { 'Content-Type': 'application/json' },
             });
 
+          if (url.endsWith('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
+            });
           if (url.includes('/api/v1/flows/presets')) {
             return json([{ id: 'preset-review', name: 'PR Review' }]);
           }
@@ -1478,7 +1581,10 @@ describe('FlowsView', () => {
     it('shows the last run, the counts in range and the estimated spend', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => row.cost > 0),
+        () =>
+          element.rows.some(
+            (row: FlowListRow) => row.cost != null && row.cost > 0
+          ),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1500,7 +1606,10 @@ describe('FlowsView', () => {
     it('states tokens before cost over the same window', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => row.cost > 0),
+        () =>
+          element.rows.some(
+            (row: FlowListRow) => row.cost != null && row.cost > 0
+          ),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1600,6 +1709,12 @@ describe('FlowsView', () => {
             new Response(JSON.stringify(data), {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
+            });
+          if (url.endsWith('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: null,
             });
           if (url.includes('/api/v1/flows/presets')) return json([]);
           if (url.includes('/api/v1/flows/executions')) {

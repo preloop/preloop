@@ -183,6 +183,69 @@ describe('Flows shared list behind the personal switch', () => {
     expect(sorts.join(',')).not.to.match(/cost|tokens/);
   });
 
+  it('recovers only the refused usage sort and keeps the remaining order', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?sort=-cost,tokens,-runs&keep=1#row'
+    );
+    page = async () => {
+      page = async () =>
+        response([
+          {
+            ...flow(1),
+            execution_stats: {
+              since: '2026-01-01',
+              runs: 5,
+              cost: null,
+              token_usage: null,
+            },
+          },
+        ]);
+      return response({ detail: 'Cost access required' }, 403);
+    };
+    const view = await mount(cache, ['view_flows', 'view_cost']);
+    await waitUntil(() => cache.disposed || view.rows.length > 0);
+    expect(cache.disposed).to.equal(false);
+    expect(view.rows[0]).to.include({ runs: 5, cost: null, tokenUsage: null });
+    const columns = view.table.pickerColumns.map((column) => column.id);
+    expect(columns).not.to.include('tokens');
+    expect(columns).not.to.include('cost');
+    const sorts = fetchStub
+      .getCalls()
+      .map((c) => new URL(String(c.args[0]), location.origin))
+      .filter((url) => url.pathname.endsWith('/flows/summary'))
+      .map((url) => url.searchParams.getAll('sort'));
+    expect(sorts).to.deep.equal([['-cost', 'tokens', '-runs'], ['-runs']]);
+    expect(location.search).to.contain('keep=1');
+    expect(location.search).not.to.match(/tokens|cost/);
+    expect(location.hash).to.equal('#row');
+    page = async () => response({}, 403);
+    await view.refreshExecutions();
+    await waitUntil(() => cache.disposed);
+  });
+
+  it('keeps restricted usage out of the paged row source', async () => {
+    page = async () =>
+      response([
+        {
+          ...flow(1),
+          execution_stats: {
+            since: '2026-01-01',
+            runs: 5,
+            cost: 9,
+            token_usage: { total_tokens: 70 },
+          },
+        },
+      ]);
+    const view = await mount(cache, ['view_flows']);
+    await waitUntil(() => view.rows.length > 0);
+    const stats = view.rows[0].source.execution_stats;
+    expect(stats?.runs).to.equal(5);
+    expect(stats?.cost).to.not.exist;
+    expect(stats?.token_usage).to.not.exist;
+  });
+
   it('reads status, type and range from the address and writes them back', async () => {
     history.replaceState(
       null,

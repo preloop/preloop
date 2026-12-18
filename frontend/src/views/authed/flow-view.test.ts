@@ -1,4 +1,13 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { loadConsolePreferences } from '../../utils/console-preferences';
 import { resetTalkWindowsForTests } from '../../utils/talk-window';
 import { Router } from '../../router';
 import sinon from 'sinon';
@@ -451,9 +460,174 @@ describe('FlowView compact counts (U-01)', () => {
 });
 
 describe('FlowView summary strip (F-02)', () => {
+  const granted = ['view_flows', 'view_cost'];
+  let permissions: string[] | null;
+  let cost: number | string | null | undefined;
+  let account: string;
+  let profileStatus: number;
+  let profileDelay: Promise<void> | undefined;
+  let flowDelay: Promise<void> | undefined;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    permissions = granted;
+    cost = 1.25;
+    account = 'account';
+    profileStatus = 200;
+    profileDelay = flowDelay = undefined;
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      expect(init?.method || 'GET').to.equal('GET');
+      const path = new URL(String(input), location.origin).pathname;
+      if (path.endsWith('/console/me'))
+        return Response.json({}, { status: 404 });
+      if (path.endsWith('/auth/users/me')) {
+        const profile = { id: 'member', account_id: 'account', permissions };
+        await profileDelay;
+        return Response.json(profile, { status: profileStatus });
+      }
+      if (path.endsWith('/flows/flow-1')) {
+        const stats = {
+          total_execs: 17,
+          running_execs: 1,
+          estimated_cost: cost,
+        };
+        await flowDelay;
+        return Response.json({
+          id: 'flow-1',
+          account_id: account,
+          name: 'Example',
+          trigger_event_source: 'webhook',
+          execution_stats: stats,
+        });
+      }
+      if (path.endsWith('/flows/executions'))
+        return Response.json([
+          {
+            id: 'run-1',
+            status: 'RUNNING',
+            start_time: '2026-01-01T00:00:00Z',
+          },
+        ]);
+      return Response.json([]);
+    });
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    setConsoleSession(null);
+    localStorage.removeItem('accessToken');
+  });
+
+  async function mount(): Promise<FlowView> {
+    const view = await fixture<FlowView>(
+      html`<flow-view flowId="flow-1"></flow-view>`
+    );
+    if (!flowDelay) await waitForLink(view);
+    return view;
+  }
+
+  async function waitForLink(view: FlowView): Promise<void> {
+    await waitUntil(
+      () => !!view.shadowRoot!.querySelector('.all-executions a')
+    );
+  }
+
+  function strip(view: FlowView): string {
+    return (
+      view.shadowRoot!.querySelector('.flow-summary-strip')?.textContent ?? ''
+    );
+  }
+
+  function expectCountsOnly(view: FlowView): void {
+    expect(strip(view)).to.include('17 runs').and.include('1 running');
+    expect(strip(view)).not.to.include('$');
+    expect(view.shadowRoot!.querySelector('.flow-summary-strip [title*="$"]'))
+      .to.be.null;
+    const link = view.shadowRoot!.querySelector('.all-executions a')!;
+    expect(link.textContent).to.include('View all 17 executions');
+    expect(link.getAttribute('href')).to.include('flow_id=flow-1');
+  }
+
+  for (const value of [null, undefined, 0]) {
+    it(`distinguishes a reported zero from unavailable spend (${value})`, async () => {
+      permissions = null;
+      cost = value;
+      await Promise.all([loadConsolePreferences(), getUserProfile()]);
+      const view = await mount();
+      if (value === 0) expect(strip(view)).to.include('$0.00 est.');
+      else expectCountsOnly(view);
+    });
+  }
+
+  it('withholds a malformed price and a price belonging to another account', async () => {
+    await getUserProfile();
+    cost = '1.25';
+    const view = await mount();
+    expectCountsOnly(view);
+    view.remove();
+    cost = 1.25;
+    account = 'other';
+    expectCountsOnly(await mount());
+  });
+
+  it('lets a scoped frame veto a priced profile and legacy response', async () => {
+    setConsoleSession({
+      enabled: false,
+      permissions: ['view_flows'],
+      cache: new ConsoleReadCache({
+        account: 'account',
+        person: 'member',
+        effectivePerson: 'member',
+        scope: 'example',
+        accessRevision: 'viewer',
+      }),
+    });
+    await getUserProfile();
+    const view = await mount();
+    expectCountsOnly(view);
+  });
+
+  it('keeps the count and link on a missing profile', async () => {
+    profileStatus = 404;
+    const view = await mount();
+    expectCountsOnly(view);
+  });
+
+  it('waits for the Classic profile and withdraws spend on renewal', async () => {
+    let release!: () => void;
+    profileDelay = new Promise((resolve) => (release = resolve));
+    const view = await mount();
+    expectCountsOnly(view);
+    release();
+    await waitUntil(() => strip(view).includes('$1.25 est.'));
+    permissions = ['view_flows'];
+    invalidateApiCaches('refresh');
+    await view.updateComplete;
+    expectCountsOnly(view);
+    await getUserProfile();
+    await view.updateComplete;
+    expectCountsOnly(view);
+  });
+
+  it('does not revive a delayed amount after loss and restoration of access', async () => {
+    await getUserProfile();
+    let release!: () => void;
+    flowDelay = new Promise((resolve) => (release = resolve));
+    const view = await mount();
+    for (const next of [['view_flows'], granted]) {
+      permissions = next;
+      invalidateUserProfileCache();
+      await getUserProfile();
+    }
+    release();
+    await waitForLink(view);
+    expectCountsOnly(view);
+  });
+
   it('states runs, spend and how the recent runs went, sample named', async () => {
+    await getUserProfile();
     const element = document.createElement('flow-view') as any;
-    element.profileCostAccess = true;
     element.flowReady = true;
     element.isNew = false;
     element.isEditing = false;

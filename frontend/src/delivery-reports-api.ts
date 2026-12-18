@@ -304,6 +304,16 @@ export function getDeliveryReport(
   );
 }
 
+export function getDeliverySummary<T extends DeliveryReportDetail>(
+  id: string,
+  signal: AbortSignal
+): Promise<T> {
+  return readJson(
+    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}/summary`,
+    signal
+  );
+}
+
 export type DeliveryReportAction =
   | { kind: 'open_issue'; index: number; title?: string }
   | { kind: 'reopen'; ref: string; reason?: string }
@@ -313,30 +323,23 @@ export type DeliveryReportAction =
 export class DeliveryReportActionError extends Error {
   constructor(
     message: string,
-    readonly code: string | null
+    readonly code: string | null,
+    readonly status: number
   ) {
     super(message);
   }
 }
 
-/**
- * Act on a proposal: open the follow-up, reopen the issue, or dismiss.
- * The click is the approval; the server refuses a stale reopen request and
- * a proposal that was already decided.
- */
-export async function actOnDeliveryReport(
-  id: string,
-  action: DeliveryReportAction
-): Promise<{ key: string; decision: ProposalDecision }> {
-  const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/delivery-reports/${encodeURIComponent(id)}/actions`,
-    {
-      method: 'POST',
-      retryAuth: false,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(action),
-    }
-  );
+/** Report changes must never be resubmitted by authentication or redirect. */
+async function submitReportChange<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetchWithAuth(REST_API_PREFIX + path, {
+    method: 'POST',
+    noReplay: true,
+    retryAuth: false,
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
   if (response.ok) return response.json();
   let detail: unknown = null;
   try {
@@ -346,10 +349,43 @@ export async function actOnDeliveryReport(
   }
   if (detail && typeof detail === 'object' && 'message' in detail) {
     const d = detail as { message: string; code?: string };
-    throw new DeliveryReportActionError(d.message, d.code ?? null);
+    throw new DeliveryReportActionError(
+      d.message,
+      d.code ?? null,
+      response.status
+    );
   }
   throw new DeliveryReportActionError(
     typeof detail === 'string' ? detail : `HTTP ${response.status}`,
-    null
+    null,
+    response.status
+  );
+}
+
+/**
+ * Act on a proposal: open the follow-up, reopen the issue, or dismiss.
+ * The click is the approval; the server refuses a stale reopen request and
+ * a proposal that was already decided.
+ */
+export function actOnDeliveryReport(
+  id: string,
+  action: DeliveryReportAction
+): Promise<{ key: string; decision: ProposalDecision }> {
+  return submitReportChange(
+    `/delivery-reports/${encodeURIComponent(id)}/actions`,
+    action
+  );
+}
+
+export function rerunDeliveryReport(
+  detail: DeliveryReportDetail,
+  project: string
+): Promise<{ id: string }> {
+  return submitReportChange(
+    `/flows/${encodeURIComponent(detail.flow_id)}/trigger`,
+    {
+      delivery_report_project: project,
+      payload: { window: detail.window },
+    }
   );
 }

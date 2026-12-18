@@ -2,7 +2,12 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import './flow-view';
-import { ApiError, invalidateUserProfileCache } from '../../api';
+import {
+  ApiError,
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
 import { Router } from '../../router';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import { FlowEditPreviewError } from '../../flow-edit-api';
@@ -103,7 +108,8 @@ function stubApi(api: Api = {}) {
       if (path.endsWith('/auth/users/me')) {
         if (api.profileReady) await api.profileReady;
         return json({
-          id: 'user-1',
+          id: 'p',
+          account_id: 'a',
           permissions: api.permissions ?? [
             'view_flows',
             'edit_flows',
@@ -744,6 +750,65 @@ describe('FlowView in the new console', () => {
     );
     expect(text(q(el, '.case-cost'))).to.include('subtotal');
     expect(text(q(el, '.case-list'))).to.include('Not priced');
+  });
+
+  it('retires a delayed estimate across renewal until a fresh detail read', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 's',
+      accessRevision: '1',
+    });
+    const permissions = ['view_flows', 'view_cost'];
+    setConsoleSession({ enabled: true, permissions, cache });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reads = 0;
+    const api: Api = {
+      permissions,
+      flow: async () => {
+        const first = ++reads === 1;
+        if (first) await held;
+        return json({
+          ...FLOW,
+          account_id: 'a',
+          git_clone_config: {},
+          execution_stats: {
+            ...FLOW.execution_stats,
+            estimated_cost: first ? 3 : 0,
+          },
+        });
+      },
+    };
+    fetch = stubApi(api);
+    try {
+      await getUserProfile();
+      const el = await mount();
+      await waitUntil(() => reads === 1);
+      invalidateApiCaches('refresh');
+      api.permissions = ['view_flows'];
+      await getUserProfile();
+      api.permissions = permissions;
+      invalidateUserProfileCache();
+      await getUserProfile();
+      release();
+      await waitUntil(() => !!q(el, '[data-first-case]'));
+      expect(text(q(el, '.flow-facts'))).to.include('50%');
+      expect(text(q(el, '.flow-page'))).not.to.include('$');
+      expect(reads).to.equal(1);
+      el.onBeforeEnter({ params: { flowId: 'flow-1' }, search: '?page=2' });
+      await waitUntil(() => text(q(el, '.flow-facts')).includes('$0.00'));
+      expect(reads).to.equal(2);
+      api.permissions = ['view_flows'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await el.updateComplete;
+      expect(text(q(el, '.flow-page'))).not.to.include('$');
+    } finally {
+      release();
+      setConsoleSession(null);
+    }
   });
 
   it('keeps the retired state and offers no edit for a retired flow', async () => {

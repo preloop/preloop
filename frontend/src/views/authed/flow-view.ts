@@ -40,6 +40,9 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import {
+  currentUserProfile,
+  onApiCachesInvalidated,
+  onUserProfileRead,
   getFlow,
   getFlowExecutions,
   createFlow,
@@ -125,7 +128,11 @@ import { readableError } from '../../utils/read-error';
 import { backToFlows } from './flows-route';
 import { RunWindow } from './run-window';
 import { readCount, scrollerOf } from './grouped-list';
-import { currentConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import {
   CASE_FILTERS,
   CASES_PAGE_SIZE,
@@ -593,16 +600,43 @@ export class FlowView extends LitElement {
   @state() private canCreateFlows = false;
   @state() private canRunFlows = false;
   @state() private canDeleteFlows = false;
-  @state() private profileCostAccess = false;
   private costScope?: ConsoleReadCache;
   private removeCostListener?: () => void;
+  private stopProfile?: () => void;
+  private stopReset?: () => void;
+  private flowLogin = getConsoleReaderIdentity();
+  private costRevision = 0;
+  private flowCostRevision: number | undefined = 0;
+
+  private costPermitted(accountId?: string): boolean {
+    const profile = currentUserProfile();
+    const session = currentConsoleSession();
+    return (
+      !!profile?.account_id &&
+      (!accountId || accountId === profile.account_id) &&
+      this.flowLogin === getConsoleReaderIdentity() &&
+      matchesConsoleReader(profile) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, 'view_cost') &&
+      (!session
+        ? !this.costScope?.disposed
+        : hasPermission(session.permissions, 'view_flows') &&
+          hasPermission(session.permissions, 'view_cost'))
+    );
+  }
 
   private get canViewCost(): boolean {
-    const session = currentConsoleSession();
-    return session
-      ? hasPermission(session.permissions, 'view_cost')
-      : !this.costScope?.disposed && this.profileCostAccess;
+    return (
+      this.flowCostRevision === this.costRevision &&
+      this.costPermitted(this.flow.account_id)
+    );
   }
+
+  /** A later grant cannot authorize a price read before access changed. */
+  private withdrawCost = (): void => {
+    this.costRevision++;
+    this.requestUpdate();
+  };
 
   /** Editors must drop the previous session's writable draft in either frame. */
   private get sessionBoundFlow(): boolean {
@@ -623,6 +657,7 @@ export class FlowView extends LitElement {
       this.removeCostListener?.();
       this.costScope = scope;
       this.removeCostListener = scope.onDispose(() => {
+        this.withdrawCost();
         if (this.sessionBoundFlow) {
           this.flowLoadGeneration++;
           this.casesRead?.abort();
@@ -650,13 +685,11 @@ export class FlowView extends LitElement {
           this.canCreateFlows = false;
           this.canDeleteFlows = false;
           this.canRunFlows = false;
-          this.profileCostAccess = false;
           this.loadProblem = 'no-access';
           this.loadError = 'This flow is outside your access.';
           this.accessibilityStatus.announce(this.loadError);
           this.flowReady = this.permissionsKnown = true;
         }
-        this.requestUpdate();
       });
     }
   }
@@ -776,6 +809,9 @@ export class FlowView extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.stopProfile?.();
+    this.stopReset?.();
+    this.costRevision++;
     this.removeCostListener?.();
     this.caseScroller?.removeEventListener('scroll', this.measureCases);
     window.removeEventListener('scroll', this.measureCases);
@@ -785,7 +821,6 @@ export class FlowView extends LitElement {
     if (this.consolePage && document.title === this.flowDocumentTitle)
       document.title = pageTitle('Console');
     this.costScope = undefined;
-    this.profileCostAccess = false;
     this.newWebhookSecret = null;
     ++this.flowLoadGeneration;
     this.casesRead?.abort();
@@ -796,6 +831,11 @@ export class FlowView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    this.stopProfile = onUserProfileRead(() => {
+      if (!this.costPermitted()) this.withdrawCost();
+      else this.requestUpdate();
+    });
+    this.stopReset = onApiCachesInvalidated(this.withdrawCost);
 
     if (this.consolePage) {
       this.caseResize = new ResizeObserver(this.measureCases);
@@ -829,7 +869,6 @@ export class FlowView extends LitElement {
           currentConsoleSession()?.permissions ?? currentUser.permissions;
         this.canRunFlows = hasPermission(permissions, 'execute_flows');
         this.canDeleteFlows = hasPermission(permissions, 'delete_flows');
-        this.profileCostAccess = hasPermission(permissions, 'view_cost');
         this.canEditFlows = hasPermission(permissions, 'edit_flows');
         this.canCreateFlows = hasPermission(permissions, 'create_flows');
       } catch (error) {
@@ -892,6 +931,11 @@ export class FlowView extends LitElement {
 
     if (this.flowId) {
       this.isNew = false;
+      this.flowLogin = getConsoleReaderIdentity();
+      const costRevision =
+        currentUserProfile() && !this.costPermitted()
+          ? undefined
+          : this.costRevision;
       let flow: Flow;
       this.loadProblem = null;
       this.resetEdit();
@@ -914,7 +958,7 @@ export class FlowView extends LitElement {
         void this.loadCases(generation);
       }
       try {
-        flow = await this.readFlow(this.flowId, generation);
+        flow = await this.readFlow(this.flowId, generation, costRevision);
       } catch (error) {
         if (generation !== this.flowLoadGeneration) return;
         this.loadProblem = flowLoadProblem(error);
@@ -945,6 +989,7 @@ export class FlowView extends LitElement {
         return;
       }
       if (generation !== this.flowLoadGeneration) return;
+      this.flowCostRevision = costRevision;
       if (this.consolePage && this.isEditing) {
         // The form binds to a mutable object. Keep both the cache and the
         // comparison base independent of that working copy.
@@ -1054,14 +1099,32 @@ export class FlowView extends LitElement {
    * once and the refresh replaces it; the editor always waits for a fresh
    * read, so a draft never starts from an old revision.
    */
-  private async readFlow(flowId: string, generation: number): Promise<Flow> {
+  private async readFlow(
+    flowId: string,
+    generation: number,
+    costRevision: number | undefined
+  ): Promise<Flow> {
     const cache = this.consolePage ? currentConsoleSession()?.cache : null;
     if (!cache) return getFlow(flowId);
     const { hit, refresh } = cache.read<Flow>(
       { resource: 'flow', filters: { id: flowId } },
-      () => getFlow(flowId)
+      async () => {
+        const flow: Flow = await getFlow(flowId);
+        // A pending cache refresh can outlive a renewal in the same scope.
+        // Keep the metadata usable without saving the retired measurements.
+        if (flow.execution_stats && costRevision !== this.costRevision) {
+          flow.execution_stats = {
+            ...flow.execution_stats,
+            estimated_cost: null,
+            token_usage: null,
+            unpriced_requests: null,
+          };
+        }
+        return flow;
+      }
     );
     if (hit && !this.isEditing && generation === this.flowLoadGeneration) {
+      // A cache hit cannot reauthorize a price withdrawn on this mount.
       this.flow = hit.value;
       this.flowReady = true;
     }
@@ -2216,7 +2279,7 @@ export class FlowView extends LitElement {
       : gitLabProjectSummary(this.flow.trigger_config);
     const stats = this.flow.execution_stats;
     const total = Number(stats?.total_execs || 0);
-    const cost = stats?.estimated_cost;
+    const cost = this.lifetimeCost;
     const runs = stats?.runs;
     const failed = stats?.failed;
     const { average, lastSuccess } = this.recentFacts();
@@ -2310,6 +2373,7 @@ export class FlowView extends LitElement {
     const failed = !loading && this.casesFailed;
     const filter = CASE_FILTERS.find((f) => f.id === this.casesFilter)!;
     const total = this.casesTotal;
+    const showCost = this.canViewCost;
     const hasNext =
       rows !== null &&
       (total === null
@@ -2439,7 +2503,7 @@ export class FlowView extends LitElement {
                               ? html`<span class="case-cost" aria-hidden="true"
                                   ><span class="stroke"></span
                                 ></span>`
-                              : this.canViewCost && exec.status !== 'SKIPPED'
+                              : showCost && exec.status !== 'SKIPPED'
                                 ? html`<span class="case-cost"
                                     >${
                                       exec.estimated_cost == null
@@ -2578,6 +2642,11 @@ export class FlowView extends LitElement {
     `;
   }
 
+  private get lifetimeCost(): number | null {
+    const cost = this.flow.execution_stats?.estimated_cost;
+    return typeof cost === 'number' && Number.isFinite(cost) ? cost : null;
+  }
+
   private renderCostTab() {
     const stats = this.flow.execution_stats;
     const total = Number(stats?.total_execs || 0);
@@ -2587,7 +2656,7 @@ export class FlowView extends LitElement {
       </section>`;
     if (!this.canViewCost || !stats)
       return html`<p class="meta">Cost is outside your access.</p>`;
-    const cost = stats.estimated_cost;
+    const cost = this.lifetimeCost;
     return html`
       <review-cost
         class="flow-card"
@@ -3677,7 +3746,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     if (!stats) return nothing;
     const total = Number(stats.total_execs || 0);
     const running = Number(stats.running_execs || 0);
-    const cost = stats.estimated_cost;
+    const cost = this.lifetimeCost;
     const { finished, failed, average, lastSuccess } = this.recentFacts();
     const sep = html`<span class="strip-sep" aria-hidden="true">·</span>`;
     return html`
