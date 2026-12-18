@@ -848,7 +848,16 @@ describe('AgentDetailView', () => {
             ) as AgentDetailView;
             element.onBeforeEnter({ params: { agentId: 'agent-1' }, search });
             await fixture(element);
-            await waitUntil(() => !(element as any).loading);
+            // Tools mounts assignments after the editor load settles, even
+            // when governance is refused. Credentials only needs identity.
+            await waitUntil(
+              () =>
+                !element['loading'] &&
+                (tab !== 'tools' ||
+                  element['editorContextReady'] ||
+                  !!element['editorContextError']),
+              `agent and ${tab} to finish loading`
+            );
             await element.updateComplete;
             const root = element.shadowRoot!;
             const selected = root.querySelector(`sl-tab[panel="${tab}"]`);
