@@ -17,6 +17,7 @@ import {
 } from '@lit-labs/virtualizer/virtualize.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
+import type SlDropdown from '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import './upstream-connections';
 import { incompleteSignIn } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
@@ -208,9 +209,10 @@ export class ToolsEditorComponent extends LitElement {
   @state() private collapsedGroups: Set<string> = new Set();
   private _hasAutoCollapsed = false;
 
-  // Inline-size containment would give the fixed, hoisted menu a different
-  // coordinate system from its anchor. Observe the available width instead.
+  // Floating UI treats a query container as the fixed menu's offset parent.
+  // Use the observed host width for wrapping, including in side columns.
   private directorySize = new FrameResizeObserver(([entry]) => {
+    this.toggleAttribute('data-narrow', entry.contentRect.width <= 600);
     if (!this.serverDirectory) return;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const columns = Math.max(
@@ -219,6 +221,10 @@ export class ToolsEditorComponent extends LitElement {
     );
     if (this.style.getPropertyValue('--server-columns') !== String(columns)) {
       this.style.setProperty('--server-columns', String(columns));
+      // Reflow can move the trigger without resizing it.
+      this.renderRoot
+        .querySelector<SlDropdown>('.server-card sl-dropdown[open]')
+        ?.reposition();
     }
   });
 
@@ -307,8 +313,7 @@ export class ToolsEditorComponent extends LitElement {
     }
     :host {
       display: block;
-      /* Narrow hosts (a side column) wrap like a phone does. */
-      container-type: inline-size;
+      contain: inline-size;
     }
     .tool-groups {
       display: flex;
@@ -669,7 +674,7 @@ export class ToolsEditorComponent extends LitElement {
       text-align: center;
       color: var(--console-meta-color);
     }
-    @container (max-width: 600px) {
+    :host([data-narrow]) {
       .section-header,
       .section-toggle,
       .section-actions {
