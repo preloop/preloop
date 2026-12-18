@@ -4248,6 +4248,44 @@ describe('ToolsView – suggested rules', () => {
     return accessDialog(el)!;
   }
 
+  it('discards a checked preset before the storage signal', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/approval-workflows')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => el['checkingPreset']);
+    localStorage.setItem('accessToken', 'other');
+    finish(Response.json([]));
+    await waitUntil(() => !el['checkingPreset']);
+    expect(suggestionCalls().length).to.equal(0);
+    expect(!!accessDialog(el)).to.be.false;
+  });
+
+  it('checks the current workflow and inventory again before applying a preset', async () => {
+    customInventory();
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const dialog = await returnToPreset(el);
+    fetchStub.resetHistory();
+    fetchStub
+      .withArgs('/api/v1/approval-workflows')
+      .callsFake(async () =>
+        Response.json([{ id: 'changed', is_default: true }])
+      );
+    accessButton(dialog, 'Apply preset').click();
+    await waitUntil(() => dialog.querySelector('[role=alert]'));
+    expect(suggestionCalls()).to.be.empty;
+    for (const path of ['tools/summary', 'mcp-servers', 'approval-workflows']) {
+      const read = fetchStub
+        .getCalls()
+        .find(({ args }) => args[0] === '/api/v1/' + path);
+      expect(read?.args[1]?.cache, path).to.equal('no-store');
+    }
+  });
+
   it('returns to the full custom split without mounting suggestions or writing', async () => {
     customInventory();
     tools[0].in_tool_sets = true;
