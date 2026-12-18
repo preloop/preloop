@@ -614,7 +614,7 @@ export class ServerInventory extends LitElement {
         row.status !== 'disabled' &&
         this.canChange(row, 'edit_mcp_servers')
           ? html`<sl-button size="small" @click=${() => this.edit(row, true)}
-              >Use an API key</sl-button
+              >Change server authentication to a bearer token</sl-button
             >`
           : nothing
       }`;
@@ -953,6 +953,8 @@ export class ServerInventory extends LitElement {
       } else if (disconnect)
         await request('/mcp-servers/' + row.id + '/oauth/disconnect', {
           method: 'POST',
+          retryAuth: false,
+          redirect: 'error',
         });
       else
         await updateMCPServer(row.id, {

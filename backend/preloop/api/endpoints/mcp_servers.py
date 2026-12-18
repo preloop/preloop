@@ -232,6 +232,7 @@ async def create_mcp_server(
                 "url": new_server.url,
                 "transport": new_server.transport,
                 "connection_mode": server_data.connection_mode,
+                "agent_key_header": server_data.agent_key_header,
                 "auth_type": new_server.auth_type,
                 "auth_config": new_server.auth_config,
                 "tool_prefix": new_server.tool_prefix,
@@ -425,9 +426,23 @@ async def probe_auth(probe: AuthProbe) -> dict[str, bool]:
     return {"oauth": True}
 
 
-@router.get("/mcp-servers/catalog", response_model=List[CatalogServerRead])
+@router.get(
+    "/mcp-servers/catalog",
+    response_model=List[CatalogServerRead],
+    responses={
+        200: {
+            "headers": {
+                "X-Preloop-Agent-Key-Header": {
+                    "description": "Set to 1 when the server accepts dedicated key headers.",
+                    "schema": {"type": "string"},
+                }
+            }
+        }
+    },
+)
 @require_permission("view_mcp_servers")
 def list_mcp_server_catalog(
+    response: Response,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> List[CatalogServerRead]:
@@ -436,11 +451,13 @@ def list_mcp_server_catalog(
     Args:
         current_user: The signed-in user.
         db: Database session for the permission check.
+        response: Advertises support for dedicated key headers before creation.
 
     Returns:
         Catalog entries with URL, transport, auth type, suggested prefix and
         starter rules.
     """
+    response.headers["X-Preloop-Agent-Key-Header"] = "1"
     return [_catalog_read(entry) for entry in load_catalog().servers]
 
 
@@ -1296,6 +1313,18 @@ async def update_mcp_server(
             raise HTTPException(
                 409, "Server settings or assignments changed. Check the server again."
             )
+    revision = update_data.pop("expected_grant_revision", None)
+    if revision is not None and revision != server.grant_revision:
+        raise HTTPException(409, "Server settings changed. Review them again.")
+    review = update_data.pop("expected_connection_review", None)
+    if review is not None:
+        from .upstream_connections import preview_mode_change
+
+        current = await run_db_off_loop(
+            lambda: preview_mode_change(server_id, current_user, db)
+        )
+        if current["review"] != review:
+            raise HTTPException(409, "Affected callers changed. Review them again.")
     try:
         old_snapshot = {
             "id": str(server.id),

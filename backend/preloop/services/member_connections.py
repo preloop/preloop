@@ -127,6 +127,21 @@ def select_connection(
     required = {"bearer": "token", "api_key": "api_key", "oauth": "access_token"}.get(
         server.auth_type
     )
+    if row.is_service_key:
+        if (
+            server.auth_type != "oauth"
+            or not assignment
+            or assignment.mode != "service"
+            or row.user_id
+        ):
+            raise SignInRequiredError(
+                str(server.id),
+                server.name,
+                reason="assignment_required",
+                agent_id=agent,
+                key_id=key,
+            )
+        required = "api_key"
     if not required or not auth.get(required):
         # A "connected" row without a token means the provider never completed
         # the grant, which is distinct from never having signed in.
@@ -139,9 +154,15 @@ def select_connection(
         )
     # Connection-wide options also govern member calls. Tokens come exclusively
     # from the selected row, even when the discovery grant has the same type.
+    config = server.auth_config or {}
+    if row.is_service_key and config.get("introspection") is not None:
+        # The introspection secret is encrypted with the server registration.
+        from preloop.models.crud.upstream_mcp_oauth import crud_upstream_mcp_oauth
+
+        config = crud_upstream_mcp_oauth.config_for_edit(db, server)
     options = {
         k: v
-        for k, v in (server.auth_config or {}).items()
+        for k, v in config.items()
         if k
         in {
             "introspection",
@@ -166,6 +187,13 @@ def select_connection(
         identity["source"] = "agent_owned" if row.agent_id else "key_owned"
         identity["owner_kind"] = "agent" if row.agent_id else "key"
         identity["owner_id"] = str(row.agent_id or row.api_key_id)
+    if row.is_service_key:
+        identity["credential_kind"] = "key"
+        if server.agent_key_header == "Authorization":
+            auth = {"token": auth["api_key"]}
+        else:
+            auth = {"api_key": auth["api_key"]}
+            options["key_name"] = server.agent_key_header
     if assignment:
         identity["assignment_id"] = str(assignment.id)
         identity["assignment_mode"] = assignment.mode
@@ -196,7 +224,10 @@ def check_dispatch(
         != snapshot.identity.get("assignment_id")
         or str(row.authorization_id) != snapshot.identity.get("authorization_id")
         or str(row.id) != snapshot.identity.get("connection_id")
-        or (server.auth_type != "oauth" and row.version != snapshot.connection_version)
+        or (
+            (server.auth_type != "oauth" or row.is_service_key)
+            and row.version != snapshot.connection_version
+        )
     ):
         return False
     if touch:

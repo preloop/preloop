@@ -112,6 +112,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         changes = dict(obj_in)
         old_mode = server.connection_mode
+        old_header = server.agent_key_header
         mode = changes.get("connection_mode", old_mode)
         auth_type = changes.get("auth_type", old_type)
         if mode == "per_member" and auth_type not in {"bearer", "api_key", "oauth"}:
@@ -197,7 +198,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             db.query(models.UpstreamConnection).filter_by(server_id=server.id).delete(
                 synchronize_session=False
             )
-        if changed or old_mode != mode:
+        if changed or old_mode != mode or old_header != server.agent_key_header:
             server.grant_revision = uuid4()
         if changed:
             crud_upstream_mcp_oauth.invalidate(db, server.id)

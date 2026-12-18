@@ -3069,6 +3069,7 @@ export type ApprovalRuleContextSource =
 export interface ApprovalRuleContext {
   upstream_identity?: {
     mode: string;
+    credential_kind?: string;
     user_id?: string;
     connection_id?: string;
   };

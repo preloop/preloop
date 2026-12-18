@@ -902,11 +902,13 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert sign_in_error.down_revision == browser_observation.revision
     server_owners = script.get_revision("20270221_server_owners")
     assert server_owners.down_revision == sign_in_error.revision
+    agent_key_header = script.get_revision("20270222_agent_key_header")
+    assert agent_key_header.down_revision == server_owners.revision
     # protects=per-person console preferences extend the published chain;
     # fails_when=the new revision forks the graph or has the wrong parent;
     # no_claim=revision graph only, PostgreSQL DDL is tested separately.
     console_preference = script.get_revision("20270218_console_preference")
-    assert console_preference.down_revision == server_owners.revision
+    assert console_preference.down_revision == agent_key_header.revision
     repair = script.get_revision("20270218_console_policy_repair")
     assert repair.down_revision == console_preference.revision
     set_repair = script.get_revision("20270219_console_set_repair")
@@ -921,8 +923,10 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert flow_index.down_revision == sign_in_repair.revision
     owner_repair = script.get_revision("20270222_console_owner_repair")
     assert owner_repair.down_revision == flow_index.revision
+    key_repair = script.get_revision("20270222_console_key_repair")
+    assert key_repair.down_revision == owner_repair.revision
     holds = script.get_revision("agent_holds")
-    assert holds.down_revision == owner_repair.revision
+    assert holds.down_revision == key_repair.revision
     sessions = script.get_revision("work_16")
     assert sessions.down_revision == holds.revision
     console_merge = script.get_revision("20270218_console_merge")
@@ -981,6 +985,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270221_console_sign_in_forward",
         "20270222_flow_index_forward",
         "20270222_console_owner_forward",
+        "20270222_console_key_forward",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

@@ -34,16 +34,36 @@ select a key under **Settings → API keys**. Each server lists the current
 choice, connection state and last use. **Tools → Connection** lists both
 members and machines for that server.
 
-- **Use own connection** with a restricted API key or scoped bearer token
-  issued for this caller. For OAuth, sign in with a dedicated provider account.
-  Check the provider-reported identity and confirm the account before use.
-  **Identity unverified** means the provider supplied no username.
+- **Use own connection** lets a caller use a restricted credential. On an
+  OAuth server, choose **Sign in with a dedicated account** or **Use an API
+  key**. For a sign-in, check the provider-reported identity and confirm the
+  account before use. **Identity unverified** means the provider supplied no
+  username. For a key, paste only the key or scoped token issued for this
+  caller. The row shows which method is active.
 - **Assign member** to act on a member’s behalf. That member must sign in and
   allow the request under **Tools → Your connections**. Reassigning requires
   fresh consent. A legacy owner assignment works only for the same active owner.
 - **Replace** changes the selection. **Disconnect** removes the assignment and
   any dedicated credential from Preloop. Revoke reusable credentials at the
   provider too. A member’s own sign-in remains available to that member.
+
+Starting a replacement sign-in immediately removes the old assignment, even
+if you cancel at the provider. To finish an interrupted sign-in for the same
+assignment, use its retry action. A rejected dedicated key shows **Needs
+replacement**. Choose **Replace** and enter a fresh key or explicitly choose
+a dedicated account. If a save fails without a clear result, refresh and check
+the assignment before taking another action.
+
+For OAuth servers in **Each member signs in** mode, set **Agent key header**
+under **Connection mode** in the server form. The default `Authorization`
+sends `Authorization: Bearer <key>`. Enter a custom header name such as
+`X-API-Key` to send `X-API-Key: <key>`. This setting applies to all dedicated
+keys on that server. Discovery and member calls continue to use OAuth.
+Clearing the field restores the default. Changing only this header preserves
+existing grants and sign-ins in progress. Servers configured with **API key
+header** as their authentication method still use the raw key in
+`auth_config.key_name` (default `X-API-Key`), even if that name is
+`Authorization`.
 
 Anyone who can run the caller can exercise the selected provider permissions.
 An unassigned agent or ordinary key cannot use its creator’s sign-in or the
@@ -56,8 +76,18 @@ without exposing key activity or governance. A flow execution key also needs
 an assignment unless it has an authenticated managed-agent binding.
 
 Tool-call audit events show the upstream identity separately from the caller.
-Policy exports carry the mode. Provider tokens, service grants and consent are
-local to the instance. Before switching modes, review the affected callers.
+Policy exports carry the mode and agent key header. Provider credentials and
+consent stay local to the instance. Before switching modes, review the affected callers.
 Changing modes removes individual grants, assignments and pending sign-ins.
 Switching to **Shared connection** requires a new shared credential or a fresh
-administrator OAuth sign-in.
+administrator OAuth sign-in. A switch to shared OAuth takes effect only
+after successful sign-in. Other saved edits survive cancellation. Changes to
+the provider URL, authentication method, client or scopes can remove individual
+connections even when the mode stays the same. Review these changes separately.
+
+## Upgrading an instance
+
+Apply migrations before starting readers that use the new columns. Upgrade
+the console, API, gateway and workers together before assigning dedicated keys
+on OAuth servers. Older readers can mistake a key for a provider sign-in.
+Changing a console preference cannot make mixed versions compatible.

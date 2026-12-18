@@ -44,10 +44,12 @@ interface Receipt {
   connection_state?: ConnectionState;
   member_connection_state?: ConnectionState | null;
   member_sign_in_error?: string | null;
-  connection_mode?: string;
+  connection_mode?: 'per_member' | 'shared';
   is_shared?: boolean;
   read_only?: boolean;
   auth_type?: string;
+  agent_key_header?: string;
+  grant_revision?: string;
 }
 
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
@@ -257,6 +259,7 @@ export class ConnectServer extends MCPServerForm {
         (!this.server || this.server.url !== this.serverUrl) &&
         this.checkedUrl !== this.serverUrl
       ) {
+        this.agentKeyHeader = this.server?.agent_key_header || 'Authorization';
         this.bearerToken = this.oauthClientSecret = '';
         this.authType = result.oauth
           ? 'oauth'
@@ -295,10 +298,17 @@ export class ConnectServer extends MCPServerForm {
     this.go(2);
   }
 
+  protected get authorizationTarget(): string | undefined {
+    return this.saved?.id;
+  }
+
   protected saveReviewed = async (
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    current: () => boolean,
+    matches: (saved: Receipt) => boolean,
+    startOAuth: boolean
   ): Promise<void> => {
-    if (this.saved || this.step !== 2 || !this.isConnected) return;
+    if (this.saved || this.step !== 2 || !current()) return;
     if (
       (this.server?.connection_mode === 'per_member' ||
         this.connectionMode === 'per_member') &&
@@ -319,17 +329,22 @@ export class ConnectServer extends MCPServerForm {
           : '?reviewed=true'),
       {
         method: this.server ? 'PUT' : 'POST',
+        retryAuth: false,
+        redirect: 'error',
+        isCurrent: current,
         body: JSON.stringify(payload),
         signal: this.lifetime.signal,
       }
     );
-    if (!this.isConnected) return;
+    if (!current() || this.step !== 2) return;
+    if (!matches(result)) throw new Error('Check the saved settings.');
     this.saved = result;
     this.bearerToken = this.oauthClientSecret = '';
     this.go(3);
     this.dispatchEvent(new CustomEvent('inventory-change'));
     if (
       this.authType === 'oauth' &&
+      startOAuth &&
       result.status !== 'disabled' &&
       (this.switching || result.connection_state !== 'connected')
     ) {
@@ -578,6 +593,7 @@ export class ConnectServer extends MCPServerForm {
       }
       <p>${this.consequence()}</p>
       ${this.connectionMode === 'per_member' ? html`<small>The discovery connection lists tools. Members connect separately to make calls. Assign service credentials to individual agents or keys in Connections.</small>` : nothing}
+      ${this.impact?.can_manage ? this.agentKeyHeaderField() : nothing}
       ${this._renderCredential()}
       ${this.server && this.server.url === this.serverUrl && this.server.auth_type === this.authType && this.authType !== 'none' ? html`<small>Leave secret fields blank to keep saved credentials.</small>` : nothing}
       ${this.authType === 'oauth' ? html`<sl-details summary="More options">${this._oauthFields()}</sl-details>` : nothing}`;
@@ -601,6 +617,7 @@ export class ConnectServer extends MCPServerForm {
         ${this._prefixPreview()}</small
       >
       <h2>What this allows</h2>
+      ${this.connectionMode === 'per_member' && this.authType === 'oauth' ? html`<p>All dedicated keys on this server use ${!this.agentKeyHeader.trim() || this.agentKeyHeader.trim().toLowerCase() === 'authorization' ? 'a Bearer token in Authorization' : 'the raw key in ' + this.agentKeyHeader.trim()}. Member and service account sign-ins stay separate.</p>` : nothing}
       ${this.server && this.server.connection_mode !== this.connectionMode ? html`<p>Changing sign-in may require new consent for ${impact.connections ?? 'existing'} connections.</p>` : nothing}
       ${impact.sets.map((set) => html`<div class="line"><strong>${set.name}</strong> ${set.assigned} assignments · ${set.future ? 'Includes future tools' : 'Named tools only'}</div>`)}
       ${!impact.sets.length ? html`<p>${this.server && !impact.can_manage ? 'An account admin can check affected tool sets.' : 'No existing tool set selects this server.'}</p>` : nothing}
