@@ -262,6 +262,63 @@ describe('console-header in the new frame', () => {
     );
   });
 
+  it('keeps policy reviews apart from live tool counts in Review Inbox', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: ['manage_policies'],
+    });
+    const original = window.fetch;
+    let waiting = 0;
+    window.fetch = async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return Response.json({ scope: 'current', count: 0, waiting });
+      if (url.pathname.endsWith('/policies/proposals'))
+        return Response.json([
+          {
+            id: 'proposed',
+            kind: 'policy_change',
+            status: 'pending',
+            summary: { loosens: true },
+            expires_at: new Date(Date.now() + 3600000).toISOString(),
+          },
+        ]);
+      return original(input, init);
+    };
+    try {
+      const header = await fixture<ConsoleHeader>(
+        html`<console-header
+          new-frame
+          .countScope=${'current'}
+        ></console-header>`
+      );
+      const root = header.shadowRoot!;
+      root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+      const summary = () =>
+        root.querySelector('sl-dialog[open] .no-items')?.textContent?.trim();
+      await waitUntil(() => summary() === '1 policy review waiting.');
+      waiting = 2;
+      await readInboxCounts();
+      await waitUntil(
+        () => summary() === '2 other items waiting. 1 policy review waiting.'
+      );
+      expect(root.querySelector('.approval-item, policy-proposals')).to.be.null;
+      cache.dispose();
+      await header.updateComplete;
+      expect(summary()).not.to.include('policy review');
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('uses the scoped count without approval access and returns Alt+I focus', async () => {
     const original = window.fetch;
     window.fetch = async (input, init) =>

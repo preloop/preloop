@@ -1,5 +1,9 @@
 import '../../components/pin-view';
 import { inboxPin } from '../../console-pins';
+import {
+  InboxPolicyReview,
+  policyReviewStyles,
+} from '../../components/inbox-policy-review';
 import { policyReviews } from '../../components/policy-proposals';
 import '../../components/access-request-dialog';
 import type { AccessLaunch } from '../../components/access-request-dialog';
@@ -220,6 +224,16 @@ export class InboxView extends LitElement {
   /** Review next cursor: the row it last showed, and whether it ran out. */
   @state() private reviewAt?: string;
   @state() private reviewEnd = false;
+  private reviewedPolicy?: string;
+  private policies = new InboxPolicyReview(this, () =>
+    this.showPolicyReviews &&
+    !this.filters.kind &&
+    this.proposalId === null &&
+    !this.lastLinked &&
+    this.canReviewPolicies
+      ? this.cache
+      : undefined
+  );
   /** A visible status that is not the end: a failed or fruitless scan. */
   @state() private reviewShown = false;
   private reviewBusy = false;
@@ -410,6 +424,7 @@ export class InboxView extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    policyReviewStyles,
     reducedMotionStyles,
     css`
       :host {
@@ -930,6 +945,7 @@ export class InboxView extends LitElement {
     this.cleanup.push(
       this.cache.onDispose(() => {
         this.confirmation?.abort();
+        this.resetReview();
         this.countAbort?.abort();
         this.dismissedRead?.abort();
         this.accessLaunch = undefined;
@@ -1480,6 +1496,7 @@ export class InboxView extends LitElement {
     this.reviewBusy = false;
     this.reviewLoading = false;
     this.reviewAt = undefined;
+    this.reviewedPolicy = undefined;
     this.reviewFollow = [];
     this.reviewPos = -1;
     this.reviewEnd = false;
@@ -1525,7 +1542,8 @@ export class InboxView extends LitElement {
    */
   private async reviewNext(): Promise<void> {
     const pager = this.pager;
-    if (!pager || this.reviewBusy) return;
+    if (!pager || this.reviewBusy || this.cache?.disposed || !this.isConnected)
+      return;
     const token = this.reviewToken;
     const cache = this.cache;
     // A refused read (lost access) disposes the cache: the press is over.
@@ -1538,6 +1556,27 @@ export class InboxView extends LitElement {
     }
     this.reviewBusy = true;
     try {
+      // Do not advance the routed cursor or activate any decision control.
+      const policy = this.policies.preview?.first;
+      if (policy && (this.reviewEnd || this.reviewedPolicy !== policy.id)) {
+        const link = this.renderRoot.querySelector<HTMLAnchorElement>(
+          '[data-policy-review]'
+        );
+        if (link) {
+          if (this.reviewEnd && this.reviewedPolicy === policy.id)
+            this.resetReview();
+          this.reviewEnd = false;
+          this.reviewedPolicy = policy.id;
+          this.reviewShown = false;
+          this.reviewSaid = 'Reviewing a proposed policy change.';
+          link.focus({
+            preventScroll: true,
+            focusVisible: true,
+          } as FocusOptions);
+          link.scrollIntoView({ block: 'center' });
+          return;
+        }
+      }
       const after = (): number => {
         const from = this.reviewEnd ? -1 : this.reviewAnchor(pager.rows);
         return pager.rows.findIndex((row, i) => i > from && row.eligible);
@@ -1582,8 +1621,23 @@ export class InboxView extends LitElement {
         } else if (pager.hasMore) {
           this.reviewSaid = 'None of the next items can be reviewed here.';
         } else {
+          const remaining =
+            this.renderRoot.querySelector<HTMLAnchorElement>(
+              '[data-policy-all]'
+            );
+          if (remaining) {
+            remaining.focus({
+              preventScroll: true,
+              focusVisible: true,
+            } as FocusOptions);
+            remaining.scrollIntoView({ block: 'center' });
+          }
           this.reviewEnd = true;
-          this.reviewSaid = 'No more items to review.';
+          this.reviewSaid = remaining
+            ? 'Open all policy reviews to continue.'
+            : this.policies.visible && !this.policies.preview?.first
+              ? 'No more routed items. Check policy reviews separately.'
+              : 'No more items to review.';
           return;
         }
         this.reviewShown = true;
@@ -1900,11 +1954,21 @@ export class InboxView extends LitElement {
       return counts.decided
         ? `${counts.decided.toLocaleString()} decided in this range.`
         : 'Nothing decided in this range.';
-    const waiting = kind ? (counts.by_kind[kind] ?? 0) : counts.waiting;
+    const preview = this.policies.preview;
+    const waiting =
+      (kind ? (counts.by_kind[kind] ?? 0) : counts.waiting) +
+      (preview?.count ?? 0);
     if (counts.partial)
       return waiting
         ? `At least ${waiting.toLocaleString()} waiting. Some sources reached their limit.`
         : 'Some sources reached their limit. The count is incomplete.';
+    if (this.policies.visible) {
+      if (waiting)
+        return `${!preview || preview.partial ? 'At least ' : ''}${waiting.toLocaleString()} waiting for you.`;
+      return preview?.failed
+        ? 'Could not check all waiting items.'
+        : skeletonStroke();
+    }
     if (kind === 'approvals' && !waiting && !q)
       return 'No approvals to decide.';
     return waiting
@@ -1919,7 +1983,7 @@ export class InboxView extends LitElement {
     const rows = this.pager?.rows ?? [];
     const actionable = decided
       ? rows.length > 0
-      : rows.some((row) => row.eligible);
+      : !!this.policies.preview?.first || rows.some((row) => row.eligible);
     const approvals =
       this.permissions !== undefined &&
       hasPermission(this.permissions, 'view_approvals');
@@ -1927,10 +1991,13 @@ export class InboxView extends LitElement {
     // A press that is reading, failed, found nothing or reached the end says
     // so in the line under the title, in place of the count (which the list
     // repeats), so the tabs and the list below never move.
-    const shown = this.reviewLoading || this.reviewEnd || this.reviewShown;
+    const policy = this.policies.preview?.first;
+    const end =
+      this.reviewEnd && (!policy || this.reviewedPolicy === policy.id);
+    const shown = this.reviewLoading || end || this.reviewShown;
     const label = decided
       ? 'Open latest'
-      : this.reviewEnd
+      : end
         ? 'Back to first'
         : this.reviewShown
           ? this.pager?.pageFailed
@@ -2173,7 +2240,8 @@ export class InboxView extends LitElement {
       }
       <span class="count" data-skeleton-count role="status" aria-live="polite"
         >${
-          matched === undefined
+          matched === undefined ||
+          (matched === 0 && this.policies.visible && !partial)
             ? ''
             : partial && matched === 0
               ? 'Count incomplete'
@@ -2438,6 +2506,7 @@ export class InboxView extends LitElement {
       </div>`;
     if (!pager.ready) return this.renderSkeleton();
     if (!pager.rows.length) {
+      if (this.policies.visible) return nothing;
       if (this.counts?.partial && this.filters.state === 'waiting')
         return html`<p class="empty">No matches in the available items.</p>`;
       if (
@@ -2661,8 +2730,9 @@ export class InboxView extends LitElement {
   private get showPolicyReviews(): boolean {
     return (
       this.filters.state === 'waiting' &&
-      (this.filters.kind === 'approvals' ||
-        (!this.filters.kind && this.proposalId !== null))
+      (!this.filters.kind || this.filters.kind === 'approvals') &&
+      (this.proposalId !== null ||
+        (!this.filters.q && this.filters.range === '30d'))
     );
   }
 
@@ -2697,9 +2767,11 @@ export class InboxView extends LitElement {
           : html`<inbox-summary mode="decided"></inbox-summary>`
       }
       ${
-        this.showPolicyReviews && this.permissions !== undefined
+        this.showPolicyReviews &&
+        this.permissions !== undefined &&
+        (this.proposalId !== null || this.filters.kind === 'approvals')
           ? policyReviews(this.cache!, this.proposalId, this.canReviewPolicies)
-          : nothing
+          : this.policies.render()
       }
       ${this.renderFinding()} ${this.renderFilters()}
       ${

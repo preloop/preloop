@@ -54,9 +54,13 @@ import { isNewConsole } from '../utils/console-preferences';
 import {
   readInboxCounts,
   INBOX_COUNT_EVENT,
-  inboxBadge,
+  routedInboxBadge,
+  refreshInboxPolicies,
+  inboxBreakdown,
   type InboxCounts,
 } from '../console-inbox-item';
+import { legacyConsolePath } from '../console-route-aliases';
+import { policyPreview, policyReviewLabel } from '../console-inbox-policy';
 import { showToast } from './confirm-dialog';
 
 /** Destinations shared by Find and the person menu in the new frame. */
@@ -179,6 +183,22 @@ export class ConsoleHeader extends LitElement {
     this.cancelCount();
     if (!this.newFrame || !this.inboxScope || !this.isConnected) return;
     const { signal } = (this.countRequest = new AbortController());
+    const cache = currentConsoleSession()?.cache;
+    // Inbox and Rules own their reads, including exact links. Avoid a
+    // second page of proposals just to refresh a tool count.
+    if (cache?.scope.scope.replace(/:as$/, '') === scope) {
+      const page = legacyConsolePath(location.pathname);
+      if (
+        this.reviewing ||
+        (!policyPreview(cache) &&
+          ![
+            '/console/attention',
+            '/console/approvals',
+            '/console/policies',
+          ].includes(page))
+      )
+        void refreshInboxPolicies(cache);
+    }
     try {
       const result = await fetchInboxCount(signal);
       if (signal.aborted) return;
@@ -1817,7 +1837,7 @@ export class ConsoleHeader extends LitElement {
 
   private reviewSummary(shown: number): unknown {
     const cache = currentConsoleSession()?.cache;
-    const totals = cache ? inboxBadge(cache) : this.reviewCounts;
+    const totals = cache ? routedInboxBadge(cache) : this.reviewCounts;
     const unknown = html`<p class="no-items">
       Open Inbox to check all waiting items.
     </p>`;
@@ -1828,35 +1848,39 @@ export class ConsoleHeader extends LitElement {
       totals.waiting < 0
     )
       return unknown;
-    const { waiting, count, partial, next_expiry } = totals;
-    if (next_expiry && Date.parse(next_expiry) <= Date.now()) return unknown;
-    if (partial)
-      return waiting
-        ? html`<p class="no-items">
-            At least ${waiting.toLocaleString()} item${waiting === 1 ? '' : 's'}
-            waiting. Open Inbox to check all items.
-          </p>`
-        : unknown;
-    if (
-      count === undefined ||
-      !Number.isSafeInteger(count) ||
-      count < shown ||
-      count > waiting
-    )
-      return unknown;
-    const other = waiting - count;
+    const { waiting, partial, next_expiry } = totals;
+    if (next_expiry && !(Date.parse(next_expiry) > Date.now())) return unknown;
+    const reviews = policyPreview(cache);
+    const policy = reviews?.failed
+      ? 'Could not check policy reviews.'
+      : reviews?.first
+        ? policyReviewLabel(reviews) + ' waiting.'
+        : '';
+    const split = inboxBreakdown(cache, this.reviewCounts);
+    if (partial || !split || split.decisions < shown) {
+      const known =
+        partial && waiting
+          ? `At least ${waiting.toLocaleString()} item${waiting === 1 ? '' : 's'} waiting.`
+          : '';
+      return html`<p class="no-items">
+        ${[known, policy, 'Open Inbox to check all items.'].filter(Boolean).join(' ')}
+      </p>`;
+    }
+    const { decisions: count, others: other } = split;
     const decisions =
       count === 0
-        ? 'No approvals to decide.'
+        ? policy
+          ? ''
+          : 'No approvals to decide.'
         : count > shown
           ? `${count.toLocaleString()} approval${count === 1 ? '' : 's'} waiting in Inbox.`
           : '';
     const rest = other
       ? `${other.toLocaleString()} other item${other === 1 ? '' : 's'} waiting.`
       : '';
-    if (!decisions && !rest) return nothing;
+    if (!decisions && !rest && !policy) return nothing;
     return html`<p class="no-items">
-      ${[decisions, rest].filter(Boolean).join(' ')}
+      ${[decisions, rest, policy].filter(Boolean).join(' ')}
     </p>`;
   }
 
