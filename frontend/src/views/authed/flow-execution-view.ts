@@ -1471,6 +1471,7 @@ export class FlowExecutionView extends LitElement {
   /** Native review recovery: asking, then posting. Blocks a second click. */
   @state()
   private recovery: 'idle' | 'confirming' | 'sending' = 'idle';
+  private recoveryPrompt?: AbortController;
 
   /**
    * Clock used to render the elapsed time of a still-running execution.
@@ -2034,6 +2035,8 @@ export class FlowExecutionView extends LitElement {
     this.canViewSessions = hasPermission(permissions, 'view_runtime_sessions');
     this.retryAllowed = bindRetryAccess(permissions);
     this.canEditFlows = hasPermission(permissions, 'edit_flows');
+    // A verified edit revocation can leave the same run and detail read live.
+    if (!this.canEditFlows) this.recoveryPrompt?.abort();
     this.canCheckSavedAnswer =
       owner === true || hasPermission(permissions, 'manage_account');
     this.canEditRules = hasPermission(permissions, 'manage_policies');
@@ -7120,7 +7123,10 @@ ${log.payload.content}</pre>
       generation === this.executionGeneration &&
       this.matchesRun({ execution_id: id, flow_id: execution.flow_id }) &&
       this.isConnected;
-    const signal = this.detailRead?.signal;
+    const prompt = (this.recoveryPrompt = new AbortController());
+    const signal = this.detailRead
+      ? AbortSignal.any([this.detailRead.signal, prompt.signal])
+      : prompt.signal;
     try {
       const confirmed = await confirmDialog({
         title: 'Recover GitHub App review',
@@ -7137,7 +7143,7 @@ ${log.payload.content}</pre>
       // The page may have moved to another run, or lost access, meanwhile.
       if (
         !confirmed ||
-        signal?.aborted ||
+        signal.aborted ||
         !current() ||
         this.executionId !== id ||
         this.execution?.id !== id ||
@@ -7166,6 +7172,7 @@ ${log.payload.content}</pre>
       void this.fetchExecution();
       trigger?.focus();
     } finally {
+      if (this.recoveryPrompt === prompt) this.recoveryPrompt = undefined;
       if (generation === this.executionGeneration) this.recovery = 'idle';
     }
   }
