@@ -6,7 +6,11 @@
  * Each read is independent, so the chart, the groups, the count and the
  * notice paint and fail on their own.
  */
-import { extractErrorMessage, fetchWithAuth } from './api';
+import {
+  extractErrorMessage,
+  fetchWithAuth,
+  reviewedWriteCurrent,
+} from './api';
 import { REST_API_PREFIX } from './api-path';
 import {
   consoleSessionReady,
@@ -347,6 +351,10 @@ export function getTrafficCoverage(
   return read('/account/gateway-usage/coverage', params, signal);
 }
 
+// Only the preview shown in this session can be submitted, once. The server
+// independently checks the person, dates, selection, rates and scanned rows.
+const reviews = new WeakMap<RepricePreview, () => boolean>();
+
 /**
  * Preview (dry run) or apply a reprice of past estimates across the account.
  * An apply sends the preview's token; a 409 means the rates or dates moved
@@ -357,21 +365,69 @@ export async function repricePastUsage(body: {
   end_date: string;
   only_unpriced: boolean;
   dry_run: boolean;
-  preview_token?: string;
+  preview?: RepricePreview;
 }): Promise<RepricePreview> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/cost/reprice`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...body, reviewed: true }),
+  const { preview, ...selection } = body;
+  const current = reviewedWriteCurrent();
+  if (
+    !current() ||
+    (!body.dry_run && (!preview?.preview_token || !reviews.get(preview)?.()))
+  ) {
+    throw new SpendReadError('Review the change again.', 409);
+  }
+  if (preview) reviews.delete(preview);
+  const unconfirmed = new Error(
+    body.dry_run
+      ? 'Could not verify the preview. Review the change again.'
+      : 'Could not confirm the change. Check Spend before applying again.'
+  );
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/cost/reprice/reviewed`,
+    {
+      method: 'POST',
+      noReplay: true,
+      isCurrent: current,
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...selection,
+        reviewed: true,
+        preview_token: body.dry_run ? undefined : preview?.preview_token,
+      }),
+    }
+  ).catch(() => {
+    throw unconfirmed;
   });
+  if (!current() || response.status >= 500) throw unconfirmed;
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new SpendReadError(
-      extractErrorMessage(data, 'Could not apply to past usage.'),
+      [404, 405].includes(response.status)
+        ? 'Reviewed changes to past usage are unavailable here. Try again later.'
+        : extractErrorMessage(data, 'Could not apply to past usage.'),
       response.status
     );
   }
-  return response.json() as Promise<RepricePreview>;
+  const result = await response.json().catch(() => null);
+  if (
+    !current() ||
+    response.status !== 200 ||
+    result?.dry_run !== body.dry_run ||
+    result.submitted_async ||
+    ![result.rows_examined, result.rows_updated, result.rows_skipped].every(
+      (n) => Number.isSafeInteger(n) && n >= 0
+    ) ||
+    result.rows_updated + result.rows_skipped > result.rows_examined ||
+    !Number.isFinite(result.cost_before) ||
+    !Number.isFinite(result.cost_after) ||
+    (body.dry_run &&
+      (typeof result.preview_token !== 'string' ||
+        !result.preview_token.trim()))
+  ) {
+    throw unconfirmed;
+  }
+  if (body.dry_run) reviews.set(result, current);
+  return result;
 }
 
 const USD = new Intl.NumberFormat('en-US', {

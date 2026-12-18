@@ -7,7 +7,7 @@ import './what-this-allows';
 import { isNewConsole } from '../utils/console-preferences';
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { getRoles, getTeams } from '../api';
+import { getRoles, getTeams, reviewedWriteCurrent } from '../api';
 import type { Role, Team } from '../types';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import {
@@ -98,6 +98,7 @@ export class GrantAccessWizard extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   @state() private progress: GrantProgress = { done: [] };
+  private invitationReview?: () => boolean;
   @state() private revoked = false;
   @state() private copied = false;
   @state() private comparison?: {
@@ -519,6 +520,10 @@ export class GrantAccessWizard extends LitElement {
 
   private async review(): Promise<void> {
     if (!this.current()) return;
+    this.invitationReview =
+      isNewConsole() && this.draft.path === 'person' && !this.draft.memberId
+        ? reviewedWriteCurrent()
+        : undefined;
     this.step = 'plan';
     this.error = '';
     this.comparison = undefined;
@@ -552,7 +557,8 @@ export class GrantAccessWizard extends LitElement {
   }
 
   private async apply(): Promise<void> {
-    if (this.busy || this.needsReview) return;
+    if (this.busy || this.needsReview || this.progress.invitationUnconfirmed)
+      return;
     if (
       this.session &&
       (this.forbidden ||
@@ -563,6 +569,13 @@ export class GrantAccessWizard extends LitElement {
         this.needsReview)
     )
       return;
+    if (
+      this.invitationReview &&
+      (!isNewConsole() || !this.invitationReview())
+    ) {
+      this.error = 'Access changed. Review access again.';
+      return;
+    }
     if (isNewConsole() && this.draft.newScope) {
       // Save only the unbound set. Its real id is needed for the comparison.
       this.busy = true;
@@ -594,7 +607,8 @@ export class GrantAccessWizard extends LitElement {
       isNewConsole()
         ? {
             revision: this.comparison?.revision,
-            current: () => this.current(),
+            current: () =>
+              this.current() && this.invitationReview?.() !== false,
             sameSession: () =>
               !this.session ||
               currentConsoleSession()?.cache === this.session.cache,
@@ -608,7 +622,10 @@ export class GrantAccessWizard extends LitElement {
       isNewConsole() &&
       result.error &&
       result.progress.done.every((step) => step === 'scope')
-        ? { done: [] }
+        ? {
+            done: [],
+            invitationUnconfirmed: result.progress.invitationUnconfirmed,
+          }
         : result.progress;
     if (result.error) {
       if (isNewConsole() && this.subjectId) {
@@ -1195,6 +1212,7 @@ export class GrantAccessWizard extends LitElement {
             Invitation
             pending${p.invitationExpiresAt ? html` until ${new Date(p.invitationExpiresAt).toLocaleDateString()}` : nothing}.
             ${isNewConsole() ? 'The selected tool set will apply on acceptance.' : 'Not active: the person has no access until they accept. Then assign them to this tool set.'}
+            ${p.invitationEmailSent === false ? 'Email not sent. Resend from People.' : nothing}
           </p>`
         : html`<p role="status">
             ${isNewConsole() ? 'Assignment saved. Other limits and sign-in requirements still apply.' : 'Access granted.'}
@@ -1369,7 +1387,7 @@ export class GrantAccessWizard extends LitElement {
             : nothing
         }
         ${
-          ready && back && !applied
+          ready && back && !applied && !this.progress.invitationUnconfirmed
             ? html`<sl-button
                 ?disabled=${this.busy}
                 @click=${() => (this.step = back)}
@@ -1391,7 +1409,7 @@ export class GrantAccessWizard extends LitElement {
             : nothing
         }
         ${
-          this.step === 'plan' && ready
+          this.step === 'plan' && ready && !this.progress.invitationUnconfirmed
             ? html`<sl-button
                 variant="primary"
                 ?loading=${this.busy}

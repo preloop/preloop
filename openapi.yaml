@@ -32472,6 +32472,42 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/cost/reprice/reviewed:
+    post:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Reprice Reviewed Usage
+      description: Preview historical estimates or apply the matching reviewed change.
+      operationId: reprice_reviewed_usage_api_v1_cost_reprice_reviewed_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedRepriceRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RepriceResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/cost/ledger-backfill/csv:
     post:
       tags:
@@ -52893,6 +52929,41 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/invitations/reviewed/create:
+    post:
+      tags:
+      - Invitations
+      summary: Create Reviewed Invitation
+      description: Issue an invitation with a required tool set or explicit No tools.
+      operationId: create_reviewed_invitation_api_v1_invitations_reviewed_create_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedInvitationCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewedInvitationCreated'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/invitations/{invitation_id}:
     get:
@@ -97924,6 +97995,158 @@ components:
       title: ReviewedBulk
       description: Never infer selected identities or hashes from filters at write
         time.
+    ReviewedInvitationCreate:
+      properties:
+        email:
+          type: string
+          format: email
+          title: Email
+        role_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+            maxItems: 13
+          - type: 'null'
+          title: Role Ids
+        team_ids:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+            maxItems: 13
+          - type: 'null'
+          title: Team Ids
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        no_tools:
+          type: boolean
+          title: No Tools
+          default: false
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
+      additionalProperties: false
+      type: object
+      required:
+      - email
+      title: ReviewedInvitationCreate
+      description: Require a single explicit tool scope, including for approvers.
+    ReviewedInvitationCreated:
+      properties:
+        email_sent:
+          type: boolean
+          title: Email Sent
+          default: true
+        email_error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Email Error
+        id:
+          type: string
+          title: Id
+        account_id:
+          type: string
+          title: Account Id
+        email:
+          type: string
+          format: email
+          title: Email
+        status:
+          type: string
+          title: Status
+        role_ids:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Role Ids
+        team_ids:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Team Ids
+        invited_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Invited By
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+        accepted_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Accepted At
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+        accepted_by:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Accepted By
+        tool_set_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Id
+        tool_set_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Set Name
+        workflow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Id
+        workflow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Workflow Name
+        team_names:
+          items:
+            type: string
+          type: array
+          title: Team Names
+        scope_digest:
+          type: string
+          title: Scope Digest
+        no_tools:
+          type: boolean
+          title: No Tools
+      type: object
+      required:
+      - id
+      - account_id
+      - email
+      - status
+      - role_ids
+      - team_ids
+      - invited_by
+      - created_at
+      - accepted_at
+      - expires_at
+      - tool_set_id
+      - scope_digest
+      - no_tools
+      title: ReviewedInvitationCreated
+      description: Confirm the scope, including a server-resolved No tools selection.
     ReviewedItem:
       properties:
         agent_kind:
@@ -97981,6 +98204,44 @@ components:
       - target_revision
       title: ReviewedLink
       description: The selected direction and versions shown in the confirmation.
+    ReviewedRepriceRequest:
+      properties:
+        reviewed:
+          type: boolean
+          const: true
+          title: Reviewed
+        start_date:
+          type: string
+          format: date-time
+          title: Start Date
+        end_date:
+          type: string
+          format: date-time
+          title: End Date
+        only_unpriced:
+          type: boolean
+          title: Only Unpriced
+        dry_run:
+          type: boolean
+          title: Dry Run
+        preview_token:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Preview Token
+          description: Token of the preview this apply confirms. When given and the
+            rates, cost revision or dates changed since, the apply is refused with
+            409 so the person reviews the change again.
+      additionalProperties: false
+      type: object
+      required:
+      - reviewed
+      - start_date
+      - end_date
+      - only_unpriced
+      - dry_run
+      title: ReviewedRepriceRequest
+      description: Explicit preview or token-bound apply for the selected usage window.
     ReviewedResolution:
       properties:
         pair_id:

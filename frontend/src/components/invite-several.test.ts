@@ -44,11 +44,28 @@ function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
 }
 
+const reviewed = {
+  account_id: 'a',
+  invited_by: 'm',
+  scope_digest: 'scope',
+  no_tools: true,
+  tool_set_id: 'empty',
+  workflow_id: null,
+  role_ids: 'r-exec',
+  team_ids: null,
+};
+
 /** Offline replies only. `send` decides each POST /invitations reply. */
 function stubApi(
   send: (body: { email: string }) => Promise<Response> | Response = (b) =>
     json(
-      { id: 'inv', email: b.email, status: 'pending', email_sent: true },
+      {
+        ...reviewed,
+        id: 'inv',
+        email: b.email,
+        status: 'pending',
+        email_sent: true,
+      },
       201
     ),
   readProfile: () => Response | Promise<Response> = () => json(profile),
@@ -61,7 +78,10 @@ function stubApi(
     if (url.endsWith('/auth/users/me')) return readProfile();
     if (url.endsWith('/billing/create-checkout-session') && checkout)
       return checkout(init!);
-    if (init?.method === 'POST' && url.endsWith('/invitations')) {
+    if (
+      init?.method === 'POST' &&
+      url.endsWith('/invitations/reviewed/create')
+    ) {
       const body = JSON.parse(init.body as string);
       posts.push(body);
       return send(body);
@@ -238,6 +258,7 @@ describe('invite-several', () => {
       release(
         json(
           {
+            ...reviewed,
             id: 'i',
             email: 'one@example.com',
             status: 'pending',
@@ -420,6 +441,7 @@ describe('invite-several', () => {
             resolve(
               json(
                 {
+                  ...reviewed,
                   id: 'i',
                   email: b.email,
                   status: 'pending',

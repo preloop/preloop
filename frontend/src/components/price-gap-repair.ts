@@ -617,9 +617,9 @@ export class PriceGapRepair extends LitElement {
   /** Apply the reviewed recalculation with its preview token. */
   private async apply(): Promise<void> {
     const offer = this.offer;
-    const token = this.preview?.preview_token;
+    const preview = this.preview;
     // One apply per preview token: a second click while applying does nothing.
-    if (!offer || !token || this.step !== 'review') return;
+    if (!offer || !preview?.preview_token || this.step !== 'review') return;
     if (this.stale(this.epoch)) return;
     const epoch = this.epoch;
     const scope = this.scope;
@@ -632,7 +632,7 @@ export class PriceGapRepair extends LitElement {
         end_date: offer.end,
         only_unpriced: true,
         dry_run: false,
-        preview_token: token,
+        preview,
       });
       // The estimates changed in the scope they were applied to: refresh
       // its reads, whether or not this dialog is still open for it.

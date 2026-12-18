@@ -958,9 +958,7 @@ export class SpendConsole extends LitElement {
       end_date: end.toISOString(),
       only_unpriced: this.repriceOnlyUnpriced,
       dry_run: dryRun,
-      preview_token: dryRun
-        ? undefined
-        : (this.repricePreview?.preview_token ?? undefined),
+      preview: dryRun ? undefined : (this.repricePreview ?? undefined),
     };
   }
 
@@ -994,8 +992,6 @@ export class SpendConsole extends LitElement {
         currentConsoleSession()?.cache !== session?.cache
       )
         return;
-      if (!result.dry_run || !result.preview_token)
-        throw Error('Could not verify yet. Check again.');
       this.repricePreview = result;
     } catch (error) {
       if (generation !== this.reviewGeneration) return;
@@ -1027,13 +1023,6 @@ export class SpendConsole extends LitElement {
         currentConsoleSession()?.cache !== session?.cache
       )
         return;
-      if (
-        result.dry_run ||
-        result.rows_updated == null ||
-        result.rows_examined == null ||
-        result.rows_skipped == null
-      )
-        throw Error('Could not verify yet. Check again.');
       this.repriceResult = result;
       currentConsoleSession()?.cache.invalidate(
         'spend.series',

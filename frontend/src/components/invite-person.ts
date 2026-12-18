@@ -614,6 +614,7 @@ export class InvitePerson extends LitElement {
       )
         return;
       const body = await createInvitation(this.body, {
+        reviewed: !this.plain,
         passive: true,
         isCurrent: current,
         verifySession: this.renewal.verified,

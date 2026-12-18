@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime
 from typing import List, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from preloop.models.models.budget import BudgetPeriod
 from preloop.schemas.gateway_usage import (
@@ -389,6 +389,15 @@ class RepriceRequest(BaseModel):
         if self.end_date <= self.start_date:
             raise ValueError("end_date must be after start_date")
         return self
+
+
+class ReviewedRepriceRequest(RepriceRequest):
+    """Explicit preview or token-bound apply for the selected usage window."""
+
+    model_config = ConfigDict(extra="forbid")
+    reviewed: Literal[True]
+    dry_run: bool
+    only_unpriced: bool
 
 
 class RepriceResponse(BaseModel):

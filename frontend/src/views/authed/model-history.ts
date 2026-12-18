@@ -40,7 +40,7 @@ export class ModelPriceHistory extends LitElement {
       const answer = await repricePastUsage({
         ...this.period,
         dry_run: !apply,
-        preview_token: apply ? token! : undefined,
+        preview: apply ? this.preview : undefined,
       });
       if (!apply) {
         if (
