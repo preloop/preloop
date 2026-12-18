@@ -232,3 +232,51 @@ describe('subagent facts', () => {
     ).to.equal(null);
   });
 });
+
+describe('session cost visibility', () => {
+  it('distinguishes known zero, legacy prices and missing coverage', () => {
+    for (const row of [
+      {},
+      { estimated_cost: null },
+      { estimated_cost: NaN },
+      { estimated_cost: Infinity },
+      { estimated_cost: '0' },
+      { estimated_cost: 0, usage_source: 'none' },
+      { estimated_cost: 1, cost_is_known: null },
+      { estimated_cost: 1, cost_is_known: false },
+    ]) {
+      expect(normalizeObservedSession(row).estimatedCost).to.equal(null);
+    }
+    for (const amount of [0, 0.25]) {
+      expect(
+        normalizeObservedSession({ estimated_cost: amount }).estimatedCost
+      ).to.equal(amount);
+    }
+  });
+
+  it('keeps a refusal across duplicate rows in either order', () => {
+    const priced = {
+      id: 'one',
+      estimated_cost: 12.34,
+      optimization_potential_savings_usd: 2,
+      optimization_potential_savings_tokens: 45,
+      total_requests: 1,
+    };
+    const denied = { ...priced, cost_withheld: true, cost_is_known: true };
+    for (const rows of [
+      [priced, denied],
+      [denied, priced],
+    ]) {
+      const [row] = normalizeObservedSessions(rows);
+      expect(row.totalRequests).to.equal(2);
+      expect(row.estimatedCost).to.equal(null);
+      expect(row.optimizationPotentialSavingsUsd).to.equal(null);
+      expect(row.optimizationPotentialSavingsTokens).to.equal(45);
+      expect(row.raw).to.include({ cost_withheld: true, estimated_cost: null });
+    }
+    expect(priced.estimated_cost).to.equal(12.34);
+    expect(
+      normalizeObservedSessions([priced, { id: 'one' }])[0].estimatedCost
+    ).to.equal(null);
+  });
+});

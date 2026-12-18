@@ -1,3 +1,4 @@
+import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import { takeSessionSearch } from '../../utils/session-search-context';
@@ -10,7 +11,6 @@ import { randomUuid } from '../../utils/random-uuid';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { AGENT_KIND_PRESENTATION } from '../../utils/agent-kinds';
-import { formatUsd, formatUsdExact } from '../../utils/money';
 import { validFilterDate } from '../../utils/list-filter-url';
 import { agentStateChip } from '../../utils/agent-status';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
@@ -42,7 +42,12 @@ import '../../components/session-embedding-settings.ts';
 import '../../components/new-runner-session-dialog';
 import { sessionTree } from '../../utils/session-tree';
 import { openTalkWindow } from '../../utils/talk-window';
-import { normalizeObservedSession } from '../../utils/session-observer';
+import {
+  normalizeObservedSession,
+  sessionCostWithheld,
+  withoutCostMetadata,
+  WITHHELD_SESSION_COST,
+} from '../../utils/session-observer';
 import {
   getAccountRuntimeSessionDetail,
   getAccountRuntimeSessions,
@@ -68,9 +73,9 @@ import type {
   FlowGatewayEvent,
   FlowGatewayEventPayload,
   AccountRuntimeSessionListResponse,
-  GatewayUsageByModel,
   GatewayUsageSearchResultItem,
   RuntimeSessionActivityItem,
+  RuntimeSessionModelUsage,
   RuntimeSessionSummary,
   SessionSearchResponse,
   SessionSearchArtifactRef,
@@ -198,6 +203,8 @@ const TURN_JUMP_KINDS = new Set([
 
 @customElement('runtime-sessions-view')
 export class RuntimeSessionsView extends LitElement {
+  private readonly sessionCosts = new SessionCostAccess(this);
+  @state() private costRefused = false;
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
   private sessions: AccountRuntimeSessionListResponse | null = null;
@@ -1140,22 +1147,26 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private handleGatewayActivity(message: any): void {
-    const payload = message?.payload ?? {};
+    const payload = this.gatewayPayload(message?.payload ?? {});
     const sessionId = payload.runtime_session_id;
+    const timestamp =
+      typeof payload.timestamp === 'string'
+        ? payload.timestamp
+        : new Date().toISOString();
 
     if (sessionId === this.selectedSessionId) {
       // Create an optimistic event
       const newEvent = {
         id: message.id || randomUuid(),
         execution_id: message.execution_id || '',
-        timestamp: payload.timestamp || new Date().toISOString(),
+        timestamp,
         type: message.type,
         payload: {
           ...payload,
           outcome:
             message.type === 'model_gateway_request_started'
               ? 'pending'
-              : payload.status_code >= 400
+              : (payload.status_code ?? 0) >= 400
                 ? 'error'
                 : 'success',
         },
@@ -1177,10 +1188,7 @@ export class RuntimeSessionsView extends LitElement {
                 Math.abs(
                   parseUTCDate(
                     e.timestamp || new Date().toISOString()
-                  ).getTime() -
-                    parseUTCDate(
-                      payload.timestamp || new Date().toISOString()
-                    ).getTime()
+                  ).getTime() - parseUTCDate(timestamp).getTime()
                 ) < 60000
               )
           );
@@ -1195,7 +1203,7 @@ export class RuntimeSessionsView extends LitElement {
           request: payload.request || {},
           response: payload.response || {},
           error_detail: payload.error_detail,
-          timestamp: payload.timestamp || new Date().toISOString(),
+          timestamp,
           requested_model: payload.requested_model,
           model_alias: payload.model_alias,
           provider_name: payload.provider_name,
@@ -1354,13 +1362,22 @@ export class RuntimeSessionsView extends LitElement {
         this.searchController.signal
       );
       if (seq !== this.searchSequence) return;
+      if (!Array.isArray(results.items))
+        throw new Error('Invalid session list');
       this.previousMatches = [];
       this.foundSessions = results;
+      if (
+        results.items.some(sessionCostWithheld) ||
+        results.related_sessions?.some(sessionCostWithheld)
+      ) {
+        this.costRefused = true;
+      }
       this.searchResults = results.content_search ?? null;
       if (results.search_warning && !results.items.length)
         this.searchError = results.search_warning;
     } catch (error) {
       if (seq !== this.searchSequence) return;
+      this.costRefused = true;
       console.error('Failed to search session content:', error);
       this.searchResults = null;
       this.foundSessions = null;
@@ -1456,11 +1473,23 @@ export class RuntimeSessionsView extends LitElement {
     try {
       const result = await getAccountRuntimeSessions(this.buildListParams());
       if (seq !== this.loadSequence) return;
+      if (!Array.isArray(result.items)) throw new Error('Invalid session list');
       this.sessions = result;
+      // Replacing the list does not replace an older search or off-page pin.
+      this.costRefused =
+        result.items.some(sessionCostWithheld) ||
+        !!result.related_sessions?.some(sessionCostWithheld);
+      if (this.investigationSession && this.costRefused) {
+        this.investigationSession = {
+          ...this.investigationSession,
+          ...WITHHELD_SESSION_COST,
+        };
+      }
       this.nextListOffset = result.items.length;
       this.moreError = null;
     } catch (error) {
       if (seq !== this.loadSequence) return;
+      this.costRefused = true;
       console.error('Failed to load sessions:', error);
       if (!isSoftRefresh) {
         this.error =
@@ -1484,15 +1513,15 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private observerSessions(): RuntimeSessionSummary[] {
-    return [
-      ...new Map(
-        [
-          ...(this.sessions?.items ?? []),
-          ...(this.sessions?.related_sessions ?? []),
-          ...(this.detail?.related_sessions ?? []),
-        ].map((row) => [row.id, row])
-      ).values(),
-    ];
+    const rows = new Map<string, RuntimeSessionSummary>();
+    for (const row of [
+      ...(this.sessions?.items ?? []),
+      ...(this.sessions?.related_sessions ?? []),
+      ...(this.detail?.related_sessions ?? []),
+    ]) {
+      if (!rows.has(row.id) || row.cost_withheld) rows.set(row.id, row);
+    }
+    return [...rows.values()];
   }
 
   /**
@@ -1520,6 +1549,11 @@ export class RuntimeSessionsView extends LitElement {
       // A mutable sort key can move a row between offset pages.
       // Drop those; a live refresh replaces the window if the order moved.
       const seen = new Set(current.items.map((item) => item.id));
+      if (
+        page.items.some(sessionCostWithheld) ||
+        page.related_sessions?.some(sessionCostWithheld)
+      )
+        this.costRefused = true;
       this.sessions = {
         ...page,
         items: [
@@ -1556,10 +1590,13 @@ export class RuntimeSessionsView extends LitElement {
       this.detailLoading = true;
     }
     try {
-      this.detail = await getAccountRuntimeSessionDetail(
+      const detail = await getAccountRuntimeSessionDetail(
         this.selectedSessionId,
         this.buildDetailParams()
       );
+      if (detail.session.id !== this.selectedSessionId) return;
+      this.detail = detail;
+      if (sessionCostWithheld(detail.session)) this.costRefused = true;
       // Disabled in favor of unified-session-history
       // this.loadInteractions(isSoftRefresh);
       // this.loadActivityTimeline(isSoftRefresh);
@@ -1863,8 +1900,27 @@ export class RuntimeSessionsView extends LitElement {
     this.loadInteractions();
   }
 
+  private gatewayPayload(
+    payload: FlowGatewayEvent['payload']
+  ): FlowGatewayEvent['payload'] {
+    if (
+      this.costRefused ||
+      !this.sessionCosts.allowed ||
+      sessionCostWithheld(this.detail?.session) ||
+      (this.investigationSession?.id === this.selectedSessionId &&
+        sessionCostWithheld(this.investigationSession)) ||
+      sessionCostWithheld(payload) ||
+      this.observerSessions().some(
+        (row) => row.id === this.selectedSessionId && row.cost_withheld
+      )
+    ) {
+      return { ...withoutCostMetadata(payload), cost_withheld: true };
+    }
+    return payload;
+  }
+
   private getGatewaySearchText(event: FlowGatewayEvent): string {
-    const payload = event.payload || {};
+    const payload = this.gatewayPayload(event.payload || {});
     const previewText = this.getGatewayPreviewMessages(payload)
       .map(
         (message) =>
@@ -2915,6 +2971,12 @@ export class RuntimeSessionsView extends LitElement {
             ],
           }
         : this.searchResults;
+      if (
+        page.items.some(sessionCostWithheld) ||
+        page.related_sessions?.some(sessionCostWithheld)
+      ) {
+        this.costRefused = true;
+      }
       this.foundSessions = {
         ...page,
         items: [
@@ -3129,9 +3191,23 @@ export class RuntimeSessionsView extends LitElement {
       return [
         ...this.foundSessions.items,
         ...(this.foundSessions.related_sessions ?? []),
-      ].map((row) => ({ ...listed.get(row.id), ...row })) as unknown as Array<
-        Record<string, unknown>
-      >;
+      ].map((row) => {
+        const previous = listed.get(row.id);
+        // A finder may return identity alone. Keep the known ledger only
+        // until a newer usage projection (including a refusal) arrives.
+        if (
+          !previous ||
+          [
+            'estimated_cost',
+            'cost_is_known',
+            'cost_withheld',
+            'token_usage',
+            'total_requests',
+          ].some((key) => key in row)
+        )
+          return { ...row };
+        return { ...previous, ...row };
+      });
     }
     const listedById = new Map(
       (this.sessions?.items ?? []).map((row) => [row.id, row])
@@ -3179,6 +3255,7 @@ export class RuntimeSessionsView extends LitElement {
     return html`
       <preloop-session-observer
         scope="account"
+        .hideCost=${this.costRefused}
         hideListSearch
         .autoSelect=${false}
         .hideSidebar=${this.isSearching}
@@ -3266,7 +3343,7 @@ export class RuntimeSessionsView extends LitElement {
     `;
   }
 
-  private renderModelBreakdown(models: GatewayUsageByModel[]) {
+  private renderModelBreakdown(models: RuntimeSessionModelUsage[]) {
     if (models.length === 0) {
       return html`
         <div class="empty-state">
@@ -3305,7 +3382,7 @@ export class RuntimeSessionsView extends LitElement {
                 ></token-figures>
               </div>
               <div class="cell-numeric">
-                ${html`<span title=${formatUsdExact(model.estimated_cost)}>${formatUsd(model.estimated_cost)}</span>`}
+                ${this.sessionCosts.figure(model, this.costRefused ? WITHHELD_SESSION_COST : this.detail?.session)}
               </div>
             </div>
           `
@@ -3458,7 +3535,7 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private renderGatewayEvent(event: FlowGatewayEvent) {
-    const payload = event.payload;
+    const payload = this.gatewayPayload(event.payload);
 
     return html`
       <sl-details class="gateway-event">
@@ -3489,9 +3566,7 @@ export class RuntimeSessionsView extends LitElement {
           )}
           ${this.renderGatewayField(
             'Cost',
-            html`<span title=${formatUsdExact(payload.estimated_cost)}
-              >${formatUsd(payload.estimated_cost)}</span
-            >`
+            this.sessionCosts.figure(payload, this.detail?.session)
           )}
           ${this.renderGatewayField(
             'Tokens',
@@ -3742,7 +3817,7 @@ export class RuntimeSessionsView extends LitElement {
             <div class="summary-card">
               <div class="summary-label">Estimated spend</div>
               <div class="summary-value">
-                ${html`<span title=${formatUsdExact(session.estimated_cost)}>${formatUsd(session.estimated_cost)}</span>`}
+                ${this.sessionCosts.figure(session, this.costRefused ? WITHHELD_SESSION_COST : undefined)}
               </div>
               <div class="summary-detail">
                 Last request ${this.formatDateTime(session.last_request_at)}
@@ -3844,7 +3919,18 @@ export class RuntimeSessionsView extends LitElement {
         <div class="dashboard extra-wide">
           <div class="main-column">
             <div class="page">
-              ${selected ? html`<run-investigation .session=${selected}></run-investigation>` : nothing}
+              ${
+                selected
+                  ? html`<run-investigation
+                      .session=${selected}
+                      .hideCost=${this.costRefused}
+                      @session-cost-withheld=${(event: CustomEvent<string>) => {
+                        if (event.detail === this.selectedSessionId)
+                          this.costRefused = true;
+                      }}
+                    ></run-investigation>`
+                  : nothing
+              }
               ${
                 this.selectedSessionId &&
                 (supervision ||

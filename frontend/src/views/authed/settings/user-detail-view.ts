@@ -1,3 +1,4 @@
+import { SessionCostAccess } from '../../../controllers/session-cost-access';
 import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
@@ -212,6 +213,7 @@ function errorText(error: unknown, fallback: string): string {
  */
 @customElement('user-detail-view')
 export class UserDetailView extends LitElement {
+  private readonly sessionCosts = new SessionCostAccess(this);
   private readonly accessibilityStatus = new ConsoleStatus(this);
 
   /** Set by the router; `params.userId` is the member on this page. */
@@ -421,6 +423,8 @@ export class UserDetailView extends LitElement {
   disconnectedCallback(): void {
     // A request that lands after the page is gone writes nothing.
     this.generation += 1;
+    // A queued permission update must not re-observe the old session card.
+    this.sessionsGateOpen = false;
     this.sessionsObserver?.disconnect();
     this.sessionsObserver = null;
     super.disconnectedCallback();
@@ -1116,9 +1120,7 @@ export class UserDetailView extends LitElement {
                           .usage=${session.token_usage}
                         ></token-figures>
                       </td>
-                      <td class="num">
-                        ${this.money(session.estimated_cost || 0)}
-                      </td>
+                      <td class="num">${this.sessionCosts.figure(session)}</td>
                     </tr>`
                 )}
               </tbody>

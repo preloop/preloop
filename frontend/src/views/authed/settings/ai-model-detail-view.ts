@@ -1,3 +1,4 @@
+import { SessionCostAccess } from '../../../controllers/session-cost-access';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref, legacyConsolePath } from '../../../console-route-aliases';
 import {
@@ -168,6 +169,7 @@ export function pinsUpstreamProvider(routing: unknown): boolean {
 
 @customElement('ai-model-detail-view')
 export class AIModelDetailView extends LitElement {
+  private readonly sessionCosts = new SessionCostAccess(this);
   private readonly accessibilityStatus = new ConsoleStatus(this);
   private readonly editPermissions = new EditPermissions(this);
   @property({ type: String })
@@ -2462,7 +2464,7 @@ export class AIModelDetailView extends LitElement {
                 ${this.formatNumber(session.token_usage.total_tokens)}
               </div>
               <div class="cell-numeric">
-                ${html`<span title=${formatUsdExact(session.estimated_cost)}>${formatUsd(session.estimated_cost)}</span>`}
+                ${this.sessionCosts.figure(session)}
               </div>
               <div>
                 ${this.formatDateTime(

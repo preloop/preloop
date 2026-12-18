@@ -717,10 +717,11 @@ export interface RuntimeSessionSummary {
   total_requests: number | null;
   usage_source?: string;
   cost_is_known?: boolean;
+  cost_withheld?: boolean;
   successful_requests: number;
   failed_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  estimated_cost: number | null;
   last_request_at: string | null;
   optimization_waste_score?: number | null;
   optimization_potential_savings_tokens?: number | null;
@@ -760,13 +761,21 @@ export interface AccountRuntimeSessionListResponse {
   next_offset?: number | null;
 }
 
+/** Session detail can retain a model's usage when its price is unavailable. */
+export type RuntimeSessionModelUsage = Omit<
+  GatewayUsageByModel,
+  'estimated_cost'
+> & {
+  estimated_cost: number | null;
+};
+
 export interface AccountRuntimeSessionDetailResponse {
   period_start: string;
   period_end: string;
   session: RuntimeSessionSummary;
   related_sessions?: RuntimeSessionSummary[];
   related_truncated?: boolean;
-  usage_by_model: GatewayUsageByModel[];
+  usage_by_model: RuntimeSessionModelUsage[];
   interactions: AccountGatewayUsageSearchResponse;
   activity_timeline: RuntimeSessionActivityItem[];
 }
@@ -1482,7 +1491,7 @@ export interface RuntimeSessionRequestItem {
   prompt_tokens: number;
   completion_tokens: number;
   total_tokens: number;
-  estimated_cost: number;
+  estimated_cost: number | null;
   /** Subscription request only: estimate at API prices, not billed (#2592). */
   api_equivalent_cost?: number | null;
   endpoint: string | null;
