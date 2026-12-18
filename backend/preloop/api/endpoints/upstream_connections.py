@@ -247,7 +247,8 @@ def set_assignment(
         and payload.expected_grant_revision != server.grant_revision
     ):
         raise HTTPException(409, "Server settings changed. Review them again.")
-    if "expected_assignment_id" in payload.model_fields_set:
+    has_expected_assignment = "expected_assignment_id" in payload.model_fields_set
+    if has_expected_assignment:
         # server_for_member holds the same server lock through the commit.
         current = get_assignment(kind, principal_id, server, current_user, db)
         if current["id"] != payload.expected_assignment_id:
@@ -263,7 +264,10 @@ def set_assignment(
             token=payload.token.get_secret_value()
             if payload.token is not None
             else None,
+            assignment_checked=has_expected_assignment,
         )
+    except connections.AssignmentConflictError as error:
+        raise HTTPException(409, str(error)) from None
     except connections.ConnectionUnavailableError as error:
         raise HTTPException(422, str(error)) from None
     db.commit()
