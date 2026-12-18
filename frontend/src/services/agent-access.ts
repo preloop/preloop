@@ -37,6 +37,8 @@ export interface AgentProviderPlan {
   server_name: string;
   mode: 'service' | 'shared' | 'none';
   auth_type: string;
+  credential_kind?: 'key' | null;
+  agent_key_header?: string | null;
 }
 
 export interface AgentAccessDestination {
@@ -100,6 +102,7 @@ export class AgentAccessError extends Error {
 }
 
 const WORDS: Record<number, string> = {
+  401: 'Check your sign-in and review the selection before trying again.',
   403: 'You no longer have permission to do this. An account admin can review your access.',
   404: 'This agent, selection or connection is no longer available.',
   409: 'Access changed since you reviewed it. Review the selection again.',
@@ -115,6 +118,7 @@ async function send<T>(
   try {
     response = await fetchWithAuth(ROOT + path, {
       ...init,
+      ...(mutation ? { noReplay: true, redirect: 'error' as const } : {}),
       cache: 'no-store',
       headers: init.body ? { 'Content-Type': 'application/json' } : undefined,
     });

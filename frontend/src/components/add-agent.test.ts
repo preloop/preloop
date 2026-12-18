@@ -7,6 +7,9 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import './add-agent';
+import './step-up-dialog';
+import type { StepUpDialog } from './step-up-dialog';
+import { memberToken } from '../test-helpers/member-token';
 import type { AddAgent } from './add-agent';
 import { FIRST_USE_POLL_MS, reviewSamples } from './add-agent';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -226,9 +229,9 @@ describe('add-agent', () => {
     calls = [];
     handlers = {
       'POST /api/v1/account/agents/with-access/preview': () => json(review()),
-      'POST /api/v1/account/agents/with-access': () =>
+      'POST /api/v1/account/agents/with-access': (call) =>
         json({
-          operation_id: 'op',
+          operation_id: call.body!.operation_id,
           state: 'waiting',
           agent_id: AGENT,
           credential_id: CRED,
@@ -389,6 +392,15 @@ describe('add-agent', () => {
       json(
         review({
           read_only: false,
+          providers: [
+            ...(review().providers as Json[]),
+            {
+              server_id: OTHER,
+              server_name: 'Tickets',
+              mode: 'shared',
+              auth_type: 'bearer',
+            },
+          ],
           workflow: {
             id: FLOW,
             name: 'Support approvals',
@@ -474,6 +486,193 @@ describe('add-agent', () => {
     );
   });
 
+  function keyReview(header?: string): Response {
+    return json(
+      review({
+        providers: [
+          {
+            server_id: SERVER,
+            server_name: 'Billing',
+            mode: 'service',
+            auth_type: 'oauth',
+            credential_kind: 'key',
+            agent_key_header: header,
+          },
+        ],
+        service_server_ids: [SERVER],
+      })
+    );
+  }
+
+  for (const header of ['Authorization', 'X-Service']) {
+    it(`reviews a dedicated key in ${header} and forgets it on Back and refusal`, async () => {
+      handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+        keyReview(header);
+      handlers['POST /api/v1/account/agents/with-access'] = () =>
+        json({ detail: 'Refused' }, 403);
+      const el = await mount();
+      await toReview(el);
+      const field = '[data-service]';
+      expect(el.shadowRoot!.textContent).to.include(
+        header === 'Authorization'
+          ? 'Bearer token in Authorization'
+          : 'Raw key in X-Service'
+      );
+      expect(
+        sent('POST', '/with-access').every((c) => c.url.endsWith('/preview'))
+      ).to.be.true;
+      await type(el, field, ' padded');
+      expect(primary(el).disabled).to.be.true;
+      await type(el, field, FAKE_SERVICE);
+      expect(primary(el).disabled).to.be.false;
+      const previous = $<HTMLInputElement>(el, field)!;
+      $(el, '[data-back]')!.click();
+      await waitUntil(() => $(el, '[data-list="reads"]'));
+      expect(previous.value).to.equal('');
+      primary(el).click();
+      await waitUntil(() => $(el, field));
+      expect(primary(el).disabled).to.be.true;
+      await type(el, field, FAKE_SERVICE);
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-error]'));
+      expect(primary(el).disabled).to.be.true;
+      expect($<HTMLInputElement>(el, field)!.value).to.equal('');
+      expect(
+        sent('POST', '/with-access').filter((c) => !c.url.endsWith('/preview'))
+      ).to.have.length(1);
+      expect(
+        sent('POST', '/with-access/preview').every(
+          (c) => !JSON.stringify(c.body).includes(FAKE_SERVICE)
+        )
+      ).to.be.true;
+    });
+  }
+
+  for (const [reason, reply] of [
+    ['missing header', () => keyReview()],
+    ['invalid header', () => keyReview('X-Service\nbad')],
+    [
+      'wrong target',
+      () =>
+        json(
+          review({
+            providers: [
+              {
+                server_id: OTHER,
+                server_name: 'Billing',
+                mode: 'service',
+                auth_type: 'oauth',
+                credential_kind: 'key',
+                agent_key_header: 'Authorization',
+              },
+            ],
+            service_server_ids: [OTHER],
+          })
+        ),
+    ],
+    [
+      'mixed method',
+      () =>
+        json(
+          review({
+            providers: [
+              {
+                server_id: SERVER,
+                server_name: 'Billing',
+                mode: 'shared',
+                auth_type: 'oauth',
+                credential_kind: 'key',
+              },
+            ],
+          })
+        ),
+    ],
+  ] as const)
+    it(`refuses ${reason} before collecting a credential`, async () => {
+      handlers['POST /api/v1/account/agents/with-access/preview'] = reply;
+      const el = await mount();
+      await waitUntil(() => $(el, 'input[name="display_name"]'));
+      await type(el, 'input[name="display_name"]', 'test-agent');
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-list="reads"]'));
+      await check(el, `[data-tool="${SERVER}/read_customer"]`);
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-error]'));
+      expect($(el, '[data-service]')).to.be.null;
+      expect(primary(el).disabled).to.be.true;
+    });
+
+  it('clears the dedicated key and never resends it after successful step-up', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = '/api/v1/account/agents/with-access';
+    handlers['POST ' + root + '/preview'] = () => keyReview('Authorization');
+    handlers['POST ' + root] = () =>
+      json({ detail: { code: 'step_up_required', methods: ['totp'] } }, 401);
+    handlers['POST /api/v1/auth/mfa/step-up'] = () =>
+      json({ access_token: memberToken(2), refresh_token: 'renew' });
+    const el = await mount();
+    await toReview(el);
+    await type(el, '[data-service]', FAKE_SERVICE);
+    primary(el).click();
+    await waitUntil(() => !!document.querySelector('step-up-dialog'));
+    const prompt = document.querySelector<StepUpDialog>('step-up-dialog')!;
+    try {
+      await prompt.updateComplete;
+      expect($<HTMLInputElement>(el, '[data-service]')!.value).to.equal('');
+      prompt
+        .shadowRoot!.querySelector('form')!
+        .dispatchEvent(new Event('submit', { cancelable: true }));
+      await waitUntil(() => $(el, '[data-error]'));
+      expect(localStorage.getItem('accessToken')).to.equal(memberToken(2));
+      expect(
+        sent('POST', root).filter((c) => c.url.endsWith(root))
+      ).to.have.length(1);
+      expect(primary(el).disabled).to.be.true;
+      expect(el['token']).to.equal('');
+    } finally {
+      prompt.remove();
+      localStorage.removeItem('refreshToken');
+    }
+  });
+
+  it('retires the service secret on a membership switch before submit', async () => {
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      keyReview('Authorization');
+    const el = await mount();
+    await toReview(el);
+    await type(el, '[data-service]', FAKE_SERVICE);
+    const field = $<HTMLInputElement>(el, '[data-service]')!;
+    localStorage.setItem('accessToken', 'other-membership');
+    primary(el).click();
+    expect(field.value).to.equal('');
+    window.dispatchEvent(new Event('auth-change'));
+    await el.updateComplete;
+    expect($(el, '[data-service]')).to.be.null;
+    expect(
+      sent('POST', '/with-access').every((c) => c.url.endsWith('/preview'))
+    ).to.be.true;
+  });
+
+  it('never reveals a key returned for a different operation', async () => {
+    handlers['POST /api/v1/account/agents/with-access'] = () =>
+      json({
+        operation_id: 'other',
+        state: 'waiting',
+        agent_id: AGENT,
+        credential_id: CRED,
+        token: FAKE_KEY,
+      });
+    const el = await mount();
+    await toReview(el);
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-error]'));
+    expect(el['token']).to.equal('');
+    expect($(el, '[data-created]')).to.be.null;
+    expect(
+      sent('POST', '/with-access').filter((c) => !c.url.endsWith('/preview'))
+    ).to.have.length(1);
+  });
+
   it('sends a service sign-in only with the confirmation', async () => {
     handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
       json(
@@ -553,6 +752,43 @@ describe('add-agent', () => {
     ($(el, '[data-copy="key"]') as HTMLElement).click();
     await waitUntil(() => clip.calledOnce, 'copied');
     expect(clip.firstCall.args[0]).to.equal(FAKE_KEY_2);
+  });
+
+  it('discards a replacement for a different agent and ignores unrelated proof', async () => {
+    handlers['POST /api/v1/account/agents/with-access'] = () => json({}, 502);
+    const el = await mount();
+    await toReview(el);
+    const op = sent('POST', '/with-access/preview')[0].body!.operation_id;
+    const path = '/api/v1/account/agents/with-access/' + op;
+    const original = {
+      operation_id: op,
+      state: 'waiting',
+      agent_id: AGENT,
+      credential_id: CRED,
+      endpoint: '/mcp/v1/sets/agent-abc',
+      revision: REVISION,
+    };
+    handlers['GET ' + path] = () => json(original);
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-replace]'));
+    handlers['GET ' + path] = () =>
+      json({ ...original, credential_id: CRED2, state: 'verified' });
+    handlers['POST ' + path + '/replace'] = () =>
+      json({
+        ...original,
+        agent_id: OTHER,
+        credential_id: CRED2,
+        token: FAKE_KEY_2,
+      });
+    $(el, '[data-replace]')!.click();
+    await waitUntil(
+      () => sent('POST', '/replace').length === 1 && el['phase'] === 'issued'
+    );
+    expect(el['token']).to.equal('');
+    expect(el['receipt']?.credential_id).to.equal(CRED);
+    expect(el['receipt']?.state).to.equal('waiting');
+    expect(el['checkFailed']).to.be.true;
+    expect(sent('POST', '/replace')).to.have.length(1);
   });
 
   it('stops a late creation when nothing can be confirmed', async () => {

@@ -98,6 +98,12 @@ export function identityPhrase(
     case 'owner':
       return 'The agent owner’s sign-in';
     case 'service':
+      if (upstream.credential_kind === 'key')
+        return upstream.auth_type === 'bearer'
+          ? 'A dedicated bearer token'
+          : 'A dedicated API key';
+      if (upstream.credential_kind === 'oauth')
+        return 'A dedicated provider account';
       return 'A dedicated service connection';
     case 'shared':
       return `The shared ${server} connection`;

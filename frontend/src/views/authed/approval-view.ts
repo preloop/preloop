@@ -2312,7 +2312,241 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             </sl-alert>`
           : ''
       }
-      <sl-card>${cardBody}</sl-card>
+      <sl-card>
+        ${
+          isQuestion && isPending && !hasExternalDecision(request)
+            ? html`
+                <div class="content-section">
+                  <question-answer-panel
+                    .question=${this.questionText}
+                    .options=${request.question_options ?? []}
+                    .allowFreeText=${request.allow_free_text === true}
+                    .inputSchema=${request.question_schema ?? null}
+                    .items=${request.question_items ?? []}
+                    .author=${this.decisionAuthor}
+                    .submitting=${this.submitting || this.reconciliationRequired}
+                    @question-answer=${this.handleQuestionAnswer}
+                    @question-dismiss=${this.handleQuestionDismiss}
+                  ></question-answer-panel>
+                </div>
+              `
+            : ''
+        }
+        ${
+          isPending && request.timeout_approval_notice
+            ? html`<p role="status">${request.timeout_approval_notice}</p>`
+            : ''
+        }
+        ${
+          request.execution_notice && !isPending
+            ? html`<p role="status">${request.execution_notice}</p>`
+            : ''
+        }
+        ${request.rule_context?.upstream_identity ? html`<p>Upstream identity · ${request.rule_context.upstream_identity.mode} ${request.rule_context.upstream_identity.user_id || (request.rule_context.upstream_identity.mode === 'service' ? request.rule_context.upstream_identity.connection_id : '')}${request.rule_context.upstream_identity.mode === 'service' && request.rule_context.upstream_identity.credential_kind === 'key' ? ' · Dedicated API key' : ''}</p>` : ''}
+        ${
+          request.rule_context?.previous_expired_request_id
+            ? html`<p>
+                <a
+                  href=${consoleHref(`/console/approval/${encodeURIComponent(request.rule_context.previous_expired_request_id)}`)}
+                >
+                  Previous expired request
+                </a>
+              </p>`
+            : ''
+        }
+        ${
+          request.summary && !isQuestion
+            ? html`
+                <div class="content-section">
+                  <h2>Request</h2>
+                  <div class="reasoning-text">${request.summary}</div>
+                </div>
+              `
+            : ''
+        }
+        ${
+          isQuestion && !isPending
+            ? html`
+                <div class="content-section">
+                  <h2>Question</h2>
+                  <div class="reasoning-text">${this.questionText}</div>
+                </div>
+              `
+            : ''
+        }
+        ${
+          runnerFlow
+            ? html`
+                <div class="content-section">
+                  <h2>What will run</h2>
+                  <runner-flow-approval-context
+                    .context=${runnerFlow}
+                  ></runner-flow-approval-context>
+                </div>
+              `
+            : nothing
+        }
+        ${this.renderFactStrip(request, source, isPending, countdown)}
+        ${
+          isPending &&
+          !this.publicOnly &&
+          request.managed_agent_id &&
+          !isQuestion &&
+          request.tool_name !== 'desktop_control'
+            ? html`<details
+                class="delivery-details"
+                ?open=${this.readinessIssues > 0}
+                @readiness-loaded=${(
+                  e: CustomEvent<{ issues: number; failed?: boolean }>
+                ) =>
+                  (this.readinessIssues = e.detail.failed
+                    ? Math.max(1, e.detail.issues)
+                    : e.detail.issues)}
+              >
+                <summary>
+                  Who can decide, and
+                  where${this.readinessIssues > 0 ? ': needs attention' : ''}
+                </summary>
+                <approval-readiness
+                  .requestId=${request.id}
+                  .workflowId=${request.approval_workflow_id || ''}
+                  .expiresAt=${request.expires_at || ''}
+                ></approval-readiness>
+              </details>`
+            : nothing
+        }
+        ${
+          ruleHref
+            ? html` <a
+                href=${ruleHref}
+                @click=${(event: Event) => event.stopPropagation()}
+              >
+                Create a rule from this call
+              </a>`
+            : !this.publicOnly && !isQuestion && isUnmatchedHookCall(request)
+              ? html`<p>
+                  ${hookRuleUnavailableReason(request)}
+                  <a
+                    href=${consoleHref(`/console/tools?tab=${hookToolsTab(request)}`)}
+                    >Open Tools</a
+                  >
+                </p>`
+              : nothing
+        }
+        ${this.renderPublicationDestinations(request)}
+        ${isFileDiff ? nothing : argsBlock}
+        ${
+          request.rule_context
+            ? html`
+                <div class="content-section">
+                  <approval-rule-context-block
+                    .ruleContext=${request.rule_context}
+                    .toolName=${request.tool_name}
+                  ></approval-rule-context-block>
+                </div>
+              `
+            : ''
+        }
+        ${isFileDiff ? argsBlock : nothing}
+        ${
+          !runnerFlow && !isQuestion
+            ? html`<details class="content-section raw-details">
+                <summary>Raw details</summary>
+                <pre>
+${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, null, 2)}</pre>
+              </details>`
+            : nothing
+        }
+        ${
+          this.history.length
+            ? html`
+                <div class="content-section">
+                  <h2>Workflow history</h2>
+                  <ul class="timeline">
+                    ${this.history.map(
+                      (event) => html`
+                        <li>
+                          <sl-icon
+                            class="timeline-icon"
+                            name=${this.timelineIcon(event)}
+                          ></sl-icon>
+                          <div class="timeline-body">
+                            <p class="timeline-detail">
+                              ${this.undeliveredNotification(event) ?? event.detail}
+                            </p>
+                            <p class="timeline-meta">
+                              ${
+                                event.actor_email
+                                  ? html`<strong>${event.actor_email}</strong>
+                                      · `
+                                  : ''
+                              }
+                              ${this.formatDate(event.timestamp)}
+                            </p>
+                            ${
+                              event.comment
+                                ? html`<div class="timeline-comment">
+                                    ${event.comment}
+                                  </div>`
+                                : ''
+                            }
+                          </div>
+                        </li>
+                      `
+                    )}
+                  </ul>
+                </div>
+              `
+            : ''
+        }
+        ${
+          !isQuestion &&
+          isPending &&
+          !hasExternalDecision(request) &&
+          request.question_schema
+            ? html`
+                <div class="content-section">
+                  <h2>What this decision needs</h2>
+                  <answer-form
+                    class="decision-form"
+                    .schema=${request.question_schema}
+                    .items=${request.question_items ?? []}
+                    .author=${this.decisionAuthor}
+                    .disabled=${this.submitting || this.reconciliationRequired}
+                  ></answer-form>
+                </div>
+              `
+            : ''
+        }
+        ${this.renderRecordedAnswer(request)}
+        ${isResolved ? this.renderResolvedHeader(request) : ''}
+        ${
+          // Only true while the agent is still waiting: once a request is
+          // approved, denied or timed out, "requires human review" misleads.
+          isPending &&
+          !this.reconciliationRequired &&
+          request.timeout_decision !== 'approve'
+            ? html`<div class="metadata">
+                <sl-icon name="info-circle"></sl-icon>
+                ${
+                  isQuestion
+                    ? 'An automated agent asked this question and is paused until it gets an answer.'
+                    : request.rule_context?.runner_flow
+                      ? 'The flow run is queued and starts on this runner only if you approve.'
+                      : modelHold
+                        ? 'The model content is held until an approver decides.'
+                        : 'The tool call is held until an approver decides.'
+                }
+              </div>`
+            : ''
+        }
+        <div class="records-row">
+          <legal-hold-control
+            resource-type="approval"
+            resource-id=${request.id}
+          ></legal-hold-control>
+        </div>
+      </sl-card>
 
       ${this.decisionTaken ? this.renderPostDecision() : ''}
       ${

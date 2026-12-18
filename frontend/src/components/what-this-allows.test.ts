@@ -114,6 +114,42 @@ describe('what-this-allows', () => {
     );
   });
 
+  for (const [credential_kind, phrase] of [
+    ['key', 'dedicated API key'],
+    ['oauth', 'dedicated provider account'],
+  ] as const)
+    it(`identifies a ${phrase} without suggesting personal sign-in`, () => {
+      const result = preview({
+        credential: {
+          upstream: { mode: 'service', auth_type: 'oauth', credential_kind },
+        },
+      });
+      expect(signInPhrase(result)).to.contain(phrase);
+      expect(identityPhrase(result, 'Caller', 'Reports')).to.contain(phrase);
+    });
+
+  it('distinguishes an assigned member from the caller in both previews', () => {
+    const result = preview({
+      stages: [
+        {
+          key: 'credential',
+          label: 'Upstream credential',
+          outcome: 'pass',
+          detail: 'Assigned member oauth connection',
+        },
+      ],
+    });
+    expect(signInPhrase(result)).to.contain('assigned member');
+    expect(identityPhrase(result, 'Caller', 'Reports')).to.contain(
+      'assigned member'
+    );
+    result.stages[0].detail = 'Personal oauth connection';
+    expect(signInPhrase(result)).to.contain('caller’s own');
+    expect(identityPhrase(result, 'Caller', 'Reports')).to.equal(
+      'Caller’s own sign-in'
+    );
+  });
+
   it('never invents a reviewer when only a default route is known', () => {
     const unnamed = {
       ...held,

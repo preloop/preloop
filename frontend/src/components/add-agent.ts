@@ -13,6 +13,7 @@ import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { ApiError, getTools, getUserProfile } from '../api';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import type { ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
@@ -304,33 +305,55 @@ export class AddAgent extends LitElement {
   }
 
   private get live(): boolean {
-    return this.isConnected && !!this.session && !this.session.cache.disposed;
+    return (
+      this.isConnected &&
+      !!this.session &&
+      !!this.membership &&
+      !this.session.cache.disposed &&
+      this.membership === getConsoleAuthIdentity() &&
+      !this.life.signal.aborted
+    );
   }
 
   private release?: () => void;
+  private membership: string | null = null;
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.membership = getConsoleAuthIdentity();
     // Signing out or switching account drops every pending secret.
-    this.release = this.session?.cache.onDispose(() => {
-      this.discovery = false;
-      this.stopPolling();
-      this.discardSecrets();
-      this.requestUpdate();
-    });
+    this.release = this.session?.cache.onDispose(this.retire);
+    window.addEventListener('auth-change', this.authChanged);
   }
 
-  disconnectedCallback(): void {
+  private readonly authChanged = (): void => {
+    if (this.membership !== getConsoleAuthIdentity()) this.retire();
+  };
+
+  private readonly retire = (): void => {
     this.discovery = false;
-    this.release?.();
     this.life.abort();
     this.reviewRead?.abort();
     this.stopPolling();
     this.discardSecrets();
+    this.requestUpdate();
+  };
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.authChanged);
+    this.release?.();
+    this.retire();
     super.disconnectedCallback();
   }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('session') && this.hasUpdated) this.retire();
+    if (!this.permitted) {
+      this.discardSecrets();
+      this.review = null;
+      this.reviewRead?.abort();
+      ++this.reviewGeneration;
+    }
     if (!this.discovery) return;
     const previous = changed.get('receipt') as AgentAccessReceipt | undefined;
     if (
@@ -452,13 +475,21 @@ export class AddAgent extends LitElement {
   private get servicesReady(): boolean {
     const review = this.review;
     if (!review) return false;
-    return review.service_server_ids.every(
-      (id) => (this.services.get(id) ?? '').length > 0
-    );
+    return review.service_server_ids.every((id) => {
+      const provider = review.providers.find((item) => item.server_id === id);
+      const value = this.services.get(id) ?? '';
+      if (!provider || !value.trim() || /[\r\n]/.test(value)) return false;
+      return (
+        provider.auth_type !== 'oauth' ||
+        (value === value.trim() && !/[^ -~]/.test(value))
+      );
+    });
   }
 
   private get canCreate(): boolean {
     return (
+      this.live &&
+      this.permitted &&
       this.phase === 'editing' &&
       !this.reviewing &&
       !!this.review?.can_create &&
@@ -466,8 +497,48 @@ export class AddAgent extends LitElement {
     );
   }
 
+  /** Match every proposed provider to an exact route before asking for a secret. */
+  private matchesSelection(review: AgentAccessReview): boolean {
+    const draft = this.selection();
+    const servers = new Set(
+      [...draft.reads, ...draft.writes].map((route) => route.split('/')[0])
+    );
+    const services = new Set(review.service_server_ids);
+    if (services.size !== review.service_server_ids.length) return false;
+    for (const provider of review.providers) {
+      if (!servers.delete(provider.server_id)) return false;
+      if (provider.mode !== 'service') {
+        if (
+          !['none', 'shared'].includes(provider.mode) ||
+          provider.credential_kind != null ||
+          provider.agent_key_header != null
+        )
+          return false;
+        continue;
+      }
+      if (!services.delete(provider.server_id)) return false;
+      if (provider.auth_type === 'oauth') {
+        if (
+          provider.credential_kind !== 'key' ||
+          typeof provider.agent_key_header !== 'string' ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(provider.agent_key_header)
+        )
+          return false;
+      } else if (
+        !['api_key', 'bearer'].includes(provider.auth_type) ||
+        (provider.credential_kind != null &&
+          provider.credential_kind !== 'key') ||
+        provider.agent_key_header != null
+      )
+        return false;
+    }
+    return servers.size === 0 && services.size === 0;
+  }
+
   /** Read the authoritative review. Stale replies are ignored. */
   private async loadReview(keepError = false): Promise<void> {
+    this.clearServices();
+    this.review = null;
     this.reviewRead?.abort();
     const read = new AbortController();
     this.reviewRead = read;
@@ -477,6 +548,8 @@ export class AddAgent extends LitElement {
     try {
       const review = await previewAgentAccess(this.selection(), read.signal);
       if (generation !== this.reviewGeneration || !this.live) return;
+      if (!this.matchesSelection(review))
+        throw new Error('Review the provider assignments again.');
       this.review = review;
     } catch (error) {
       if (generation !== this.reviewGeneration || !this.live) return;
@@ -499,7 +572,8 @@ export class AddAgent extends LitElement {
    */
   private testCall: TestDraft = async (call, signal) => {
     const reviewed = this.review;
-    if (!reviewed || this.phase !== 'editing') throw new Error('stale');
+    if (!this.live || !reviewed || this.phase !== 'editing')
+      throw new Error('stale');
     let reply: AgentAccessReview;
     try {
       reply = await previewAgentAccess(this.selection(), signal, call);
@@ -510,12 +584,17 @@ export class AddAgent extends LitElement {
         error instanceof AgentAccessError ? error.status : 0
       );
     }
-    if (reply.revision !== reviewed.revision || this.review !== reviewed) {
-      if (this.review === reviewed) void this.loadReview();
+    if (
+      !this.live ||
+      reply.revision !== reviewed.revision ||
+      this.review !== reviewed ||
+      !this.matchesSelection(reply)
+    ) {
+      if (this.live && this.review === reviewed) void this.loadReview();
       throw new Error('stale');
     }
     const row = reply.samples.find((sample) => sample.reason === 'custom');
-    if (!row) throw new Error('missing');
+    if (!row || row.tool_id !== call.tool_id) throw new Error('missing');
     // Only the prediction: the shared tester labels a before side "Now /
     // After recovery", which does not describe a new agent.
     return { preview: { ...row.preview, scope: 'proposed' } };
@@ -537,12 +616,17 @@ export class AddAgent extends LitElement {
     this.reviewRead?.abort();
     this.reviewGeneration++;
     this.reviewing = false;
+    this.clearServices();
     this.error = '';
     this.step -= 1;
   }
 
   private async create(): Promise<void> {
     const review = this.review;
+    if (!this.live || !this.permitted) {
+      this.discardSecrets();
+      return;
+    }
     if (!review || !this.canCreate) return;
     this.phase = 'creating';
     this.error = '';
@@ -550,15 +634,20 @@ export class AddAgent extends LitElement {
       server_id: id,
       token: this.services.get(id) ?? '',
     }));
+    this.clearServices();
     try {
       const issued = await createAgentWithAccess(
         this.selection(),
         review.revision,
         services
       );
-      // Service secrets are with the server now; drop the local copies.
-      this.services.clear();
-      if (!this.live) return;
+      if (!this.live || !this.permitted || this.phase !== 'creating') return;
+      if (
+        issued.operation_id !== this.operationId ||
+        !issued.agent_id ||
+        !issued.credential_id
+      )
+        throw new Error('Check the operation receipt.');
       this.token = issued.token ?? '';
       const { token: _secret, ...receipt } = issued;
       void _secret;
@@ -592,7 +681,13 @@ export class AddAgent extends LitElement {
     try {
       const receipt = await readAgentAccess(this.operationId);
       if (!this.live) return;
-      this.services.clear();
+      if (
+        receipt.operation_id !== this.operationId ||
+        (receipt.state !== 'cancelled' &&
+          (!receipt.agent_id || !receipt.credential_id))
+      )
+        throw new Error('Check the operation receipt.');
+      this.clearServices();
       this.receipt = receipt;
       this.token = '';
       this.phase = 'issued';
@@ -631,17 +726,26 @@ export class AddAgent extends LitElement {
 
   /** Waiting until a real request on this key reaches the gateway. */
   private async checkFirstUse(): Promise<void> {
-    const operation = this.operationId;
+    const current = this.receipt;
+    if (!this.live || !this.permitted || !current?.credential_id) return;
     try {
-      const receipt = await readAgentAccess(operation, this.life.signal);
-      if (!this.live || operation !== this.operationId) return;
+      const receipt = await readAgentAccess(this.operationId, this.life.signal);
+      if (!this.live || !this.permitted || current !== this.receipt) return;
+      if (
+        receipt.operation_id !== this.operationId ||
+        receipt.agent_id !== current.agent_id ||
+        receipt.credential_id !== current.credential_id
+      ) {
+        this.checkFailed = true;
+        return;
+      }
       this.checkFailed = false;
       this.checkedAt = new Date().toLocaleTimeString();
       this.receipt = receipt;
       if (receipt.state !== 'waiting') {
         this.stopPolling();
         // The key did its job or can no longer be used: stop showing it.
-        if (receipt.state !== 'expired') this.token = '';
+        this.token = '';
         this.showToken = false;
       }
     } catch (error) {
@@ -661,7 +765,14 @@ export class AddAgent extends LitElement {
       confirmLabel: 'Replace key',
       consoleForm: true,
     });
-    if (!confirmed || !this.live) return;
+    if (
+      !confirmed ||
+      !this.live ||
+      !this.permitted ||
+      receipt !== this.receipt ||
+      this.phase !== 'issued'
+    )
+      return;
     this.error = '';
     this.phase = 'creating';
     try {
@@ -670,7 +781,15 @@ export class AddAgent extends LitElement {
         receipt.credential_id,
         receipt.revision
       );
-      if (!this.live) return;
+      if (!this.live || !this.permitted || this.phase !== 'creating') return;
+      if (
+        issued.operation_id !== this.operationId ||
+        issued.agent_id !== receipt.agent_id ||
+        !issued.credential_id ||
+        issued.credential_id === receipt.credential_id ||
+        issued.state !== 'waiting'
+      )
+        throw new Error('Check the replacement receipt.');
       this.token = issued.token ?? '';
       const { token: _secret, ...next } = issued;
       void _secret;
@@ -692,12 +811,18 @@ export class AddAgent extends LitElement {
 
   /** Revoke the pending key, or block a creation still in flight. */
   private async revoke(): Promise<boolean> {
+    if (!this.live || !this.permitted) return false;
     try {
       const receipt = await cancelAgentAccess(
         this.operationId,
         this.receipt?.credential_id
       );
       if (!this.live) return true;
+      if (
+        receipt.operation_id !== this.operationId ||
+        (this.receipt && receipt.credential_id !== this.receipt.credential_id)
+      )
+        throw new Error('Check the revocation receipt.');
       this.receipt = this.receipt ? { ...this.receipt, ...receipt } : receipt;
       this.token = '';
       this.stopPolling();
@@ -721,7 +846,7 @@ export class AddAgent extends LitElement {
       const confirmed = await this.confirm({
         title: 'Revoke key and cancel',
         message:
-          'The key stops working now. The agent and its history stay listed.',
+          'The Preloop key stops working now. The agent, its history and separate provider connections stay. Disconnect those from the agent’s Access page.',
         confirmLabel: 'Revoke key',
         consoleForm: true,
       });
@@ -743,6 +868,7 @@ export class AddAgent extends LitElement {
   /** Copy without echoing the value anywhere else. */
   private async copy(value: string, what: 'endpoint' | 'key'): Promise<void> {
     try {
+      if (!this.live || !this.permitted) return;
       await navigator.clipboard.writeText(value);
       if (this.live) this.copied = what;
     } catch {
@@ -754,10 +880,19 @@ export class AddAgent extends LitElement {
     }
   }
 
+  private clearServices(): void {
+    this.services.clear();
+    this.renderRoot
+      ?.querySelectorAll<HTMLInputElement>('input[data-service]')
+      .forEach((input) => {
+        input.value = '';
+      });
+  }
+
   private discardSecrets(): void {
     this.token = '';
     this.showToken = false;
-    this.services.clear();
+    this.clearServices();
   }
 
   private close = (): void => {
@@ -1100,7 +1235,14 @@ export class AddAgent extends LitElement {
             <span class="meta"
               >${
                 provider.mode === 'service'
-                  ? 'Service sign-in for this agent'
+                  ? provider.auth_type === 'oauth'
+                    ? 'Dedicated API key · ' +
+                      (provider.agent_key_header === 'Authorization'
+                        ? 'Bearer token in Authorization'
+                        : 'Raw key in ' + provider.agent_key_header)
+                    : provider.auth_type === 'bearer'
+                      ? 'Dedicated bearer token'
+                      : 'Dedicated API key'
                   : provider.mode === 'shared'
                     ? 'Shared connection'
                     : 'No sign-in is used'
@@ -1111,12 +1253,22 @@ export class AddAgent extends LitElement {
       ${review.service_server_ids.map((id) => {
         const provider = review.providers.find((p) => p.server_id === id);
         return html`<label class="field"
-          >Service sign-in for ${provider?.server_name ?? 'this server'}
+          >${provider?.auth_type === 'oauth' ? 'Restricted API key' : 'Service sign-in'}
+          for ${provider?.server_name ?? 'this server'}
           <input
             type="password"
             autocomplete="off"
             data-service=${id}
+            ?disabled=${this.phase !== 'editing' || this.reviewing}
+            maxlength="8192"
             @input=${(e: Event) => {
+              if (
+                this.review !== review ||
+                !this.live ||
+                this.phase !== 'editing' ||
+                this.reviewing
+              )
+                return;
               this.services.set(id, (e.target as HTMLInputElement).value);
               this.requestUpdate();
             }}
@@ -1292,6 +1444,17 @@ export class AddAgent extends LitElement {
               setup.</small
             >`
           : nothing
+      }
+      ${
+        receipt.agent_id &&
+        this.review?.service_server_ids.map(
+          (id) =>
+            html`<a
+              href=${'/console/agents/' + encodeURIComponent(receipt.agent_id!) + '?tab=credentials&assign=' + encodeURIComponent(id)}
+              >Review or disconnect
+              ${this.review?.providers.find((provider) => provider.server_id === id)?.server_name}</a
+            >`
+        )
       }
       ${
         receipt.agent_id

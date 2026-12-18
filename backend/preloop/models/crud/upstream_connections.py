@@ -158,6 +158,20 @@ def _agent_bound_key(key: models.ApiKey) -> bool:
     )
 
 
+def _standalone_key(key: models.ApiKey) -> bool:
+    """Exclude bound, review and discovery-only keys from machine grants."""
+    from preloop.api.auth.key_scopes import (
+        is_read_only_review_api_key,
+        mcp_scope_allowed,
+    )
+
+    return (
+        not _agent_bound_key(key)
+        and not is_read_only_review_api_key(key)
+        and mcp_scope_allowed(key.scopes, "mcp:write")
+    )
+
+
 def _personal_key(key: models.ApiKey) -> bool:
     """Only console-bound interactive keys act as a member."""
     return bool(
@@ -195,7 +209,7 @@ def principal(
         key = (
             (keys.with_for_update() if lock else keys).populate_existing().one_or_none()
         )
-        if key and not _agent_bound_key(key):
+        if key and _standalone_key(key):
             return {"api_key_id": key.id}, key.user_id, _personal_key(key)
     raise ConnectionUnavailableError(
         "Machine principal unavailable.", "assignment_required"
@@ -425,13 +439,8 @@ def assign(
     mode: str,
     user_id: UUID | None,
     token: str | None,
-    assignment_checked: bool = False,
 ) -> UUID | None:
-    """Replace a machine assignment and reset consent on every reassignment.
-
-    Set assignment_checked only after comparing the expected assignment ID
-    under the server lock. An explicit null means the caller was unassigned.
-    """
+    """Replace a machine assignment and reset consent on every reassignment."""
     selector, owner, personal_key = principal(db, server, agent_id, key_id, lock=True)
     if personal_key:
         raise ConnectionUnavailableError(
@@ -439,24 +448,10 @@ def assign(
         )
     if token is not None and mode != "service":
         raise ConnectionUnavailableError("Only a dedicated connection takes a token.")
-    # Older consoles save before starting OAuth, even on a retry. The server
-    # revision alone cannot identify the assignment the administrator saw.
-    if (
-        mode == "service"
-        and server.auth_type == "oauth"
-        and token is None
-        and not assignment_checked
-    ):
-        existing = db.scalar(
-            select(models.UpstreamAssignment.id).filter_by(
-                server_id=server.id, mode="service", **selector
-            )
-        )
-        if existing is not None:
-            raise AssignmentConflictError(
-                "Refresh and review the dedicated connection in the updated console "
-                "before retrying sign-in or replacing it."
-            )
+    # Also erase orphaned secrets and pending callbacks from older assignments.
+    clear_machine(db, server_id=server.id, **selector)
+    if mode == "unassigned":
+        return None
     if mode in {"owner", "member"}:
         target = owner if mode == "owner" else user_id
         if not target:
@@ -781,13 +776,7 @@ def machine_roster(
             )
     if kind != "agent":
         for item in keys:
-            context = item.context_data or {}
-            if _agent_bound_key(item):
-                continue
-            if include_bindings and (
-                context.get("read_only_review") is True
-                or not mcp_scope_allowed(item.scopes, "mcp:write")
-            ):
+            if not _standalone_key(item):
                 continue
             personal = _personal_key(item)
             callers.append(

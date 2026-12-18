@@ -374,6 +374,13 @@ describe('ToolsView (approvals + conditions)', () => {
         await (el as any).loadData();
         await el.updateComplete;
         expect(discovery()).to.be.null;
+        await el['_handleConnectOAuth']('calendar');
+        await el['_handleDisconnectOAuth']('calendar');
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => String(c.args[0]).includes('/calendar/oauth/'))
+        ).to.be.false;
         expect(personal()?.shadowRoot!.textContent).to.contain('Sign in');
         denied = true;
         invalidateApiCaches();

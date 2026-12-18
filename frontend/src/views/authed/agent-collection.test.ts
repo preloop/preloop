@@ -1521,6 +1521,11 @@ describe('Agents and connections directories', () => {
         routes: [
           page(connections, [machine ? key : app]),
           {
+            path: '/api/v1/effective-access/samples',
+            method: 'POST',
+            body: { samples: [] },
+          },
+          {
             path: connections + '/setup',
             body: ({ search }: RecordedCall) => ({
               member: 'self',
@@ -1557,6 +1562,133 @@ describe('Agents and connections directories', () => {
       await waitUntil(() => root.textContent?.includes('Step 2'));
       return root;
     }
+
+    for (const [kind, state, label] of [
+      ['key', 'reconnect_required', 'Needs replacement'],
+      ['oauth', 'confirmation_required', 'Awaiting administrator confirmation'],
+      ['key', 'confirmation_required', 'Provider assignment unavailable'],
+      ['other', 'connected', 'Provider assignment unavailable'],
+      [undefined, 'connected', 'Provider assignment unavailable'],
+    ] as const)
+      it(`keeps ${kind} in ${state} out of personal sign-in`, async () => {
+        const root = await wizard(
+          true,
+          {
+            ...provider,
+            state,
+            assignment: 'service',
+            credential_kind: kind,
+            binding_revision: 'reviewed',
+            sign_in_error: 'expired',
+            provider_identity: 'Other identity',
+          },
+          true
+        );
+        expect(root.textContent)
+          .to.include(label)
+          .and.not.include('Other identity');
+        expect(root.querySelector('sl-checkbox,upstream-connections')).to.be
+          .null;
+        expect(button(root, 'Sign in') || button(root, 'Retry')).to.be
+          .undefined;
+        expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+      });
+
+    it('cannot start a personal grant on mixed service metadata', async () => {
+      const root = await wizard(false, {
+        ...provider,
+        credential_kind: 'key',
+        binding_revision: 'stale',
+      });
+      expect(root.textContent).to.include('Provider assignment unavailable');
+      expect(root.querySelector('sl-checkbox,upstream-connections')).to.be.null;
+      expect(button(root, 'Use another account')).to.be.undefined;
+      expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+    });
+
+    it('restarts agent review on a same-version binding or header change', async () => {
+      const row = {
+        ...provider,
+        assignment: 'service',
+        credential_kind: 'key',
+        revision: 1,
+        binding_revision: 'before',
+      };
+      const root = await wizard(true, row, true);
+      expect(root.textContent).to.contain('Dedicated API key · Connected');
+      const check = root.querySelector('sl-checkbox')!;
+      check.checked = true;
+      check.dispatchEvent(new Event('sl-change'));
+      await waitUntil(() => !button(root, 'Continue').hasAttribute('disabled'));
+      button(root, 'Continue').click();
+      await waitUntil(() => !!button(root, 'Connect an agent'));
+      row.binding_revision = 'after';
+      button(root, 'Connect an agent').click();
+      await waitUntil(() => root.textContent?.includes('Review sign-in again'));
+      expect(root.querySelector('sl-checkbox')).to.have.property(
+        'checked',
+        false
+      );
+      const previews = api.calls.filter((c) => c.method !== 'GET');
+      expect(previews).to.not.be.empty;
+      for (const call of previews) {
+        expect(call.method).to.equal('POST');
+        expect(call.path).to.equal('/api/v1/effective-access/samples');
+        expect(call.body).to.deep.equal({
+          subject: { kind: 'agent', id: 'worker' },
+        });
+      }
+    });
+
+    it('projects expiration and dedicated management without cross-grant Retry', async () => {
+      const root = await wizard(
+        true,
+        {
+          ...provider,
+          state: 'reconnect_required',
+          assignment: 'service',
+          sign_in_error: 'expired',
+        },
+        true
+      );
+      expect(root.textContent).to.contain('Request expired');
+      expect(root.textContent).to.contain('Review agent assignment');
+      expect(button(root, 'Retry')).to.be.undefined;
+      expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+    });
+
+    it('settles pending personal setup at the next interval without a write', async () => {
+      const row = { ...provider, state: 'disconnected', sign_in_error: '' };
+      const root = await wizard(false, row);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        row.state = 'connecting';
+        button(root, 'Check sign-in').click();
+        for (
+          let i = 0;
+          i < 12 && !root.textContent?.includes('Sign-in in progress');
+          i++
+        )
+          await clock.tickAsync(10);
+        expect(root.textContent).to.contain('Sign-in in progress');
+        row.state = 'reconnect_required';
+        row.sign_in_error = 'expired';
+        await clock.tickAsync(30000);
+        for (
+          let i = 0;
+          i < 12 && !root.textContent?.includes('Request expired');
+          i++
+        )
+          await clock.tickAsync(10);
+        expect(root.textContent).to.contain('Request expired');
+        expect(button(root, 'Retry')).to.exist;
+        expect(api.calls.every((c) => c.method === 'GET')).to.be.true;
+      } finally {
+        clock.restore();
+      }
+    });
 
     for (const [state, label, action] of [
       ['disconnected', 'Not connected', 'Sign in'],

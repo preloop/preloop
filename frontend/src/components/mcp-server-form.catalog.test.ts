@@ -93,16 +93,20 @@ describe('MCPServerForm catalog', () => {
             status: 200,
           });
         }
-        if (url.endsWith('/mcp-servers/reports/reviewed') && method === 'PUT')
+        if (url.endsWith('/mcp-servers/reports') && method === 'PUT')
           return Response.json({
             id: 'reports',
+            grant_revision: 'saved',
             ...body,
             connection_state: 'connected',
           });
         if (url.endsWith('/mcp-servers') && method === 'POST') {
-          return new Response(JSON.stringify({ id: 'srv-new', ...body }), {
-            status: 200,
-          });
+          return new Response(
+            JSON.stringify({ id: 'srv-new', grant_revision: 'saved', ...body }),
+            {
+              status: 200,
+            }
+          );
         }
         if (url.includes('/oauth/authorize-token')) {
           return new Response('{}', { status: 500 });
@@ -250,6 +254,346 @@ describe('MCPServerForm catalog', () => {
     expect(el.shadowRoot!.querySelector('sl-option[value="per_member"]')).to.be
       .null;
     expect(el.shadowRoot!.querySelector('sl-option[value="shared"]')).to.exist;
+  });
+
+  it('shows and saves the agent key header only for per-member OAuth', async () => {
+    const el = await form();
+    el.canManageConnections = true;
+    pick(el, 'stripe');
+    await el.updateComplete;
+    const header = () =>
+      el.shadowRoot!.querySelector('sl-input[name="agent_key_header"]');
+    expect(header()).not.to.exist;
+    const mode = el.shadowRoot!.querySelector(
+      'sl-select[name="connection_mode"]'
+    )!;
+    mode.value = 'per_member';
+    mode.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(header()!.value).to.equal('Authorization');
+    header()!.value = 'X-API-Key';
+    header()!.dispatchEvent(new Event('sl-input'));
+    await el.handleSave();
+    expect(
+      requests.find(
+        (r) => r.method === 'POST' && r.url.endsWith('/mcp-servers')
+      )?.body.agent_key_header
+    ).to.equal('X-API-Key');
+  });
+
+  const oauthServer = {
+    id: 'reports',
+    name: 'Reports',
+    url: 'https://example.com',
+    auth_type: 'oauth',
+    connection_mode: 'per_member',
+    agent_key_header: 'X-Example',
+    grant_revision: 'reviewed',
+    connection_state: 'connected',
+    auth_config: { scopes: ['read'], send_identity_headers: false },
+  };
+
+  for (const result of [
+    'saved',
+    'other server',
+    'older reply',
+    'stale revision',
+    'refused',
+  ]) {
+    it(`checks the guided header receipt without starting discovery or replaying a write · ${result}`, async () => {
+      const el = await fixture<MCPServerForm>(
+        html`<connect-server
+          .canManageDiscovery=${true}
+          .server=${oauthServer}
+        ></connect-server>`
+      );
+      Object.assign(el, {
+        step: 1,
+        impact: { can_manage: true, revision: 'inventory', sets: [] },
+      });
+      await el.updateComplete;
+      const field = el.shadowRoot!.querySelector(
+        'sl-input[name="agent_key_header"]'
+      )!;
+      expect(field.value).to.equal('X-Example');
+      field.value = 'X-Changed';
+      field.dispatchEvent(new Event('sl-input'));
+      el.shadowRoot!.querySelector<HTMLElement>(
+        'footer [variant=primary]'
+      )!.click();
+      await el.updateComplete;
+      expect(el.shadowRoot!.textContent).to.include('the raw key in X-Changed');
+      const update = fetchStub.withArgs(
+        '/api/v1/mcp-servers/reports?impact_revision=inventory'
+      );
+      update.callsFake(async () =>
+        result === 'refused'
+          ? Response.json(
+              { detail: { code: 'step_up_required' } },
+              { status: 401 }
+            )
+          : Response.json({
+              ...oauthServer,
+              id: result === 'other server' ? 'other' : 'reports',
+              agent_key_header:
+                result === 'older reply' ? undefined : 'X-Changed',
+              grant_revision:
+                result === 'stale revision'
+                  ? oauthServer.grant_revision
+                  : 'next',
+              connection_state: 'disconnected',
+            })
+      );
+      await el.handleSave();
+      expect(update.calledOnce).to.be.true;
+      expect(JSON.parse(update.firstCall.args[1].body)).to.include({
+        agent_key_header: 'X-Changed',
+        expected_grant_revision: 'reviewed',
+      });
+      expect(requests.every((r) => r.method === 'GET')).to.be.true;
+      expect(el['errorMessage'].includes('Refresh')).to.equal(
+        result !== 'saved'
+      );
+      expect(
+        !!el.shadowRoot!.querySelector('a[href*="server=reports"]')
+      ).to.equal(result === 'saved');
+      if (result !== 'refused') {
+        await el.handleSave();
+        expect(update.calledOnce).to.be.true;
+      }
+    });
+  }
+
+  it('keeps an unknown header untouched when an older detail omits it', async () => {
+    const server = { ...oauthServer, agent_key_header: undefined };
+    const el = await fixture<MCPServerForm>(
+      html`<connect-server
+        .canManageDiscovery=${true}
+        .server=${server}
+      ></connect-server>`
+    );
+    Object.assign(el, {
+      step: 1,
+      impact: { can_manage: true, revision: 'inventory', sets: [] },
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[name="agent_key_header"]')).to.be
+      .null;
+    el.shadowRoot!.querySelector<HTMLElement>(
+      'footer [variant=primary]'
+    )!.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).not.to.include(
+      'Bearer token in Authorization'
+    );
+    expect(el.shadowRoot!.textContent).to.include('Header unavailable');
+    const update = fetchStub.withArgs(
+      '/api/v1/mcp-servers/reports?impact_revision=inventory'
+    );
+    update.resolves(Response.json({ ...server, agent_key_header: 'X-Saved' }));
+    await el.handleSave();
+    expect(update.calledOnce).to.be.true;
+    expect(JSON.parse(update.firstCall.args[1].body)).not.to.have.property(
+      'agent_key_header'
+    );
+  });
+
+  async function edit(overrides: object = {}): Promise<MCPServerForm> {
+    return fixture<MCPServerForm>(
+      html`<mcp-server-form
+        .canManageConnections=${true}
+        .server=${{ ...oauthServer, ...overrides }}
+      ></mcp-server-form>`
+    );
+  }
+
+  it('resets the header without deleting grants, changing scopes or opening discovery', async () => {
+    const el = await edit({ connection_state: 'connecting' });
+    expect(el['agentKeyHeader']).to.equal('X-Example');
+    expect(el.shadowRoot!.textContent).to.contain('keeps existing sign-ins');
+    el['agentKeyHeader'] = '';
+    await el.handleSave();
+    const writes = requests.filter((r) => r.method !== 'GET');
+    expect(writes.map((r) => r.method)).to.deep.equal(['PUT']);
+    expect(writes[0].body).to.include({
+      agent_key_header: 'Authorization',
+      expected_grant_revision: 'reviewed',
+    });
+    expect(writes[0].body.auth_config).to.deep.equal(oauthServer.auth_config);
+    expect(requests.some((r) => r.url.endsWith('/mode-change'))).to.be.false;
+  });
+
+  it('rejects a custom header on create without support from the catalog handler', async () => {
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/catalog')
+      .resolves(Response.json([STRIPE]));
+    const el = await form();
+    el.canManageConnections = true;
+    pick(el, 'stripe');
+    el['connectionMode'] = 'per_member';
+    el['agentKeyHeader'] = 'X-Example';
+    await el.handleSave();
+    expect(el['errorMessage']).to.include('Update the server');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  for (const blocked of [
+    { grant_revision: undefined },
+    { read_only: true },
+    { is_shared: true },
+  ]) {
+    it(`blocks an unsupported or read-only edit (${Object.keys(blocked)[0]})`, async () => {
+      const el = await edit(blocked);
+      el['agentKeyHeader'] = 'X-Changed';
+      await el.handleSave();
+      expect(el['errorMessage']).not.to.be.empty;
+      expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    });
+  }
+
+  it('checks caller loss for a same-mode scope edit and cancels on draft changes', async () => {
+    const el = await edit();
+    el['oauthScope'] = 'read write';
+    const saving = el.handleSave();
+    await waitUntil(
+      () =>
+        !!document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]')
+    );
+    el['agentKeyHeader'] = 'X-Changed';
+    expect(await answerConfirmDialog(true)).to.include(
+      'Reset individual connections'
+    );
+    await saving;
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    const valid = el.handleSave();
+    await answerConfirmDialog(true);
+    await valid;
+    const writes = requests.filter((r) => r.method === 'PUT');
+    expect(writes).to.have.length(1);
+    expect(writes[0].body.expected_connection_review).to.equal('a'.repeat(64));
+  });
+
+  it('keeps individual grants until administrator OAuth succeeds and never replays the save', async () => {
+    const el = await edit();
+    el['connectionMode'] = 'shared';
+    el['oauthScope'] = 'read write';
+    await el.handleSave();
+    expect(el['errorMessage']).to.include('individual mode first');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    el['oauthScope'] = 'read';
+    const saving = el.handleSave();
+    expect(await answerConfirmDialog(true)).to.include(
+      'Other edits are saved before sign-in'
+    );
+    await saving;
+    const writes = requests.filter((r) => r.method !== 'GET');
+    expect(writes.map((r) => r.method)).to.deep.equal(['PUT', 'POST']);
+    expect(writes[0].body).to.include({
+      connection_mode: 'per_member',
+      expected_connection_review: 'a'.repeat(64),
+    });
+    expect(writes[1].url).to.match(/reports\/shared-authorize-token$/);
+    expect(el['errorMessage']).to.include('Refresh');
+  });
+
+  it('does not continue on a mismatched reply or replay a denied update', async () => {
+    const el = await edit();
+    const response = fetchStub.withArgs('/api/v1/mcp-servers/reports');
+    response
+      .onFirstCall()
+      .resolves(
+        Response.json({ ...oauthServer, connection_state: 'disconnected' })
+      );
+    response
+      .onSecondCall()
+      .resolves(
+        Response.json({ detail: { code: 'step_up_required' } }, { status: 401 })
+      );
+    el['agentKeyHeader'] = 'X-Changed';
+    await el.handleSave(true);
+    expect(el['errorMessage']).to.include('Refresh');
+    await el.handleSave();
+    expect(response.callCount).to.equal(1);
+    expect(el.opened).to.be.true;
+    el.remove();
+    const refreshed = await edit();
+    refreshed['agentKeyHeader'] = 'X-Changed';
+    await refreshed.handleSave();
+    expect(response.callCount).to.equal(2);
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    expect(refreshed.opened).to.be.true;
+    expect(refreshed['errorMessage']).to.include('Refresh');
+  });
+
+  it('never opens OAuth on an unexpected saved method', async () => {
+    const el = await edit();
+    fetchStub.withArgs('/api/v1/mcp-servers/reports').resolves(
+      Response.json({
+        ...oauthServer,
+        auth_type: 'bearer',
+        connection_state: 'disconnected',
+      })
+    );
+    await el.handleSave(true);
+    expect(el['errorMessage']).to.include('Refresh');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('retires the form and clears secrets on a changed server binding', async () => {
+    const el = await edit();
+    el['oauthClientSecret'] = 'discarded';
+    el.server = { ...oauthServer, grant_revision: 'other' };
+    await el.updateComplete;
+    expect(el['oauthClientSecret']).to.equal('');
+    expect(el.opened).to.be.false;
+    await el.handleSave();
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('does not redirect or save again after disposal during a reviewed update', async () => {
+    const el = await edit();
+    let release!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/reports')
+      .callsFake(() => new Promise((resolve) => (release = resolve)));
+    const saving = el.handleSave(true);
+    await waitUntil(() => !!release);
+    el.remove();
+    release(Response.json(oauthServer));
+    await saving;
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('keeps API-key servers on their original raw header and clears a catalog draft', async () => {
+    const el = await edit({
+      auth_type: 'api_key',
+      auth_config: {
+        api_key: '***REDACTED***',
+        key_name: 'Authorization',
+        send_instance_id: false,
+      },
+    });
+    expect(el.shadowRoot!.querySelector('[name="agent_key_header"]')).to.be
+      .null;
+    el['bearerToken'] = 'synthetic';
+    await el.handleSave();
+    const body = requests.find((r) => r.method === 'PUT')!.body;
+    expect(body).not.to.have.property('agent_key_header');
+    expect(body.auth_config).to.deep.equal({
+      api_key: 'synthetic',
+      key_name: 'Authorization',
+      send_instance_id: false,
+    });
+    const add = await form();
+    add.canManageConnections = true;
+    pick(add, 'stripe');
+    add['agentKeyHeader'] = 'X-Changed';
+    add['_showCatalog']();
+    await add.updateComplete;
+    pick(add, 'custom');
+    expect(add['agentKeyHeader']).to.equal('Authorization');
   });
 
   it('saves the selected tool layout and member connection mode together', async () => {
