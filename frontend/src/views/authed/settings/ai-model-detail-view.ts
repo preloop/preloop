@@ -4549,7 +4549,16 @@ export class AIModelDetailView extends LitElement {
   /** Preserve a permitted return destination, including its filters and anchor. */
   private returnLink(): { href: string; label: string } {
     const target = this.redesigned && returnToCase();
-    if (target) return { href: target, label: 'Back to case' };
+    if (target) {
+      const path = legacyConsolePath(new URL(target, location.origin).pathname);
+      return {
+        href: target,
+        label:
+          path === '/console/cost/gateway'
+            ? 'Back to Gateway traffic'
+            : 'Back to case',
+      };
+    }
     const back = new URLSearchParams(location.search).get('back');
     if (back?.startsWith('/console/')) {
       const url = new URL(back, location.origin);

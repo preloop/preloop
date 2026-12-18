@@ -1833,6 +1833,81 @@ describe('AIModelDetailView', () => {
       return element;
     }
 
+    describe('pricing return links', () => {
+      async function returnLink(
+        back?: string,
+        modern = true
+      ): Promise<HTMLElement> {
+        const path = modern ? '/console/models/' : '/console/ai-models/';
+        const params = new URLSearchParams({ pricing: 'edit' });
+        if (back !== undefined) params.set('back', back);
+        history.replaceState(null, '', path + 'model-1?' + params);
+        const element = await mountIn(modern);
+        await waitUntil(() => element['pricingEditOpen']);
+        await element.updateComplete;
+        return element.shadowRoot!.querySelector<HTMLElement>(
+          modern
+            ? 'view-header a[slot="top"]'
+            : 'view-header [slot="top"] sl-button'
+        )!;
+      }
+
+      for (const path of ['/console/spend/gateway', '/console/cost/gateway']) {
+        it(`returns by keyboard to Gateway traffic from ${path}`, async () => {
+          const filters =
+            '?range=last-7&result=unpriced&q=sample%2Fmodel#request-1';
+          const link = await returnLink(path + filters);
+          const href = '/console/spend/gateway' + filters;
+          expect(link.textContent!.trim()).to.equal('Back to Gateway traffic');
+          expect(link.getAttribute('href')).to.equal(href);
+          expect(link.tabIndex).to.equal(0);
+          let activated = false;
+          link.addEventListener('click', (event) => {
+            event.preventDefault();
+            activated = true;
+          });
+          link.focus();
+          expect(focused()).to.equal(link);
+          await sendKeys({ press: 'Enter' });
+          expect(activated).to.be.true;
+          expect(overrideWrites).to.be.empty;
+        });
+      }
+
+      it('keeps the case label for a run with Gateway in its query', async () => {
+        const back = '/console/runs/run-1?q=/console/spend/gateway#step-2';
+        const link = await returnLink(back);
+        expect(link.textContent!.trim()).to.equal('Back to case');
+        expect(link.getAttribute('href')).to.equal(back);
+      });
+
+      for (const back of [
+        undefined,
+        'https://example.com/console/spend/gateway',
+        '/console/spend/gateway/extra',
+        '/console/api-usage',
+      ]) {
+        it(`falls back to Models for ${back ?? 'a missing return'}`, async () => {
+          const link = await returnLink(back);
+          expect(link.textContent!.trim()).to.equal('Back to models');
+          expect(link.getAttribute('href')).to.equal('/console/models');
+        });
+      }
+
+      it('keeps Classic Gateway returns on Models', async () => {
+        const link = await returnLink('/console/cost/gateway', false);
+        expect(link.textContent!.trim()).to.equal('Back to models');
+        expect(link.getAttribute('href')).to.equal('/console/ai-models');
+      });
+
+      it('preserves a permitted Classic Spend return', async () => {
+        const back = '/console/cost/spend?range=last-7#prices';
+        const link = await returnLink(back, false);
+        expect(link.textContent!.trim()).to.equal('Back to Spend');
+        expect(link.getAttribute('href')).to.equal(back);
+      });
+    });
+
     async function openByKeyboard(element: AIModelDetailView): Promise<void> {
       // Pricing can render before the profile confirms edit permission.
       await waitUntil(() => {
