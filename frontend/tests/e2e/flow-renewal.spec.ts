@@ -7,7 +7,9 @@ test.beforeEach(({}, info) => {
   test.skip(info.project.name !== 'e2e-ci', 'Local console only');
 });
 
-type Choice = 'on' | 'off' | 'unset';
+const fallback = ['404', '503', 'missing'] as const;
+const choices = ['off', 'unset', 'on', ...fallback] as const;
+type Choice = (typeof choices)[number];
 
 async function open(
   page: Page,
@@ -47,7 +49,7 @@ async function open(
           throw Error('Read-only test');
         }
         const path = url.pathname.slice(7).replace(/\/$/, '');
-        const spend = profiles < 2;
+        const spend = profiles < 2 || state.result === 'edit-only';
         const scope = 'example';
         if (path === '/auth/users/me') {
           const read = ++profiles;
@@ -69,21 +71,28 @@ async function open(
             permissions: [
               ...(state.result === 'denied' ? [] : ['view_flows']),
               ...(state.result ? [] : ['edit_flows']),
-              ...(read === 1 ? ['view_cost'] : []),
+              ...(read === 1 || state.result === 'edit-only'
+                ? ['view_cost']
+                : []),
             ],
           });
         }
         if (path === '/features')
           return Response.json({ features: {}, edition: 'oss' });
-        if (path === '/console/me')
+        if (path === '/console/me') {
+          if (choice === '404' || choice === '503')
+            return Response.json({}, { status: Number(choice) });
           return Response.json({
             scope,
             revision: '1',
-            new_console: choice === 'unset' ? null : choice === 'on',
+            ...(choice === 'missing'
+              ? {}
+              : { new_console: choice === 'unset' ? null : choice === 'on' }),
             revealed: ['flows', 'runs', 'spend'],
             show_everything: false,
             sections: {},
           });
+        }
         if (path === '/console/navigation')
           return Response.json({
             scope,
@@ -104,6 +113,7 @@ async function open(
             id: flow,
             account_id: 'account',
             name: 'Sample flow',
+            revision: 7,
             agent_type: 'codex',
             is_enabled: true,
             trigger_event_source: 'webhook',
@@ -282,7 +292,25 @@ test('restores a readable run without edit controls', async ({ page }) => {
   await expect(recover).toHaveCount(0);
 });
 
-for (const choice of ['off', 'unset', 'on'] as const) {
+for (const choice of choices) {
+  test(`withdraws the editor on edit-only loss (${choice})`, async ({
+    page,
+  }) => {
+    await open(page, 'draft', choice);
+    const form = page.locator('preloop-flow-form');
+    const name = form.locator('sl-input[data-field=name] input');
+    await name.fill('Pending change');
+    await name.press('Tab');
+    await expect(form.locator('sl-button[type=submit] button')).toBeEnabled();
+    await page.evaluate(() => {
+      document.documentElement.dataset.result = 'edit-only';
+    });
+    await page.evaluate(renew);
+    await expect(page.locator('html')).toHaveAttribute('data-profiles', '2');
+    await expect(form).toHaveCount(0);
+    await expect(page.locator('html')).toHaveAttribute('data-flows', '1');
+  });
+
   test(`keeps the working copy through cost-only renewal (${choice})`, async ({
     page,
   }) => {
