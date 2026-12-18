@@ -8,7 +8,6 @@ from uuid import UUID
 
 import jwt
 from fastapi import HTTPException
-from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
 from preloop.models import models
 from preloop.models.crud import (
@@ -43,6 +42,7 @@ from preloop.services.agent_control_dispatch import (
 )
 from preloop.services.agent_control_presence import control_heartbeat_is_fresh
 from preloop.services.member_scope import own_work_user_id
+from preloop.services.runtime_session_visibility import can_search_session_content
 from preloop.utils.permissions import ensure_permission_in_oss, user_holds_permission
 from sqlalchemy.orm import Session
 
@@ -101,13 +101,7 @@ def reader_scope(db: Session, user: models.User) -> ReaderScope:
         configured=configured,
         control=user_holds_permission(db, user, "control_managed_agent"),
         execute=user_holds_permission(db, user, "execute_flows"),
-        search_content=(
-            has_permission(user, "search_session_content", db)
-            and authorize(
-                AuthorizationContext(account_id=account, db=db, user=user),
-                "search_session_content",
-            ).allowed
-        ),
+        search_content=can_search_session_content(db, user),
         costs=(
             user_holds_permission(db, user, "view_cost")
             and authorize(

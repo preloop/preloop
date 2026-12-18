@@ -65,9 +65,10 @@ from preloop.services.member_scope import (
 )
 from preloop.services.runtime_session_visibility import (
     can_search_session_content,
-    require_session_reader,
+    can_view_session_cost,
+    private_session_response,
 )
-from preloop.services.session_reader import read_page
+from preloop.services.session_reader import read_page, require_active_member
 from preloop.services.session_search_fusion import ranking_identity
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
@@ -331,7 +332,6 @@ def _run(
     paging: SessionSavedSearchRunRequest,
     versions: tuple[int, ...],
     actor: session_search_audit.SearchActor,
-    withhold_gateway_cost: bool,
 ) -> SessionSavedSearchRunResponse:
     """Authorize each visible question before resolving filters or ranking."""
     saved = _load_visible(
@@ -373,6 +373,7 @@ def _run(
         VIEW_SCHEMA_VERSION not in versions and "cursor" in paging.model_fields_set
     ):
         raise HTTPException(422, "Legacy saved searches use offset")
+    can_view_cost = can_view_session_cost(db, user)
     if not can_search_session_content(db, user):
         session_search_audit.record_search(
             db,
@@ -396,7 +397,7 @@ def _run(
         saved=saved,
         paging=paging,
         visible_principals=own_session_principals(db, user),
-        withhold_gateway_cost=withhold_gateway_cost,
+        withhold_gateway_cost=not can_view_cost,
     )
     restrict_search_results(db, user, response.search)
     return response
@@ -645,7 +646,9 @@ def run_saved_session_search(
     The body is optional: it carries paging only, because the saved search
     owns everything else about the question.
     """
-    can_view_cost = require_session_reader(db, current_user, response)
+    require_active_member(db, current_user)
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    private_session_response(response)
     actor = session_search_audit.user_actor(
         current_user,
         ip_address=request.client.host if request.client else None,
@@ -662,7 +665,6 @@ def run_saved_session_search(
         versions=versions,
         paging=requested,
         actor=actor,
-        withhold_gateway_cost=not can_view_cost,
     )
 
 

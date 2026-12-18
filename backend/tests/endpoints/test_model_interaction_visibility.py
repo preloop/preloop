@@ -728,3 +728,35 @@ def test_account_usage_requires_spend_reader(
         )
     for route in ("summary?include_breakdown=false", "summary", "search"):
         assert client.get(f"/account/gateway-usage/{route}").status_code == 403
+
+
+def test_model_session_query_respects_content_veto(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model filter must not restore a refused opening prompt."""
+    db = db_session
+    user, _ = _members(
+        db,
+        "view_ai_models",
+        "view_runtime_sessions",
+        "search_session_content",
+        shared=True,
+    )
+    model = _model(db, user)
+    session = _session(db, user, "Example")
+    _usage(db, model, runtime_session_id=session.id)
+    crud.crud_session_search_document.replace_source_chunks(
+        db,
+        account_id=user.account_id,
+        runtime_session_id=session.id,
+        source_kind="transcript_message",
+        source_id=str(uuid4()),
+        occurred_at=datetime.now(UTC),
+        chunks=[SessionSearchChunk(content="opening example", role="user")],
+        commit=True,
+    )
+    client = _reader(db, user, monkeypatch, "search_session_content")
+    path = f"/ai-models/{model.id}/runtime-sessions"
+    page = client.get(path, params={"query": "Example"}).json()
+    assert [row["first_prompt"] for row in page["items"]] == [None]
+    assert client.get(path).json()["items"][0]["first_prompt"] == "opening example"

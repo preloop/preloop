@@ -817,6 +817,9 @@ def get_spend_groups(
     window = _spend_window(db, account, range_, month)
     return work_cost.list_groups(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=dimension == "agent"
+        ),
         account_id=str(account.id),
         dimension=dimension,
         window=window,
@@ -845,6 +848,9 @@ def count_spend_groups(
     window = _spend_window(db, account, range_, month)
     return work_cost.count_groups(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=dimension == "agent"
+        ),
         account_id=str(account.id),
         dimension=dimension,
         window=window,
@@ -874,6 +880,9 @@ def get_spend_work(
     window = _spend_window(db, account, range_, month)
     return work_cost.list_work(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=True
+        ),
         account_id=str(account.id),
         dimension=dimension,
         key=key,

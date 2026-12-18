@@ -96,6 +96,11 @@ def can_search_session_content(db: Session, user: models.User) -> bool:
     )
 
 
+def include_opening_prompts(db: Session, user: models.User, query: str | None) -> bool:
+    """Keep normal browsing previews, but gate matching and previews on a term."""
+    return not (query or "").strip() or can_search_session_content(db, user)
+
+
 def project_session_list(
     page: AccountRuntimeSessionListResponse, *, can_view_cost: bool
 ) -> AccountRuntimeSessionListResponse:

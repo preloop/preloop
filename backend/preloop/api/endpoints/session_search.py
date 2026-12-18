@@ -130,6 +130,7 @@ async def search_runtime_sessions(
 
     def _query() -> SessionSearchResponse:
         # Keep the query, including the cost decision, inside the audit.
+        session_reader.require_active_member(db, current_user)
         scope_search_request(db, current_user, payload)
         found = session_search_audit.audited_search(
             db,
@@ -140,6 +141,7 @@ async def search_runtime_sessions(
                 db,
                 account_id=account.id,
                 request=payload,
+                owner_user_id=own_work_user_id(db, current_user),
                 withhold_gateway_cost=not _require_content_reader(
                     db, current_user, response
                 ),
@@ -211,20 +213,21 @@ async def similar_runtime_sessions(
             so a probe cannot tell an existing session of another account
             apart from one that never existed.
     """
-    session = await run_db_off_loop(
-        lambda: crud_runtime_session.get_account_session(
+
+    def _query() -> SimilarSessionsResponse:
+        session_reader.require_active_member(db, current_user)
+        session = crud_runtime_session.get_account_session(
             db,
             account_id=str(account.id),
             runtime_session_id=str(runtime_session_id),
         )
-    )
-    if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Runtime session not found",
-        )
-    similar = await run_db_off_loop(
-        lambda: session_similarity.similar_sessions(
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Runtime session not found",
+            )
+        can_view_cost = _require_content_reader(db, current_user, response)
+        similar = session_similarity.similar_sessions(
             db,
             account_id=account.id,
             runtime_session_id=runtime_session_id,
@@ -232,21 +235,19 @@ async def similar_runtime_sessions(
             max_matches_per_session=max_matches_per_session,
             window_days=window_days,
             include_match_text=include_match_text,
-            withhold_gateway_cost=not _require_content_reader(
-                db, current_user, response
-            ),
+            owner_user_id=own_work_user_id(db, current_user),
+            withhold_gateway_cost=not can_view_cost,
         )
-    )
-    visible = await run_db_off_loop(
-        lambda: visible_session_ids(
+        visible = visible_session_ids(
             db, current_user, (row.runtime_session_id for row in similar.results)
         )
-    )
-    if visible is not None:
-        similar.results = [
-            row for row in similar.results if str(row.runtime_session_id) in visible
-        ]
-    return similar
+        if visible is not None:
+            similar.results = [
+                row for row in similar.results if str(row.runtime_session_id) in visible
+            ]
+        return similar
+
+    return await run_db_off_loop(_query)
 
 
 @router.post(

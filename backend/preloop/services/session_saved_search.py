@@ -312,6 +312,7 @@ def run_saved_search(
                 reader,
                 account_id=account_id,
                 request=request,
+                owner_user_id=actor.user_id if visible_principals is not None else None,
                 withhold_gateway_cost=withhold_gateway_cost,
                 provider=provider,
                 now=now,

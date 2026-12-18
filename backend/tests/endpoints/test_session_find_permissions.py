@@ -640,7 +640,9 @@ def test_session_queries_require_an_active_identity(
     )
     for member in (inactive, stale):
         client = _reader(db, member)
-        for path in (FIND, "/sessions/query"):
+        assert client.get(LIST, params={"query": "Records"}).status_code == 403
+        assert client.get(f"{LIST}/{row.id}/similar").status_code == 403
+        for path in (LIST, FIND, f"{LIST}/search", "/sessions/query"):
             assert client.post(path, json={"query": "Records"}).status_code == 403
         assert (
             client.get(
@@ -648,3 +650,88 @@ def test_session_queries_require_an_active_identity(
             ).status_code
             == 403
         )
+
+
+def test_source_ownership_precedes_search_counts(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A peer source on an owned principal may not consume a page or a count."""
+    from tests.endpoints.test_model_interaction_visibility import _members
+
+    db = db_session
+    user, peer = _members(db, "view_runtime_sessions", SEARCH)
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    mine, theirs = [
+        crud.crud_managed_agent.create_custom_agent(
+            db, account_id=user.account_id, display_name=label, owner_user_id=member.id
+        )
+        for member, label in ((user, "Owned"), (peer, "Peer"))
+    ]
+    visible = _session(
+        db, user, "Review", principal=mine.session_source_id, role="user"
+    )
+    hidden = _session(
+        db,
+        user,
+        "Review",
+        principal=mine.session_source_id,
+        role="user",
+        parent=visible,
+    )
+    crud.crud_runtime_session.update(
+        db, db_obj=hidden, obj_in={"session_source_id": theirs.session_source_id}
+    )
+    client = _reader(db, user)
+    for method in ("GET", "POST"):
+        page = _list(client, method, "quasar", limit=1)
+        assert page["total"] == 1 and not page["has_more"]
+        assert [item["id"] for item in page["items"]] == [str(visible.id)]
+    for path in (FIND, f"{LIST}/search", "/sessions/query"):
+        response = client.post(path, json={"query": "quasar", "limit": 1})
+        assert response.status_code == 200 and str(hidden.id) not in response.text
+        page = response.json()
+        assert page.get("content_search", page)["total"] == 1
+
+
+def test_collection_counts_only_searchable_prices_before_hydration(
+    db_session: Session,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    """A price-only cursor cannot disclose matches after a cost veto."""
+    from preloop.models.crud import session_collection
+    from tests.endpoints.test_session_saved_search_permissions import _grant, _index
+
+    db, user = db_session, test_viewer_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    _grant(db, user, SEARCH)
+    _grant(db, user, "view_cost")
+    for _ in range(2):
+        _index(db, user, gateway=True)
+    client = _reader(db, user)
+    path = "/sessions/query"
+    payload = {"query": "4.56", "limit": 1}
+    first = client.post(path, json=payload).json()
+    assert first["total"] == 2 and first["next_cursor"]
+    monkeypatch.setattr(
+        account_hooks,
+        "_authorizer",
+        lambda context, action, resource: account_hooks.Decision(
+            "deny" if action == "view_cost" else "allow"
+        ),
+    )
+    facts = mocker.spy(session_collection, "page_facts")
+    for request in (
+        {**payload, "cursor": first["next_cursor"]},
+        {"query": "27.89", "count_only": True},
+    ):
+        page = client.post(path, json=request).json()
+        assert page["total"] == 0 and not page["items"] and not page["next_cursor"]
+        assert not facts.call_args.args[2]
+    page = client.post(path, json={"query": "74.26", "limit": 1}).json()
+    assert page["total"] == 2 and page["next_cursor"] and page["cost_withheld"]
+    assert len(facts.call_args.args[2]) == 1
+    excerpt = page["items"][0]["excerpt"]
+    assert "74.26" in excerpt and "4.56" not in excerpt and "27.89" not in excerpt
