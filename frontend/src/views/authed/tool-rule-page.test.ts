@@ -952,6 +952,70 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal([]);
     expect(page.shadowRoot!.textContent).to.contain('workflow');
   });
+
+  for (const enabled of [false, true]) {
+    for (const change of ['login', 'scope', 'tool', 'unchanged']) {
+      it(`ties generated coverage to the embedded review (${change}, new frame: ${enabled})`, async () => {
+        const cache = startTestSession(enabled);
+        try {
+          const page = await fixture<ToolRulePage>(
+            html`<tool-rule-page></tool-rule-page>`
+          );
+          const target = {
+            ...tool,
+            source: 'mcp' as const,
+            description: '',
+            has_approval_condition: false,
+            access_rules: [],
+          };
+          page.openScoped(target, [], undefined, true);
+          await page.updateComplete;
+          input(page.shadowRoot!.querySelector('textarea')!, 'Block refunds');
+          let release!: (response: Response) => void;
+          fetch
+            .withArgs('/api/v1/policies/generate')
+            .returns(new Promise<Response>((resolve) => (release = resolve)));
+          const pending = page['propose']();
+          await waitUntil(() => writes().length === 1);
+          if (change === 'login')
+            localStorage.setItem('accessToken', 'other-session');
+          if (change === 'scope') cache.dispose();
+          if (change === 'tool')
+            page.openScoped({ ...target, name: 'other' }, [], undefined, true);
+          const match = {
+            server: tool.source_name,
+            tool: tool.name,
+            action: 'deny',
+          };
+          release(
+            Response.json({
+              yaml: 'tools: []',
+              warnings: [],
+              tool_matches: [match],
+              changes: [
+                {
+                  ...match,
+                  rules: [{ new: true, expression: 'true', action: 'deny' }],
+                },
+              ],
+            })
+          );
+          await pending;
+          await page.updateComplete;
+          expect(
+            !!page.shadowRoot!.querySelector('.tool-matches, details pre')
+          ).to.equal(change === 'unchanged');
+          expect(page['ready']).to.equal(
+            change === 'tool' || change === 'unchanged'
+          );
+          expect(writes()).to.eql(['policies/generate']);
+        } finally {
+          endTestSession();
+        }
+      });
+    }
+  }
+
   it('identifies a missing generated workflow and keeps the risk for a revised Allow', async () => {
     reader(['view_approvals']);
     const target = { tool: tool.name, server: tool.source_name };

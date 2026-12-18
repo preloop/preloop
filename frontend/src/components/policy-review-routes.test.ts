@@ -2,6 +2,12 @@ import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { emulateMedia, sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
+import {
+  inboxBadge,
+  readInboxCounts,
+  refreshInboxPolicies,
+} from '../console-inbox-item';
+import { policyPreview } from '../console-inbox-policy';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
@@ -50,7 +56,7 @@ describe('Policy review links', () => {
   let requests: URL[];
   let writes: string[];
   let answer: () => Response | Promise<Response>;
-  let decision: Response | undefined;
+  let decision: Response | Promise<Response> | undefined;
   let permissions: string[];
 
   function signIn(
@@ -199,6 +205,24 @@ describe('Policy review links', () => {
     expect(reads()).to.eql(['?offset=0']);
   });
 
+  it('pages the full queue separately from the latest review and its lower bound', async () => {
+    answer = () =>
+      Response.json(
+        Array.from({ length: 50 }, (_, i) =>
+          proposal(i ? 'change-' + i : first)
+        )
+      );
+    await refreshInboxPolicies(cache);
+    const card = review(await rules('/console/rules'))!;
+    await waitUntil(() => card.querySelectorAll('summary').length === 50);
+    answer = () => Response.json([proposal(second)]);
+    card.querySelector<HTMLElement>('sl-card > sl-button')!.click();
+    await waitUntil(() => card.querySelectorAll('summary').length === 51);
+    expect(reads()).to.eql(['?offset=0', '?offset=0', '?offset=50']);
+    expect(policyPreview(cache)).to.include({ count: 50, partial: true });
+    expect(policyPreview(cache)?.first?.id).to.equal(first);
+  });
+
   it('reviews a proposal alongside a read-only inventory', async () => {
     signIn([...reviewer, 'view_tools']);
     const root = await rules('/console/rules?proposal=' + first);
@@ -315,6 +339,43 @@ describe('Policy review links', () => {
 
   for (const apply of [true, false]) {
     const action = apply ? 'apply' : 'decline';
+    it(
+      'retires a preview refreshed during ' +
+        action +
+        ' and publishes the next review',
+      async () => {
+        const card = review(await rules())!;
+        await waitUntil(() => card.querySelector('summary'));
+        await readInboxCounts();
+        let finish!: (response: Response) => void;
+        decision = new Promise((resolve) => (finish = resolve));
+        const variant = apply ? 'primary' : 'danger';
+        card
+          .querySelector<HTMLElement>(`sl-button[variant=${variant}]`)!
+          .click();
+        await answerConfirmDialog(true);
+        await waitUntil(() => writes.length === 1);
+        // Another surface regained focus while this decision was in flight.
+        await refreshInboxPolicies(cache);
+        expect(policyPreview(cache)?.first?.id).to.equal(first);
+        let release!: (response: Response) => void;
+        answer = () => new Promise((resolve) => (release = resolve));
+        finish(Response.json(proposal(first, apply ? 'applied' : 'declined')));
+        await waitUntil(() => !card.querySelector('summary'));
+        expect(policyPreview(cache)).to.be.undefined;
+        expect(inboxBadge(cache)?.waiting).to.equal(0);
+        await waitUntil(() => !!release);
+        release(Response.json([proposal(second)]));
+        await waitUntil(() => policyPreview(cache)?.first?.id === second);
+        expect(inboxBadge(cache)?.waiting).to.equal(1);
+        expect(writes).to.eql([endpoint + '/' + first + '/' + action]);
+        expect(reads()).to.eql([
+          '?proposal=' + first,
+          '?offset=0',
+          '?offset=0',
+        ]);
+      }
+    );
     it(
       'sends one confirmed ' + action + ' only to the proposal endpoint',
       async () => {

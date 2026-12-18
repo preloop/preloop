@@ -1,5 +1,6 @@
 import { fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
+import { policyProposalsEndpoint } from './policy-proposals-api';
 import type { Route } from './router';
 import { isNewConsole } from './utils/console-preferences';
 import { isReportLink } from './weekly-report-routes';
@@ -384,6 +385,15 @@ export const INBOX_CHANGED_EVENT = 'preloop-inbox-changed';
 
 export const INBOX_POLICIES_EVENT = 'preloop-inbox-policies';
 let policyExpiry: number | undefined;
+
+/** Retire even a preview read started while the reviewer was deciding. */
+export function invalidateInboxPolicies(cache: ConsoleReadCache): void {
+  cache.invalidate(policyProposalsEndpoint);
+  if (cache !== currentConsoleSession()?.cache) return;
+  clearTimeout(policyExpiry);
+  window.dispatchEvent(new Event(INBOX_POLICIES_EVENT));
+  if (published && cache === boundCache) publish(published);
+}
 
 /** Optional work has no bearing on the routed page, count or cursor. */
 export async function refreshInboxPolicies(

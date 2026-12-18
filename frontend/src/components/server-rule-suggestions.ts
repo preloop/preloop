@@ -296,10 +296,6 @@ export class ServerRuleSuggestions extends LitElement {
     );
   }
 
-  private get requestSuggestions(): typeof suggestServerRules {
-    return this.planReview?.request ?? suggestServerRules;
-  }
-
   /** Ask for suggestions for the current server. */
   private async _load(): Promise<void> {
     this._review?.controller.abort();
@@ -321,7 +317,7 @@ export class ServerRuleSuggestions extends LitElement {
     if (!this._loading) return;
     let data: RuleSuggestions | null = null;
     try {
-      data = await this.requestSuggestions(this.serverId, {
+      const result = await suggestServerRules(review.serverId, {
         waitSeconds: this.waitSeconds,
         signal: review.controller.signal,
       });
@@ -329,10 +325,9 @@ export class ServerRuleSuggestions extends LitElement {
         throw new Error('Suggestions belong to a different server.');
       data = result;
     } catch {
-      if (request.signal.aborted) return;
-      this._error = this.planReview
-        ? 'Could not verify suggestions for this server. Try again or return to the preset.'
-        : 'Suggestions could not be loaded. Choose tools to add a rule manually.';
+      if (!this._current(review)) return;
+      this._error =
+        'Suggestions could not be loaded. Choose tools to add a rule manually.';
     }
     if (!this._current(review)) return;
     this._loading = false;
@@ -383,8 +378,9 @@ export class ServerRuleSuggestions extends LitElement {
   }
 
   /** Revise the draft through the rule author, in the user's words. */
-  private async _revise() {
-    if (this.planReview && this._saving) return;
+  private async _revise(): Promise<void> {
+    const review = this._review;
+    if (!review || !this._current(review) || this._saving) return;
     const instruction = this._instruction.trim();
     if (!instruction || this._revising) return;
     this._revising = true;
@@ -406,7 +402,10 @@ export class ServerRuleSuggestions extends LitElement {
         signal: review.controller.signal,
       };
       this._revisionNote = 'Checking tools…';
-      const data = await this.requestSuggestions(this.serverId, options);
+      const data = await suggestServerRules(review.serverId, options);
+      if (!this._current(review)) return;
+      if (data.server_id !== review.serverId)
+        throw new Error('Suggestions belong to a different server.');
       let cursor = data.next_tool;
       const seen = new Set<string>();
       while (cursor) {
@@ -414,7 +413,7 @@ export class ServerRuleSuggestions extends LitElement {
           throw new Error('The inventory changed. Try again.');
         seen.add(cursor);
         this._revisionNote = `Checked ${data.checked_tools} of ${data.total_tools} tools…`;
-        const page = await this.requestSuggestions(this.serverId, {
+        const page = await suggestServerRules(review.serverId, {
           ...options,
           startTool: cursor,
         });
@@ -456,11 +455,9 @@ export class ServerRuleSuggestions extends LitElement {
     }
   }
 
-  private async _save() {
-    if (
-      this.planReview &&
-      (this._saving || this._revising || !this._data || !this.isConnected)
-    )
+  private async _save(): Promise<void> {
+    const review = this._review;
+    if (!review || !this._current(review) || this._saving || this._revising)
       return;
     const chosen = this._ticked();
     if (chosen.length === 0) {
@@ -470,18 +467,16 @@ export class ServerRuleSuggestions extends LitElement {
     this._saving = true;
     this._error = null;
     try {
-      const results = this.planReview
-        ? await this.planReview.save(this._data!, chosen)
-        : await saveSuggestedRules(
-            this.serverId,
-            chosen.map(({ tool, expression, action, description }) => ({
-              tool,
-              expression,
-              action,
-              description,
-            }))
-          );
-      this._finish(results);
+      const results = await saveSuggestedRules(
+        review.serverId,
+        chosen.map(({ tool, expression, action, description }) => ({
+          tool,
+          expression,
+          action,
+          description,
+        }))
+      );
+      if (this._current(review)) this._finish(results);
     } catch (err: any) {
       if (!this._current(review)) return;
       this._error = err?.message || 'The rules could not be saved.';

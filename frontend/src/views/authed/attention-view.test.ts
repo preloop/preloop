@@ -5,6 +5,9 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
+import { readAttentionSummary } from '../../utils/attention-summary';
+
 import { invalidateApiCaches } from '../../api';
 import {
   PHONE_WIDTH,
@@ -1780,7 +1783,11 @@ describe('AttentionView', () => {
       };
       const list = fetchStub.withArgs(url + '?offset=0');
       list.onFirstCall().resolves(json([review]));
-      list.resolves(json([]));
+      let release!: (response: Response) => void;
+      list
+        .onSecondCall()
+        .returns(new Promise<Response>((resolve) => (release = resolve)));
+      list.callsFake(async () => json([]));
       const post = fetchStub
         .withArgs(url + '/change-1/' + decision)
         .resolves(json({}));
@@ -1800,11 +1807,20 @@ describe('AttentionView', () => {
       expect(diff.textContent).to.contain('allow');
       expect(root.querySelector('.row-approve')).not.to.exist;
       const variant = decision === 'apply' ? 'primary' : 'danger';
+      // The refresh started before confirmation and still contains this item.
+      const stale = el['fetchAll']();
+      await waitUntil(() => list.calledTwice);
       diff
         .querySelector<HTMLElement>(`sl-button[variant="${variant}"]`)!
         .click();
       await answerConfirmDialog(true);
       await waitUntil(() => text(el).includes('Nothing needs you right now.'));
+      expect(readAttentionSummary()?.total).to.equal(0);
+      release(json([review]));
+      await stale;
+      await el.updateComplete;
+      expect(root.querySelector('policy-proposals')).to.be.null;
+      expect(readAttentionSummary()?.total).to.equal(0);
       expect(post.calledOnce).to.equal(true);
       expect(post.firstCall.args[1].method).to.equal('POST');
     });

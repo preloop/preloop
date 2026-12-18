@@ -2245,7 +2245,7 @@ export class InboxView extends LitElement {
             ? ''
             : partial && matched === 0
               ? 'Count incomplete'
-              : `${Math.min(shown, matched).toLocaleString()} of ${partial ? 'at least ' : ''}${matched.toLocaleString()}`
+              : `${this.policies.preview?.first ? 'Other items · ' : ''}${Math.min(shown, matched).toLocaleString()} of ${partial ? 'at least ' : ''}${matched.toLocaleString()}`
         }</span
       >
     </div>`;
