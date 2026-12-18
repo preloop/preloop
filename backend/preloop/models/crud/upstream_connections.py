@@ -439,8 +439,13 @@ def assign(
     mode: str,
     user_id: UUID | None,
     token: str | None,
+    assignment_checked: bool = False,
 ) -> UUID | None:
-    """Replace a machine assignment and reset consent on every reassignment."""
+    """Replace a machine assignment and reset consent on every reassignment.
+
+    Set assignment_checked only after comparing the expected assignment ID
+    under the server lock. An explicit null means the caller was unassigned.
+    """
     selector, owner, personal_key = principal(db, server, agent_id, key_id, lock=True)
     if personal_key:
         raise ConnectionUnavailableError(
@@ -448,6 +453,24 @@ def assign(
         )
     if token is not None and mode != "service":
         raise ConnectionUnavailableError("Only a dedicated connection takes a token.")
+    # Older consoles save before starting OAuth, even on a retry. The server
+    # revision alone cannot identify the assignment the administrator saw.
+    if (
+        mode == "service"
+        and server.auth_type == "oauth"
+        and token is None
+        and not assignment_checked
+    ):
+        existing = db.scalar(
+            select(models.UpstreamAssignment.id).filter_by(
+                server_id=server.id, mode="service", **selector
+            )
+        )
+        if existing is not None:
+            raise AssignmentConflictError(
+                "Refresh and review the dedicated connection in the updated console "
+                "before retrying sign-in or replacing it."
+            )
     # Also erase orphaned secrets and pending callbacks from older assignments.
     clear_machine(db, server_id=server.id, **selector)
     if mode == "unassigned":

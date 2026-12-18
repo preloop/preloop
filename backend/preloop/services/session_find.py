@@ -1,7 +1,5 @@
 """Session selection combines cheap identity reads with ranked content search."""
 
-from uuid import UUID
-
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -93,7 +91,8 @@ def find_sessions(
     *,
     account: models.Account,
     payload: SessionFindRequest,
-    actor: Any,
+    actor: session_search_audit.SearchActor,
+    can_search_content: bool,
     owner_user_id: str | None = None,
     withhold_gateway_cost: bool = False,
 ) -> AccountRuntimeSessionListResponse:
@@ -106,6 +105,21 @@ def find_sessions(
     explorer = RuntimeSessionExplorerService(db)
     query = payload.query.strip()
     filters = payload.model_dump(exclude={"query", "offset", "limit", "session_ids"})
+    content_denied = bool(query) and not can_search_content
+    if content_denied:
+        # The list can match opening prompts before it counts identity hits.
+        filters["include_opening_prompts"] = False
+        session_search_audit.record_search(
+            db,
+            account_id=account.id,
+            actor=actor,
+            query=query,
+            mode="keyword",
+            status=session_search_audit.STATUS_DENIED,
+            reason="permission:search_session_content",
+            limit=payload.limit,
+            offset=payload.offset,
+        )
     if owner_user_id is not None:
         filters["owner_user_id"] = owner_user_id
     try:

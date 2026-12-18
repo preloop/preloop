@@ -58,6 +58,7 @@ export class ConnectServer extends MCPServerForm {
     opener: HTMLElement
   ) => void;
   @property() resume = '';
+  @property() resumeMode?: Receipt['connection_mode'];
   @state() private step = 0;
   @state() private impact?: Impact;
   @state() private saved?: Receipt;
@@ -311,7 +312,9 @@ export class ConnectServer extends MCPServerForm {
       row.last_scan_at !== verified.time ||
       !row.auth_type ||
       !row.connection_mode ||
-      (this.resume && row.auth_type !== 'oauth') ||
+      (this.resume &&
+        (row.auth_type !== 'oauth' ||
+          row.connection_mode !== this.resumeMode)) ||
       (row.auth_type === 'oauth' && row.connection_state !== 'connected') ||
       verified.count.rules_available === false ||
       !verified.count.total ||

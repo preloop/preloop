@@ -1,3 +1,4 @@
+import { memberToken } from '../test-helpers/member-token';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -117,6 +118,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         accessRevision: '1',
       }),
     };
+    localStorage.setItem('accessToken', memberToken(1, 'operator'));
     setConsoleSession(session);
     reads = [];
     writes = [];
@@ -125,7 +127,6 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     hold = undefined;
     serviceAllowed = undefined;
     servers = [{ id: 's1', name: 'Docs', status: 'active', auth_type: 'none' }];
-    localStorage.setItem('accessToken', 'test');
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(
         input instanceof Request ? input.url : String(input),

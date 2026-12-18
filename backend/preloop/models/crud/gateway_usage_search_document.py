@@ -23,10 +23,12 @@ from .base import CRUDBase
 _USAGE_AMOUNTS = {
     "estimated_cost",
     "estimated_cost_usd",
+    "previous_estimated_cost",
     "api_equivalent_cost",
     "api_equivalent_cost_usd",
     "cost",
     "cost_usd",
+    "total_cost",
     "cost_details",
     "upstream_inference_cost",
     "estimated_request_cost_usd",
@@ -36,15 +38,23 @@ _USAGE_AMOUNTS = {
     "current_spend_usd",
 }
 _USAGE_ENVELOPES = {
+    "meta_data",
     "usage",
     "usage_details",
     "provider_usage",
+    "provider_cost_lookup",
     "token_usage",
     "usage_metadata",
     "usageMetadata",
+    "prompt_tokens_details",
+    "completion_tokens_details",
+    "input_tokens_details",
+    "output_tokens_details",
+    "cache_creation",
     "response_payload",
     "response",
     "stream_events",
+    "choices",
     "delta",
     "message",
     "data",
@@ -204,6 +214,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         result: Optional[str] = None,
         usage_meta_keys: Optional[Sequence[str]] = None,
         withhold_cost: bool = False,
+        session_scope: ModelSessionScope | None = None,
     ) -> Dict[str, Any]:
         """Return account-scoped gateway interaction search hits.
 
@@ -463,6 +474,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         limit: int = 20,
         offset: int = 0,
         withhold_cost: bool = False,
+        session_scope: ModelSessionScope | None = None,
     ) -> Dict[str, Any]:
         """Newest indexed interactions for one model, without counting them.
 
@@ -503,17 +515,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
         if session_scope is not None:
             probe = probe.filter(session_scope.condition(account_id))
         id_rows = (
-            db.query(ApiUsage.id)
-            .filter(
-                ApiUsage.account_id == account_id,
-                ApiUsage.ai_model_id == ai_model_id,
-                ApiUsage.action_type == "model_gateway",
-                ApiUsage.timestamp >= start_date,
-                ApiUsage.timestamp < end_date,
-                ordinary_usage(account_id),
-                has_document,
-            )
-            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            probe.order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
             .limit(limit + 1)
             .offset(offset)
             .all()
@@ -537,6 +539,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             include_total=False,
             api_usage_ids=usage_ids,
             withhold_cost=withhold_cost,
+            session_scope=session_scope,
         )
         total = None if has_more else offset + len(hydrated["items"])
         return {

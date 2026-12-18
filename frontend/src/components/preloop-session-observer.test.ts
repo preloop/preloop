@@ -767,6 +767,62 @@ describe('PreloopSessionObserver', () => {
     expect(facts()).not.to.include('$');
   });
 
+  it('rechecks expired access on activity and recovers without polling', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    const team = {
+      id: 'member',
+      account_id: 'account',
+      permissions: ['view_cost', 'view_runtime_sessions'],
+    };
+    const profile = fetchStub.withArgs('/api/v1/auth/users/me');
+    profile.callsFake(async () => Response.json(team));
+    try {
+      const el = await fixture<PreloopSessionObserver>(
+        html`<preloop-session-observer
+          .sessions=${[session]}
+        ></preloop-session-observer>`
+      );
+      const facts = (): string =>
+        el.shadowRoot!.querySelector('.session-facts')?.textContent ?? '';
+      await waitUntil(() => facts().includes('$0.42'));
+      let finish!: (response: Response) => void;
+      profile
+        .onSecondCall()
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      clock.tick(46000);
+      expect(profile.callCount).to.equal(1);
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(facts()).to.include('Withheld');
+      el.sessions = [{ ...session, estimated_cost: 12.34 }];
+      await el.updateComplete;
+      expect(facts()).not.to.include('$');
+      expect(profile.callCount).to.equal(2);
+      finish(Response.json(team));
+      await waitUntil(() => facts().includes('$12.34'));
+      clock.tick(46000);
+      profile.onThirdCall().resolves(new Response(null, { status: 503 }));
+      el.requestUpdate();
+      await el.updateComplete;
+      await waitUntil(() => profile.callCount === 3);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(facts()).not.to.include('$');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(profile.callCount).to.equal(3);
+      clock.tick(46000);
+      expect(profile.callCount).to.equal(3);
+      el.sessions = [{ ...session, estimated_cost: 0 }];
+      await waitUntil(() => facts().includes('$0.00'));
+      expect(profile.callCount).to.equal(4);
+      el.sessions = [{ ...session, cost_withheld: true }];
+      await el.updateComplete;
+      expect(facts()).to.include('Withheld');
+    } finally {
+      clock.restore();
+    }
+  });
+
   it('does not trust an unavailable profile even with a priced row', async () => {
     fetchStub
       .withArgs('/api/v1/auth/users/me')

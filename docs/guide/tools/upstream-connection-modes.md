@@ -73,3 +73,10 @@ Apply migrations before starting readers that use the new columns. Upgrade
 the console, API, gateway and workers together before assigning dedicated keys
 on OAuth servers. Older readers can mistake a key for a provider sign-in.
 Changing a console preference cannot make mixed versions compatible.
+
+An older console may show a generic save error when you try to sign in again
+for an existing dedicated connection. The updated API returns `409` if that
+request omits the assignment ID and supplies no new key. It leaves the
+assignment intact. Refresh in the updated console and check the current method
+and state. Use the retry action for an interrupted sign-in. Choose **Replace**
+only when you intend to remove the existing credential.

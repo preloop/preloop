@@ -44,7 +44,7 @@ import {
   ApiError,
   getPlanChoice,
   getUserProfile,
-  hasConsoleIdentity,
+  onUserProfileRead,
   isTokenRefresh,
   hasAnyPermission,
   invalidateUserProfileCache,
@@ -66,6 +66,7 @@ import {
   beginConsoleSession,
   currentConsoleSession,
   inboxTotal,
+  matchesConsoleReader,
   markHistoryTraversal,
   setConsoleSession,
   settleConsoleSession,
@@ -1019,6 +1020,7 @@ export class ConsoleShell extends LitElement {
     if (
       !hasConsoleIdentity(profile) ||
       profile.enroll_only ||
+      (currentConsoleSession() && !matchesConsoleReader(profile)) ||
       profile.id !== previous?.id ||
       profile.account_id !== previous.account_id ||
       (profile.person_id ?? profile.id) !== (previous.person_id ?? previous.id)
@@ -1253,6 +1255,25 @@ export class ConsoleShell extends LitElement {
           : undefined,
       cache,
     });
+    if (cache !== session?.cache) {
+      // Ordinary reads can refresh the profile after its TTL without an auth
+      // or preference event. Only this live frame may adopt that revision.
+      const reconcile = (next: UserProfile): void => {
+        const choice = getConsolePreferences();
+        if (
+          currentConsoleSession()?.cache !== cache ||
+          choice.scope !== preferences.scope ||
+          choice.impersonating !== preferences.impersonating ||
+          !matchesConsoleReader(next) ||
+          !Array.isArray(next.permissions) ||
+          [...next.permissions].sort().join(',') === scope.accessRevision
+        )
+          return;
+        this._applyProfile(next);
+        this._refreshSession();
+      };
+      cache.onDispose(onUserProfileRead(reconcile));
+    }
   }
 
   /** Entering the new frame or a new scope reads the permitted tree once. */

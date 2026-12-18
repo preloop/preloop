@@ -4,7 +4,13 @@ import sinon from 'sinon';
 import './agent-detail-view.ts';
 import type { UpstreamConnections } from '../../components/upstream-connections';
 import type { AgentDetailView } from './agent-detail-view';
-import { invalidateApiCaches, invalidateUserProfileCache } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
@@ -2133,6 +2139,70 @@ describe('AgentDetailView', () => {
         },
       });
     }
+
+    it('refreshes only cost access without losing the open agent session or draft', async () => {
+      const publish = async (grant: boolean): Promise<void> => {
+        const permissions = ['view_agents', 'view_runtime_sessions'];
+        if (grant) permissions.push('view_cost');
+        fetchStub
+          .withArgs('/api/v1/auth/users/me')
+          .callsFake(async () =>
+            Response.json({ id: 'member', account_id: 'example', permissions })
+          );
+        invalidateUserProfileCache();
+        await getUserProfile();
+        setConsoleSession({
+          enabled: false,
+          permissions,
+          cache: new ConsoleReadCache({
+            account: 'example',
+            person: 'member',
+            effectivePerson: 'member',
+            scope: 'example',
+            accessRevision: permissions.join(','),
+          }),
+        });
+      };
+      await publish(false);
+      const element = await mount();
+      try {
+        await waitUntil(() => element['sessions'].length === 1);
+        const observer = element.shadowRoot!.querySelector(
+          'preloop-session-observer'
+        )!;
+        observer.dispatchEvent(
+          new CustomEvent('session-selected', {
+            detail: { sessionId: 'runtime-session-2' },
+          })
+        );
+        const draft = document.createElement('input');
+        draft.value = 'pending';
+        observer.append(draft);
+        await publish(true);
+        await waitUntil(() =>
+          element.shadowRoot!.textContent!.includes('$0.57')
+        );
+        expect(draft.isConnected && draft.value).to.equal('pending');
+        expect(element['selectedSessionId']).to.equal('runtime-session-2');
+        await publish(false);
+        await waitUntil(
+          () => element['spendWithheld'] && !element['spendLoading']
+        );
+        await element.updateComplete;
+        expect(
+          element.shadowRoot!.querySelector('.strip-value')!.textContent
+        ).to.contain('—');
+        expect(element['aggregate']).to.equal(null);
+        expect((observer as HTMLElement & { hideCost: boolean }).hideCost).to.be
+          .true;
+        expect(element.shadowRoot!.textContent).not.to.contain('$0.57');
+        expect(element['selectedSessionId']).to.equal('runtime-session-2');
+        expect(draft.isConnected).to.be.true;
+      } finally {
+        element.remove();
+        setConsoleSession(null);
+      }
+    });
 
     it('keeps money out of a cold detail on a failed profile read', async () => {
       fetchStub.callsFake(
@@ -4875,6 +4945,7 @@ describe('AgentDetailView', () => {
 
     describe('in the new console', () => {
       function session(permissions: string[], revision = '1'): void {
+        profile = permissions;
         setConsoleSession({
           enabled: true,
           permissions,

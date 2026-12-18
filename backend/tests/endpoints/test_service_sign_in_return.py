@@ -41,7 +41,7 @@ async def test_service_sign_in_return(
     monkeypatch.setenv("PRELOOP_URL", "https://example.com")
 
     response = await mcp_servers.mcp_server_oauth_callback(
-        Request({"type": "http", "headers": []}),
+        Request({"type": "http", "headers": [], "query_string": b"state=fixture"}),
         state="fixture",
         code=None if denied else "synthetic",
         error="access_denied" if denied else None,

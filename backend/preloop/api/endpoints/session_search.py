@@ -8,9 +8,9 @@ they are hunting for in their own agent transcripts, which is the last kind of
 string that should be sitting in a log file. A body costs a caller nothing and
 keeps it out.
 
-Session reads require ``view_runtime_sessions``. Ranked search and similarity
-also require ``search_session_content``. The finder keeps identity lookup
-available when the caller cannot search content.
+Session reads require ``view_runtime_sessions``. The finder also checks
+``search_session_content`` before searching text, so a caller can still
+look up session identities when content search is unavailable.
 
 The semantic half embeds the query, which spends money under the account's own
 opt in and daily cap. It is still one route and one body: a mode the account
@@ -41,6 +41,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.auth.permissions import has_permission
 from preloop.api.common import get_account_for_user
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.crud import crud_managed_agent, crud_runtime_session
@@ -51,8 +52,7 @@ from preloop.models.crud.session_search_document import (
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
-from preloop.schemas.session_reader import SessionQuery, SessionPage, SessionRow
-from preloop.services import session_reader
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.schemas.session_search import (
     SessionSearchRequest,
     SessionSearchResponse,
@@ -67,6 +67,7 @@ from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
 from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
 from preloop.services.runtime_session_visibility import (
+    private_session_response,
     project_session_list,
     require_session_reader,
 )
@@ -276,17 +277,28 @@ def find_runtime_sessions(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    allowed = require_session_reader(db, current_user, response)
-    if payload.sort == "cost" and not allowed:
+    session_reader.require_active_member(db, current_user)
+    can_view_cost = require_session_reader(db, current_user, response)
+    if payload.sort == "cost" and not can_view_cost:
         payload = payload.model_copy(update={"sort": "last_activity"})
     owner = own_work_user_id(db, current_user)
+    permission = "search_session_content"
+    can_search_content = (
+        bool(payload.query.strip())
+        and has_permission(current_user, permission, db)
+        and authorize(
+            AuthorizationContext(account_id=account.id, db=db, user=current_user),
+            permission,
+        ).allowed
+    )
     found = find_sessions(
         db,
         account=account,
         payload=payload,
         actor=actor,
         owner_user_id=str(owner) if owner else None,
-        withhold_gateway_cost=not allowed,
+        can_search_content=can_search_content,
+        withhold_gateway_cost=not can_view_cost,
     )
     if owner is not None:
         restrict_session_list(db, current_user, found)
@@ -297,4 +309,38 @@ def find_runtime_sessions(
                 for result in found.content_search["results"]
                 if result["runtime_session_id"] in visible
             ]
-    return project_session_list(found, can_view_cost=allowed)
+    return project_session_list(found, can_view_cost=can_view_cost)
+
+
+@router.post("/sessions/query")
+@require_permission("view_runtime_sessions")
+def query_sessions(
+    payload: SessionQuery,
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionPage:
+    """Page or count the current reader's sessions, keeping words out of URLs."""
+    private_session_response(response)
+    if payload.find_scope is not None:
+        from preloop.api.endpoints.console_navigation import operator_id
+        from preloop.models.crud import console_preference
+
+        operator = operator_id(request, response, current_user)
+        if payload.find_scope != console_preference.scope_key(current_user, operator):
+            raise HTTPException(403, "The active account changed.")
+    return session_reader.read_page(db, current_user, payload)
+
+
+@router.get("/sessions/resolve")
+@require_permission("view_runtime_sessions")
+def resolve_session(
+    response: Response,
+    session_id: str = Query(..., max_length=64),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionRow:
+    """Resolve an exact session or its permanent thread alias in viewer scope."""
+    private_session_response(response)
+    return session_reader.resolve(db, current_user, session_id)
