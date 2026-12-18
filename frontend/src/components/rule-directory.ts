@@ -10,16 +10,21 @@ import { pinControl } from './pin-view';
 import { anyOf } from './tools-route';
 import { anyOfLine, withoutValue } from './any-of-filters';
 import { policyReviews } from './policy-proposals';
+import './policy-generate-dialog';
+import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
+import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   createToolConfiguration,
   updateToolConfiguration,
+  fetchWithAuth,
   getApprovalWorkflow,
   getFeatures,
   getUserProfile,
   getAccountGovernanceDefaults,
+  type UserProfile,
 } from '../api';
 import { capabilitiesOf } from '../capabilities';
 import {
@@ -27,7 +32,7 @@ import {
   focusRulesPage,
   rulesMore,
 } from './rule-navigation';
-import type { ConsoleSession } from '../console-session';
+import { acceptsConsoleProfile, type ConsoleSession } from '../console-session';
 import { Router } from '../router';
 import { hasPermission } from '../permissions';
 import { formatRelativeTime } from '../utils/date';
@@ -158,6 +163,9 @@ export class RuleDirectory extends LitElement {
       .actions sl-button {
         max-width: 100%;
       }
+      policy-generate-dialog {
+        display: contents;
+      }
     `,
   ];
   @property({ attribute: false }) session!: ConsoleSession;
@@ -167,6 +175,8 @@ export class RuleDirectory extends LitElement {
   @state() private message = '';
   @state() private error = '';
   @state() private dialog = '';
+  @state() private draft?: { yaml: string; workflows: ApprovalWorkflow[] };
+  @state() private draftError?: 'denied' | 'unavailable';
   @state() private policy: ApprovalWorkflow | null = null;
   @state() private selected?: Entry;
   @state() private defaults?: Awaited<
@@ -236,6 +246,7 @@ export class RuleDirectory extends LitElement {
     if (
       e.key === '/' &&
       !this.dialog &&
+      !this.draft &&
       !el.isContentEditable &&
       !['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) &&
       !e.metaKey &&
@@ -268,6 +279,8 @@ export class RuleDirectory extends LitElement {
     this.changing = '';
     this.consumedAddress = undefined;
     this.dialog = '';
+    this.draft = undefined;
+    this.draftError = undefined;
     this.selected = undefined;
     this.policy = null;
     this.secret = '';
@@ -925,9 +938,110 @@ export class RuleDirectory extends LitElement {
       editor: 'proposal',
     });
   }
+  private get canDescribe(): boolean {
+    return (
+      this.kind === 'rules' &&
+      this.session.enabled &&
+      this.can('view_policies') &&
+      this.can('manage_policies') &&
+      this.draftError !== 'denied'
+    );
+  }
+  private async describeChange(): Promise<void> {
+    if (!this.canDescribe || this.busy || this.dialog || this.draft) return;
+    const { signal } = this.controller!;
+    const reader = getConsoleReaderIdentity();
+    const current = (): boolean =>
+      !signal.aborted &&
+      reader === getConsoleReaderIdentity() &&
+      this.canDescribe;
+    if (!reader || !current()) return;
+    this.busy = true;
+    this.draftError = undefined;
+    try {
+      const options = {
+        signal,
+        cache: 'no-store',
+        isCurrent: current,
+      } as const;
+      const profile = await request<UserProfile>('/auth/users/me', options);
+      if (!current()) return;
+      const { scope } = this.session.cache;
+      if (
+        !acceptsConsoleProfile(profile) ||
+        profile.enroll_only ||
+        profile.id !== scope.effectivePerson ||
+        profile.account_id !== scope.account ||
+        (profile.person_id ?? profile.id) !== scope.person ||
+        (this.session.permissions !== null && profile.permissions === null) ||
+        !hasPermission(profile.permissions, 'view_policies') ||
+        !hasPermission(profile.permissions, 'manage_policies')
+      ) {
+        this.draftError = 'denied';
+        return;
+      }
+      const [response, workflows] = await Promise.all([
+        fetchWithAuth(
+          REST_API_PREFIX + '/policies/export?format=yaml',
+          options
+        ),
+        this.can('view_approvals') &&
+        hasPermission(profile.permissions, 'view_approvals')
+          ? request<ApprovalWorkflow[]>('/approval-workflows', options).catch(
+              () => []
+            )
+          : [],
+      ]);
+      if (!response.ok)
+        throw new DirectoryError('Could not read the policy.', response.status);
+      const yaml = await response.text();
+      if (!current()) return;
+      if (yaml.trim()) this.draft = { yaml, workflows };
+      else this.draftError = 'unavailable';
+    } catch (error) {
+      if (current())
+        this.draftError =
+          error instanceof DirectoryError && error.status === 403
+            ? 'denied'
+            : 'unavailable';
+    } finally {
+      if (!signal.aborted) this.busy = false;
+    }
+  }
+  private policyDialog(): unknown {
+    if (this.draftError === 'denied')
+      return html`<p role="alert">You cannot change policies here.</p>`;
+    if (!this.canDescribe) return nothing;
+    return html`
+      ${this.draftError ? html`<p role="alert">Could not load the current policy. Try Describe a change again.</p>` : nothing}
+      <policy-generate-dialog
+        .open=${!!this.draft}
+        .currentYaml=${this.draft?.yaml ?? ''}
+        .workflows=${this.draft?.workflows ?? []}
+        @sl-initial-focus=${(event: Event) => {
+          // With reduced motion the prompt tab becomes visible after the panel.
+          const dialog = event.currentTarget as HTMLElement;
+          requestAnimationFrame(() => {
+            const root = dialog.shadowRoot;
+            if (root?.activeElement?.localName === 'sl-dialog')
+              root.querySelector('sl-textarea')?.focus();
+          });
+        }}
+        @policy-saved=${this.changed}
+        @closed=${() => {
+          if (!this.draft) return;
+          this.draft = undefined;
+          this.renderRoot
+            .querySelector<HTMLElement>('#generate-policy')
+            ?.focus();
+        }}
+      ></policy-generate-dialog>
+    `;
+  }
   private ruleActions(): unknown {
     return html`<div class="actions">
       ${this.more()}
+      ${this.canDescribe ? html`<sl-button id="generate-policy" size="small" aria-haspopup="dialog" ?loading=${this.busy} @click=${this.describeChange}>Describe a change</sl-button>` : nothing}
       ${this.proposing ? html`<sl-button size="small" variant="primary" @click=${this.proposeRule}>Propose rule</sl-button>` : nothing}
       ${this.manage && this.allowed ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy || (this.native && !this.defaults)} @click=${() => (this.native ? this.openNative(false) : this.workflows ? this.editWorkflow('new') : (this.dialog = 'write'))}>${this.native ? 'Change default' : this.workflows ? 'Create workflow' : 'Write a rule'}</sl-button>` : nothing}
     </div>`;
@@ -1330,7 +1444,7 @@ export class RuleDirectory extends LitElement {
           </div>
           ${this.ruleActions()}
         </header>
-        ${this.navigation()} ${reviews}
+        ${this.policyDialog()} ${this.navigation()} ${reviews}
       </main>`;
     if (!this.allowed)
       return html`<p role="alert">
@@ -1348,7 +1462,7 @@ export class RuleDirectory extends LitElement {
         </div>
         ${this.ruleActions()}
       </header>
-      ${this.navigation()}
+      ${this.policyDialog()} ${this.navigation()}
       ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
       ${reviews}
       ${
