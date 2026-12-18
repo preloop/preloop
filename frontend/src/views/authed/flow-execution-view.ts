@@ -616,7 +616,11 @@ export class FlowExecutionView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   // Vaadin Router lifecycle callback
   onBeforeEnter(location: any) {
-    if (location.params.executionId !== this.executionId) this.dismissReview();
+    if (location.params.executionId !== this.executionId) {
+      this.dismissReview();
+      this.renewedRun = undefined;
+      if (this.accessWithdrawn) this.executionGeneration++;
+    }
     this.executionId = location.params.executionId;
   }
 
@@ -1493,6 +1497,7 @@ export class FlowExecutionView extends LitElement {
     'idle' | 'confirming' | 'sending' | 'waiting' | 'checking' | 'unverified' =
     'idle';
   private review?: ReviewAttempt;
+  private renewedRun?: { id: string; flowId: string; sent: boolean };
   private recoveryAllowed = () => false;
 
   private dismissReview(): void {
@@ -1864,6 +1869,7 @@ export class FlowExecutionView extends LitElement {
   private removeScopeListener?: () => void;
 
   private access?: AbortController;
+  private accessLogin: string | null = null;
   private detailRead?: AbortController;
   private flowRead?: Promise<void>;
   private usageRevision = 0;
@@ -1872,8 +1878,11 @@ export class FlowExecutionView extends LitElement {
 
   private readonly withdrawAccess = (): void => {
     this.accessWithdrawn = true;
+    this.accessLogin = null;
     this.access?.abort();
     this.removeScopeListener?.();
+    this.removeScopeListener = undefined;
+    this.recoveryAllowed = () => false;
     this.invalidateExecutionRequests();
     this.hasPricing = this.canViewCost = this.canViewApprovals = false;
     this.retryAllowed = () => false;
@@ -1910,21 +1919,61 @@ export class FlowExecutionView extends LitElement {
     const frame = preparedConsoleFrame();
     const member = currentUserProfile() ?? frame?.profile;
     const login = getConsoleReaderIdentity();
+    this.accessLogin = login;
     this.accessWithdrawn = false;
     this.removeScopeListener?.();
     let unbindScope: (() => void) | undefined;
     let stopProfile: (() => void) | undefined;
     // The shell disposes the cache just before publishing its successor.
-    // Without a verified profile, keep the full reload on scope change.
+    // A navigation recheck can take longer. Retain only the run identity
+    // and whether to warn about a send, never a result or pending control.
     const replaced = (): void => {
+      const retired = this.scope;
+      const id = this.executionId;
+      if (this.execution && this.execution.id === id) {
+        this.renewedRun = {
+          id,
+          flowId: this.execution.flow_id,
+          sent:
+            (this.renewedRun?.id === id && this.renewedRun.sent) ||
+            (!!this.review && this.recovery !== 'confirming'),
+        };
+      }
       this.dismissReview();
+      // Never let updated() restart the run on a merely available cache.
+      this.scope = undefined;
+      if (retired?.permissionCheck) {
+        this.withdrawAccess();
+        const generation = this.executionGeneration;
+        void retired.permissionCheck.then((successor) => {
+          const next = currentConsoleSession();
+          const profile = currentUserProfile();
+          if (
+            id &&
+            this.isConnected &&
+            this.access?.signal === signal &&
+            this.executionGeneration === generation &&
+            this.executionId === id &&
+            successor &&
+            next?.cache === successor &&
+            next.enabled === session?.enabled &&
+            next.enabled === isNewConsole() &&
+            successor.scope.scope === retired.scope.scope &&
+            profile &&
+            readable(profile) &&
+            next.permissions === profile.permissions
+          ) {
+            this.resolveAccess();
+            this.requestUpdate('executionId', undefined);
+          }
+        });
+        return;
+      }
       const profile = currentUserProfile();
       if (!profile?.id || !profile.account_id) {
         this.withdrawAccess();
         return;
       }
-      // Do not let updated() restart the run while we verify the new cache.
-      this.scope = undefined;
       queueMicrotask(() => {
         if (signal.aborted) return;
         const next = currentConsoleSession();
@@ -2051,7 +2100,8 @@ export class FlowExecutionView extends LitElement {
           stopProfile = onUserProfileRead((next) => {
             if (
               next.permissions === undefined ||
-              (next.id && rbac && next.permissions === null)
+              (next.id && rbac && next.permissions === null) ||
+              !hasPermission(next.permissions, 'view_flows')
             )
               this.withdrawAccess();
             else if (this.review && !this.review.current())
@@ -2092,6 +2142,7 @@ export class FlowExecutionView extends LitElement {
     this.canViewSessions = hasPermission(permissions, 'view_runtime_sessions');
     this.retryAllowed = bindRetryAccess(permissions);
     this.canEditFlows = hasPermission(permissions, 'edit_flows');
+    if (!this.canEditFlows && this.renewedRun) this.renewedRun.sent = false;
     // A verified edit revocation can leave the same run and detail read live.
     if (!this.canEditFlows) this.dismissReview();
     this.canCheckSavedAnswer =
@@ -2247,6 +2298,7 @@ export class FlowExecutionView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.withdrawAccess();
+    this.renewedRun = undefined;
     this.stopDurationTicker();
   }
 
@@ -2322,7 +2374,10 @@ export class FlowExecutionView extends LitElement {
     }
 
     // When executionId property changes, fetch execution data
-    const renewed = this.scope?.disposed && !!currentConsoleSession();
+    const renewed =
+      !this.accessWithdrawn &&
+      this.scope?.disposed &&
+      !!currentConsoleSession();
     if (renewed && this.isConnected) this.resolveAccess();
     if (this.scope?.disposed || this.accessWithdrawn) return;
     if ((renewed || changedProperties.has('executionId')) && this.executionId) {
@@ -3152,11 +3207,21 @@ export class FlowExecutionView extends LitElement {
     const { signal } = this.detailRead;
     const executionId = this.executionId;
     const generation = this.executionGeneration;
-    const current = () =>
-      !signal.aborted &&
-      this.isConnected &&
-      this.executionId === executionId &&
-      this.executionGeneration === generation;
+    const current = () => {
+      if (
+        signal.aborted ||
+        !this.isConnected ||
+        this.executionId !== executionId ||
+        this.executionGeneration !== generation
+      )
+        return false;
+      // Another tab can replace the login before its storage event arrives.
+      if (this.accessLogin !== getConsoleReaderIdentity()) {
+        this.withdrawAccess();
+        return false;
+      }
+      return true;
+    };
     this.isLoading = true;
     await this.accessReady;
     if (!current() || this.accessWithdrawn) return;
@@ -3192,7 +3257,9 @@ export class FlowExecutionView extends LitElement {
       execution = await getFlowExecution(executionId, signal);
       if (
         execution.id?.toLowerCase() !== executionId.toLowerCase() ||
-        (previous && previous.flow_id !== execution.flow_id)
+        (previous && previous.flow_id !== execution.flow_id) ||
+        (this.renewedRun?.id === executionId &&
+          this.renewedRun.flowId !== execution.flow_id)
       )
         throw new Error('Unexpected execution.');
     } catch (error) {
@@ -5877,6 +5944,7 @@ ${execution.resolved_input_prompt}</pre>
               (action.id !== 'cancel' || !runCase || runCase.canStop) &&
               (action.id !== 'retry' ||
                 (this.recovery !== 'unverified' &&
+                  !this.renewedRun?.sent &&
                   !this.flow?.retired_at &&
                   (!isManualRepair(execution) ||
                     this.flow?.is_enabled !== false) &&
@@ -6682,7 +6750,8 @@ ${execution.resolved_input_prompt}</pre>
     );
     // The server says whether this person may execute; the shared predicate
     // says whether this run may be retried at all (read-only reviews may not).
-    const checkingAccess = this.recovery === 'unverified';
+    const checkingAccess =
+      this.recovery === 'unverified' || this.renewedRun?.sent;
     const canRetry = !checkingAccess && this.canRetryCase(execution);
     const manual = isManualRepair(execution);
     const recoverable = !checkingAccess && this.canRecoverReview(execution);
@@ -7128,6 +7197,7 @@ ${log.payload.content}</pre>
   canRetry(): boolean {
     if (
       !this.execution ||
+      this.renewedRun?.sent ||
       !this.retryAllowed() ||
       this.flow?.id !== this.execution.flow_id ||
       this.flow.retired_at ||
@@ -7149,6 +7219,7 @@ ${log.payload.content}</pre>
    */
   private canRecoverReview(execution: FlowExecution): boolean {
     return (
+      !this.renewedRun?.sent &&
       execution.native_review_recoverable === true &&
       this.canEditFlows &&
       this.recoveryAllowed() &&
@@ -7181,9 +7252,19 @@ ${log.payload.content}</pre>
   }
 
   private renderRecoveryNotice() {
+    const inCase = isNewConsole();
+    if (this.renewedRun?.sent && this.canEditFlows && this.recoveryAllowed()) {
+      return html`<sl-alert class="recovery-notice" variant="warning" open>
+        The recovery request was sent. Check
+        <a
+          href=${consoleHref(inCase ? '/console/runs' : '/console/flows/executions')}
+          >${inCase ? 'Runs' : 'All executions'}</a
+        >
+        for the result.
+      </sl-alert>`;
+    }
     const review = this.review;
     if (!review?.outcome || this.recovery !== 'unverified') return nothing;
-    const inCase = isNewConsole();
     return html`<sl-alert class="recovery-notice" variant="warning" open>
       <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
       <strong>We couldn’t verify access.</strong><br />
