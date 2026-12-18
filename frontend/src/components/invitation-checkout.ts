@@ -166,8 +166,19 @@ export async function takeInviteDraft(
     Date.now() - draft.created >= 60 * 60 * 1000 ||
     typeof draft.emails !== 'string' ||
     !ids(draft.roleIds) ||
-    !ids(draft.teamIds)
-  )
+    !ids(draft.teamIds) ||
+    (access !== undefined &&
+      (!access ||
+        !['admin', 'member', 'approver', 'viewer'].includes(access.role) ||
+        typeof access.toolSet !== 'string' ||
+        typeof access.workflowId !== 'string' ||
+        (access.remaining !== undefined &&
+          (!hasPermission(profile.permissions, 'view_users') ||
+            !ids(access.remaining) ||
+            access.remaining.length >= 50)) ||
+        !validRecipients([draft.emails, ...(access.remaining ?? [])])))
+  ) {
+    discardInviteDraft(page);
     return null;
   verified?.(profile);
   return draft;

@@ -100,6 +100,30 @@ function session(permissions: string[] = ['view_users', 'invite_users']) {
   });
 }
 
+function invitationRead(input: RequestInfo | URL): Response {
+  const path = String(input);
+  if (path.endsWith('/auth/users/me'))
+    return Response.json({
+      id: 'm',
+      person_id: 'p',
+      account_id: 'a',
+      permissions: ['invite_users', 'view_users'],
+    });
+  if (path.endsWith('/features'))
+    return Response.json({
+      features: { user_management: true, team_management: true, rbac: true },
+    });
+  if (path.endsWith('/roles'))
+    return Response.json({
+      roles: [
+        { id: 'exec', name: 'executor', is_system_role: true, permissions: [] },
+      ],
+    });
+  if (path.endsWith('/tool-sets/mine'))
+    return Response.json({ can_manage: false });
+  return Response.json(page());
+}
+
 async function mount(): Promise<MembersView> {
   const el = await fixture<MembersView>(html`<members-view></members-view>`);
   await waitUntil(() =>
@@ -468,7 +492,7 @@ describe('members-view', () => {
     session(['view_users']);
     const fetch = sinon
       .stub(window, 'fetch')
-      .callsFake(async () => new Response(JSON.stringify(page())));
+      .callsFake(async (input) => invitationRead(input));
     let el = await mount();
     let skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
     expect(
@@ -493,6 +517,7 @@ describe('members-view', () => {
     await el.updateComplete;
     const several = el.shadowRoot!.querySelector('invite-several')!;
     expect(several.open).to.equal(true);
+    await waitUntil(() => several.shadowRoot!.querySelector('textarea'));
     const area = several.shadowRoot!.querySelector('textarea')!;
     const before = fetch.callCount;
     const typed = 'one+probe@example.com';
@@ -521,7 +546,7 @@ describe('members-view', () => {
     session(['view_users', 'invite_users']);
     const fetch = sinon
       .stub(window, 'fetch')
-      .callsFake(async () => new Response(JSON.stringify(page())));
+      .callsFake(async (input) => invitationRead(input));
     const el = await mount();
     const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
     [...skeleton.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.more a')]
@@ -529,6 +554,7 @@ describe('members-view', () => {
       .click();
     await el.updateComplete;
     const several = el.shadowRoot!.querySelector('invite-several')!;
+    await waitUntil(() => several.shadowRoot!.querySelector('textarea'));
     await several.updateComplete;
     const before = fetch.callCount;
     const typed = 'two+probe@example.com';
@@ -691,10 +717,10 @@ describe('members-view', () => {
       if (renewal) localStorage.setItem('refreshToken', 'inert');
       const permissions =
         mode === 'invite only'
-          ? ['invite_users', 'view_teams']
+          ? ['invite_users', 'view_teams', 'view_approvals']
           : mode === 'revoked'
             ? ['view_users']
-            : ['invite_users', 'view_users', 'view_teams'];
+            : ['invite_users', 'view_users', 'view_teams', 'view_approvals'];
       session(permissions);
       const get = sinon.stub(window, 'fetch').callsFake(async (input) => {
         const path = String(input);
@@ -716,7 +742,13 @@ describe('members-view', () => {
           });
         }
         if (path.includes('/features'))
-          return Response.json({ features: { rbac: true } });
+          return Response.json({
+            features: {
+              user_management: true,
+              team_management: true,
+              rbac: mode !== 'invite only',
+            },
+          });
         if (path.includes('/roles'))
           return Response.json({
             roles: [{ id: 'exec', name: 'executor', is_system_role: true }],
@@ -725,6 +757,8 @@ describe('members-view', () => {
           return Response.json({ teams: [{ id: 'one', name: 'Support' }] });
         if (path.includes('/approval-workflows'))
           return Response.json([{ id: 'wf', name: 'Review' }]);
+        if (path.endsWith('/tool-sets/mine'))
+          return Response.json({ can_manage: true });
         if (path.includes('/tool-sets')) return Response.json([]);
         return Response.json(page());
       });
@@ -743,7 +777,7 @@ describe('members-view', () => {
           person_id: mode === 'missing person' ? undefined : 'p',
           created: Date.now(),
           emails: 'first@example.com',
-          roleIds: ['exec'],
+          roleIds: mode === 'invite only' ? [] : ['exec'],
           teamIds: ['one'],
           person: {
             role: 'approver',
@@ -808,23 +842,22 @@ describe('members-view', () => {
   it('withdraws the directory and editor when renewal replaces the grant', async () => {
     localStorage.setItem('accessToken', 'local');
     session();
+    let revoked = false;
     const requests = sinon.stub(window, 'fetch').callsFake(async (input) => {
       const path = String(input);
-      if (path.endsWith('/auth/users/me'))
+      if (revoked && path.endsWith('/auth/users/me'))
         return Response.json({
           id: 'm',
           person_id: 'p',
           account_id: 'a',
           permissions: [],
         });
-      if (path.includes('/people?')) return Response.json(page());
-      if (path.includes('/features'))
-        return Response.json({ features: { rbac: false } });
-      return Response.json([]);
+      return invitationRead(input);
     });
     history.replaceState({}, '', '/console/people?dialog=invite');
     const el = await mount();
     expect(el.shadowRoot!.querySelector('invite-person')!.open).to.equal(true);
+    revoked = true;
     invalidateApiCaches('refresh');
     await waitUntil(() =>
       el.shadowRoot!.textContent!.includes('You cannot invite')
@@ -842,7 +875,7 @@ describe('members-view', () => {
     session();
     sinon
       .stub(window, 'fetch')
-      .callsFake(async () => new Response(JSON.stringify(page())));
+      .callsFake(async (input) => invitationRead(input));
     window.history.replaceState({}, '', '/console/people?dialog=invite');
     const el = await mount();
     expect(el.shadowRoot!.querySelector('invite-person')!.open).to.equal(true);
@@ -852,20 +885,9 @@ describe('members-view', () => {
   it('focuses and clears an editable suggestion on a reused Invite route', async () => {
     session();
     localStorage.setItem('accessToken', 't');
-    const requests = sinon.stub(window, 'fetch').callsFake(async (input) => {
-      const url = String(input);
-      return new Response(
-        JSON.stringify(
-          url.includes('/features')
-            ? { features: { rbac: true } }
-            : url.endsWith('/roles')
-              ? { roles: [], total: 0 }
-              : url.includes('/tool-sets') || url.includes('approval-workflows')
-                ? []
-                : page()
-        )
-      );
-    });
+    const requests = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) => invitationRead(input));
     history.replaceState({}, '', '/console/people?dialog=invite');
     const view = await mount();
     const invite = view.shadowRoot!.querySelector('invite-person')!;
@@ -885,6 +907,7 @@ describe('members-view', () => {
             .querySelector('sl-dialog')!
             .shadowRoot!.activeElement?.getAttribute('part') === 'title'
       );
+      await waitUntil(field);
       expect(field().value).to.equal(email);
       expect(root.querySelector('input[name=role]:checked')).to.equal(null);
       field().value = 'edited@example.com';
@@ -897,7 +920,8 @@ describe('members-view', () => {
       await view.updateComplete;
       await invite.updateComplete;
       expect(invite.open).to.be.false;
-      expect(field().value).to.equal('');
+      expect(field()).to.equal(null);
+      expect(invite['email']).to.equal('');
     }
     expect(requests.getCalls().some((call) => call.args[1]?.method === 'POST'))
       .to.be.false;
@@ -920,28 +944,371 @@ describe('members-view', () => {
     localStorage.removeItem('accessToken');
   });
 
-  it('lets an invite-only role invite without listing anyone', async () => {
-    session(['invite_users']);
-    localStorage.setItem('accessToken', 't');
-    const fetch = sinon
-      .stub(window, 'fetch')
-      .callsFake(async () => new Response(JSON.stringify({})));
-    history.replaceState({}, '', '/console/people/invitations?dialog=invite');
-    const el = await fixture<MembersView>(html`<members-view></members-view>`);
-    await waitUntil(() => el.shadowRoot!.querySelector('invite-person')?.open);
-    expect(el.shadowRoot!.textContent).to.contain('You can invite people here');
-    expect(el.shadowRoot!.querySelector('console-windowed-list')).to.equal(
-      null
-    );
-    const urls = fetch.getCalls().map((c) => String(c.args[0]));
-    expect(urls.some((u) => /\/people(\?|$)|\/invitations\?/.test(u))).to.be
-      .false;
-    const skeleton = el.shadowRoot!.querySelector('console-route-skeleton')!;
-    expect(skeleton.shape.action?.label).to.equal('Invite a person');
-    expect(skeleton.shape.more).to.be.undefined;
-    // No tabs to pages this role cannot open.
-    expect(skeleton.shape.tabs).to.be.undefined;
-    localStorage.removeItem('accessToken');
+  describe('invitation safety', () => {
+    const viewer = {
+      id: 'read-only',
+      is_system_role: true,
+      name: 'viewer',
+      permissions: ['view_tools'],
+    };
+    const executor = { ...viewer, id: 'run', name: 'executor' };
+
+    interface Replies {
+      flags: Record<string, unknown>;
+      profile: Record<string, unknown>;
+      featuresStatus: number;
+      profileStatus: number;
+      rolesStatus: number;
+      refusePart: string;
+      roles: (typeof viewer)[];
+      waitForFlags?: Promise<void>;
+    }
+
+    const manager = ['view_users', 'invite_users'];
+    const lists = [
+      '/people',
+      '/roles',
+      '/users',
+      '/teams',
+      '/invitations',
+      '/approval-workflows',
+      '/tool-sets',
+    ];
+    const invitePath = '/console/people/invitations?dialog=invite';
+
+    function responses(permissions: string[] | null = manager): {
+      replies: Replies;
+      reads: string[];
+      posts: unknown[];
+      cache: ConsoleReadCache;
+    } {
+      localStorage.setItem('accessToken', 'local');
+      const cache = new ConsoleReadCache(scope);
+      setConsoleSession({ enabled: true, permissions, cache });
+      const replies: Replies = {
+        flags: { user_management: true, team_management: true, rbac: true },
+        profile: { id: 'm', person_id: 'p', account_id: 'a', permissions },
+        featuresStatus: 200,
+        profileStatus: 200,
+        rolesStatus: 200,
+        refusePart: '',
+        roles: [executor, viewer],
+      };
+      const reads: string[] = [];
+      const posts: unknown[] = [];
+      sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+        const url = new URL(String(input), location.origin);
+        const path = url.pathname.replace('/api/v1', '');
+        if (init?.method === 'POST') {
+          posts.push({ path, body: JSON.parse(String(init.body)) });
+          return Response.json({ detail: 'Refused' }, { status: 403 });
+        }
+        reads.push(path);
+        if (path === '/features') {
+          await replies.waitForFlags;
+          return Response.json(
+            { features: replies.flags },
+            { status: replies.featuresStatus }
+          );
+        }
+        if (path === '/auth/users/me')
+          return Response.json(replies.profile, {
+            status: replies.profileStatus,
+          });
+        if (path === '/roles')
+          return Response.json(
+            { roles: replies.roles },
+            { status: replies.rolesStatus }
+          );
+        if (path === '/tool-sets/mine')
+          return Response.json({ can_manage: false, assignments: [] });
+        if (path === '/people')
+          return Response.json(page(), {
+            status:
+              url.searchParams.get('part') === replies.refusePart ? 403 : 200,
+          });
+        return Response.json({}, { status: 403 });
+      });
+      return { replies, reads, posts, cache };
+    }
+
+    async function direct(path = '/console/people?dialog=invite'): Promise<{
+      host: MembersView;
+      form: HTMLElementTagNameMap['invite-person'];
+      root: ShadowRoot;
+      advance: () => Promise<void>;
+      fill: () => void;
+    }> {
+      history.replaceState({}, '', path);
+      const host = await fixture<MembersView>(
+        html`<members-view></members-view>`
+      );
+      await waitUntil(
+        () => host.shadowRoot!.querySelector('invite-person')?.open
+      );
+      const form = host.shadowRoot!.querySelector('invite-person')!;
+      const root = form.shadowRoot!;
+      await waitUntil(() =>
+        root.querySelector('input[type=email], [role=alert]')
+      );
+      const advance = async (): Promise<void> => {
+        root.querySelector<HTMLElement>('sl-button[variant=primary]')!.click();
+        await form.updateComplete;
+      };
+      const fill = (): void => {
+        const email =
+          root.querySelector<HTMLInputElement>('input[type=email]')!;
+        email.value = 'recipient@example.com';
+        email.dispatchEvent(new Event('input'));
+      };
+      return { host, form, root, advance, fill };
+    }
+
+    afterEach(() => localStorage.removeItem('accessToken'));
+
+    it('keeps pending access inert and ignores a late answer after disposal', async () => {
+      const { replies, reads, posts, cache } = responses();
+      let release!: () => void;
+      replies.waitForFlags = new Promise((resolve) => (release = resolve));
+      history.replaceState({}, '', '/console/people?dialog=invite');
+      const host = await fixture<MembersView>(
+        html`<members-view></members-view>`
+      );
+      await waitUntil(() => reads.includes('/features'));
+      const editor = host.shadowRoot!.querySelector('invite-person')!;
+      expect(editor.shadowRoot!.querySelector('form, sl-button')).to.be.null;
+      expect(editor.shadowRoot!.querySelector('[aria-busy=true]')).to.exist;
+      cache.dispose();
+      release();
+      await host.updateComplete;
+      await editor.send();
+      expect(host.shadowRoot!.querySelector('invite-person')).to.be.null;
+      expect(reads).not.to.include('/people');
+      expect(reads).not.to.include('/roles');
+      expect(posts).to.be.empty;
+    });
+
+    it('rechecks a fresh Invitations entry without loading a refused directory', async () => {
+      const { replies, reads, posts } = responses();
+      replies.refusePart = 'page';
+      const { form, root, fill, advance } = await direct(invitePath);
+      expect(root.querySelector('[name=role]:checked')).to.be.null;
+      fill();
+      root.querySelector<HTMLInputElement>('[value=viewer]')!.click();
+      await advance();
+      await advance();
+      replies.profile.permissions = [];
+      await form.send();
+      expect(reads.filter((r) => r === '/auth/users/me')).to.have.length(2);
+      expect(reads).not.to.include('/people');
+      expect(posts).to.be.empty;
+    });
+
+    for (const only of [false, true]) {
+      it(`requires a deliberate Viewer choice on direct entry (Viewer only: ${only})`, async () => {
+        const { replies, posts, reads } = responses();
+        if (only) replies.roles = [viewer];
+        const { root, form, advance, fill } = await direct();
+        fill();
+        expect(root.querySelector('[name=role]:checked')).to.be.null;
+        await advance();
+        expect(root.textContent).to.include('Choose a role.');
+        expect(posts).to.be.empty;
+        root.querySelector<HTMLInputElement>('[value=viewer]')!.click();
+        await advance();
+        await advance();
+        expect(root.textContent).to.include('Viewer');
+        invalidateApiCaches('refresh');
+        await form.send();
+        expect(posts).to.deep.equal([
+          {
+            path: '/invitations',
+            body: {
+              email: 'recipient@example.com',
+              team_ids: [],
+              role_ids: ['read-only'],
+            },
+          },
+        ]);
+        expect(reads.filter((r) => r === '/roles')).to.have.length(2);
+      });
+    }
+
+    const changes: Record<string, (replies: Replies) => void> = {
+      role: (r) => (r.roles = [executor, { ...viewer, id: 'other' }]),
+      permissions: (r) =>
+        (r.roles = [{ ...viewer, permissions: ['execute_tools'] }]),
+      rbac: (r) => (r.flags.rbac = false),
+      feature: (r) => (r.featuresStatus = 503),
+      account: (r) => (r.profile.account_id = 'other'),
+      person: (r) => (r.profile.person_id = 'other'),
+      membership: (r) => (r.profile.id = 'other'),
+      access: (r) => (r.profile.permissions = ['view_users']),
+    };
+    for (const [change, apply] of Object.entries(changes)) {
+      it(`stops a changed ${change} at confirmation`, async () => {
+        const { replies, posts } = responses();
+        const { host, root, form, fill, advance } = await direct();
+        fill();
+        root.querySelector<HTMLInputElement>('[value=viewer]')!.click();
+        await advance();
+        await advance();
+        apply(replies);
+        await form.send();
+        expect(posts).to.be.empty;
+        await host.updateComplete;
+        if (['account', 'person', 'membership', 'access'].includes(change)) {
+          expect(host.shadowRoot!.querySelector('invite-person')).to.be.null;
+          expect(host.shadowRoot!.querySelector('console-windowed-list')).to.be
+            .null;
+        } else expect(root.querySelector('[role=alert]')).to.exist;
+      });
+    }
+
+    const invalidAccess: Record<string, (replies: Replies) => void> = {
+      disabled: (r) =>
+        (r.flags = {
+          user_management: false,
+          team_management: false,
+          rbac: false,
+        }),
+      unavailable: (r) => (r.featuresStatus = 503),
+      missing: (r) => delete r.flags.rbac,
+      malformed: (r) => (r.flags.rbac = 'false'),
+      'missing grants': (r) => delete r.profile.permissions,
+      enrollment: (r) => (r.profile.enroll_only = true),
+      inactive: (r) => (r.profile.is_active = false),
+      'profile refused': (r) => (r.profileStatus = 403),
+    };
+    for (const [invalid, apply] of Object.entries(invalidAccess)) {
+      it(`withholds the editor and all catalogue reads for ${invalid}`, async () => {
+        const { replies, reads, posts, cache } = responses();
+        apply(replies);
+        if (['enrollment', 'inactive', 'profile refused'].includes(invalid)) {
+          history.replaceState({}, '', '/console/people?dialog=invite');
+          const host = await fixture<MembersView>(
+            html`<members-view></members-view>`
+          );
+          await waitUntil(() => cache.disposed);
+          await host.updateComplete;
+          expect(host.shadowRoot!.querySelector('invite-person')).to.be.null;
+        } else {
+          const { root, form } = await direct();
+          expect(root.querySelector('form, [variant=primary]')).to.be.null;
+          expect(root.textContent).not.to.include('no role controls');
+          await form.send();
+        }
+        expect(posts).to.be.empty;
+        expect(reads).not.to.include('/tool-sets/mine');
+        expect(reads.filter((path) => lists.includes(path))).to.be.empty;
+      });
+    }
+
+    for (const catalogue of ['refused', 'empty', 'custom', 'ambiguous']) {
+      it(`explains a ${catalogue} role catalogue and retries without choosing`, async () => {
+        const { replies, posts } = responses();
+        if (catalogue === 'refused') replies.rolesStatus = 403;
+        if (catalogue === 'empty') replies.roles = [];
+        if (catalogue === 'custom')
+          replies.roles = [{ ...viewer, is_system_role: false }];
+        if (catalogue === 'ambiguous')
+          replies.roles = [viewer, { ...viewer, id: 'other' }];
+        const { root } = await direct();
+        expect(root.textContent).to.include('requires a role');
+        expect(root.querySelector('form')).to.be.null;
+        replies.rolesStatus = 200;
+        replies.roles = [viewer];
+        root.querySelector<HTMLElement>('sl-button')!.click();
+        await waitUntil(() => root.querySelector('[value=viewer]'));
+        expect(root.querySelector('[name=role]:checked')).to.be.null;
+        expect(posts).to.be.empty;
+      });
+    }
+
+    it('explains why an invite-only member cannot pick a required role without reading any directory', async () => {
+      const { reads, posts } = responses(['invite_users']);
+      const { host, root } = await direct(invitePath);
+      expect(root.textContent).to.include('requires a role');
+      expect(root.querySelector('form')).to.be.null;
+      const header = host.shadowRoot!.querySelector(
+        'console-route-skeleton'
+      )!.shadowRoot!;
+      expect(header.querySelector('nav, .more')).to.be.null;
+      expect(header.querySelector('a.primary')!.getAttribute('href')).to.equal(
+        '/console/people/invitations?dialog=invite'
+      );
+      expect(host.shadowRoot!.querySelector('console-windowed-list')).to.be
+        .null;
+      expect(reads.filter((path) => lists.includes(path))).to.be.empty;
+      expect(posts).to.be.empty;
+    });
+
+    for (const core of [true, false]) {
+      it(`preserves a verified role-free invitation (core: ${core})`, async () => {
+        const { replies, reads, posts } = responses(
+          core ? null : ['invite_users']
+        );
+        if (core) delete replies.flags.rbac;
+        else replies.flags.rbac = false;
+        const { host, root, form, fill, advance } = await direct(invitePath);
+        const anchor = host
+          .shadowRoot!.querySelector('console-route-skeleton')!
+          .shadowRoot!.querySelector('header a.primary');
+        if (!core)
+          expect(anchor!.getAttribute('href')).to.equal(
+            '/console/people/invitations?dialog=invite'
+          );
+        expect(root.querySelector('[name=role]')).to.be.null;
+        fill();
+        await advance();
+        await advance();
+        await form.send();
+        expect(posts).to.deep.equal([
+          {
+            path: '/invitations',
+            body: { email: 'recipient@example.com', team_ids: [] },
+          },
+        ]);
+        expect(reads).not.to.include('/people');
+        expect(reads).not.to.include('/roles');
+        if (!core)
+          expect(reads.filter((path) => lists.includes(path))).to.be.empty;
+      });
+    }
+
+    for (const part of ['page', 'count']) {
+      it(`retires the editor on a refused directory ${part}`, async () => {
+        const { replies, cache, posts } = responses();
+        replies.refusePart = part;
+        history.replaceState({}, '', '/console/people?dialog=invite');
+        const host = await fixture<MembersView>(
+          html`<members-view></members-view>`
+        );
+        await waitUntil(() => cache.disposed);
+        await host.updateComplete;
+        expect(
+          host.shadowRoot!.querySelector('invite-person,console-windowed-list')
+        ).to.be.null;
+        expect(host.shadowRoot!.textContent).to.include(
+          'Check invitation access'
+        );
+        expect(posts).to.be.empty;
+      });
+    }
+
+    it('does not collect a queue while features are unavailable', async () => {
+      const { replies, reads } = responses();
+      replies.featuresStatus = 503;
+      history.replaceState({}, '', '/console/people?dialog=invite-several');
+      const host = await fixture<MembersView>(
+        html`<members-view></members-view>`
+      );
+      const root =
+        host.shadowRoot!.querySelector('invite-several')!.shadowRoot!;
+      await waitUntil(() => root.querySelector('[role=alert]'));
+      expect(root.querySelector('textarea')).to.be.null;
+      expect(reads).not.to.include('/people');
+    });
   });
 
   it('shows when each invitation was sent, accepted or expires', async () => {
