@@ -199,7 +199,6 @@ class RuntimeSessionExplorerService:
             sort=sort,
             principals=principals,
             owner_user_id=owner,
-            include_source_only=include_source_only,
             source_types=source_types,
             alias=alias,
             parent_session_id=parent_session_id,
@@ -233,6 +232,7 @@ class RuntimeSessionExplorerService:
                 account=account,
                 items=items,
                 history=history_window,
+                owner_user_id=owner,
                 include_opening_prompts=include_opening_prompts,
                 start_date=start_date,
                 end_date=end_date,
@@ -280,6 +280,7 @@ class RuntimeSessionExplorerService:
         account: Account,
         items: list[RuntimeSessionSummary],
         history: AnalyticsHistoryWindow | None = None,
+        owner_user_id: UUID | None = None,
         include_opening_prompts: bool = True,
         start_date: datetime | None = None,
         end_date: datetime | None = None,
@@ -300,6 +301,7 @@ class RuntimeSessionExplorerService:
             session_ids=[item.id for item in items],
             owner_user_id=owner_user_id,
             since=history.cutoff,
+            owner_user_id=owner_user_id,
         )
         own = {item.id for item in items}
         ids = [session_id for session_id in ids if session_id not in own]

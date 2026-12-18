@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.flow_visibility import ordinary_session_id
+from preloop.models.crud.session_supervision import _owned_sessions
 
 OPENING_PROMPT_SEARCH_LIMIT = 500
 
@@ -177,6 +178,7 @@ def family_ids(
     *,
     account_id: str,
     session_ids: Sequence[str],
+    owner_user_id: UUID | None = None,
     limit: int = 500,
     owner_user_id: UUID | None = None,
     since: datetime | None = None,
@@ -193,6 +195,8 @@ def family_ids(
         return [], False
     session = models.RuntimeSession
     visible = [session.id.notin_(hidden) for hidden in private_aliases(db, account_id)]
+    if owner_user_id is not None:
+        visible.append(session.id.in_(_owned_sessions(account_id, owner_user_id)))
     ancestors = (
         select(session.id, session.parent_session_id)
         .where(session.account_id == account_id, session.id.in_(session_ids), *visible)
@@ -277,6 +281,10 @@ def selection_ids(
     query = db.query(session.id).filter(
         session.account_id == account_id, ordinary_session_id(session.id, account_id)
     )
+    if owner_user_id is not None:
+        query = query.filter(
+            session.id.in_(_owned_sessions(str(account_id), owner_user_id))
+        )
     if session_ids is not None:
         query = query.filter(session.id.in_(session_ids))
     if principals is not None or source_types is not None:

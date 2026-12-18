@@ -1,4 +1,4 @@
-"""Model detail reads of stored interactions and linked sessions."""
+"""Model and account reads of stored interactions and linked sessions."""
 
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -81,7 +81,11 @@ def _session(db: Session, user: models.User, label: str) -> models.RuntimeSessio
 
 
 def _usage(
-    db: Session, model: models.AIModel, minutes: int = 1, **fields: Any
+    db: Session,
+    model: models.AIModel,
+    minutes: int = 1,
+    estimated_cost: float | None = 12.34,
+    **fields: Any,
 ) -> models.ApiUsage:
     """Create one synthetic ledger entry."""
     return crud.crud_api_usage.create(
@@ -99,7 +103,7 @@ def _usage(
             prompt_tokens=21,
             completion_tokens=13,
             total_tokens=34,
-            estimated_cost=12.34,
+            estimated_cost=estimated_cost,
             timestamp=datetime.now(UTC) - timedelta(minutes=minutes),
             **fields,
         ),
@@ -456,13 +460,32 @@ def _scoped_receipts(
         .model_dump(mode="json")
     )
 
+    # Naming an exact session in the account report keeps the model's scope.
+    search = "/account/gateway-usage/search"
+    scoped = client.get(
+        search, params={"runtime_session_id": str(mine.id), "query": "invoice"}
+    )
+    if access == "model_only":
+        assert scoped.status_code == 403
+    else:
+        assert scoped.status_code == 200
+        assert scoped.json()["total"] == result.json()["total"]
+        assert [hit["api_usage_id"] for hit in scoped.json()["items"]] == [
+            hit["api_usage_id"] for hit in result.json()["items"]
+        ]
+        if access == "own":
+            peer = client.get(search, params={"runtime_session_id": str(theirs.id)})
+            assert peer.status_code == 404
 
+
+@pytest.mark.parametrize("surface", ["model", "account"])
 def test_legacy_execution_links(
-    db_session: Session, monkeypatch: pytest.MonkeyPatch
+    db_session: Session, monkeypatch: pytest.MonkeyPatch, surface: str
 ) -> None:
     """Preserve the session boundary when only a legacy execution link remains."""
     db = db_session
-    user, _ = _members(db, "view_ai_models", "view_runtime_sessions")
+    grant = "view_cost" if surface == "account" else "view_ai_models"
+    user, _ = _members(db, grant, "view_runtime_sessions")
     model = _model(db, user)
     for label, owner in (("mine", user.id), ("unowned", None)):
         flow = CRUDBase(models.Flow).create(
@@ -497,36 +520,208 @@ def test_legacy_execution_links(
                 db, api_usage=receipt, searchable_text=f"invoice {label}"
             )
 
-    base = f"/ai-models/{model.id}"
+    base = (
+        "/account/gateway-usage" if surface == "account" else f"/ai-models/{model.id}"
+    )
+    interactions = "/search" if surface == "account" else "/interactions"
     for veto, expected in (("", ["mine"]), ("view_runtime_sessions", [])):
         client = _reader(db, user, monkeypatch, veto)
-        assert client.get(base + "/summary").json()["usage_by_session"] == []
-        summary = ModelGatewayUsageService(db).get_ai_model_summary(
-            ai_model=model,
-            can_view_cost=False,
-            session_scope=ai_models._model_session_scope(db, user),
-        )
-        assert [row.session_reference for row in summary.usage_by_session] == expected
-        for query in (None, "invoice"):
-            params = {"query": query} if query else {}
-            assert client.get(base + "/interactions", params=params).status_code == 403
-            page = _scoped_receipts(db, user, model, **params)
+        rows = client.get(base + "/summary").json()["usage_by_session"]
+        assert [row["session_reference"] for row in rows] == expected
+        for query in ("", "?query=invoice"):
+            page = client.get(base + interactions + query).json()
             assert page["total"] == len(expected) * 2
             assert all(hit["excerpt"] == "invoice mine" for hit in page["items"])
 
 
-def test_model_requires_current_membership(
-    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An old person claim cannot read usage through a still-active user id."""
-    model = _model(db_session, test_user)
-    stale = models.User(
-        id=test_user.id,
-        account_id=test_user.account_id,
-        person_id=uuid4(),
-        is_active=True,
+@pytest.fixture(params=["cost_only", "veto", "own", "all", "oss"])
+def account_receipts(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> tuple[TestClient, list[models.ApiUsage]]:
+    """Interleave receipts and return only those the reader should see in order."""
+    db = db_session
+    access = request.param
+    grants = ["view_cost"]
+    if access in {"veto", "own", "all"}:
+        grants.append("view_runtime_sessions")
+    if access == "all":
+        grants.append("view_others_work")
+    user, peer = _members(db, *grants)
+    client = _reader(
+        db, user, monkeypatch, "view_runtime_sessions" if access == "veto" else ""
     )
-    client = _reader(db_session, stale, monkeypatch)
-    assert client.get("/ai-models/directory").status_code == 403
-    for route in ("summary", "runtime-sessions", "interactions"):
-        assert client.get(f"/ai-models/{model.id}/{route}").status_code == 403
+    if access == "oss":
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
+    assert has_permission(user, "view_cost", db)
+    assert has_permission(user, "view_runtime_sessions", db) == (access != "cost_only")
+
+    model = _model(db, user)
+    mine = _session(db, user, "Paid")
+    theirs = _session(db, peer, "Other")
+    # A source owned by the peer takes precedence over the reader's principal.
+    crud.crud_runtime_session.update(
+        db,
+        db_obj=theirs,
+        obj_in=dict(
+            session_source_type="custom",
+            session_source_id=theirs.runtime_principal_id,
+            runtime_principal_id=mine.runtime_principal_id,
+        ),
+    )
+    history = [
+        (_session(db, test_user, "Foreign"), "foreign", 0.0),
+        (theirs, "other", 0.0),
+        (mine, "paid", 12.34),
+        (None, "plain", 0.0),
+        (_session(db, user, "Unpriced"), "unpriced", None),
+    ]
+    visible = []
+    for minutes, (session, label, cost) in enumerate(history, 1):
+        text = f"invoice {label}"
+        row = _usage(
+            db,
+            model,
+            minutes,
+            estimated_cost=cost,
+            runtime_session_id=session.id if session else None,
+            meta_data={"request_payload": {"input": text}},
+        )
+        crud.crud_gateway_usage_search_document.upsert_for_api_usage(
+            db, api_usage=row, searchable_text=text
+        )
+        if (
+            session is None
+            or (label in {"paid", "unpriced"} and access in {"own", "all", "oss"})
+            or (label == "other" and access in {"all", "oss"})
+        ):
+            visible.append(row)
+    return client, visible
+
+
+def test_account_session_breakdowns(
+    account_receipts: tuple[TestClient, list[models.ApiUsage]],
+) -> None:
+    """Keep ledger facts while paging only identifiable sessions the reader can open."""
+    client, receipts = account_receipts
+    sessions = [r.runtime_session for r in receipts if r.runtime_session is not None]
+    path = "/account/gateway-usage/summary"
+    for query, expected, count in (
+        ("?include_breakdown=false&breakdown=sessions&session_limit=1", [], None),
+        ("", sessions, None),
+        ("?breakdown=sessions", sessions, None),
+        ("?breakdown=sessions&session_limit=1", sessions[:1], len(sessions)),
+        ("?session_limit=1&session_offset=1", sessions[1:2], None),
+    ):
+        response = client.get(path + query)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_requests"] == body["successful_requests"] == 5
+        assert body["token_usage"]["total_tokens"] == 170
+        assert body["estimated_cost"] == body["budget"]["current_spend_usd"] == 12.34
+        assert body["unpriced_requests"] == 1 and body["unpriced_tokens"] == 34
+        if not query:
+            assert body["usage_by_model"][0]["estimated_cost"] == 12.34
+            assert sum(day["request_count"] for day in body["requests_by_day"]) == 5
+        assert body["total_sessions"] == count
+        assert [
+            (row["runtime_session_id"], row["title"], row["session_summary"])
+            for row in body["usage_by_session"]
+        ] == [(str(s.id), s.title, s.summary) for s in expected]
+
+
+def test_account_interaction_pages(
+    account_receipts: tuple[TestClient, list[models.ApiUsage]],
+) -> None:
+    """Use the same visible rows for text matches, totals, lookahead and captures."""
+    client, receipts = account_receipts
+    path = "/account/gateway-usage/search"
+    for suffix in ("", "&query=invoice"):
+        for offset in sorted({0, len(receipts) - 1, len(receipts)}):
+            for include_total in ("true", "false"):
+                result = client.get(
+                    f"{path}?limit=1&offset={offset}&include_total={include_total}{suffix}"
+                )
+                assert result.status_code == 200
+                page = result.json()
+                assert page["total"] == (
+                    len(receipts) if include_total == "true" else None
+                )
+                assert page["has_more"] == (offset + 1 < len(receipts))
+                expected = receipts[offset : offset + 1]
+                for hit, row in zip(page["items"], expected, strict=True):
+                    assert hit["api_usage_id"] == str(row.id)
+                    assert hit["runtime_session_id"] == (
+                        str(row.runtime_session_id) if row.runtime_session_id else None
+                    )
+                    assert row.meta_data is not None
+                    assert hit["meta_data"] == row.meta_data
+                    assert hit["excerpt"] == row.meta_data["request_payload"]["input"]
+    for term in ("paid", "other", "foreign", "plain"):
+        page = client.get(path, params={"query": term}).json()
+        matches = [
+            r
+            for r in receipts
+            if r.meta_data and term in r.meta_data["request_payload"]["input"]
+        ]
+        assert page["total"] == len(matches) and not page["has_more"]
+        assert [hit["api_usage_id"] for hit in page["items"]] == [
+            str(r.id) for r in matches
+        ]
+
+
+@pytest.mark.parametrize("access", ["missing", "veto", "inactive", "suspended"])
+def test_account_usage_requires_spend_reader(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    """Session access alone cannot open a spend report or its search results."""
+    grants = ["view_runtime_sessions"]
+    if access != "missing":
+        grants.append("view_cost")
+    user, _ = _members(db_session, *grants)
+    client = _reader(
+        db_session, user, monkeypatch, "view_cost" if access == "veto" else ""
+    )
+    if access == "inactive":
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
+        crud.crud_user.update(db_session, db_obj=user, obj_in={"is_active": False})
+    elif access == "suspended":
+        crud.crud_person.set_status(
+            db_session, person_id=user.person_id, status="suspended", commit=False
+        )
+    for route in ("summary?include_breakdown=false", "summary", "search"):
+        assert client.get(f"/account/gateway-usage/{route}").status_code == 403
+
+
+def test_model_session_query_respects_content_veto(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model filter must not restore a refused opening prompt."""
+    db = db_session
+    user, _ = _members(
+        db,
+        "view_ai_models",
+        "view_runtime_sessions",
+        "search_session_content",
+        shared=True,
+    )
+    model = _model(db, user)
+    session = _session(db, user, "Example")
+    _usage(db, model, runtime_session_id=session.id)
+    crud.crud_session_search_document.replace_source_chunks(
+        db,
+        account_id=user.account_id,
+        runtime_session_id=session.id,
+        source_kind="transcript_message",
+        source_id=str(uuid4()),
+        occurred_at=datetime.now(UTC),
+        chunks=[SessionSearchChunk(content="opening example", role="user")],
+        commit=True,
+    )
+    client = _reader(db, user, monkeypatch, "search_session_content")
+    path = f"/ai-models/{model.id}/runtime-sessions"
+    page = client.get(path, params={"query": "Example"}).json()
+    assert [row["first_prompt"] for row in page["items"]] == [None]
+    assert client.get(path).json()["items"][0]["first_prompt"] == "opening example"

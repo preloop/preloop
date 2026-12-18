@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import spend_groups as crud
+from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.budget import (
     crud_budget_spend,
     get_period_end,
@@ -338,6 +339,7 @@ def _groups(
     *,
     account_id: str,
     dimension: SpendDimension,
+    session_scope: ModelSessionScope | None = None,
     window: SpendWindow,
     search: Optional[str],
 ) -> tuple[list[SpendGroup], float, int]:
@@ -346,6 +348,7 @@ def _groups(
         db,
         account_id=account_id,
         dimension=dimension,
+        session_scope=session_scope,
         start=window.start,
         end=window.end,
         prior_start=window.prior_start,
@@ -420,6 +423,7 @@ def list_groups(
     *,
     account_id: str,
     dimension: SpendDimension,
+    session_scope: ModelSessionScope | None = None,
     window: SpendWindow,
     search: Optional[str],
     sort: str,
@@ -432,6 +436,7 @@ def list_groups(
         db: Database session.
         account_id: Account whose usage is read.
         dimension: Grouping.
+        session_scope: Current access to legacy run identities.
         window: Resolved window.
         search: Case-insensitive match on the group name or id.
         sort: ``amount`` (largest first) or ``name``. Unknown amounts stay
@@ -443,7 +448,12 @@ def list_groups(
         The page.
     """
     groups, known_total, unpriced_total = _groups(
-        db, account_id=account_id, dimension=dimension, window=window, search=search
+        db,
+        account_id=account_id,
+        dimension=dimension,
+        window=window,
+        search=search,
+        session_scope=session_scope,
     )
     if sort == "name":
         groups.sort(key=lambda g: (g.label.casefold(), g.key or ""))
@@ -465,12 +475,18 @@ def count_groups(
     *,
     account_id: str,
     dimension: SpendDimension,
+    session_scope: ModelSessionScope | None = None,
     window: SpendWindow,
     search: Optional[str],
 ) -> SpendGroupCount:
     """Count the groups of the same selection, as its own read."""
     groups, _, _ = _groups(
-        db, account_id=account_id, dimension=dimension, window=window, search=search
+        db,
+        account_id=account_id,
+        dimension=dimension,
+        window=window,
+        search=search,
+        session_scope=session_scope,
     )
     return SpendGroupCount(dimension=dimension, count=len(groups))
 
@@ -484,10 +500,12 @@ def list_work(
     window: SpendWindow,
     limit: int,
     offset: int,
+    session_scope: ModelSessionScope | None = None,
 ) -> SpendWorkResponse:
     """Return the runs, sessions and lone requests behind one group."""
     rows, total = crud.group_work(
         db,
+        session_scope=session_scope,
         account_id=account_id,
         dimension=dimension,
         key=key,

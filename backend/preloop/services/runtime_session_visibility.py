@@ -5,8 +5,10 @@ from typing import Any
 from fastapi import Response
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.permissions import has_permission
 from preloop.models import models
 from preloop.models.crud.gateway_usage_search_document import without_model_charges
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
 from preloop.services.execution_event_cost import without_result_cost
 from preloop.services.execution_visibility import can_view_execution_cost
@@ -28,6 +30,23 @@ def require_session_reader(db: Session, user: models.User, response: Response) -
     ensure_permission_in_oss(db, user, "view_runtime_sessions")
     private_session_response(response)
     return can_view_execution_cost(db, user)
+
+
+def can_search_session_content(db: Session, user: models.User) -> bool:
+    """Check the current content grant and account policy independently of cost."""
+    permission = "search_session_content"
+    return (
+        has_permission(user, permission, db)
+        and authorize(
+            AuthorizationContext(account_id=user.account_id, db=db, user=user),
+            permission,
+        ).allowed
+    )
+
+
+def include_opening_prompts(db: Session, user: models.User, query: str | None) -> bool:
+    """Keep normal browsing previews, but gate matching and previews on a term."""
+    return not (query or "").strip() or can_search_session_content(db, user)
 
 
 def project_session_list(

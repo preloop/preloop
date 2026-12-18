@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import flow_visibility
+from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.schemas.browser_step import BrowserStepIn
 from preloop.utils.redaction import redact_dict
 from ...utils.jsonb_sanitize import sanitize_for_jsonb

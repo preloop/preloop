@@ -8,9 +8,9 @@ they are hunting for in their own agent transcripts, which is the last kind of
 string that should be sitting in a log file. A body costs a caller nothing and
 keeps it out.
 
-Session reads require ``view_runtime_sessions``. The finder also checks
-``search_session_content`` before searching text, so a caller can still
-look up session identities when content search is unavailable.
+Session reads require ``view_runtime_sessions``. Ranked search and similarity
+also require ``search_session_content``. The finder keeps identity lookup
+available when the caller cannot search content.
 
 The semantic half embeds the query, which spends money under the account's own
 opt in and daily cap. It is still one route and one body: a mode the account
@@ -41,7 +41,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.api.auth.permissions import has_permission
 from preloop.api.common import get_account_for_user
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.crud import crud_managed_agent, crud_runtime_session
@@ -52,7 +51,6 @@ from preloop.models.crud.session_search_document import (
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
-from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.schemas.session_search import (
     SessionSearchRequest,
     SessionSearchResponse,
@@ -67,7 +65,7 @@ from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
 from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
 from preloop.services.runtime_session_visibility import (
-    private_session_response,
+    can_search_session_content,
     project_session_list,
     require_session_reader,
 )
@@ -129,6 +127,7 @@ async def search_runtime_sessions(
 
     def _query() -> SessionSearchResponse:
         # Keep the query, including the cost decision, inside the audit.
+        session_reader.require_active_member(db, current_user)
         scope_search_request(db, current_user, payload)
         found = session_search_audit.audited_search(
             db,
@@ -139,7 +138,8 @@ async def search_runtime_sessions(
                 db,
                 account_id=account.id,
                 request=payload,
-                withhold_gateway_cost=not require_session_reader(
+                owner_user_id=own_work_user_id(db, current_user),
+                withhold_gateway_cost=not _require_content_reader(
                     db, current_user, response
                 ),
             ),
@@ -210,20 +210,21 @@ async def similar_runtime_sessions(
             so a probe cannot tell an existing session of another account
             apart from one that never existed.
     """
-    session = await run_db_off_loop(
-        lambda: crud_runtime_session.get_account_session(
+
+    def _query() -> SimilarSessionsResponse:
+        session_reader.require_active_member(db, current_user)
+        session = crud_runtime_session.get_account_session(
             db,
             account_id=str(account.id),
             runtime_session_id=str(runtime_session_id),
         )
-    )
-    if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Runtime session not found",
-        )
-    similar = await run_db_off_loop(
-        lambda: session_similarity.similar_sessions(
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Runtime session not found",
+            )
+        can_view_cost = _require_content_reader(db, current_user, response)
+        similar = session_similarity.similar_sessions(
             db,
             account_id=account.id,
             runtime_session_id=runtime_session_id,
@@ -231,21 +232,19 @@ async def similar_runtime_sessions(
             max_matches_per_session=max_matches_per_session,
             window_days=window_days,
             include_match_text=include_match_text,
-            withhold_gateway_cost=not require_session_reader(
-                db, current_user, response
-            ),
+            owner_user_id=own_work_user_id(db, current_user),
+            withhold_gateway_cost=not can_view_cost,
         )
-    )
-    visible = await run_db_off_loop(
-        lambda: visible_session_ids(
+        visible = visible_session_ids(
             db, current_user, (row.runtime_session_id for row in similar.results)
         )
-    )
-    if visible is not None:
-        similar.results = [
-            row for row in similar.results if str(row.runtime_session_id) in visible
-        ]
-    return similar
+        if visible is not None:
+            similar.results = [
+                row for row in similar.results if str(row.runtime_session_id) in visible
+            ]
+        return similar
+
+    return await run_db_off_loop(_query)
 
 
 @router.post(
@@ -282,14 +281,8 @@ def find_runtime_sessions(
     if payload.sort == "cost" and not can_view_cost:
         payload = payload.model_copy(update={"sort": "last_activity"})
     owner = own_work_user_id(db, current_user)
-    permission = "search_session_content"
-    can_search_content = (
-        bool(payload.query.strip())
-        and has_permission(current_user, permission, db)
-        and authorize(
-            AuthorizationContext(account_id=account.id, db=db, user=current_user),
-            permission,
-        ).allowed
+    can_search_content = bool(payload.query.strip()) and can_search_session_content(
+        db, current_user
     )
     found = find_sessions(
         db,

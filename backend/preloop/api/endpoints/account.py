@@ -216,12 +216,14 @@ from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.services.runtime_session_visibility import (
+    can_view_session_cost,
     gateway_metadata,
+    include_opening_prompts,
     private_session_response,
     project_session_list,
     require_session_reader,
 )
-from preloop.services.execution_visibility import can_view_execution_cost
+from preloop.services.session_reader import require_active_member
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
@@ -1742,14 +1744,7 @@ def search_account_gateway_usage(
             "whether another page exists."
         ),
     ),
-    result: Optional[Literal["allowed", "failed", "rate_limited", "unpriced"]] = Query(
-        None,
-        description=(
-            "Only allowed requests, failed requests (other than rate limits), "
-            "rate-limited requests, or successful requests with no price."
-        ),
-    ),
-):
+) -> AccountGatewayUsageSearchResponse:
     """Search or list indexed gateway interactions for the current account."""
     session_scope = gateway_usage_scope(
         db, account, current_user, include_sessions=True
@@ -1862,6 +1857,9 @@ def list_account_gateway_requests(
     start, end = _traffic_window(db, account, start_date, end_date)
     items, has_more = spend_groups.list_traffic(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=True
+        ),
         account_id=str(account.id),
         start=start,
         end=end,
@@ -1909,6 +1907,9 @@ def count_account_gateway_requests(
     return TrafficCountResponse(
         count=spend_groups.count_traffic(
             db,
+            session_scope=gateway_usage_scope(
+                db, account, current_user, include_sessions=True
+            ),
             account_id=str(account.id),
             start=start,
             end=end,
@@ -4601,11 +4602,6 @@ async def merge_account_managed_agents(
     )
 
 
-def _include_opening_prompts(db: Session, user: UserModel, query: str | None) -> bool:
-    """Keep ordinary previews, but gate both prompt matching and previews on search."""
-    return not (query or "").strip() or can_search_session_content(db, user)
-
-
 @router.get("/runtime-sessions", response_model=AccountRuntimeSessionListResponse)
 @require_permission("view_runtime_sessions")
 async def list_account_runtime_sessions(
@@ -4687,6 +4683,7 @@ async def list_account_runtime_sessions(
             )
 
     def _query() -> AccountRuntimeSessionListResponse:
+        require_active_member(db, current_user)
         # Apply permission-sensitive filters and ordering before pagination.
         own_only = own_work_user_id(db, current_user)
         owner = own_only if own_only is not None else owner_user_id
@@ -4694,7 +4691,7 @@ async def list_account_runtime_sessions(
         listed = RuntimeSessionExplorerService(db).list_account_sessions(
             account=account,
             query=query,
-            include_opening_prompts=_include_opening_prompts(db, current_user, query),
+            include_opening_prompts=include_opening_prompts(db, current_user, query),
             include_related=include_related,
             session_ids=[str(value) for value in session_ids] if session_ids else None,
             session_source_type=session_source_type,
@@ -4794,6 +4791,7 @@ def search_account_runtime_session_identity(
                     + ", ".join(sorted(ARTIFACT_KINDS))
                 ),
             )
+    require_active_member(db, current_user)
     allowed = require_session_reader(db, current_user, response)
     own_only = own_work_user_id(db, current_user)
     if own_only is not None:
@@ -4802,6 +4800,7 @@ def search_account_runtime_session_identity(
     listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
         query=query,
+        include_opening_prompts=include_opening_prompts(db, current_user, query),
         sort="title_match" if name_only else "last_activity",
         session_source_type=session_source_type,
         status=status,
