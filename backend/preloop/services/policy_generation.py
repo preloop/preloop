@@ -459,8 +459,25 @@ class PolicyGenerationService:
         )
 
         document = PolicyDocument.model_validate(yaml.safe_load(yaml_text))
-        before = {tool_key(t): t for t in current.tools or []} if current else {}
-        after = {tool_key(t): t for t in document.tools or []}
+
+        def by_target(
+            policy: PolicyDocument | None,
+        ) -> dict[tuple[str, str], ToolDefinition]:
+            """Resolve wildcard entries without overriding more specific routes."""
+            entries: dict[tuple[str, str], ToolDefinition] = {}
+            for entry in policy.tools or [] if policy else []:
+                key = tool_key(entry)
+                if key[0] == "mcp":
+                    owner, _ = inventory.find(*key)
+                    if owner:
+                        key = (owner.name.lower(), entry.name)
+                    entries.setdefault(key, entry)
+                else:
+                    entries[key] = entry
+            return entries
+
+        before = by_target(current)
+        after = by_target(document)
         targets = {name.lower() for name in target_servers}
         for key in before.keys() | after.keys():
             if before.get(key) != after.get(key):
@@ -551,9 +568,9 @@ class PolicyGenerationService:
                 raise PolicyGenerationError(
                     f"Rule {rule.id} matches no current MCP tools."
                 )
-        for entry in document.tools or []:
-            old = before.get(tool_key(entry))
-            server, _ = inventory.find(entry.source, entry.name)
+        for key, entry in after.items():
+            old = before.get(key)
+            server, _ = inventory.find(*key)
             if server is None and (entry == old or not entry.enabled):
                 continue
             if server and server.name.lower() not in targets:
@@ -579,7 +596,9 @@ class PolicyGenerationService:
                 )
                 if expression == "true":
                     break
-            if not entry.conditions and entry.approval_workflow:
+            if entry.approval_workflow and not any(
+                c.enabled for c in entry.conditions or []
+            ):
                 record(entry.source, entry.name, "require_approval", new=entry != old)
 
         covered = {(m["server"].lower(), m["tool"]) for m in matches}

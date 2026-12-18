@@ -266,3 +266,50 @@ def test_scoped_preview_includes_shadowed_names_without_redirecting_calls() -> N
     [row] = result["tool_matches"]
     assert row["server"] == "Secondary" and row["shadowed"]
     assert row["write_warning"]
+
+
+def test_wildcard_entry_keeps_disabled_state_and_yields_to_specific_rule() -> None:
+    """Resolve the exposed owner once, independent of document order."""
+    server = server_fixture("Demo MCP", {"pay": None, "send_money": None})
+    inventory = ToolInventory({server.name: server})
+    policy = """
+metadata: {name: draft}
+tools:
+  - name: pay
+    source: mcp
+    enabled: false
+    conditions: [{expression: "true", action: allow}]
+  - name: send_money
+    source: Demo MCP
+    conditions: [{expression: "true", action: deny}]
+  - name: send_money
+    source: mcp
+    enabled: false
+    conditions: [{expression: "true", action: allow}]
+"""
+    rows = PolicyGenerationService.tool_matches(policy, inventory, None, "")
+    assert len(rows) == 2
+    by_name = {row["tool"]: row for row in rows}
+    assert by_name["pay"]["server"] == "Demo MCP"
+    assert not by_name["pay"]["enabled"]
+    assert by_name["pay"]["write_warning"]
+    assert by_name["send_money"]["action"] == "deny"
+    assert by_name["send_money"]["enabled"]
+
+
+def test_workflow_applies_when_no_condition_is_enabled() -> None:
+    """A disabled condition does not override the tool's approval workflow."""
+    server = server_fixture("Demo MCP", {"pay": None})
+    inventory = ToolInventory({server.name: server})
+    policy = """
+metadata: {name: draft}
+approval_workflows: [{name: Review, timeout_seconds: 300}]
+tools:
+  - name: pay
+    source: Demo MCP
+    approval_workflow: Review
+    conditions: [{expression: "true", action: allow, enabled: false}]
+"""
+    [row] = PolicyGenerationService.tool_matches(policy, inventory, None, "")
+    assert row["action"] == "require_approval"
+    assert not row["write_warning"]
