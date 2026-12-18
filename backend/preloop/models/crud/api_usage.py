@@ -13,6 +13,8 @@ from sqlalchemy import (
     ColumnElement,
     Float,
     Integer,
+    Select,
+    SQLColumnExpression,
     String,
     and_,
     case,
@@ -33,6 +35,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
 from preloop.models.crud.report_visibility import ordinary_usage
 from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
@@ -2676,7 +2679,12 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
 
     def get_cost_attribution(
-        self, db: Session, *, account_id: str, **filters: Any
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        session_scope: ModelSessionScope | None = None,
+        **filters: Any,
     ) -> list[dict[str, Any]]:
         """Group the full window once, giving flows precedence over agents.
 
@@ -2684,9 +2692,14 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         from a single narrow account lookup so duplicate bindings cannot
         multiply spend and run suffixes need no per-session prefix query.
         """
+        # Group hidden links separately, even when they share a flow or
+        # principal with visible work. Their charges still belong in Other.
+        identifiable = ordinary_usage(account_id)
+        if session_scope is not None:
+            identifiable = and_(identifiable, session_scope.condition(account_id))
         identity = [
             ApiUsage.flow_id,
-            ordinary_usage(account_id).label("identifiable"),
+            identifiable.label("identifiable"),
             *[
                 case((ApiUsage.flow_id.is_(None), col)).label(col.key)
                 for col in (
@@ -5844,6 +5857,43 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             for row in query.all()
         ]
 
+    def _hidden_imported_conversations(
+        self, account_id: str, session_scope: ModelSessionScope
+    ) -> Select[Any]:
+        """Find source keys that would identify work outside the reader's scope.
+
+        A legacy receipt can lack the session foreign key while sharing the
+        same conversation as a linked receipt. Either receipt, or a child
+        naming its parent, can fall in a different window or principal filter.
+        Push ingest also maps (source, conversation) directly to a session.
+        """
+        source = func.coalesce(ApiUsage.meta_data["import_source"].astext, "")
+        hidden = select(
+            source.label("source"), ApiUsage.conversation_id.label("conversation")
+        ).where(
+            ApiUsage.account_id == account_id,
+            ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
+            ApiUsage.conversation_id.is_not(None),
+            # A dangling typed execution can yield SQL NULL. Only a positive
+            # match on every populated link permits a conversation key.
+            and_(
+                ordinary_usage(account_id), session_scope.condition(account_id)
+            ).is_not(true()),
+        )
+        session = RuntimeSession
+        visible = ordinary_session_id(session.id, account_id)
+        if not session_scope.allowed:
+            visible = false()
+        elif session_scope.owner_user_id is not None:
+            owned = _owned_sessions(account_id, session_scope.owner_user_id)
+            visible = and_(visible, session.id.in_(owned))
+        keys = hidden.union_all(
+            select(session.session_source_type, session.session_source_id).where(
+                session.account_id == account_id, ~visible
+            )
+        ).cte()
+        return select(keys.c.source, keys.c.conversation)
+
     def get_imported_usage_by_conversation(
         self,
         db: Session,
@@ -5854,6 +5904,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         runtime_principal_id: Optional[str] = None,
         source: Optional[str] = None,
         limit: Optional[int] = 200,
+        session_scope: ModelSessionScope | None = None,
     ) -> List[Dict[str, Any]]:
         """Group imported usage by source-side conversation for thread rollup.
 
@@ -5887,6 +5938,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             runtime_principal_id: Restrict to one managed-agent principal.
             source: Restrict to one import source label.
             limit: Maximum grouped rows, newest activity first.
+            session_scope: Access to linked work, including parent conversations.
 
         Returns:
             One dict per (conversation_id, source) group, ordered by last
@@ -5895,6 +5947,14 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             to agree on their parent; MAX is a deterministic tie-break).
         """
         import_source = ApiUsage.meta_data["import_source"].astext
+        parent: SQLColumnExpression[str | None] = ApiUsage.parent_conversation_id
+        if session_scope is None:
+            visible = ordinary_usage(account_id)
+        else:
+            hidden = self._hidden_imported_conversations(account_id, session_scope)
+            source_key = func.coalesce(import_source, "")
+            visible = tuple_(source_key, ApiUsage.conversation_id).not_in(hidden)
+            parent = case((tuple_(source_key, parent).in_(hidden), None), else_=parent)
         estimated_sum = func.sum(
             case(
                 (ApiUsage.cost_basis == "estimated", ApiUsage.estimated_cost),
@@ -5909,7 +5969,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
         query = db.query(
             ApiUsage.conversation_id,
-            func.max(ApiUsage.parent_conversation_id).label("parent_conversation_id"),
+            func.max(parent).label("parent_conversation_id"),
             import_source.label("source"),
             # One conversation is one runtime session (push ingest links
             # every row to it) attributed to one managed agent; MAX picks the
@@ -5931,7 +5991,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         ).filter(
             ApiUsage.action_type == self.IMPORTED_USAGE_ACTION_TYPE,
             ApiUsage.account_id == account_id,
-            ordinary_usage(account_id),
+            visible,
             ApiUsage.conversation_id.isnot(None),
             ApiUsage.timestamp >= start_date,
             ApiUsage.timestamp < end_date,
