@@ -8,43 +8,46 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.permissions import has_permission
-from preloop.api.endpoints import session_search
+from preloop.api.endpoints import account, session_search as search_api
 from preloop.models import crud, models
 from preloop.models.crud import session_discovery
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.session_search_document import SessionSearchChunk
 from preloop.plugins import account_hooks
-from preloop.services import session_find, session_search_audit
+from preloop.services import session_find, session_search, session_search_audit
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.utils import permissions
 
-FIND = "/runtime-sessions/find"
+LIST = "/runtime-sessions"
+FIND = f"{LIST}/find"
 SEARCH = "search_session_content"
 
 
 def _reader(db: Session, user: models.User | CiAuthorizationContext) -> TestClient:
     """Exercise the decorated route with only identity and database overrides."""
     app = FastAPI()
-    app.include_router(session_search.router)
-    app.dependency_overrides[session_search.get_current_active_user] = lambda: user
-    app.dependency_overrides[session_search.get_db_session] = lambda: db
+    app.include_router(search_api.router)
+    app.include_router(account.router)
+    app.dependency_overrides[search_api.get_current_active_user] = lambda: user
+    app.dependency_overrides[search_api.get_db_session] = lambda: db
     return TestClient(app)
 
 
 def _session(
     db: Session,
     user: models.User,
-    title: str,
+    title: str | None,
     *,
     parent: models.RuntimeSession | None = None,
     principal: str | None = None,
-    role: str = "assistant",
+    role: str | None = "assistant",
 ) -> models.RuntimeSession:
-    """Keep the indexed term and excerpt out of every identity field."""
+    """Create a session with an optional, separately indexed transcript turn."""
     now = datetime.now(UTC) - timedelta(minutes=1)
     row = crud.crud_runtime_session.create(
         db,
@@ -60,6 +63,8 @@ def _session(
             "last_activity_at": now,
         },
     )
+    if role is None:
+        return row
     crud.crud_session_search_document.replace_source_chunks(
         db,
         account_id=user.account_id,
@@ -90,6 +95,193 @@ def _identity_only(page: dict[str, Any]) -> None:
     assert page["search_warning"] == (
         "Content search is unavailable. Showing identity matches."
     )
+
+
+def _list(
+    client: TestClient, method: str, query: str, **filters: Any
+) -> dict[str, Any]:
+    """Send only the search term in the body on the POST route."""
+    response = (
+        client.get(LIST, params={"query": query, **filters})
+        if method == "GET"
+        else client.post(LIST, params=filters, json={"query": query})
+    )
+    assert (
+        response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    )
+    page = response.json()
+    assert isinstance(page, dict)
+    return page
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_list_rechecks_opening_prompt_access(
+    db_session: Session,
+    test_viewer_user: models.User,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+) -> None:
+    """Only content readers can discover a session by its opening prompt."""
+    db, user = db_session, test_viewer_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    assert has_permission(user, "view_runtime_sessions", db)
+    assert not has_permission(user, SEARCH, db)
+    assert not has_permission(user, "view_cost", db)
+    agent = crud.crud_managed_agent.create_custom_agent(
+        db, account_id=user.account_id, display_name="Example", owner_user_id=user.id
+    )
+    row = _session(
+        db, user, "Indigo invoice $19", principal=agent.session_source_id, role="user"
+    )
+    crud.crud_api_usage.log_gateway_request(
+        db,
+        account_id=str(user.account_id),
+        runtime_session_id=str(row.id),
+        model_alias="example",
+        provider_name="example",
+        endpoint="/v1/example",
+        method="POST",
+        status_code=200,
+        duration=0.1,
+        prompt_tokens=30,
+        completion_tokens=4,
+        total_tokens=34,
+        estimated_cost=12.34,
+    )
+    _session(db, test_user, "Indigo", role="user")
+    client = _reader(db, user)
+    analyst = crud.crud_role.get_by_name(db, name="analyst")
+    assert analyst
+    veto = "view_cost"
+
+    def authorize(
+        context: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        """Veto cost or content independently of the role grant."""
+        assert context.account_id == user.account_id and context.user is user
+        assert context.db is db and resource is None
+        return account_hooks.Decision("deny" if action == veto else "allow")
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
+    for phase in ("viewer", "granted", "veto", "removed", "oss"):
+        if phase == "granted":
+            crud.crud_user_role.assign_role(db, user_id=user.id, role_id=analyst.id)
+        elif phase == "removed":
+            assert crud.crud_user_role.remove_role(
+                db, user_id=user.id, role_id=analyst.id
+            )
+        elif phase == "oss":
+            monkeypatch.setattr(permissions, "_plugin_require_permission", None)
+            monkeypatch.setattr(account_hooks, "_authorizer", None)
+        veto = SEARCH if phase == "veto" else "view_cost"
+        allowed = phase in {"granted", "oss"}
+        page = _list(client, method, "quasar")
+        assert page["total"] == int(allowed) and not page["has_more"]
+        identity = _list(client, method, str(row.id))
+        assert identity["total"] == 1
+        (item,) = identity["items"]
+        assert item["id"] == str(row.id) and item["title"] == "Indigo invoice $19"
+        assert item["first_prompt"] == ("quasar sample excerpt" if allowed else None)
+        assert item["token_usage"]["total_tokens"] == 34
+        assert item["estimated_cost"] == (12.34 if phase in {"veto", "oss"} else None)
+        assert [hit["id"] for hit in page["items"]] == (
+            [str(row.id)] if allowed else []
+        )
+        if allowed:
+            assert page["items"][0]["first_prompt"] == "quasar sample excerpt"
+    assert not _audits(db, user)
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_identity_list_suppresses_prompt_reads_before_paging_and_family(
+    db_session: Session,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    method: str,
+) -> None:
+    """A prompt-only hit cannot displace an identity or supply a child title."""
+    db, user = db_session, test_viewer_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    root = _session(db, user, "Quasar", role="user")
+    other = _session(db, user, "Quasar project", role=None)
+    child = _session(db, user, None, parent=root, role="user")
+    client = _reader(db, user)
+    options = {"include_related": True} if method == "GET" else {}
+    match = mocker.spy(session_discovery, "matching_opening_prompt_ids")
+    preview = mocker.spy(session_discovery, "opening_prompts")
+    for offset, row in enumerate((other, root)):
+        page = _list(client, method, " quasar ", limit=1, offset=offset, **options)
+        assert page["total"] == 2 and page["has_more"] == (offset == 0)
+        (item,) = page["items"]
+        assert item["id"] == str(row.id) and item["first_prompt"] is None
+    if method == "GET":
+        (related,) = page["related_sessions"]
+        assert related["id"] == str(child.id)
+        assert related["title"] is related["first_prompt"] is None
+    else:
+        exact = _list(client, method, "quasar", name_only=True, limit=1)
+        assert exact["total"] == 2 and exact["items"][0]["id"] == str(root.id)
+        assert exact["items"][0]["first_prompt"] is None
+    children = _list(client, method, str(child.id), parent_session_id=str(root.id))
+    assert children["items"][0]["title"] is None
+    match.assert_not_called()
+    preview.assert_not_called()
+
+    plain = _list(client, method, " \t ")
+    assert plain["total"] == 3
+    assert plain["items"][0]["first_prompt"] == "quasar sample excerpt"
+    if method == "GET":
+        unfiltered = client.get(LIST).json()
+        assert unfiltered["total"] == 3
+        assert unfiltered["items"][0]["first_prompt"] == "quasar sample excerpt"
+    assert client.get(f"{LIST}/{root.id}").json()["session"]["first_prompt"]
+    assert not _audits(db, user)
+
+
+@pytest.mark.parametrize("access", ["viewer", "veto", "granted"])
+def test_keyword_search_checks_content_inside_the_audit(
+    db_session: Session,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+    access: str,
+) -> None:
+    """A refusal must stop ranking and produce exactly one private audit row."""
+    db, user = db_session, test_viewer_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    if access != "viewer":
+        analyst = crud.crud_role.get_by_name(db, name="analyst")
+        assert analyst
+        crud.crud_user_role.assign_role(db, user_id=user.id, role_id=analyst.id)
+    monkeypatch.setattr(
+        account_hooks,
+        "_authorizer",
+        lambda ctx, action, resource: account_hooks.Decision(
+            "deny" if access == "veto" and action == SEARCH else "allow",
+            reason="internal detail",
+        ),
+    )
+    row = _session(db, user, "Indigo")
+    client = _reader(db, user)
+    rank = mocker.spy(session_search, "search_sessions")
+    response = client.post(
+        f"{LIST}/search", json={"query": "quasar", "mode": "keyword"}
+    )
+    (audit,) = _audits(db, user)
+    assert audit.details and audit.user_id == user.id
+    assert audit.details["query_hash"] == session_search_audit.query_hash("quasar")
+    assert not audit.details["query_text_stored"]
+    assert "quasar" not in str(audit.details) and "excerpt" not in str(audit.details)
+    if access == "granted":
+        assert response.status_code == 200 and audit.status == "success"
+        assert response.json()["results"][0]["runtime_session_id"] == str(row.id)
+        rank.assert_called_once()
+    else:
+        assert response.status_code == 403 and audit.status == "denied"
+        assert "internal detail" not in response.text and "quasar" not in response.text
+        rank.assert_not_called()
 
 
 def test_finder_rechecks_grant_and_audits_each_decision(
@@ -305,7 +497,6 @@ def test_search_grant_does_not_expand_work_or_cost_scope(
         """Grant corpus search without the analyst's other permissions."""
         return (member.id == user.id and name == SEARCH) or holds(db, member, name)
 
-    monkeypatch.setattr(permissions, "user_holds_permission", add_search)
     account = crud.crud_account.get(db, id=user.account_id)
     assert account
     crud.crud_account.update(
@@ -314,9 +505,21 @@ def test_search_grant_does_not_expand_work_or_cost_scope(
     agent = crud.crud_managed_agent.create_custom_agent(
         db, account_id=user.account_id, display_name="Example", owner_user_id=user.id
     )
-    mine = _session(db, user, "Review", principal=agent.session_source_id)
-    hidden = _session(db, user, "Other", parent=mine)
+    mine = _session(db, user, "Review", principal=agent.session_source_id, role="user")
+    hidden = _session(db, user, "Other", parent=mine, role="user")
     client = _reader(db, user)
+    for method in ("GET", "POST"):
+        page = _list(client, method, "custom", owner_user_id=str(uuid4()), limit=1)
+        assert page["total"] == 1 and not page["has_more"]
+        assert page["items"][0]["id"] == str(mine.id)
+        assert page["items"][0]["first_prompt"] is None
+        assert _list(client, method, str(hidden.id))["total"] == 0
+    monkeypatch.setattr(permissions, "user_holds_permission", add_search)
+    for method in ("GET", "POST"):
+        page = _list(client, method, "quasar", limit=1)
+        assert page["total"] == 1 and not page["has_more"]
+        assert page["items"][0]["id"] == str(mine.id)
+        assert page["items"][0]["cost_withheld"]
     response = client.post(FIND, json={"query": "quasar", "limit": 1})
     assert response.status_code == 200 and str(hidden.id) not in response.text
     page = response.json()
