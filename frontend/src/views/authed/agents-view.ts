@@ -22,6 +22,7 @@ import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { formatUsd } from '../../utils/money';
+import { flowAmount, flowPrice } from './flow-price';
 import {
   type AgentAccess,
   AGENT_SNAPSHOT_PREFIX,
@@ -36,7 +37,14 @@ import {
 } from './agent-spend';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
-import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  unsafeCSS,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { Router } from '../../router';
 import { styleMap } from 'lit/directives/style-map.js';
 import { customElement, state } from 'lit/decorators.js';
@@ -348,6 +356,8 @@ function withoutFlowSpend(flow: FlowSummary): FlowSummary {
     execution_stats: flow.execution_stats && {
       ...flow.execution_stats,
       estimated_cost: null,
+      unpriced_requests: null,
+      token_usage: null,
     },
   };
 }
@@ -4043,8 +4053,10 @@ export class AgentsView extends LitElement {
           modelId: item.ai_model_id || null,
           modelGated: Boolean(item.ai_model_id),
           requests: stats.total_execs || 0,
-          tokenUsage: stats.token_usage || null,
-          spend: this.access?.canSpend ? stats.estimated_cost || 0 : null,
+          tokenUsage: this.access?.canSpend ? stats.token_usage || null : null,
+          spend: this.access?.canSpend
+            ? flowAmount(stats.estimated_cost)
+            : null,
           withoutSubscriptions: null,
           lastSeen: stats.last_seen_at || null,
           source: item,
@@ -4259,12 +4271,14 @@ export class AgentsView extends LitElement {
         width: 110,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
-        value: (row) => row.spend ?? Number.NEGATIVE_INFINITY,
+        value: (row) =>
+          row.spend ?? (row.isFlow ? undefined : Number.NEGATIVE_INFINITY),
+        sortUndefined: 'last',
         searchText: () => '',
         cell: (row) =>
-          renderSpend(
-            row.isFlow ? spendFigure(row.spend) : agentSpend(row.source)
-          ),
+          row.isFlow
+            ? this.renderFlowSpend(row.source)
+            : renderSpend(agentSpend(row.source)),
       },
       {
         id: 'without_subscriptions',
@@ -4379,6 +4393,16 @@ export class AgentsView extends LitElement {
     this.navigateToCardTarget(event.detail.row.detailUrl);
   };
 
+  private renderFlowSpend(flow: FlowSummary): TemplateResult {
+    const stats = this.access?.canSpend ? flow.execution_stats : null;
+    const price = flowPrice(
+      stats?.estimated_cost,
+      stats?.unpriced_requests,
+      true
+    );
+    return price === nothing ? renderSpend(spendFigure(null)) : price;
+  }
+
   private renderAgentCard(item: any) {
     const isFlow =
       'flow_status' in item || ('name' in item && !('display_name' in item));
@@ -4410,12 +4434,8 @@ export class AgentsView extends LitElement {
         : null
       : flowNode?.execution_stats?.total_execs || 0;
     const spend = agent
-      ? agentSpend(agent)
-      : spendFigure(
-          this.access?.canSpend
-            ? flowNode?.execution_stats?.estimated_cost || 0
-            : null
-        );
+      ? renderSpend(agentSpend(agent))
+      : this.renderFlowSpend(item);
     const model = agent
       ? this.getAgentModelPresentation(agent)
       : {
@@ -4680,7 +4700,7 @@ export class AgentsView extends LitElement {
           </details>
           <div class="metric-row">
             <span class="label">Estimated spend</span>
-            <span class="value numeric">${renderSpend(spend)}</span>
+            <span class="value numeric">${spend}</span>
           </div>
 
           <div class="metric-row">
@@ -4876,12 +4896,8 @@ export class AgentsView extends LitElement {
                     ? item.execution_stats?.total_execs || 0
                     : 0;
                   const spend = agent
-                    ? agentSpend(agent)
-                    : spendFigure(
-                        this.access?.canSpend
-                          ? item.execution_stats?.estimated_cost || 0
-                          : null
-                      );
+                    ? renderSpend(agentSpend(agent))
+                    : this.renderFlowSpend(item);
                   const lastSeenFlow = isFlow
                     ? item.execution_stats?.last_seen_at
                     : null;
@@ -5227,7 +5243,7 @@ export class AgentsView extends LitElement {
                                 style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
                                 >Spend</span
                               >
-                              <strong>${renderSpend(spend)}</strong>
+                              <strong>${spend}</strong>
                             </div>
                             <div
                               style="display: flex; flex-direction: column; text-align: right;"

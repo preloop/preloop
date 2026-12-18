@@ -1577,7 +1577,7 @@ describe('FlowsView', () => {
       // the window. One period, one story: the cell says nothing rather than
       // printing money next to "No run in the last 30d".
       expect(nightly?.runs).to.equal(0);
-      expect(nightly?.cost).to.equal(0);
+      expect(nightly?.cost).to.equal(null);
 
       const row = [
         ...(element.shadowRoot?.querySelectorAll('tbody tr.flow-row') || []),

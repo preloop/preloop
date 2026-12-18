@@ -3956,19 +3956,22 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 ``estimated_cost=None`` instead.
 
         Returns:
-            One row per flow that has ever executed.
+            One row per flow that has ever executed. Lifetime and window costs
+            sum only priced USD receipts. Null means no priced receipt. A positive
+            unpriced request count alongside a number makes it a subtotal.
         """
         if not flow_ids:
             return []
 
-        from sqlalchemy import func, case
         from preloop.models.crud.api_usage import (
             cache_split_columns,
             cache_split_from_row,
             exclude_replay_usage_condition,
+            flow_price_columns,
         )
-        from preloop.models.models.api_usage import ApiUsage
         from preloop.services.flow_failure_category import FAILURE_STATUSES
+
+        receipt = models.ApiUsage
 
         # Fetch execution stats
         exec_stats = (
@@ -3997,52 +4000,34 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         # summed beside the money because a row that states spend and leaves
         # the token cell empty reads as "we measured nothing" on traffic we
         # did measure (the agents list asks for these lifetime figures).
+        usage_columns = (
+            *flow_price_columns(),
+            func.coalesce(func.sum(receipt.prompt_tokens), 0).label("prompt_tokens"),
+            func.coalesce(func.sum(receipt.completion_tokens), 0).label(
+                "completion_tokens"
+            ),
+            func.coalesce(func.sum(receipt.total_tokens), 0).label("total_tokens"),
+            *cache_split_columns(),
+        )
         cost_stats = []
         if include_lifetime_usage:
             cost_stats = (
-                db.query(
-                    ApiUsage.flow_id,
-                    func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                        "estimated_cost"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label(
-                        "prompt_tokens"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
-                        "completion_tokens"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.total_tokens), 0).label(
-                        "total_tokens"
-                    ),
-                    *cache_split_columns(),
-                )
+                db.query(receipt.flow_id, *usage_columns)
                 .filter(
-                    ApiUsage.flow_id.in_(flow_ids),
-                    ApiUsage.action_type == "model_gateway",
+                    receipt.flow_id.in_(flow_ids),
+                    receipt.action_type == "model_gateway",
                     # Replay-validation traffic is not the flow's spend. The
                     # Overview usage summary and the per-execution aggregation
                     # both exclude it, so this had to as well or the same window
                     # would read differently in two places.
                     exclude_replay_usage_condition(),
                 )
-                .group_by(ApiUsage.flow_id)
+                .group_by(receipt.flow_id)
                 .all()
             )
 
-        cost_map = {str(row.flow_id): row.estimated_cost for row in cost_stats}
-        # Lifetime tokens, split the same way the windowed figures are, so a
-        # caller that asks for no window still gets volume before price.
-        token_map = {
-            str(row.flow_id): GatewayTokenUsage.from_row(
-                {
-                    "prompt_tokens": int(row.prompt_tokens or 0),
-                    "completion_tokens": int(row.completion_tokens or 0),
-                    "total_tokens": int(row.total_tokens or 0),
-                    **cache_split_from_row(row),
-                }
-            ).model_dump()
-            for row in cost_stats
-        }
+        lifetime = {str(row.flow_id): row for row in cost_stats}
+        window_usage: Dict[str, Any] = {}
 
         window_map: Dict[str, Dict[str, Any]] = {}
         if start_date is not None:
@@ -4110,37 +4095,26 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             # being flattened back into that join, and drops executions with
             # no usage, exactly as the inner join did.
             per_execution = (
-                select(
-                    func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
-                    func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label(
-                        "prompt_tokens"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
-                        "completion_tokens"
-                    ),
-                    func.coalesce(func.sum(ApiUsage.total_tokens), 0).label(
-                        "total_tokens"
-                    ),
-                    *cache_split_columns(),
-                )
+                select(*usage_columns)
                 .where(
-                    ApiUsage.flow_execution_id == self.model.id,
-                    ApiUsage.action_type == "model_gateway",
+                    receipt.flow_execution_id == self.model.id,
+                    receipt.action_type == "model_gateway",
                     exclude_replay_usage_condition(),
                 )
-                .group_by(ApiUsage.flow_execution_id)
+                .group_by(receipt.flow_execution_id)
                 .lateral("per_execution")
             )
 
-            def _total(column: str, default: Any = 0) -> Any:
+            def _total(column: str) -> Any:
                 return func.coalesce(
-                    func.sum(getattr(per_execution.c, column)), default
+                    func.sum(getattr(per_execution.c, column)), 0
                 ).label(column)
 
             window_cost = db.execute(
                 select(
                     self.model.flow_id,
-                    _total("estimated_cost", 0.0),
+                    func.sum(per_execution.c.estimated_cost).label("estimated_cost"),
+                    _total("unpriced_requests"),
                     _total("prompt_tokens"),
                     _total("completion_tokens"),
                     _total("total_tokens"),
@@ -4156,30 +4130,12 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 )
                 .group_by(self.model.flow_id)
             ).all()
-            window_cost_map = {
-                str(row.flow_id): float(row.estimated_cost or 0.0)
-                for row in window_cost
-            }
-            # Tokens for the same window as the cost, so the flows list can
-            # lead with volume and price it second.
-            window_token_map = {
-                str(row.flow_id): GatewayTokenUsage.from_row(
-                    {
-                        "prompt_tokens": int(row.prompt_tokens or 0),
-                        "completion_tokens": int(row.completion_tokens or 0),
-                        "total_tokens": int(row.total_tokens or 0),
-                        **cache_split_from_row(row),
-                    }
-                ).model_dump()
-                for row in window_cost
-            }
+            window_usage = {str(row.flow_id): row for row in window_cost}
             for row in window_stats:
                 window_map[str(row.flow_id)] = {
                     "runs": int(row.runs or 0),
                     "failed": int(row.failed or 0),
                     "last_run_at": row.last_run_at,
-                    "cost": window_cost_map.get(str(row.flow_id), 0.0),
-                    "token_usage": window_token_map.get(str(row.flow_id)),
                 }
             for flow_key, row in skipped_map.items():
                 window = window_map.setdefault(
@@ -4188,43 +4144,49 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "runs": 0,
                         "failed": 0,
                         "last_run_at": None,
-                        "cost": 0.0,
-                        "token_usage": None,
                     },
                 )
                 window["skipped_count"] = int(row.skipped or 0)
                 window["last_skipped_at"] = row.last_skipped_at
 
         class FlowStatResponse:
-            def __init__(self, row):
+            def __init__(self, row: Any) -> None:
                 self.flow_id = row.flow_id
                 self.total_execs = row.total_execs
                 self.running_execs = row.running_execs
                 self.last_seen_at = row.last_seen_at
-                self.estimated_cost = (
-                    cost_map.get(str(row.flow_id), 0.0)
-                    if include_lifetime_usage
-                    else None
+                key = str(row.flow_id)
+                all_time = lifetime.get(key)
+                self.estimated_cost = all_time.estimated_cost if all_time else None
+                self.unpriced_requests = (
+                    int(all_time.unpriced_requests) if all_time else None
                 )
                 self.since = start_date
-                window = window_map.get(str(row.flow_id))
-                # A flow with no run in the window is a real answer (0 runs,
-                # 0 failed, no spend), not a missing one.
+                window = window_map.get(key)
                 self.runs = window["runs"] if window else 0
                 self.failed = window["failed"] if window else 0
                 self.last_run_at = window["last_run_at"] if window else None
-                self.cost = window["cost"] if window else 0.0
+                period = window_usage.get(key) if self.runs else None
+                self.cost = period.estimated_cost if period else None
+                self.window_unpriced_requests = (
+                    int(period.unpriced_requests) if period else None
+                )
                 self.skipped_count = (window or {}).get("skipped_count", 0)
                 self.last_skipped_at = (window or {}).get("last_skipped_at")
-                # Tokens are always measured over the same period as the
-                # counts beside them: the window when one was asked for (None
-                # there means "no run in this window", not "no tokens"), the
-                # lifetime otherwise, so a caller that shows lifetime spend
-                # can show the lifetime volume that earned it.
-                if start_date is not None:
-                    self.token_usage = window.get("token_usage") if window else None
-                else:
-                    self.token_usage = token_map.get(str(row.flow_id))
+                # Keep the measured volume even if none of it has a price.
+                usage = period if start_date is not None else all_time
+                self.token_usage = (
+                    GatewayTokenUsage.from_row(
+                        {
+                            "prompt_tokens": int(usage.prompt_tokens or 0),
+                            "completion_tokens": int(usage.completion_tokens or 0),
+                            "total_tokens": int(usage.total_tokens or 0),
+                            **cache_split_from_row(usage),
+                        }
+                    ).model_dump()
+                    if usage
+                    else None
+                )
 
         return [FlowStatResponse(row) for row in exec_stats]
 

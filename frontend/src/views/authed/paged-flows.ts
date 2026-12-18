@@ -76,6 +76,9 @@ function project(summary: FlowSummary, usage: boolean): FlowListItem {
           runs: stats.runs,
           failed: stats.failed,
           cost: usage ? stats.cost : null,
+          window_unpriced_requests: usage
+            ? stats.window_unpriced_requests
+            : null,
           token_usage: usage ? stats.token_usage : null,
           total_execs: stats.total_execs,
           running_execs: stats.running_execs,
@@ -87,7 +90,7 @@ function project(summary: FlowSummary, usage: boolean): FlowListItem {
             end_time: last.end_time,
           },
         }
-      : undefined,
+      : stats,
   });
 }
 

@@ -24,7 +24,7 @@ import {
 } from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../utils/money';
+import { flowAmount, flowPrice } from './flow-price';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -164,7 +164,9 @@ function withoutUsage(row: FlowListItem): FlowListItem {
         execution_stats: {
           ...stats,
           estimated_cost: null,
+          unpriced_requests: null,
           cost: null,
+          window_unpriced_requests: null,
           token_usage: null,
         },
       }
@@ -334,6 +336,7 @@ export interface FlowListRow {
    */
   tokenUsage: GatewayTokenUsage | null;
   cost: number | null;
+  unpricedRequests?: number | null;
   /** True when runs, failed and cost all come from the server's window. */
   countsFromServer: boolean;
   source: FlowListItem;
@@ -436,6 +439,8 @@ export function sortFlowListRows(
 ): FlowListRow[] {
   const sign = direction === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {
+    if (key === 'cost' && (a.cost === null) !== (b.cost === null))
+      return a.cost === null ? 1 : -1;
     const result = compareFlowRowsByKey(a, b, key);
     // Same value: fall back to the name so the order never shuffles between
     // renders of the same data.
@@ -1919,20 +1924,8 @@ export class FlowsView extends LitElement {
       const rowFailed = countsFromServer
         ? Number(stats?.failed || 0)
         : entry?.failed || 0;
-      // Zero runs in the window means zero spend in the window. Printing a
-      // figure next to "No run in the last 30d" is how the list came to
-      // contradict itself.
-      const rowCost =
-        !this.canViewCost || !countsFromServer || stats?.cost == null
-          ? null
-          : rowRuns > 0
-            ? stats.cost
-            : 0;
-      // The same rule for tokens: only a measured window can state them.
-      const rowTokens =
-        this.canViewCost && countsFromServer && rowRuns > 0
-          ? (stats?.token_usage ?? null)
-          : null;
+      // Never use a lifetime figure or a sample to fill a missing window.
+      const showUsage = this.canViewCost && countsFromServer && rowRuns > 0;
       const trigger =
         this.paged && flow.trigger_event_source === 'manual'
           ? { label: 'Manual', title: 'This flow runs when someone starts it.' }
@@ -1964,8 +1957,9 @@ export class FlowsView extends LitElement {
           null,
         runs: stats === null ? null : rowRuns,
         failed: stats === null ? null : rowFailed,
-        tokenUsage: rowTokens,
-        cost: rowCost,
+        tokenUsage: showUsage ? (stats?.token_usage ?? null) : null,
+        cost: showUsage ? flowAmount(stats?.cost) : null,
+        unpricedRequests: showUsage ? stats?.window_unpriced_requests : null,
         countsFromServer,
         source: flow,
       };
@@ -3259,14 +3253,13 @@ export class FlowsView extends LitElement {
         pickerLabel: 'Estimated cost',
         numeric: true,
         sort: 'number',
-        value: (row) => row.cost,
+        value: (row) => row.cost ?? undefined,
+        sortUndefined: 'last',
         searchText: () => '',
         cellTitle: () => `Estimated spend, last ${this.rangeLabel}`,
         cell: (row) =>
-          row.cost != null && row.countsFromServer && (row.runs ?? 0) > 0
-            ? html`<span title=${formatUsdExact(row.cost)}
-                >${formatUsd(row.cost)}</span
-              >`
+          row.cost !== null || row.unpricedRequests
+            ? flowPrice(row.cost, row.unpricedRequests, true)
             : html`<span class="muted-cell">-</span>`,
       },
     ];
@@ -3428,10 +3421,9 @@ export class FlowsView extends LitElement {
                 </span>`
           }
           ${
-            row.cost != null && row.countsFromServer && (row.runs ?? 0) > 0
+            row.cost !== null || row.unpricedRequests
               ? html`<span class="stat-item"
-                  >${html`<span title=${formatUsdExact(row.cost)}>${formatUsd(row.cost)}</span>`}
-                  est.</span
+                  >${flowPrice(row.cost, row.unpricedRequests)}</span
                 >`
               : nothing
           }

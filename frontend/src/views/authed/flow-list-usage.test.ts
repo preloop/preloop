@@ -46,7 +46,14 @@ describe('Flow list usage', () => {
     localStorage.setItem('preloop.flows.view_mode', 'list');
     permissions = granted;
     reads = [];
-    page = async () => reply([summary({ cost: 1.25, token_usage: usage })]);
+    page = async () =>
+      reply([
+        summary({
+          cost: 1.25,
+          window_unpriced_requests: 1,
+          token_usage: usage,
+        }),
+      ]);
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       expect(init?.method || 'GET').to.equal('GET');
@@ -117,6 +124,22 @@ describe('Flow list usage', () => {
       expect(view.rows.every((row) => row.failed === 1)).to.be.true;
     });
 
+    it(`${frame} keeps unpriced requests separate from private history`, async () => {
+      page = async () =>
+        reply([
+          summary({ cost: null, window_unpriced_requests: 1 }),
+          { ...summary({}), id: 'private', execution_stats: null },
+        ]);
+      const view = await mount(paged);
+      await waitUntil(() => view.rows.length === 2);
+      const [unpriced, hidden] = view.rows;
+      expect(unpriced.unpricedRequests).to.equal(1);
+      expect(unpriced.cost).to.equal(null);
+      expect(hidden.runs).to.equal(null);
+      expect(hidden.cost).to.equal(null);
+      expect(hidden.unpricedRequests).to.equal(null);
+    });
+
     it(`${frame} drops usage and secondary sorting on reduction`, async () => {
       history.replaceState(null, '', '?sort=-runs,cost,-tokens');
       const view = await mount(paged);
@@ -145,25 +168,38 @@ describe('Flow list usage', () => {
     it(`${frame} withdraws both values during renewal and rejects a late read`, async () => {
       const view = await mount(paged);
       await waitUntil(() => view.rows[0]?.cost === 1.25);
+      expect(view.rows[0].unpricedRequests).to.equal(1);
       let release!: (response: Response) => void;
       page = () => new Promise((resolve) => (release = resolve));
       const pending = paged ? view.refreshExecutions() : view.loadData();
       await waitUntil(() => !!release);
       permissions = viewer;
-      page = async () => reply([summary({ cost: 9, token_usage: usage })]);
+      page = async () =>
+        reply([
+          summary({ cost: 9, window_unpriced_requests: 2, token_usage: usage }),
+        ]);
       invalidateApiCaches('refresh');
       expect(view.rows).to.be.empty;
       await waitUntil(() => view.rows[0]?.runs === 2);
       expect(view.rows[0].cost).to.equal(null);
       expect(view.rows[0].tokenUsage).to.equal(null);
+      expect(view.rows[0].unpricedRequests).to.equal(null);
       permissions = granted;
-      page = async () => reply([summary({ cost: 0, token_usage: usage })]);
+      page = async () =>
+        reply([
+          summary({ cost: 0, window_unpriced_requests: 0, token_usage: usage }),
+        ]);
       invalidateApiCaches('refresh');
       await waitUntil(() => view.rows[0]?.cost === 0);
-      release(reply([summary({ cost: 8, token_usage: usage })]));
+      release(
+        reply([
+          summary({ cost: 8, window_unpriced_requests: 3, token_usage: usage }),
+        ])
+      );
       await pending;
       await nextFrame();
       expect(view.rows[0].cost).to.equal(0);
+      expect(view.rows[0].unpricedRequests).to.equal(0);
       expect(view.rows[0].tokenUsage).to.deep.equal(usage);
     });
 
@@ -185,7 +221,7 @@ describe('Flow list usage', () => {
       value.includes('flow-1')
     );
     expect(saved).to.be.a('string');
-    expect(saved).not.to.match(/1\.25|total_tokens/);
+    expect(saved).not.to.match(/1\.25|total_tokens|unpriced_requests/);
     let release!: (response: Response) => void;
     page = () => new Promise((resolve) => (release = resolve));
     const pending = view.loadData();
@@ -197,10 +233,15 @@ describe('Flow list usage', () => {
     permissions = granted;
     invalidateUserProfileCache();
     await getUserProfile();
-    release(reply([summary({ cost: 9, token_usage: usage })]));
+    release(
+      reply([
+        summary({ cost: 9, window_unpriced_requests: 2, token_usage: usage }),
+      ])
+    );
     await pending;
     expect(view.rows[0]?.cost).to.equal(null);
     expect(view.rows[0]?.tokenUsage).to.equal(null);
+    expect(view.rows[0]?.unpricedRequests).to.equal(null);
     page = async () => reply([summary({ cost: 2, token_usage: usage })]);
     await view.loadData();
     expect(view.rows[0].cost).to.equal(2);

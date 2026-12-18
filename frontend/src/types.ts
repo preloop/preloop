@@ -113,6 +113,8 @@ export interface FlowExecutionStats {
   last_seen_at?: string | null;
   /** All-time spend. Null on a windowed `/flows/summary` read, which skips it. */
   estimated_cost?: number | null;
+  /** Lifetime requests without a USD price. A positive count qualifies a subtotal. */
+  unpriced_requests?: number | null;
   /**
    * Tokens over the same period as the counts beside them: the window when
    * `stats_since` was asked for, all time otherwise. Null means "nothing
@@ -128,6 +130,8 @@ export interface FlowExecutionStats {
   runs?: number;
   failed?: number;
   cost?: number | null;
+  /** Same coverage as above, for the requested window only. */
+  window_unpriced_requests?: number | null;
   last_run_at?: string | null;
 }
 
