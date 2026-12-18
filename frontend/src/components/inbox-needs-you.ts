@@ -217,6 +217,15 @@ export function needsYouLabel(shown: number, total: number): string {
 /** Placeholder rows while the routed count is still unknown. */
 const UNKNOWN_SHAPES = ['agent', 'agent', 'agent'];
 
+type Page = { rows: InboxRow[]; more: boolean };
+type Badge = Pick<InboxCounts, 'waiting' | 'partial'>;
+type Slot = InboxRow | { height: number };
+
+/** A measured border box in layout pixels, including at fractional zoom. */
+function cssHeight(el: HTMLElement): number {
+  return el.getBoundingClientRect().height / (el.currentCSSZoom || 1);
+}
+
 /**
  * Needs you on Home: one amber strip with up to three routed items open.
  *
@@ -245,6 +254,25 @@ export class InboxNeedsYou extends LitElement {
   @state() private partial = false;
   @state() private loaded = false;
   @state() private failed = false;
+  /**
+   * The strip's height, kept for this visit, once controls below it became
+   * usable before its rows arrived. Late rows then fill this place (scrolling
+   * if they need more) instead of moving those controls; Show in full gives
+   * the strip its natural height on request. A verified zero still clears.
+   */
+  @state() private place?: number;
+  /** The kept place holds more than it shows. */
+  @state() private overflowing = false;
+  private counted = false;
+  /** Only unchanged rows may keep their old positions until Show latest. */
+  @state() private pending?: Slot[];
+  private focusLatest = false;
+  /** A previously absent strip has no space above the live plan. */
+  private collapsed = false;
+  private reportedDeferred = false;
+  /** Keep a late policy result from shifting already usable routed rows. */
+  private policyHeight?: number;
+  private policyId?: string;
   /** The last visit's measured rows, used only at the same strip width. */
   private sizes?: SavedSizes;
   private fit = false;
@@ -270,21 +298,41 @@ export class InboxNeedsYou extends LitElement {
     this.pageShapes = false;
     this.total = 0;
     this.loaded = false;
+    this.place = undefined;
+    this.counted = false;
+    this.focusLatest = false;
+    this.pending = undefined;
+    this.policyHeight = undefined;
+    this.policyId = undefined;
+    this.collapsed = false;
+    this.announcedSize = false;
+    this.failed = false;
+    this.partial = false;
   };
-  private readonly reload = () => {
+  private readonly reload = (event?: Event) => {
     if (this.cache?.disposed) return;
     this.cache?.invalidate('console.home.inbox');
-    void this.load();
+    void this.load(event?.type === INBOX_CHANGED_EVENT);
   };
   private readonly onCount = (event: Event) => {
     const count = (event as CustomEvent<number>).detail;
     if (typeof count === 'number' && this.loaded) {
+      const wasEmpty = this.total === 0;
       const routed =
         event instanceof InboxCountEvent && routedInboxBadge(this.cache);
       this.total = routed ? routed.waiting : count;
       this.partial = routed
         ? !!routed.partial
         : event instanceof InboxCountEvent && event.partial;
+      // A later positive count alone can never re-authorize old decisions.
+      if (!this.total && this.pool.length) {
+        this.cache?.invalidate('console.home.inbox');
+        this.show([], { waiting: 0, partial: this.partial });
+      } else if (wasEmpty && this.total > 0 && !this.abort) {
+        // A live count (including an optimistic rollback) can bring work
+        // back. Only a fresh scoped page may supply its controls.
+        void this.load(true);
+      }
     }
   };
 
@@ -334,16 +382,66 @@ export class InboxNeedsYou extends LitElement {
       .count {
         color: var(--console-meta-color);
         font-variant-numeric: tabular-nums;
-        /* Shrinks and wraps before the links do. */
+        /* Shrinks before the links do, on one line: a later count cannot
+           change the header's height under usable rows. */
         min-inline-size: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
       }
       header a {
         margin-inline-start: auto;
       }
+      /* Scroll only if late rows outgrow the space above live controls. */
+      section.kept {
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+      }
+      section.kept > header {
+        flex: none;
+      }
+      .kept-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      .kept-body:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
+      .policy-place {
+        overflow: auto;
+      }
+      article.stale {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        overflow: hidden;
+      }
+      header .full,
+      header .latest {
+        position: relative;
+        flex: none;
+        white-space: nowrap;
+      }
+      /* A 44 px target without a taller header. */
+      header .full::after,
+      header .latest::after {
+        content: '';
+        position: absolute;
+        inset-inline: 0;
+        top: 50%;
+        height: 44px;
+        transform: translateY(-50%);
+      }
       header .show {
         margin-inline-start: auto;
       }
-      /* The links keep one line each; the count wraps instead. */
+      /* Keep both links on one line. */
       header .show,
       header a {
         flex: none;
@@ -648,19 +746,107 @@ export class InboxNeedsYou extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.collapsed = false;
     this.cache = currentConsoleSession()?.cache;
     this.unbind = this.cache?.onDispose(this.clear);
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     this.shapes = this.cache?.disposed ? [] : savedShapes(this.cache);
     this.sizes = this.cache?.disposed ? undefined : savedSizes(this.cache);
-    this.observer = new ResizeObserver(() => this.measure());
+    this.observer = new ResizeObserver(() => {
+      this.measure();
+      this.checkOverflow();
+    });
     this.observer.observe(this);
     this.pageShapes = false;
     this.hiddenIds = hiddenFromHome(this.cache);
     const counts = this.cache?.peek<InboxCounts>(inboxCountKey({}))?.value;
     if (counts) this.reserve(counts);
-    void this.load();
+    void this.load(true);
+  }
+
+  /**
+   * Controls below the strip are usable from now on: keep the strip's
+   * present height for this visit, so rows that arrive later cannot move
+   * them. Nothing to keep once the rows, an error or nothing are on show.
+   */
+  holdPlace(): void {
+    if (this.hidden) {
+      this.collapsed = true;
+      return;
+    }
+    if (this.loaded || this.failed || this.place !== undefined) return;
+    // At the deadline an unknown queue might still be empty. Release its
+    // skeleton before enabling the controls below, just as for a known zero.
+    if (
+      !this.sized &&
+      !this.counted &&
+      !routedInboxBadge(this.cache) &&
+      !this.policies.visible
+    ) {
+      this.collapsed = true;
+      this.requestUpdate();
+      return;
+    }
+    const height = cssHeight(this);
+    if (height > 0) this.place = height;
+  }
+
+  /** A new result needs an explicit reveal if there was no strip to fill. */
+  get deferred(): boolean {
+    return (
+      this.collapsed &&
+      this.hasContent &&
+      (this.loaded || this.failed || this.policies.visible)
+    );
+  }
+
+  /** Expand in response to a deliberate action, keeping focus in the queue. */
+  reveal = async (): Promise<void> => {
+    const policy =
+      this.policies.visible &&
+      !this.renderRoot.querySelector('[data-policy-review]');
+    this.collapsed = false;
+    this.place = undefined;
+    this.overflowing = false;
+    this.pending = undefined;
+    this.policyHeight = undefined;
+    this.policyId = undefined;
+    this.requestUpdate();
+    await this.updateComplete;
+    if (this.rows.length && !policy) await this.focusAfter(0);
+    else {
+      const target =
+        this.renderRoot.querySelector<HTMLElement>(
+          '[data-policy-review], [data-policy-retry], button.show, p button'
+        ) ?? this.renderRoot.querySelector('a');
+      target?.focus();
+    }
+  };
+
+  /**
+   * Keep the old layout, never an old grant. A page may narrow the evidence
+   * or action rights without changing the underlying item's revision.
+   */
+  private keepSlots(next: InboxRow[]): void {
+    const slots = this.pending ?? this.rows;
+    const same = (a: InboxRow, b?: InboxRow) =>
+      a.id === b?.id && JSON.stringify(a) === JSON.stringify(b);
+    if (
+      slots.length === next.length &&
+      slots.every((row, i) => 'id' in row && same(row, next[i]))
+    )
+      return;
+    const articles =
+      this.renderRoot.querySelectorAll<HTMLElement>('.rows > article');
+    this.pending = slots.map((row, i) => {
+      if (!('id' in row)) return row;
+      const fresh = next.find((item) => same(row, item));
+      if (fresh) return fresh;
+      const article = articles[i];
+      if (article?.matches(':focus-within')) this.focusLatest = true;
+      return { height: article ? cssHeight(article) : 0 };
+    });
   }
 
   // A count can establish a uniform queue. For a mixed queue only the
@@ -711,87 +897,75 @@ export class InboxNeedsYou extends LitElement {
     this.abort?.abort();
   }
 
-  /** Read the first routed items in Inbox order and the routed count. */
-  async load(): Promise<void> {
+  /**
+   * Read the page and count independently. Even if the count stalls, a
+   * refreshed page must retire any rows that no longer belong to the reader.
+   */
+  async load(background = false): Promise<void> {
     this.abort?.abort();
     const controller = new AbortController();
     this.abort = controller;
+    const { signal } = controller;
+    const cache = this.cache;
+    if (cache?.disposed) return;
     try {
-      const cache = this.cache;
-      if (cache?.disposed) return;
-      const read = async (signal: AbortSignal) => {
-        try {
-          return await readBoth(signal);
-        } catch (error) {
-          // Refused access ends the cache before this catch returns: forget
-          // the saved shapes so a person who lost access gets no placeholder.
-          const status = (error as { status?: number }).status;
-          if (status === 401 || status === 403) saveShapes(cache, []);
-          throw error;
-        }
-      };
-      const readBoth = async (signal: AbortSignal) => {
-        const [page, counts] = await Promise.all([
-          this.readPool(signal).then((page) => {
-            if (!controller.signal.aborted && !this.loaded) {
-              const badge = routedInboxBadge(cache);
-              // With nothing known, a shape guessed from the rows alone is a
-              // stop the rows then correct: keep the placeholder until the
-              // rows can show. Known shapes still follow the page.
-              if (this.shapes !== undefined || badge) {
-                this.shapes = this.visible(page.rows)
-                  .slice(0, NEEDS_YOU_LIMIT)
-                  .map((row) => this.shape(row));
-                this.pageShapes = true;
-              }
-              // The shell usually holds the routed count already: show the
-              // rows now instead of waiting for a second count read.
-              if (badge && !cache?.disposed)
-                this.show(page.rows, badge, page.more);
-            }
-            return page;
-          }),
-          readInboxCounts({}, signal, cache).then((counts) => {
-            if (controller.signal.aborted) return counts;
-            // On a first visit a count says how many rows, not how tall
-            // they are: a reshape from it is a middle stop the rows then
-            // correct. Hold the placeholder and move once, to the rows. A
-            // zero count still clears at once.
-            if (this.shapes !== undefined || counts.waiting <= 0)
-              this.reserve(counts);
-            return counts;
-          }),
-        ]);
-        return {
-          rows: page.rows,
-          more: page.more,
-          waiting: counts.waiting,
-          partial: !!counts.partial,
-        };
-      };
-      const show = (value: Awaited<ReturnType<typeof read>>) => {
-        if (controller.signal.aborted || cache?.disposed) return;
-        this.show(value.rows, routedInboxBadge(cache) ?? value, value.more);
-      };
       const result = cache?.read(
         { resource: 'console.home.inbox' },
-        read,
-        controller.signal
+        (request) => this.readPool(request),
+        signal
       );
-      if (result?.hit) show(result.hit.value);
-      const fresh = await (result?.refresh ?? read(controller.signal));
-      show(fresh);
-      // The badge follows the fresh read, pending decisions included.
-      if (!controller.signal.aborted && !cache?.disposed)
-        publishInboxCount(fresh.waiting);
+      const count = readInboxCounts({}, signal, cache);
+      const badge = routedInboxBadge(cache);
+      if (!this.loaded && result?.hit && badge) {
+        const { rows, more } = result.hit.value;
+        this.show(rows, badge, more);
+      }
+      let painted = false;
+      const [page, counts] = await Promise.all([
+        (result?.refresh ?? this.readPool(signal)).then((page) => {
+          if (signal.aborted || cache?.disposed) return page;
+          const current = routedInboxBadge(cache);
+          if (!this.loaded && this.shapes !== undefined && !this.sized) {
+            this.shapes = this.visible(page.rows)
+              .slice(0, NEEDS_YOU_LIMIT)
+              .map((row) => this.shape(row));
+            this.pageShapes = true;
+          }
+          // The shell can supply a count before our own read settles.
+          if (current?.waiting) {
+            this.show(page.rows, current, page.more, background);
+            painted = true;
+          }
+          return page;
+        }),
+        count.then((counts) => {
+          if (signal.aborted || cache?.disposed) return counts;
+          this.counted = true;
+          if (this.shapes !== undefined || counts.waiting === 0)
+            this.reserve(counts);
+          return counts;
+        }),
+      ]);
+      if (signal.aborted || cache?.disposed) return;
+      const latest = routedInboxBadge(cache) ?? counts;
+      if (!painted || !latest.waiting)
+        this.show(page.rows, latest, page.more, background);
     } catch (error) {
-      // A write elsewhere invalidated the read: the next read replaces it.
-      if (controller.signal.aborted || (error as Error)?.name === 'AbortError')
-        return;
-      this.failed = true;
       const status = (error as { status?: number }).status;
-      if (!controller.signal.aborted && (status === 401 || status === 403))
-        this.clear();
+      // Refusal can already have disposed the cache and aborted our signal.
+      if (status === 401 || status === 403) {
+        saveShapes(cache, []);
+        if (!signal.aborted) this.clear();
+        return;
+      }
+      if (signal.aborted || (error as Error)?.name === 'AbortError') return;
+      controller.abort();
+      if (this.loaded && !this.hidden && this.place === undefined)
+        this.place = cssHeight(this);
+      this.failed = true;
+      this.pending = undefined;
+    } finally {
+      if (this.abort === controller) this.abort = undefined;
     }
   }
 
@@ -799,9 +973,7 @@ export class InboxNeedsYou extends LitElement {
    * The eligible waiting rows in Inbox order. When hidden items leave fewer
    * than three to show, read on (a few pages at most) to backfill them.
    */
-  private async readPool(
-    signal: AbortSignal
-  ): Promise<{ rows: InboxRow[]; more: boolean }> {
+  private async readPool(signal: AbortSignal): Promise<Page> {
     const rows: InboxRow[] = [];
     let cursor: string | null = null;
     for (let pages = 0; pages < 3; pages++) {
@@ -841,8 +1013,12 @@ export class InboxNeedsYou extends LitElement {
   }
 
   /** Recompute the rows on show from the pool. */
-  private refilter(): void {
-    this.rows = this.visible(this.pool).slice(0, NEEDS_YOU_LIMIT);
+  private refilter(background = false): void {
+    const next = this.visible(this.pool).slice(0, NEEDS_YOU_LIMIT);
+    if (background && this.loaded && !this.hidden && next.length)
+      this.keepSlots(next);
+    else this.pending = undefined;
+    this.rows = next;
     this.hiddenSeen = this.pool.filter(
       (row) => this.isHidden(row) && !this.gone.has(row.id)
     ).length;
@@ -850,11 +1026,22 @@ export class InboxNeedsYou extends LitElement {
 
   private show(
     rows: InboxRow[],
-    badge: { waiting: number; partial?: boolean },
-    more = false
+    badge: Badge,
+    more = false,
+    background = false
   ): void {
+    if (!badge.waiting) rows = [];
     this.pool = rows;
     this.more = more;
+    if (this.receipt?.kind === 'hidden') {
+      const hidden = this.receipt.row;
+      if (
+        !rows.some(
+          (row) => row.id === hidden.id && row.revision === hidden.revision
+        )
+      )
+        this.receipt = undefined;
+    }
     // A hide outlives a change only when the revision is the same: forget
     // the stale ones among the rows read.
     let pruned = false;
@@ -864,7 +1051,7 @@ export class InboxNeedsYou extends LitElement {
         pruned = true;
       }
     if (pruned) saveHidden(this.cache, this.hiddenIds);
-    this.refilter();
+    this.refilter(background);
     rows = this.rows;
     this.total = badge.waiting;
     this.partial = !!badge.partial;
@@ -879,20 +1066,49 @@ export class InboxNeedsYou extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (
       (this.reportedHidden !== this.hidden ||
+        this.reportedDeferred !== this.deferred ||
         changed.has('loaded') ||
         changed.has('failed') ||
         changed.has('total') ||
         changed.has('rows')) &&
-      (this.loaded || this.failed)
+      (this.loaded || this.failed || this.deferred || this.reportedDeferred)
     ) {
       this.reportedHidden = this.hidden;
-      this.dispatchEvent(new Event('inbox-ready'));
+      this.reportedDeferred = this.deferred;
+      // Personal Home nests this strip inside a second shadow root.
+      this.dispatchEvent(new Event('inbox-ready', { composed: true }));
+    }
+    if (this.hidden) {
+      this.place = undefined;
+      this.policyHeight = undefined;
+      this.policyId = undefined;
+    } else if (this.loaded && this.policyHeight === undefined) {
+      const slot = this.renderRoot.querySelector<HTMLElement>('.policy-place');
+      this.policyHeight = slot ? cssHeight(slot) : 0;
+    }
+    if (!this.hidden && this.renderRoot.querySelector('[data-policy-review]'))
+      this.policyId = this.policies.preview?.first?.id;
+    if (this.focusLatest) {
+      this.focusLatest = false;
+      this.renderRoot
+        .querySelector<HTMLButtonElement>('button.latest')
+        ?.focus({ preventScroll: true });
     }
     if (changed.has('rows') && this.loaded) this.measure();
     if (this.sized && !this.announcedSize) {
       this.announcedSize = true;
-      this.dispatchEvent(new Event('inbox-sized'));
+      this.dispatchEvent(new Event('inbox-sized', { composed: true }));
     }
+    // Nested Lit components finish after the parent. Observe their content
+    // box as well as the fixed-height strip, including after a resize.
+    const rows = this.renderRoot.querySelector('.kept-body .rows');
+    if (rows) this.observer?.observe(rows);
+    this.checkOverflow();
+  }
+
+  private checkOverflow(): void {
+    const kept = this.renderRoot.querySelector<HTMLElement>('.kept-body');
+    this.overflowing = !!kept && kept.scrollHeight > kept.clientHeight;
   }
 
   /**
@@ -1303,7 +1519,14 @@ export class InboxNeedsYou extends LitElement {
 
   /** Remember the settled rows' heights at this width for the next visit. */
   private measure(): void {
-    if (!this.loaded || this.failed || this.hidden || !this.total) return;
+    if (
+      !this.loaded ||
+      this.failed ||
+      this.hidden ||
+      !this.total ||
+      this.pending
+    )
+      return;
     const rows = [
       ...(this.shadowRoot?.querySelectorAll<HTMLElement>(
         '.rows > article[data-id]'
@@ -1329,6 +1552,17 @@ export class InboxNeedsYou extends LitElement {
       : nothing;
   }
 
+  private get hasContent(): boolean {
+    return (
+      this.policies.visible ||
+      this.failed ||
+      (this.loaded
+        ? this.partial ||
+          (this.total > 0 && !!(this.rows.length || this.hiddenSeen))
+        : this.shapes?.length !== 0)
+    );
+  }
+
   protected willUpdate(): void {
     // The host's width does not depend on its rows: read it before paint.
     if (!this.loaded && this.sizes)
@@ -1338,26 +1572,31 @@ export class InboxNeedsYou extends LitElement {
       'data-estimating',
       !this.loaded && !this.failed && this.shapes === undefined
     );
-    // Nothing waiting and nothing to say: leave no gap on Home.
-    this.hidden =
-      !this.policies.visible &&
-      ((!this.failed && !this.loaded && this.shapes?.length === 0) ||
-        (this.loaded &&
-          !this.failed &&
-          (this.total === 0 || (!this.rows.length && !this.hiddenSeen)) &&
-          !this.partial));
+  }
+
+  protected update(changed: Map<PropertyKey, unknown>): void {
+    // The policy controller starts its optional read in hostUpdate, after
+    // willUpdate. Check its visibility before declaring an empty strip.
+    this.hidden = this.collapsed || !this.hasContent;
+    super.update(changed);
   }
 
   render(): unknown {
+    if (this.hidden) return nothing;
     const error = this.failed
       ? html`<p role="status">
           Could not refresh the Inbox.
           <button @click=${this.reload}>Retry</button>
         </p>`
       : nothing;
-    if (this.failed && !this.policies.visible) return error;
+    const kept = this.place !== undefined;
+    if (this.failed && !this.policies.visible && !kept) return error;
     if (!this.failed && !this.loaded)
-      return html`<section class="reserved" aria-busy="true">
+      return html`<section
+        class="reserved"
+        aria-busy="true"
+        style=${kept ? `height:${this.place}px;overflow:hidden` : nothing}
+      >
         <header>
           <span class="dot" aria-hidden="true"></span>
           <h2 data-skeleton-facts>Needs you</h2>
@@ -1394,7 +1633,8 @@ export class InboxNeedsYou extends LitElement {
             <a href="/console/inbox">Check Inbox</a>
           </p>`
         : nothing;
-    if (!routed && !this.policies.visible) return incomplete;
+    if (!routed && !this.policies.visible && !kept && !this.pending)
+      return incomplete;
     const reviews = this.policies.preview;
     const waiting = (this.failed ? 0 : this.total) + (reviews?.count ?? 0);
     const shown = this.rows.length + (reviews?.first ? 1 : 0);
@@ -1406,32 +1646,40 @@ export class InboxNeedsYou extends LitElement {
           (this.policies.visible && !reviews)
         ? `At least ${waiting} waiting`
         : needsYouLabel(shown || waiting, waiting);
-    return html`<section aria-labelledby="needs-you">
-      <header>
-        <span class="dot" aria-hidden="true"></span>
-        <h2 id="needs-you">Needs you</h2>
-        <span class="count"
-          >${label}${this.hiddenSeen ? html` · ${this.allHidden() && !this.policies.visible ? 'all' : this.hiddenSeen} hidden<span class="where"> from Home</span>` : nothing}</span
-        >
+    const newPolicy =
+      this.policies.visible &&
+      (this.policyHeight === 0 ||
+        (!!this.policyId && this.policyId !== reviews?.first?.id));
+    const latest = !!this.pending || newPolicy;
+    const body = html`<div
+        class="policy-place"
+        style=${this.policyHeight !== undefined ? `height:${this.policyHeight}px` : nothing}
+      >
         ${
-          this.hiddenSeen
-            ? html`<button
-                class="link show"
-                type="button"
-                @click=${this.showHidden}
-              >
-                Show hidden
-              </button>`
-            : nothing
+          !newPolicy && this.policies.visible
+            ? this.policies.render()
+            : this.policyHeight
+              ? html`<div class="policy-preview" role="status">
+                  Policy reviews updated.
+                </div>`
+              : nothing
         }
-        <a href="/console/inbox">View all</a>
-      </header>
-      ${this.policies.render()} ${error} ${incomplete}
+      </div>
+      ${error} ${incomplete}
       <div class="rows">
         ${repeat(
-          routed ? this.rows : [],
-          (row) => row.id,
+          routed ? (this.pending ?? this.rows) : [],
+          (row, i) => ('id' in row ? row.id : i),
           (row) => {
+            if (!('id' in row))
+              return html`<article
+                class="stale"
+                inert
+                aria-hidden="true"
+                style="box-sizing:border-box;height:${row.height}px"
+              >
+                Item updated
+              </article>`;
             const title = html`<p class="title" slot="title">
               <strong>${row.title}</strong>${this.when(row)}${this.own(row)}
             </p>`;
@@ -1465,7 +1713,60 @@ export class InboxNeedsYou extends LitElement {
             </p>`
           : nothing
       }
-      ${this.renderReceipt()}
+      ${this.renderReceipt()}`;
+    // Changes the person has not asked to see yet take no new line: the
+    // header keeps its height and the kept place its own.
+    const header = html`${
+      latest
+        ? html`<span class="count" role="status">Updated</span>
+            <button class="link latest" type="button" @click=${this.reveal}>
+              Show latest
+            </button>`
+        : html`<span class="count"
+            >${label}${this.hiddenSeen ? html` · ${this.allHidden() && !this.policies.visible ? 'all' : this.hiddenSeen} hidden<span class="where"> from Home</span>` : nothing}</span
+          >`
+    }
+    ${
+      kept && this.overflowing && !latest
+        ? html`<button class="link full" type="button" @click=${this.reveal}>
+            Show in full
+          </button>`
+        : nothing
+    }
+    ${
+      this.hiddenSeen && !latest && !(kept && this.overflowing)
+        ? html`<button
+            class="link show"
+            type="button"
+            @click=${this.showHidden}
+          >
+            Show hidden
+          </button>`
+        : nothing
+    }`;
+    return html`<section
+      aria-labelledby="needs-you"
+      class=${kept ? 'kept' : nothing}
+      style=${kept ? `height:${this.place}px` : nothing}
+    >
+      <header>
+        <span class="dot" aria-hidden="true"></span>
+        <h2 id="needs-you">Needs you</h2>
+        ${header}
+        <a href="/console/inbox">View all</a>
+      </header>
+      ${
+        kept
+          ? html`<div
+              class="kept-body"
+              role="region"
+              aria-label="Items that need you"
+              tabindex=${this.overflowing ? '0' : nothing}
+            >
+              ${body}
+            </div>`
+          : body
+      }
     </section>`;
   }
 }
