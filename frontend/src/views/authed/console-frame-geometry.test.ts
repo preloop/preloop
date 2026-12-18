@@ -27,7 +27,9 @@ import {
   inboxBreakdown,
   pendingDecision,
   refreshInboxCount,
+  refreshInboxPolicies,
 } from '../../console-inbox-item';
+import { policyPreview } from '../../console-inbox-policy';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -261,6 +263,7 @@ describe('console navigation tree', () => {
 
 describe('console frame in the shell', () => {
   let fetchStub: sinon.SinonStub;
+  const policyPage = '/api/v1/policies/proposals?offset=0';
 
   beforeEach(async () => {
     resetPricingContentForTests();
@@ -302,6 +305,7 @@ describe('console frame in the shell', () => {
           });
         }
         if (
+          (url === policyPage && (init?.method ?? 'GET') === 'GET') ||
           url.startsWith('/api/v1/flows/executions') ||
           url.startsWith('/api/v1/approval-requests') ||
           url.endsWith('/api/v1/trackers')
@@ -1077,6 +1081,7 @@ describe('console frame in the shell', () => {
     expect(summary()).to.equal(
       'No approvals to decide. 8 other items waiting.'
     );
+    expect(policyPreview(cache)).to.eql({ count: 0, partial: false });
     expect(
       header.querySelector('sl-dialog a[slot=footer]')?.getAttribute('href')
     ).to.equal('/console/inbox');
@@ -1119,7 +1124,102 @@ describe('console frame in the shell', () => {
     ).to.equal('12 approvals waiting in Inbox. 1 other item waiting.');
   });
 
-  it('shows only permitted Add actions on the first frame with navigation pending', async () => {
+  it('counts a policy-only review separately and drops it on refusal', async () => {
+    choice = true;
+    fetchStub
+      .withArgs('/api/v1/console/inbox/count')
+      .callsFake(async () => json({ scope, waiting: 0, count: 0 }));
+    const proposals = fetchStub.withArgs(policyPage);
+    proposals.callsFake(async () =>
+      json([
+        {
+          id: 'change-1',
+          kind: 'policy_change',
+          status: 'pending',
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+      ])
+    );
+    const el = await mount();
+    const session = currentConsoleSession()!;
+    const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
+    const summary = (): string | undefined =>
+      header.querySelector('sl-dialog .no-items')?.textContent?.trim();
+    header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() => summary() === '1 policy review waiting.');
+    expect(nav(el).waiting).to.equal(1);
+    expect(session.waiting).to.equal(0);
+    expect(inboxBreakdown(session.cache)).to.eql({ decisions: 0, others: 0 });
+    expect(header.querySelector('sl-dialog .approval-item')).to.be.null;
+
+    proposals.callsFake(async () => new Response(null, { status: 403 }));
+    await refreshInboxPolicies(session.cache);
+    await waitUntil(() => summary() === 'No approvals to decide.');
+    expect(policyPreview(session.cache)).to.be.undefined;
+    expect(nav(el).waiting).to.equal(0);
+  });
+
+  it('warns about malformed and failed policy reads alongside routed work', async () => {
+    choice = true;
+    fetchStub
+      .withArgs('/api/v1/console/inbox/count')
+      .callsFake(async () => json({ scope, waiting: 1, count: 0 }));
+    const proposals = fetchStub.withArgs(policyPage);
+    proposals.callsFake(async () => json({}));
+    const el = await mount();
+    const cache = currentConsoleSession()!.cache;
+    const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
+    header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    const summary = (): string | undefined =>
+      header.querySelector('sl-dialog .no-items')?.textContent?.trim();
+    const warning = '1 other item waiting. Could not check policy reviews.';
+    await waitUntil(() => summary() === warning);
+    expect(nav(el).partial).to.be.true;
+
+    proposals.callsFake(async () => json([]));
+    await refreshInboxPolicies(cache);
+    await waitUntil(
+      () => summary() === 'No approvals to decide. 1 other item waiting.'
+    );
+    expect(nav(el).partial).to.be.false;
+
+    proposals.callsFake(async () => new Response(null, { status: 503 }));
+    await refreshInboxPolicies(cache);
+    await waitUntil(() => summary() === warning);
+    expect(nav(el).partial).to.be.true;
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 0, others: 1 });
+  });
+
+  it('omits a split for partial, expired and inconsistent Inbox counts', async () => {
+    choice = true;
+    const counts = fetchStub.withArgs(sinon.match(/inbox\/count$/));
+    let extra: object = { partial: true };
+    counts.callsFake(async () =>
+      json({ scope: 'synthetic-scope', waiting: 4, count: 2, ...extra })
+    );
+    const el = await mount();
+    await waitUntil(() => nav(el).waiting === 4);
+    const cache = currentConsoleSession()!.cache;
+    expect(inboxBreakdown(cache)).to.be.undefined;
+    for (extra of [
+      // Older replies can lack the scope or decision subtotal.
+      { scope: undefined },
+      { count: undefined },
+      { count: 5 },
+      { count: -1 },
+      { next_expiry: '2000-01-01T00:00:00Z' },
+    ]) {
+      await refreshInboxCount();
+      expect(inboxBreakdown(cache)).to.be.undefined;
+    }
+    extra = {};
+    await refreshInboxCount();
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 2, others: 2 });
+    await setNewConsole(false);
+    expect(inboxBreakdown(cache)).to.be.undefined;
+  });
+
+  it('loads Add in parallel and waits for navigation before showing permitted forms', async () => {
     choice = true;
     window.history.replaceState({}, '', '/console/flows');
     fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
