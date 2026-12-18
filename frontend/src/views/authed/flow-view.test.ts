@@ -465,12 +465,14 @@ describe('FlowView summary strip (F-02)', () => {
   let profileStatus: number;
   let profileDelay: Promise<void> | undefined;
   let flowDelay: Promise<void> | undefined;
+  let privateHistory: boolean;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-only');
     permissions = granted;
     cost = 1.25;
     profileStatus = 200;
+    privateHistory = false;
     profileDelay = flowDelay = undefined;
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -495,7 +497,16 @@ describe('FlowView summary strip (F-02)', () => {
           account_id: 'account',
           name: 'Example',
           trigger_event_source: 'webhook',
-          execution_stats: stats,
+          execution_stats: privateHistory ? null : stats,
+          recent_commit_trigger_skips: privateHistory
+            ? [
+                {
+                  commit_sha: 'abc123',
+                  existing_execution_id: 'private-run',
+                  timestamp: '2026-01-01T00:00:00Z',
+                },
+              ]
+            : [],
         });
       }
       if (path.endsWith('/flows/executions'))
@@ -545,6 +556,28 @@ describe('FlowView summary strip (F-02)', () => {
     expect(link.textContent).to.include('View all 17 executions');
     expect(link.getAttribute('href')).to.include('flow_id=flow-1');
   }
+
+  it('keeps private history distinct from an empty flow', async () => {
+    privateHistory = true;
+    await Promise.all([loadConsolePreferences(), getUserProfile()]);
+    const view = await fixture<FlowView>(
+      html`<flow-view flowId="flow-1"></flow-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[data-flow-details]'));
+    const recent = root.querySelector('[data-recent-executions]')!;
+    expect(recent.textContent).to.include('Execution history unavailable');
+    expect(recent.textContent).not.to.include('No executions yet');
+    expect(recent.querySelector('a')).to.be.null;
+    expect(root.querySelectorAll('[href*="private-run"]').length).to.equal(0);
+    expect(root.querySelectorAll('flow-ci-health-card').length).to.equal(0);
+    expect(root.querySelector('.flow-summary-strip')).to.be.null;
+    expect(
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/flows/executions'))
+    ).to.be.false;
+  });
 
   for (const value of [null, undefined, 0]) {
     it(`distinguishes a reported zero from unavailable spend (${value})`, async () => {

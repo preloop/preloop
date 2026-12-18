@@ -2163,6 +2163,44 @@ describe('FlowsView', () => {
 
     const FLOWS = [{ id: 'flow-1', name: 'Nightly Sync', is_enabled: true }];
 
+    it('keeps private history out of cards, table links and in-flight actions', async () => {
+      const sample = {
+        id: 'private-run',
+        flow_id: 'flow-1',
+        status: 'RUNNING',
+        start_time: new Date().toISOString(),
+      };
+      const element = await renderCards(
+        [
+          { ...FLOWS[0], execution_stats: null },
+          { id: 'legacy', name: 'Legacy', is_enabled: true },
+        ],
+        [sample, { ...sample, id: 'visible-run', flow_id: 'legacy' }]
+      );
+      element['activeExecutions'] = [sample];
+      await element.updateComplete;
+      const root = element.shadowRoot!;
+      const card = root.querySelector('[data-selection-id="flow-1"]')!;
+      expect(card.querySelector('a[href="/console/flows/flow-1"]')).to.exist;
+      expect(card.textContent).to.contain('Last run unavailable');
+      expect(card.textContent).not.to.match(/\d+\s+runs|No run yet/);
+      expect(root.querySelector('[href*="private-run"]')).to.be.null;
+      expect(root.querySelector('[href*="visible-run"]')).to.exist;
+      element['currentView'] = 'list';
+      await element.updateComplete;
+      const row = Array.from(root.querySelectorAll('tbody tr')).find((tr) =>
+        tr.textContent?.includes('Nightly Sync')
+      )!;
+      expect(row.textContent).to.include('Last run unavailable');
+      const numbers = Array.from(row.querySelectorAll('td.numeric'), (cell) =>
+        cell.textContent?.trim()
+      );
+      expect(numbers.slice(0, 2)).to.deep.equal(['—', '—']);
+      expect(element['executionActions'](sample)).to.deep.equal([]);
+      expect(root.querySelector('[href*="private-run"]')).to.be.null;
+      expect(root.querySelector('[href*="visible-run"]')).to.exist;
+    });
+
     it('keeps one primary button on the page when cards are shown', async () => {
       const element = await renderCards(FLOWS, []);
 

@@ -616,6 +616,9 @@ export class FlowView extends LitElement {
   }
 
   private flowLoadGeneration = 0;
+  // Only the detail GET supplies history. Configuration writes can return
+  // null statistics even when the reader can see executions.
+  private historyUnavailable = false;
 
   // The callable picker and review grant need the same paged inventory.
   // Limit reuse to one editor mount, including reloads of the same flow.
@@ -663,6 +666,7 @@ export class FlowView extends LitElement {
       }
       if (generation !== this.flowLoadGeneration) return;
       this.summaryReadRevision = summaryRevision;
+      this.historyUnavailable = flow.execution_stats === null;
       this.flow = flow;
       if (!this.isEditing) this.flowReady = true;
 
@@ -675,21 +679,23 @@ export class FlowView extends LitElement {
 
       if (!this.isEditing) {
         void this.loadScheduleNextRuns();
-        void getFlowExecutions({ flowId: this.flowId, limit: 10 })
-          .then((executions) => {
-            if (generation !== this.flowLoadGeneration) return;
-            this.recentExecutions = executions
-              .sort(
-                (a: any, b: any) =>
-                  parseUTCDate(b.start_time).getTime() -
-                  parseUTCDate(a.start_time).getTime()
-              )
-              .slice(0, 10);
-          })
-          .catch((error) =>
-            console.error('Failed to load recent flow executions:', error)
-          );
-        void this.loadExecutionConversations(generation);
+        if (!this.historyUnavailable) {
+          void getFlowExecutions({ flowId: this.flowId, limit: 10 })
+            .then((executions) => {
+              if (generation !== this.flowLoadGeneration) return;
+              this.recentExecutions = executions
+                .sort(
+                  (a: any, b: any) =>
+                    parseUTCDate(b.start_time).getTime() -
+                    parseUTCDate(a.start_time).getTime()
+                )
+                .slice(0, 10);
+            })
+            .catch((error) =>
+              console.error('Failed to load recent flow executions:', error)
+            );
+          void this.loadExecutionConversations(generation);
+        }
 
         this._loadingReferenceData = true;
         try {
@@ -720,7 +726,7 @@ export class FlowView extends LitElement {
           this._loadingReferenceData = false;
         }
 
-        this.connectToFlowUpdates();
+        if (!this.historyUnavailable) this.connectToFlowUpdates();
       }
     } else {
       this.isNew = true;
@@ -1410,9 +1416,13 @@ export class FlowView extends LitElement {
               : nothing
           }
           ${this.renderFailingSince()}
-          <flow-ci-health-card
-            .flowId=${this.flowId || ''}
-          ></flow-ci-health-card>
+          ${
+            this.historyUnavailable
+              ? nothing
+              : html`<flow-ci-health-card
+                  .flowId=${this.flowId || ''}
+                ></flow-ci-health-card>`
+          }
           <!-- Recent executions come before the prompt (#1692): the runs are
                why the page is opened, the prompt is reference. -->
           <sl-card data-recent-executions>
@@ -1422,16 +1432,7 @@ export class FlowView extends LitElement {
             </div>
             ${
               this.recentExecutions.length === 0
-                ? html`<p>
-                    No executions yet.
-                    ${
-                      !this.flow.is_enabled
-                        ? 'Choose Resume before starting a run.'
-                        : this.isCiOnlyReview
-                          ? 'Runs start from this flow’s CI identity.'
-                          : 'Run now starts one.'
-                    }
-                  </p>`
+                ? this.renderEmptyHistory()
                 : html`
                     <div class="table-scroll">
                       <table class="styled-table executions-table">
@@ -1524,6 +1525,7 @@ export class FlowView extends LitElement {
           </sl-card>
 
           ${
+            !this.historyUnavailable &&
             this.flow.recent_commit_trigger_skips?.length
               ? html`<sl-card>
                   <div slot="header">Skipped triggers</div>
@@ -1952,6 +1954,21 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         }
       </div>
     `;
+  }
+
+  private renderEmptyHistory() {
+    if (this.historyUnavailable)
+      return html`<p>Execution history unavailable.</p>`;
+    return html`<p>
+      No executions yet.
+      ${
+        !this.flow.is_enabled
+          ? 'Choose Resume before starting a run.'
+          : this.isCiOnlyReview
+            ? 'Runs start from this flow’s CI identity.'
+            : 'Run now starts one.'
+      }
+    </p>`;
   }
 
   private renderAllExecutionsLink() {

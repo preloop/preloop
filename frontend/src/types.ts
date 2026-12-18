@@ -218,7 +218,8 @@ export interface Flow {
   is_preset?: boolean;
   is_enabled?: boolean;
   runner_pool?: string | null;
-  execution_stats?: FlowExecutionStats;
+  /** A null read withholds history. Older responses can omit the field. */
+  execution_stats?: FlowExecutionStats | null;
   recent_commit_trigger_skips?: {
     timestamp: string;
     commit_sha: string;

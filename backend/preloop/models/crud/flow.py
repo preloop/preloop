@@ -2,12 +2,13 @@ from copy import deepcopy
 from dataclasses import dataclass, field as dataclass_field
 from datetime import datetime, timezone
 from typing import Any, List, Literal, Optional, Union
+from typing import cast as type_cast
 from uuid import UUID
 
 from sqlalchemy import String, case, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql.expression import Grouping
-from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm.attributes import InstrumentedAttribute, set_committed_value
 from sqlalchemy.orm import Query, Session, joinedload, load_only
 
 from preloop.models import models, schemas
@@ -567,6 +568,10 @@ class CRUDFlow(CRUDBase[models.Flow]):
                 load_only(
                     self.model.id,
                     self.model.account_id,
+                    type_cast(
+                        InstrumentedAttribute[UUID | None],
+                        self.model.created_by_user_id,
+                    ),
                     self.model.name,
                     self.model.description,
                     self.model.icon,
