@@ -14,6 +14,7 @@ import { router, LOCATION_CHANGED } from '../../router';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { memberToken, renewMember } from '../../test-helpers/member-token';
 import { readAgentAccess } from './agent-spend';
+import type { ConsoleFindDialog } from '../../components/console-launchers';
 import {
   navOwner,
   navigationFoot,
@@ -25,6 +26,7 @@ import {
   isNewConsole,
   loadConsolePreferences,
   loadNavigation,
+  prepareConsoleFrame,
   setConsoleFramesAvailable,
   setNewConsole,
 } from '../../utils/console-preferences';
@@ -1889,6 +1891,29 @@ describe('console frame in the shell', () => {
     await waitUntil(() => el.shadowRoot!.querySelector('slot:not([name])'));
   });
 
+  // A new permission revision withdraws the header during the profile check.
+  // Repeat the search in the replacement dialog once access is verified.
+  async function reopenFind(
+    shell: ConsoleShell,
+    previous: ConsoleFindDialog,
+    query: string
+  ): Promise<ConsoleFindDialog> {
+    const current = () =>
+      shell.shadowRoot!.querySelector('console-find-dialog');
+    await waitUntil(
+      () => !previous.isConnected && current()?.scope,
+      'Find after permission recheck'
+    );
+    const find = current()!;
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    expect(input.value).to.equal('');
+    input.value = query;
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    return find;
+  }
+
   it('opens the permitted activity overlay from Find after fresh reads and tears it down on access loss', async () => {
     choice = true;
     await setViewport({ width: 820, height: 900 });
@@ -1933,8 +1958,8 @@ describe('console frame in the shell', () => {
     const find = root.querySelector('console-find-dialog')!;
     await waitUntil(() => find.pages.some((result) => result.label === 'Map'));
     await find.open();
-    const activity = () =>
-      find.actions.find((result) => result.label === 'Work activity map');
+    const activity = (dialog = find) =>
+      dialog.actions.find((result) => result.label === 'Work activity map');
     await waitUntil(() => !!activity());
     expect(root.querySelector('console-add-menu')!.actions).to.be.empty;
     expect(graph.called).to.be.false;
@@ -1956,8 +1981,10 @@ describe('console frame in the shell', () => {
     permitted = false;
     await loadNavigation();
     await waitUntil(() => !overlay());
-    expect(activity()).to.equal(undefined);
-    expect(find.pages.some((result) => result.label === 'Map')).to.be.false;
+    const refreshed = await reopenFind(shell, find, 'fleet map');
+    expect(activity(refreshed)).to.equal(undefined);
+    expect(refreshed.pages.some((result) => result.label === 'Map')).to.be
+      .false;
   });
 
   it('withholds the activity overlay for personal Home, phones, and stale launch authorization', async () => {
@@ -2241,9 +2268,11 @@ describe('console frame in the shell', () => {
       );
       await find.launch!('session.start');
       expect(navigate.calledOnce).to.be.true;
-      await waitUntil(() => !find.sessionSearch);
-      expect(root.querySelector('.search-sessions')).to.equal(null);
-      expect(root.querySelector('[data-kind=action]')).to.equal(null);
+      const refreshed = await reopenFind(el, find, 'new session');
+      expect(refreshed.sessionSearch === null).to.be.true;
+      const dialog = refreshed.shadowRoot!;
+      expect(dialog.querySelector('.search-sessions')).to.equal(null);
+      expect(dialog.querySelector('[data-kind=action]')).to.equal(null);
     } finally {
       navigate.restore();
     }
@@ -2404,8 +2433,10 @@ describe('console frame in the shell', () => {
     find
       .shadowRoot!.querySelector<HTMLButtonElement>('.search-sessions')!
       .click();
-    const links = () => [
-      ...find.shadowRoot!.querySelectorAll<HTMLElement>('[data-kind="object"]'),
+    const links = (dialog = find) => [
+      ...dialog.shadowRoot!.querySelectorAll<HTMLElement>(
+        '[data-kind="object"]'
+      ),
     ];
     await waitUntil(() => links().length === 2);
     expect(links()[0].textContent).to.contain('Tab · Build');
@@ -2458,11 +2489,13 @@ describe('console frame in the shell', () => {
     );
     await loadNavigation();
     await waitUntil(() => signal.aborted);
-    expect(find.search).to.equal(null);
-    expect(find.pages.map((row) => row.href)).not.to.include(
+    const refreshed = await reopenFind(el, find, 'builds');
+    expect(refreshed.search === null).to.be.true;
+    expect(refreshed.sessionSearch === null).to.be.true;
+    expect(refreshed.pages.map((row) => row.href)).not.to.include(
       '/console/sessions'
     );
-    expect(links()).to.be.empty;
+    expect(links(refreshed)).to.be.empty;
   });
 
   it('publishes a scoped session for the new frame and disposes it on leave', async () => {
@@ -2834,6 +2867,107 @@ describe('console frame in the shell', () => {
       await shell.updateComplete;
       expect(profileRead.callCount).to.equal(reads + 1);
     }
+
+    describe('withdrawn route', () => {
+      const url = gateway + '?range=7d#usage';
+      let render: sinon.SinonSpy;
+
+      async function visit(enabled: boolean): Promise<void> {
+        choice = enabled;
+        revealed = ['spend', 'flows'];
+        version = 1;
+        localStorage.setItem('accessToken', memberToken(version));
+        history.replaceState({}, '', url);
+        profileRead = fetchStub.withArgs('/api/v1/auth/users/me');
+        profileRead.callsFake(async () =>
+          json({ ...member, permissions: grant })
+        );
+        const outlet = await fixture(html`<main></main>`);
+        router.setOutlet(outlet);
+        await router.setRoutes([
+          {
+            path: '/console',
+            component: 'console-shell',
+            action: async () => {
+              await prepareConsoleFrame();
+            },
+            children: [
+              { path: 'cost/gateway', component: 'section' },
+              { path: 'flows', component: 'article' },
+            ],
+          },
+        ]);
+        shell = outlet.querySelector<ConsoleShell>('console-shell')!;
+        render = sinon.spy(router, 'render');
+        expect(currentConsoleSession()?.enabled).to.equal(enabled);
+      }
+
+      afterEach(async () => {
+        render?.restore();
+        router.setOutlet(null);
+        await router.setRoutes([], true);
+        router.unsubscribe();
+        router.location = null;
+        expect(
+          fetchStub
+            .getCalls()
+            .every(({ args }) => (args[1]?.method ?? 'GET') === 'GET')
+        ).to.be.true;
+      });
+
+      for (const enabled of [false, true]) {
+        it(`returns once on a verified grant (new frame ${enabled})`, async () => {
+          await visit(enabled);
+          const first = shell.querySelector('section')!;
+          await renew(reduced);
+          expect(shell.firstElementChild === first).to.be.true;
+          expect(first.assignedSlot).to.be.null;
+          await renew(undefined);
+          expect(first.isConnected).to.be.false;
+          expect(currentConsoleSession()).to.be.null;
+          await renew(reduced);
+          expect(shell.firstElementChild).to.be.null;
+          expect(shell.shadowRoot!.querySelector('permission-denied')).to.exist;
+          expect(render.callCount).to.equal(0);
+
+          await renew(grant);
+          await waitUntil(
+            () => shell.querySelector('section'),
+            'missing route'
+          );
+          const restored = shell.firstElementChild!;
+          expect(restored === first).to.be.false;
+          expect(restored.assignedSlot).to.exist;
+          await renew(grant);
+          expect(shell.firstElementChild === restored).to.be.true;
+          expect(render.calledOnceWithExactly(url, { history: 'replace' })).to
+            .be.true;
+          expect(currentConsoleSession()?.enabled).to.equal(enabled);
+        });
+      }
+
+      it('leaves a navigation waiting for the frame choice in charge', async () => {
+        await visit(true);
+        await renew(null);
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: 'preloop.console.changed' })
+        );
+        let release!: (response: Response) => void;
+        const path = '/api/v1/console/me';
+        const choiceRead = fetchStub.withArgs(path);
+        choiceRead.resetHistory();
+        choiceRead.returns(
+          new Promise<Response>((resolve) => (release = resolve))
+        );
+        const moving = router.render('/console/flows', { history: 'push' });
+        await waitUntil(() => choiceRead.called);
+        await renew(grant);
+        release(consoleApi(path)!);
+        await moving;
+        expect(render.callCount).to.equal(1);
+        expect(shell.firstElementChild?.localName).to.equal('article');
+      });
+    });
 
     function expectCost(allowed: boolean): void {
       const root = shell.shadowRoot!;

@@ -88,7 +88,12 @@ import {
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
-import { LOCATION_CHANGED, Router, router } from '../../router';
+import {
+  LOCATION_CHANGED,
+  Router,
+  router,
+  type RouterLocation,
+} from '../../router';
 import { inAppDepth } from '../../utils/in-app-history';
 import { planPageUrl, premiumFeatureLabel } from '../../utils/premium-features';
 import {
@@ -261,6 +266,8 @@ export function newFrameOffset(width: number): number {
 
 @customElement('console-shell')
 export class ConsoleShell extends LitElement {
+  declare location?: RouterLocation;
+
   @query('#upgrade-modal')
   private _upgradeModal!: HTMLElement;
 
@@ -365,6 +372,7 @@ export class ConsoleShell extends LitElement {
   private _drawerTrigger: HTMLElement | null = null;
   private _unsubscribePreferences?: () => void;
   private _unsubscribeProfile?: () => void;
+  private _withdrawnUrl?: string;
   private _profile: UserProfile | null = null;
   /** The account's name for the new top bar (a single membership). */
   @state() private _accountName = '';
@@ -993,6 +1001,7 @@ export class ConsoleShell extends LitElement {
   };
 
   private _stopProfileReads(): void {
+    this._withdrawnUrl = undefined;
     this._cancelPermissionCheck();
     this._unsubscribeProfile?.();
     this._unsubscribeProfile = undefined;
@@ -1050,16 +1059,45 @@ export class ConsoleShell extends LitElement {
       this._profileDenied = false;
       this._applyProfile(profile);
     } else {
+      // Only a committed page removed here can need a fresh child later.
+      // During navigation the router assigns the shell its next location first.
+      if (
+        this.firstElementChild &&
+        this.location === router.location &&
+        this.location?.pathname === location.pathname &&
+        this.location.route.component === this.firstElementChild.localName
+      )
+        this._withdrawnUrl = location.href;
       this.replaceChildren();
       this._applyProfile(null);
     }
     this._refreshSession();
+    if (this._profile && this._withdrawnUrl)
+      void this._restoreWithdrawnPage(this._profile);
     if (
       previousCache !== currentConsoleSession()?.cache &&
       this.firstElementChild instanceof LitElement
     )
       this.firstElementChild.requestUpdate();
   };
+
+  private async _restoreWithdrawnPage(profile: UserProfile): Promise<void> {
+    // A sibling navigation may still be resolving a stale frame choice.
+    // Let its guard enter the shell before considering the old address.
+    if (!preparedConsoleFrame() && !(await prepareConsoleFrame())) return;
+    await this.updateComplete;
+    if (
+      this._withdrawnUrl !== location.href ||
+      this.firstElementChild ||
+      !router.getOutlet()?.contains(this) ||
+      this._profile !== profile ||
+      !matchesConsoleReader(profile) ||
+      this._deniedPermissionForPath(location.pathname)
+    )
+      return;
+    this._withdrawnUrl = undefined;
+    await this._restoreRoute();
+  }
 
   private _applyProfile(profile: UserProfile | null): void {
     if (profile) {
@@ -1193,11 +1231,15 @@ export class ConsoleShell extends LitElement {
       history.replaceState(history.state, '', target);
       await router.render(target, { history: 'replace' });
     } else if (recovering && router.getOutlet()?.contains(this)) {
-      this._lastNavigationPath = '';
-      await router.render(location.pathname + location.search + location.hash, {
-        history: 'replace',
-      });
+      await this._restoreRoute();
     }
+  }
+
+  private _restoreRoute(): Promise<void> {
+    this._lastNavigationPath = '';
+    return router.render(location.pathname + location.search + location.hash, {
+      history: 'replace',
+    });
   }
 
   /**
@@ -2336,6 +2378,7 @@ export class ConsoleShell extends LitElement {
    * history entry here. An ordinary push will move it only at commit.
    */
   onBeforeEnter(): void {
+    this._withdrawnUrl = undefined;
     if (!this.isConnected || !this._newFrame) return;
     if (!this._pendingEntry) this._rememberEntryOffset();
     this._pendingEntry = scrollEntryKey();
