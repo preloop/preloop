@@ -198,9 +198,20 @@ def opt_in_problem(api: GitHub, number: int) -> str:
     return ""
 
 
-def has_merge_label(pr: dict[str, Any]) -> bool:
-    """Detect opt-in without treating a triage label as merge authority."""
-    return any(item["name"].lower() == "ci:automerge" for item in pr.get("labels", []))
+def eligible_opt_in(api: GitHub, pr: dict[str, Any]) -> bool:
+    """Share branch, trust and hold requirements across both control paths."""
+    labels = {item["name"].lower() for item in pr.get("labels", [])}
+    return (
+        "ci:automerge" in labels
+        and pr["state"] == "open"
+        and not pr["draft"]
+        and pr["base"]["ref"] == "main"
+        and (pr["head"]["repo"] or {}).get("full_name") == api.repository
+        and not any(
+            re.search(r"hold|do[ _/-]*n(?:o|')?t[ _/-]*merge", label)
+            for label in labels
+        )
+    )
 
 
 def approve_full(
@@ -215,7 +226,7 @@ def approve_full(
     if (
         not merge
         and os.environ.get("CI_AUTOMERGE") == "1"
-        and has_merge_label(pr)
+        and eligible_opt_in(api, pr)
         and not opt_in_problem(api, number)
     ):
         return "opted in to merge using existing PR checks"
@@ -288,7 +299,7 @@ def approve_full(
         return "candidate changed before full rerun"
     if (
         os.environ.get("CI_AUTOMERGE") == "1"
-        and has_merge_label(fresh)
+        and eligible_opt_in(api, fresh)
         and not opt_in_problem(api, number)
     ):
         return "opted in before full validation"
@@ -356,19 +367,10 @@ def merge_if_ready(api: GitHub, number: int, head: str) -> str:
     if problem:
         return problem
     pr = api.request(f"pulls/{number}")
-    labels = {item["name"].lower() for item in pr["labels"]}
     if (
-        pr["state"] != "open"
-        or pr["draft"]
-        or pr["base"]["ref"] != "main"
-        or (pr["head"]["repo"] or {}).get("full_name") != api.repository
+        not eligible_opt_in(api, pr)
         or pr["head"]["sha"] != head
         or pr["mergeable_state"] != "clean"
-        or "ci:automerge" not in labels
-        or any(
-            re.search(r"hold|do[ _/-]*n(?:o|')?t[ _/-]*merge", label)
-            for label in labels
-        )
         or not approved_head(pr, api.pages(f"pulls/{number}/reviews"))
     ):
         return "not eligible for automatic merge. Check draft, hold labels, branch rules and conflicts."

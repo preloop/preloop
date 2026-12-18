@@ -13,7 +13,7 @@ permissions: {}
 
 concurrency:
   # Serialize issue upserts and approval reruns; unrelated work is retained.
-  group: ci-follow-up-${{ github.event.workflow_run.name || github.event_name }}-${{ (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') && 'nightly' || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  group: ci-follow-up-${{ github.event_name == 'pull_request_review' && 'CI' || github.event.workflow_run.name || github.event_name }}-${{ (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch') && 'nightly' || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
