@@ -663,10 +663,17 @@ accept `--json`. Cleanup always prints JSON.
 
 ```bash
 preloop flow show <flow-id-or-name>                          # configuration summary
+preloop flow verification show <flow-id-or-name> [--json]
+preloop flow verification apply <flow-id-or-name> --file <file|-> [--dry-run]
 preloop flow executions list [flow-id-or-name] --limit 25 --status failed
 preloop flow executions show <execution-id>                  # status, timing, tokens, cost
 preloop flow executions cleanup <execution-id> [--confirm <token>]
 ```
+
+Use `flow verification show --json` to export the [publication checks](../docs/guide/flows/automated-issue-implementation.md#edit-verification-commands)
+of a saved profile. Edit the command lists and path rules, then use `apply`
+with `--dry-run` to check the file and revision before saving. Applying changes
+requires permission to edit flows.
 
 Sign in as the primary account owner and run `flow executions cleanup`
 without flags to preview a finished execution. Check what will remain.

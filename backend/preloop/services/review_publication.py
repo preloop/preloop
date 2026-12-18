@@ -76,11 +76,61 @@ def _config_block(git_clone_config: Any) -> Optional[Mapping[str, Any]]:
     return block if isinstance(block, Mapping) else None
 
 
+def managed_github_reviewer(flow: Any, event: Any) -> bool:
+    """Identify a stock, writable GitHub reviewer, including saved preset copies."""
+    config = getattr(flow, "git_clone_config", None)
+    template = getattr(flow, "prompt_template", None)
+    return (
+        isinstance(event, Mapping)
+        and event.get("source") == "github"
+        and review_publication_required(config)
+        and config.get("publication_mode") != "read_only"
+        and not getattr(flow, "prompt_customized", False)
+        and isinstance(template, str)
+        and "<!-- preloop-review:flow-id:pr-reviewer -->" in template
+    )
+
+
+def github_review_prompt(template: str) -> str:
+    """Replace the two reaction steps before expanding any webhook text."""
+    start = template.find("PHASE 0:")
+    end = template.find("PHASE 1:", start)
+    if 0 <= start < end:
+        template = template[:start] + template[end:]
+    start = template.find("PHASE 8:")
+    end = template.find("**Step 8.2: Record Completion", start)
+    if 0 <= start < end:
+        template = template[:start] + "PHASE 8: COMPLETE REVIEW\n\n" + template[end:]
+    return (
+        "Preloop manages the eyes reaction. Start with get_pull_request. "
+        "Never send reactions or progress comments. Use update_pull_request "
+        "only for the final review with review_action or a changed description. "
+        "Omit unused fields. Never repeat an identical write.\n\n" + template
+    )
+
+
+def github_metadata_edit(event: Mapping[str, Any]) -> bool:
+    """Only explicit title/body edits qualify. A base change needs a review."""
+    if event.get("source") != "github" or event.get("type") != "pull_request_updated":
+        return False
+    payload = event.get("payload")
+    if not isinstance(payload, Mapping) or payload.get("action") != "edited":
+        return False
+    changes = payload.get("changes")
+    return (
+        isinstance(changes, Mapping)
+        and bool(changes)
+        and set(changes) <= {"body", "title"}
+    )
+
+
 def is_review_start_notice(body: str | None) -> bool:
     """Recognize a standalone progress notice, never a review with findings."""
+    if (body or "").strip() in {"👀", "👀\ufe0f"}:
+        return True
     return bool(
         re.fullmatch(
-            r"(?:👀\s*)?(?:preloop\s+)?(?:starting review|review in progress|review started)[.!…]*",
+            r"(?:👀\ufe0f?\s*)?(?:preloop\s+)?(?:starting review|review in progress|review started)[.!…]*",
             (body or "").strip(),
             flags=re.IGNORECASE,
         )

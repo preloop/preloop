@@ -6594,7 +6594,7 @@ export class FlowRevisionConflictError extends Error {
   }
 }
 
-export interface FlowWriteOptions {
+export interface FlowWriteOptions extends Pick<AuthFetchOptions, 'noReplay'> {
   /**
    * The flow revision the change was made against. When set, the write is
    * sent with `If-Match` and refused with FlowRevisionConflictError if the
@@ -6615,6 +6615,7 @@ export async function updateFlow(
     headers['If-Match'] = `"${options.revision}"`;
   }
   const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`, {
+    noReplay: options.noReplay,
     method: 'PUT',
     headers,
     body: JSON.stringify(flow),
@@ -11006,6 +11007,8 @@ export interface PolicyToolMatch {
 }
 
 export interface GeneratedPolicy {
+  deviations?: string[];
+  requested_draft?: GeneratedPolicy | null;
   tool_matches?: PolicyToolMatch[];
   yaml: string;
   warnings: string[];

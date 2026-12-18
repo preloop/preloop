@@ -601,3 +601,106 @@ async def test_run_whose_tracker_is_gone_leaves_the_batch(
         await commit_status_settlement.settle_commit_statuses()
     assert record(db_session, execution.id)["final"]["gave_up"] is True
     assert [c["state"] for c in tracker.calls] == ["pending"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("created", [True, False, None])
+async def test_github_reaction_owned_by_execution(
+    db_session: Session,
+    flow: Flow,
+    tracker: FakeTracker,
+    created: bool | None,
+) -> None:
+    from preloop.models.crud import crud_api_key
+
+    flow.prompt_template = "<!-- preloop-review:flow-id:pr-reviewer -->"
+    flow.prompt_customized = False
+    flow.git_clone_config = {"review_publication": {"required": True}}
+    flow.allowed_mcp_tools = [{"name": "update_pull_request"}]
+    db_session.commit()
+    data = trigger()
+    data["payload"]["repository"] = {"full_name": "Example/Repo"}
+    tracker.tracker_type = "github"
+    tracker.connection_details = {"owner": "example", "repo": "repo"}
+    tracker.add_issue_reaction = AsyncMock(return_value={"id": 21, "created": created})
+    if created is None:
+        tracker.add_issue_reaction.side_effect = TimeoutError
+    tracker.delete_issue_reaction_by_id = AsyncMock()
+    drained = orchestrator(db_session, flow, data)
+    await run_until_drained(drained)
+    tracker.add_issue_reaction.assert_awaited_once_with("7", "eyes")
+    key = crud_api_key.get(db_session, id=drained.temporary_api_key_id)
+    assert key.context_data["github_reviewer"] is True
+    assert tracker.states == [("pending", HEAD)]
+    peer = orchestrator(db_session, flow, data)
+    peer.flow = flow
+    peer.execution_log = drained.execution_log
+    peer._is_recovered = True
+    await peer.settle_commit_status("FAILED")
+    assert tracker.states == [("pending", HEAD), ("failure", HEAD)]
+    if created:
+        tracker.delete_issue_reaction_by_id.assert_awaited_once_with("7", 21)
+    else:
+        tracker.delete_issue_reaction_by_id.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_parked_reviewer_cleans_its_own_reaction_after_resume(
+    db_session: Session,
+    flow: Flow,
+    tracker: FakeTracker,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A continuation sees an existing reaction. Its terminal parent owns cleanup."""
+    flow.prompt_template = "<!-- preloop-review:flow-id:pr-reviewer -->"
+    flow.prompt_customized = False
+    flow.git_clone_config = {"review_publication": {"required": True}}
+    flow.allowed_mcp_tools = [{"tool_name": "update_pull_request"}]
+    db_session.commit()
+    data = trigger()
+    data["payload"]["repository"] = {"full_name": "Example/Repo"}
+    tracker.tracker_type = "github"
+    tracker.connection_details = {"owner": "example", "repo": "repo"}
+    tracker.add_issue_reaction = AsyncMock(
+        side_effect=[{"id": 21, "created": True}, {"id": 21, "created": False}]
+    )
+    tracker.delete_issue_reaction_by_id = AsyncMock()
+    parent = orchestrator(db_session, flow, data)
+    await run_until_drained(parent)
+    child = orchestrator(db_session, flow, data)
+    child.flow = flow
+    child.execution_log = crud_flow_execution.create(
+        db_session,
+        obj_in=FlowExecutionCreate(
+            flow_id=flow.id, status="RUNNING", trigger_event_details=data
+        ),
+    )
+    crud_flow_execution.update(
+        db_session,
+        db_obj=parent.execution_log,
+        obj_in={"status": "RESUMING", "resume_execution_id": child.execution_log.id},
+    )
+    db_session.commit()
+    await child._update_commit_status("pending")
+    crud_flow_execution.update(
+        db_session,
+        db_obj=child.execution_log,
+        obj_in={
+            "status": "SUCCEEDED",
+            "end_time": datetime.now(timezone.utc) - timedelta(minutes=5),
+        },
+    )
+    db_session.commit()
+    await child.settle_commit_status("SUCCEEDED")
+    assert tracker.add_issue_reaction.await_count == 2
+    tracker.delete_issue_reaction_by_id.assert_not_awaited()
+    db_session.refresh(parent.execution_log)
+    assert parent.execution_log.status == "SUCCEEDED"
+    _use_session(monkeypatch, db_session)
+    await commit_status_settlement.settle_commit_statuses()
+    await commit_status_settlement.settle_commit_statuses()
+    tracker.delete_issue_reaction_by_id.assert_awaited_once_with("7", 21)
+    assert tracker.states == [("pending", HEAD), ("pending", HEAD), ("success", HEAD)]
+    assert record(db_session, parent.execution_log.id)["final"]["handed_to"] == str(
+        child.execution_log.id
+    )

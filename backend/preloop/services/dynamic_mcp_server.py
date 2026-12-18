@@ -210,6 +210,7 @@ class UserContext:
         self.credential_type = credential_type
         self.api_key_scopes = api_key_scopes
         self.codex_tools = codex_tools
+        self.github_reviewer = False
         self.oauth_client_id = oauth_client_id
         self.requester_session_digest = requester_session_digest
 

@@ -43,6 +43,21 @@ checkbox convention where their PR comment APIs lack editor-attributed body
 revisions. Flows created before this feature need the updated reviewer prompt (sync the
 flow from the preset) to use it.
 
+## GitHub review triggers and progress
+
+With the standard reviewer prompt and required review publication, Preloop
+adds 👀 when it posts the pending status and removes the reaction it created
+when the run ends. Missing reaction permissions do not prevent review.
+The model starts by reading the PR. Its PR update tool accepts review fields
+and a changed description. A progress notice cannot satisfy the review gate.
+
+After a successful run with a GitHub review receipt, editing only the title
+or description does not start another review of the same PR head and base
+branch on that flow. Select **Run again** if the new description changes
+what you want reviewed. New commits, base branch changes and ready-for-review
+events still follow the configured triggers. Custom prompts retain their
+existing trigger and reaction behavior.
+
 ## Issue coverage
 
 A diff review answers "is this code good". It does not answer "does this do

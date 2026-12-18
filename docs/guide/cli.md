@@ -737,6 +737,8 @@ See [Accounts and profiles](accounts-and-profiles.md).
 
 ```bash
 preloop flow show <flow-id-or-name> [--json]
+preloop flow verification show <flow-id-or-name> [--json]
+preloop flow verification apply <flow-id-or-name> --file <file|-> [--dry-run]
 preloop flow trigger <flow-id-or-name> [--payload '{...}' | --payload -] [--wait] [--timeout 1h] \
   [--runner <id|name|label>] [--no-precheck] [--stop-on-interrupt]
 preloop flow precheck <flow-id-or-name> [--json]   # evaluate the pre-check without starting a run
@@ -748,6 +750,11 @@ preloop flow webhook-secret rotate <flow-id-or-name> [--json]
 preloop flow review-posting show|enable|disable|set-states|set-projects <flow-id-or-name>
 preloop flow review-posting status|publish|refinalize <execution-id>
 ```
+
+Use `flow verification show --json` to export the [publication checks](flows/automated-issue-implementation.md#edit-verification-commands)
+of a saved profile. Edit the command lists and path rules, then use `apply`
+with `--dry-run` to check the file and revision before saving. Applying changes
+requires permission to edit flows.
 
 Sign in as the primary account owner and run `flow executions cleanup`
 without flags to preview a finished execution. Check what will remain.

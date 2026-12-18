@@ -327,6 +327,11 @@ def create_flow_runtime_token(
             validate_read_only_flow,
         )
 
+        from preloop.services.review_publication import managed_github_reviewer
+
+        if managed_github_reviewer(flow, trigger_details):
+            context_data["github_reviewer"] = True
+
         if (getattr(flow, "agent_config", None) or {}).get("codex_tools") == "lean":
             # Server-owned execution snapshot, not a client MCP parameter.
             context_data["codex_tools"] = "lean"
