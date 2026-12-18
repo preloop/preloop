@@ -269,6 +269,55 @@ describe('Execution tree', () => {
     );
   });
 
+  for (const total of [undefined, null, 0, 432]) {
+    for (const withheld of [false, true]) {
+      it(`renders a reported child count only (total=${total}, withheld=${withheld})`, async () => {
+        answer.execution.cost_withheld = withheld;
+        // Exercise the JSON boundary, including servers that omit this field.
+        Object.assign(answer.rollup, { total_tokens: total });
+        const element = await mount();
+        const tokens = 'execution-tree-subtree-tokens';
+        if (total == null) expect(find(element, tokens)).not.to.exist;
+        else expect(text(element, tokens)).to.equal(`${total} tokens`);
+        expect(text(element, 'execution-tree-failed')).to.equal('1 failed');
+        expect(rows(element)[0].querySelector('a')?.href).to.include(
+          'child-lint'
+        );
+        expect(text(element, 'execution-tree-own-cost')).to.equal(
+          withheld ? '' : '$0.11 this run'
+        );
+      });
+    }
+  }
+
+  it('retires old totals on a restricted reread and a failed read', async () => {
+    const element = await mount();
+    expect(text(element, 'execution-tree-subtree-tokens')).to.equal(
+      '1.6K tokens'
+    );
+    answer.execution.cost_withheld = true;
+    Object.assign(answer.rollup, { total_tokens: undefined });
+    await element.load();
+    await element.updateComplete;
+    expect(find(element, 'execution-tree-subtree-tokens')).not.to.exist;
+    expect(text(element, 'execution-tree')).not.to.include('$');
+    expect(text(element, 'execution-tree-launched')).to.equal('4 launched');
+    fetchStub.resolves(new Response(null, { status: 503 }));
+    await element.load();
+    await element.updateComplete;
+    expect(find(element, 'execution-tree')).not.to.exist;
+    expect(find(element, 'execution-tree-error')).to.exist;
+  });
+
+  it('uses the existing error state when a replacement has no rollup', async () => {
+    const element = await mount();
+    Object.assign(answer, { rollup: undefined });
+    await element.load();
+    await element.updateComplete;
+    expect(find(element, 'execution-tree')).not.to.exist;
+    expect(find(element, 'execution-tree-error')).to.exist;
+  });
+
   it('shows the failure category of a failed child', async () => {
     const element = await mount();
 
