@@ -7,7 +7,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270218_console_preference"
-down_revision = "20270222_agent_key_header"
+down_revision = "20270223_zero_status"
 branch_labels = None
 depends_on = None
 

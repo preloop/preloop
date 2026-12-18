@@ -284,8 +284,11 @@ def _run_member(row: Any, may_execute: bool) -> rg.RunGroupMember:
             and row.status in TERMINAL
             and row.flow.retired_at is None
             and row.flow.publication_mode != "read_only"
-            and not row.resume_of
-            and not row.park_resume_of,
+            and not row.park_resume_of
+            and (
+                (row.retry_kind == "ordinary" and not row.resume_of)
+                or (row.retry_kind == "manual_repair" and row.flow.is_enabled)
+            ),
         }
     )
 

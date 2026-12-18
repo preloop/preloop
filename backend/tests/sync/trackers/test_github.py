@@ -1375,11 +1375,15 @@ class TestGitHubTrackerPullRequestUpdates(IsolatedAsyncioTestCase):
             "html_url": "https://github.com/o/r/pull/42",
         }
         with patch.object(tracker, "_request", return_value=current) as request:
-            await tracker.update_pull_request(
+            unchanged = await tracker.update_pull_request(
                 "42", title="Title", state="open", description="Summary"
             )
             request.assert_awaited_once_with("GET", "/repos/o/r/pulls/42")
-            await tracker.update_pull_request("42", title="Title", description="New")
+            assert unchanged["metadata_unchanged"]
+            changed = await tracker.update_pull_request(
+                "42", title="Title", description="New"
+            )
+            assert not changed["metadata_unchanged"]
             request.assert_awaited_with(
                 "PATCH", "/repos/o/r/pulls/42", data={"body": "New"}
             )

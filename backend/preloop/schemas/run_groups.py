@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from preloop.models.schemas.flow_execution import (
     ExecutionModelProjection,
+    ExecutionRetryKind,
     ExecutionRunnerSummary,
 )
 from preloop.models.schemas.flow_runner import RunnerResponse
@@ -138,6 +139,8 @@ class RunGroupMember(ExecutionModelProjection):
     has_session: bool = False
     can_stop: bool = False
     can_retry: bool = False
+    retry_kind: ExecutionRetryKind | None = None
+    repair_stop_reason: str | None = None
 
 
 class RunGroupMemberPage(BaseModel):

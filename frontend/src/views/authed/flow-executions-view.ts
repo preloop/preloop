@@ -1,3 +1,4 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import { pressConsoleLink } from '../../console-transition';
 import {
   isNewConsole,
@@ -29,13 +30,12 @@ import {
   getUserProfile,
   hasConsoleIdentity,
   onApiCachesInvalidated,
-  retryFlowExecution,
   sendCommandToExecution,
 } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   confirmStopExecution,
-  confirmRetryExecution,
+  isManualRepair,
 } from '../../actions/flow-execution-actions';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -141,6 +141,9 @@ interface FlowExecution {
    * Distinct from parent_execution_id (delegation tree).
    */
   resume_of?: string | null;
+  retry_kind?:
+    import('../../actions/flow-execution-actions').ExecutionRetryKind | null;
+  repair_stop_reason?: string | null;
   park_resume_of?: string | null;
   /**
    * Summed tokens and cost for the publishing execution plus every repair
@@ -588,6 +591,8 @@ export class FlowExecutionsView extends AuthedElement {
       agent_type?: string;
       ai_model_name?: string | null;
       ci_only?: boolean;
+      is_enabled?: boolean;
+      retired_at?: string | null;
     }
   >();
 
@@ -663,6 +668,8 @@ export class FlowExecutionsView extends AuthedElement {
 
   /** Shared by the catalogue, pool and prompts across ordinary page reads. */
   private access = new AbortController();
+  @state() private retrying?: FlowExecution;
+  private retryAllowed = () => false;
   private unbindApi?: () => void;
   private viewer?: { id: string; account_id: string };
 
@@ -757,6 +764,7 @@ export class FlowExecutionsView extends AuthedElement {
       this.unbindAccess = session.cache.onDispose(this.scopeChanged);
     }
     if (!this.canViewFlows) return;
+    this.retryAllowed = bindRetryAccess(this.classicPermissions);
     this.applyQueryParams();
     if (this.access.signal.aborted) this.access = new AbortController();
     this.connectWebSocket();
@@ -808,6 +816,7 @@ export class FlowExecutionsView extends AuthedElement {
         : session.permissions.filter((permission) =>
             hasPermission(user.permissions, permission)
           );
+    this.retryAllowed = bindRetryAccess(this.classicPermissions);
     return true;
   }
 
@@ -1005,6 +1014,8 @@ export class FlowExecutionsView extends AuthedElement {
             agent_type: flow.agent_type,
             ai_model_name: flow.ai_model_name,
             ci_only: flow.ci_only,
+            is_enabled: flow.is_enabled,
+            retired_at: flow.retired_at,
           },
         ])
       );
@@ -1572,6 +1583,7 @@ export class FlowExecutionsView extends AuthedElement {
     this.accountDefaultPool = null;
     this.flowOptions = [];
     this.flowMap.clear();
+    this.retrying = undefined;
     this.totalCount = null;
     this.currentPage = 1;
     this.hasNextPage = false;
@@ -1687,12 +1699,18 @@ export class FlowExecutionsView extends AuthedElement {
   private getRowActions(execution: FlowExecution): ResourceAction[] {
     return actionsFor('flow-execution', execution, {
       includeOpen: true,
+      permissions: this.classicPermissions,
+      canExecute: this.retryAllowed(),
+      missingFlow: !this.flowMap.has(execution.flow_id),
+      busy: !!this.retrying,
       readOnlyReview: this.flowMap.get(execution.flow_id)?.ci_only,
       // From the list, the run's own transcript is the conversation, one page
       // closer than the sessions list.
       sessionHref: () => `${this.executionUrl(execution)}?tab=transcript`,
       onCancel: () => void this.cancelExecution(execution),
-      onRetry: () => void this.retryExecution(execution),
+      onRetry: this.retryAllowedForFlow(execution)
+        ? () => void this.retryExecution(execution)
+        : undefined,
     });
   }
 
@@ -1725,46 +1743,42 @@ export class FlowExecutionsView extends AuthedElement {
     }
   }
 
+  private retryAllowedForFlow(run: FlowExecution): boolean {
+    const flow = this.flowMap.get(run.flow_id);
+    return (
+      !flow?.retired_at && (!isManualRepair(run) || flow?.is_enabled !== false)
+    );
+  }
+
   private async retryExecution(execution: FlowExecution): Promise<void> {
-    if (!this.executions.includes(execution)) return;
     const { signal } = this.access;
     const flow = this.flowMap.get(execution.flow_id);
-    const confirmed = await confirmRetryExecution(
-      {
-        status: execution.status,
-        flow_name: flow?.name || execution.flow_name,
-        agent_type: flow?.agent_type,
-        model_name: flow?.ai_model_name,
-        failure_category: execution.failure_category,
-      },
-      signal
-    );
-    if (!confirmed || signal.aborted || !this.executions.includes(execution))
-      return;
-
+    const allowed = this.retryAllowed;
+    if (!flow || this.retrying) return;
+    this.retrying = execution;
     try {
-      const result = await retryFlowExecution(execution.id);
-      if (signal.aborted || !this.executions.includes(execution)) return;
-      if (
-        result?.id &&
-        (!result.flow_id || result.flow_id === execution.flow_id)
-      ) {
-        window.location.href = router.urlForPath(
-          consoleHref(`/console/flows/executions/${result.id}`)
-        );
-        return;
-      }
-      // The retry was accepted but named no run, so there is nowhere to go:
-      // say so rather than leaving the click looking ignored.
-      this.showToast(
-        'The retry did not return a new run. Check the executions list.'
-      );
-      await this.loadExecutions();
-    } catch (error) {
-      if (signal.aborted) return;
-      this.showToast(
-        error instanceof Error ? error.message : 'Could not retry the run'
-      );
+      await retryDisplayedRun(execution, flow, {
+        signal,
+        current: () =>
+          this.isConnected &&
+          location.pathname === this.listPath &&
+          this.canViewFlows &&
+          this.retryAllowed === allowed &&
+          allowed() &&
+          this.executions.includes(execution) &&
+          this.flowMap.get(execution.flow_id) === flow &&
+          this.retryAllowedForFlow(execution),
+        readOnly: () => !!flow.ci_only,
+        open: (id) => {
+          window.location.href = router.urlForPath(
+            consoleHref(`/console/flows/executions/${id}`)
+          );
+        },
+        fail: (message) => this.showToast(message),
+        refresh: () => void this.loadExecutions(),
+      });
+    } finally {
+      if (this.retrying === execution) this.retrying = undefined;
     }
   }
 

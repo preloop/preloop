@@ -2683,6 +2683,9 @@ class GitHubTracker(BaseTracker):
             # Return updated PR data
             return {
                 "id": str(pr_data["id"]),
+                # List operations have their own provider calls below the PATCH.
+                "metadata_unchanged": not changes
+                and all(value is None for value in (assignees, reviewers, labels)),
                 "number": pr_data["number"],
                 "title": pr_data["title"],
                 "description": pr_data.get("body", ""),

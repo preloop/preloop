@@ -251,7 +251,14 @@ export function modelSpendOf(
   const requests = Math.max(0, Number(usage.request_count ?? 0));
   if ((value ?? 0) === 0 && unpriced > 0)
     return { kind: 'unpriced', count: unpriced, requests };
-  if ((value ?? 0) === 0 && subscription > 0 && zero === 0)
+  // A cancellation can still contribute a recorded $0 without raising a
+  // price question. Only claim coverage for the whole group when it is known.
+  if (
+    (value ?? 0) === 0 &&
+    subscription > 0 &&
+    subscription === requests &&
+    zero === 0
+  )
     return { kind: 'subscription', count: subscription };
   if (value === null) return { kind: 'unknown' };
   return { kind: 'amount', value, unpriced, subscription };

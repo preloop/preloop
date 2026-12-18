@@ -6,7 +6,7 @@ export function usePricedExecutions(): void {
   beforeEach(() => {
     setConsoleSession({
       enabled: false,
-      permissions: ['view_flows', 'view_cost'],
+      permissions: ['view_flows', 'view_cost', 'execute_flows'],
       cache: new ConsoleReadCache({
         account: 'account',
         person: 'member',

@@ -482,12 +482,17 @@ class ApiUsage(Base):
         # identity: the "priced at zero" count of the per-model breakdown
         # (Attention, Overview, Models). Covering and partial on exactly those
         # rows, so the count never walks the subscription zeros, which
-        # outnumber them by orders of magnitude (20270217_zero_priced_idx).
+        # outnumber them by orders of magnitude (20270223_zero_status).
         Index(
-            "ix_api_usage_customer_zero_priced",
+            "ix_api_usage_customer_zero_status",
             "account_id",
             "timestamp",
-            postgresql_include=["ai_model_id", "model_alias", "provider_name"],
+            postgresql_include=[
+                "ai_model_id",
+                "model_alias",
+                "provider_name",
+                "status_code",
+            ],
             postgresql_where=text(
                 f"{CUSTOMER_GATEWAY_PREDICATE} AND "
                 "estimated_cost = 0 AND total_tokens > 0 AND "

@@ -1621,21 +1621,16 @@ describe('FlowExecutionsView', () => {
     });
 
     it('explains the disabled retry for a controller continuation in the list', async () => {
-      fetchStub = sinon.stub(window, 'fetch').resolves(
-        new Response(
-          JSON.stringify([
-            {
-              id: 'repair',
-              flow_id: 'flow-1',
-              flow_name: 'Follow-up',
-              status: 'FAILED',
-              start_time: '2026-09-15T15:25:00Z',
-              resume_of: 'publisher',
-            },
-          ]),
-          { status: 200 }
-        )
-      );
+      fetchStub = stub([
+        {
+          id: 'repair',
+          flow_id: 'flow-1',
+          flow_name: 'Follow-up',
+          status: 'FAILED',
+          start_time: '2026-09-15T15:25:00Z',
+          resume_of: 'publisher',
+        },
+      ]);
       const el = await render();
       expect(el.shadowRoot?.querySelectorAll('tbody tr').length).to.equal(1);
       const action = actionById(el, 'retry');

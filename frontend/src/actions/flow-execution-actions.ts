@@ -42,6 +42,8 @@ export const RETRYABLE_EXECUTION_STATUSES = new Set([
   'SKIPPED',
 ]);
 
+export type ExecutionRetryKind = 'ordinary' | 'manual_repair' | 'blocked';
+
 export interface FlowExecutionActionResource {
   id: string;
   status: string;
@@ -51,6 +53,9 @@ export interface FlowExecutionActionResource {
   runtime_session_id?: string | null;
   trigger_event_details?: Record<string, unknown> | null;
   resume_of?: string | null;
+  retry_kind?: ExecutionRetryKind | null;
+  repair_stop_reason?: string | null;
+  result?: unknown;
   park_resume_of?: string | null;
 }
 
@@ -61,6 +66,8 @@ export interface FlowExecutionActionContext extends ActionContext {
   /** Offered on the execution page, which knows which flow it belongs to. */
   includeViewFlow?: boolean;
   readOnlyReview?: boolean;
+  canExecute?: boolean;
+  missingFlow?: boolean;
   /**
    * Where "Open session" goes. The execution page sends the operator to the
    * session record in the sessions list; a list row sends them to the run's
@@ -112,6 +119,7 @@ export function confirmStopExecution(
  * States the model and harness the retry will use (re-resolved from current flow).
  */
 export interface RetryConfirmOptions {
+  manualRepair?: boolean;
   status?: string;
   flow_name?: string | null;
   agent_type?: string | null;
@@ -135,6 +143,9 @@ export const NON_TRANSIENT_FAILURE_CATEGORIES: ReadonlySet<string> = new Set([
 
 /** The body of the retry confirmation. */
 export function retryConfirmDetail(options: RetryConfirmOptions): string {
+  if (options.manualRepair) {
+    return 'Retry once on the same pull request if the commit is unchanged and feedback still applies. This uses the normal spending limits and leaves automatic turns unchanged.';
+  }
   if (executionSucceeded(options.status)) {
     return 'This will run the flow again on the same trigger. It may post its results again, such as a second review or comment.';
   }
@@ -183,6 +194,68 @@ export function canRetryExecution(
   return !retryUnavailableReason(execution, readOnlyReview);
 }
 
+/** A stopped repair is an offer to recheck, never permission to replay. */
+export function isManualRepair(
+  execution?: FlowExecutionActionResource | null
+): boolean {
+  if (!execution || !['FAILED', 'TIMED_OUT'].includes(execution.status))
+    return false;
+  const details = execution.trigger_event_details;
+  const resume = details?._resume;
+  const continuation = (
+    execution.result as {
+      continuation?: {
+        stop_reason?: string;
+        state?: string;
+        thread_id?: string;
+      };
+    } | null
+  )?.continuation;
+  const reason = details
+    ? continuation?.stop_reason
+    : execution.repair_stop_reason;
+  if (reason !== 'repair_runtime_failed' && reason !== 'turn_budget_exhausted')
+    return false;
+  // Lightweight rows carry a server classification. A resume link alone
+  // could also point to a conversation.
+  if (!details) return execution.retry_kind === 'manual_repair';
+  return !!(
+    details.type === 'implementation_feedback' &&
+    resume &&
+    typeof resume === 'object' &&
+    'thread_id' in resume &&
+    resume.thread_id &&
+    continuation?.state === 'stopped' &&
+    continuation.thread_id === resume.thread_id &&
+    (!execution.retry_kind || execution.retry_kind === 'manual_repair')
+  );
+}
+
+/** Only follow a new attempt of this run, even after a late response. */
+export function retryChildId(
+  run: FlowExecutionActionResource,
+  result: {
+    id?: string;
+    flow_id?: string;
+    retry_of_execution_id?: string;
+  } | null
+): string | undefined {
+  const id = result?.id;
+  if (
+    typeof id !== 'string' ||
+    !id.trim() ||
+    id.trim() !== id ||
+    id === '.' ||
+    id === '..' ||
+    id === run.id ||
+    (result?.flow_id != null && result.flow_id !== run.flow_id) ||
+    (result?.retry_of_execution_id != null &&
+      result.retry_of_execution_id !== run.id)
+  )
+    return undefined;
+  return encodeURIComponent(id);
+}
+
 function retryUnavailableReason(
   execution: FlowExecutionActionResource,
   readOnlyReview?: boolean
@@ -193,7 +266,8 @@ function retryUnavailableReason(
       : 'This execution is still running.';
   }
   const resume = execution.trigger_event_details?._resume;
-  if (resume && typeof resume === 'object') {
+  const repair = isManualRepair(execution);
+  if (!repair && resume && typeof resume === 'object') {
     if ('thread_id' in resume && resume.thread_id) {
       return 'The review and CI controller owns this continuation. Open the publishing execution and use its follow-up preview.';
     }
@@ -201,7 +275,7 @@ function retryUnavailableReason(
       return 'This run continued a conversation. Open the conversation and send your request there again.';
     }
   }
-  if (execution.resume_of) {
+  if (!repair && execution.resume_of) {
     return 'This run continued an earlier execution. Open its conversation or the publishing run’s follow-up preview.';
   }
   if (
@@ -218,6 +292,13 @@ function retryUnavailableReason(
   ) {
     return 'This run continued a paused execution using its saved decision or child results. Run the original execution again to start fresh.';
   }
+  if (
+    !repair &&
+    (execution.retry_kind === 'blocked' ||
+      execution.retry_kind === 'manual_repair' ||
+      execution.trigger_event_details?.type === 'implementation_feedback')
+  )
+    return 'This continuation cannot be retried as a standalone run.';
   if (readOnlyReview) {
     return 'This read-only review requires its restricted CI identity or a new event from its configured tracker.';
   }
@@ -264,7 +345,13 @@ export function flowExecutionActions(
   ctx: FlowExecutionActionContext = {}
 ): ResourceAction[] {
   const busy = ctx.busy === true;
-  const retryReason = retryUnavailableReason(execution, ctx.readOnlyReview);
+  const retryReason =
+    ctx.canExecute === false
+      ? 'You need permission to execute flows.'
+      : (retryUnavailableReason(execution, ctx.readOnlyReview) ??
+        (ctx.missingFlow
+          ? 'Wait for the flow details or reload the page.'
+          : undefined));
   return defineActions(
     execution,
     [
@@ -278,10 +365,11 @@ export function flowExecutionActions(
         : null,
       {
         id: 'retry',
+        permission: 'execute_flows',
         label: retryLabel(execution.status),
         icon: 'arrow-repeat',
         loading: busy,
-        available: () => !retryReason,
+        available: () => !busy && !retryReason,
         visibleWhenUnavailable: true,
         unavailableTooltip: retryReason,
         onClick: ctx.onRetry ? () => ctx.onRetry!(execution) : undefined,

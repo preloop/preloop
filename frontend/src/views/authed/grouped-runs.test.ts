@@ -118,12 +118,15 @@ describe('Runs grouped behind the personal switch', () => {
     history.replaceState(history.state, '', location.pathname);
   });
 
-  const mount = (enabled: boolean, permissions: string[] | null = null) =>
-    fixture<FlowExecutionsView>(
+  const mount = (enabled: boolean, permissions: string[] | null = null) => {
+    const session = { enabled, cache, permissions, transitioned: true };
+    if (!cache.disposed) setConsoleSession(session);
+    return fixture<FlowExecutionsView>(
       html`<flow-executions-view
-        .consoleSession=${{ enabled, cache, permissions, transitioned: true }}
+        .consoleSession=${session}
       ></flow-executions-view>`
     );
+  };
 
   const page = (view: FlowExecutionsView): HTMLElement | null =>
     view.shadowRoot!.querySelector('console-runs-page');
@@ -613,6 +616,7 @@ describe('Runs grouped behind the personal switch', () => {
           root.activeElement === filters &&
           !root.querySelector('sl-drawer[open]')
       );
+      await waitUntil(() => root.querySelector('button.toggle:not(:disabled)'));
       root.querySelector<HTMLButtonElement>('button.toggle')!.click();
       await waitUntil(() => root.querySelector('.member button.icon'));
       const more = root.querySelector<HTMLButtonElement>(

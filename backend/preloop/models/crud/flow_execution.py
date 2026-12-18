@@ -951,6 +951,51 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         )
 
     @staticmethod
+    def retry_projection() -> tuple[Any, ...]:
+        """Classify a snapshot without loading full trigger or result documents.
+
+        A publisher link alone also occurs on conversations. Only the feedback
+        controller can decide whether a stopped attempt is still current.
+        """
+        event = FlowExecution.trigger_event_details
+        resume = event["_resume"]
+        thread = resume["thread_id"].astext
+        continuation = FlowExecution.result["continuation"]
+        reason = continuation["stop_reason"].astext
+        feedback = event["type"].astext == "implementation_feedback"
+        parked = or_(
+            event["_answers"]["resumed_from_execution_id"].astext.is_not(None),
+            event["_children"]["resumed_from_execution_id"].astext.is_not(None),
+        )
+        controller = and_(feedback, thread != "")
+        manual = and_(
+            controller,
+            FlowExecution.status.in_(("FAILED", "TIMED_OUT")),
+            continuation["thread_id"].astext == thread,
+            continuation["state"].astext == "stopped",
+            reason.in_(("repair_runtime_failed", "turn_budget_exhausted")),
+        )
+        kind = case(
+            (parked, "blocked"),
+            (manual, "manual_repair"),
+            (
+                or_(
+                    feedback,
+                    thread.is_not(None),
+                    resume["resume_root"].astext.is_not(None),
+                ),
+                "blocked",
+            ),
+            else_="ordinary",
+        )
+        return (
+            with_expression(
+                FlowExecution.repair_stop_reason, case((controller, reason))
+            ),
+            with_expression(FlowExecution.retry_kind, kind),
+        )
+
+    @staticmethod
     def _park_resume_projection() -> Any:
         """Project park lineage without reading the full trigger payload."""
         details = FlowExecution.trigger_event_details
@@ -3478,6 +3523,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
+                *self.retry_projection(),
                 self._park_resume_projection(),
                 *self._precheck_projection(),
                 joinedload(FlowExecution.flow).load_only(Flow.id, Flow.name),
@@ -4082,6 +4128,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
+                *self.retry_projection(),
                 self._park_resume_projection(),
                 *self._precheck_projection(),
             )
@@ -7119,6 +7166,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "name",
                         "account_id",
                         "retired_at",
+                        "is_enabled",
                         "publication_mode",
                     )
                 )
@@ -7133,6 +7181,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 FlowExecution.resume_of,
                 FlowExecution.trigger_event_details["_resume"]["resume_root"].astext,
             ),
+            *self.retry_projection(),
             self._park_resume_projection(),
             *self._precheck_projection(),
         )

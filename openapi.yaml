@@ -63736,6 +63736,20 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         park_resume_of:
           anyOf:
           - type: string
@@ -76202,6 +76216,20 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         park_resume_of:
           anyOf:
           - type: string
@@ -79843,6 +79871,20 @@ components:
           - type: string
           - type: 'null'
           title: Error Message
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         park_resume_of:
           anyOf:
           - type: string
@@ -82993,7 +83035,7 @@ components:
           type: integer
           title: Zero Priced Request Count
           description: Requests that consumed tokens and recorded zero cost, excluding
-            subscription-covered requests.
+            subscription-covered requests and client cancellations (HTTP 499).
           default: 0
         subscription_request_count:
           anyOf:
@@ -89814,7 +89856,7 @@ components:
           type: integer
           title: Zero Priced Request Count
           description: Requests that consumed tokens and recorded zero cost, excluding
-            subscription-covered requests.
+            subscription-covered requests and client cancellations (HTTP 499).
           default: 0
         subscription_request_count:
           anyOf:
@@ -100608,6 +100650,15 @@ components:
           type: boolean
           title: Can Retry
           default: false
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         can_stop:
           type: boolean
           title: Can Stop
@@ -101008,6 +101059,20 @@ components:
           type: boolean
           title: Can Retry
           default: false
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
       type: object
       required:
       - id
@@ -104588,7 +104653,8 @@ components:
           - type: integer
           - type: 'null'
           title: Zero Priced Request Count
-          description: Zero-priced requests, null when cost is withheld.
+          description: Token-bearing zero-priced requests excluding subscriptions
+            and client cancellations (HTTP 499), null when cost is withheld.
         failed_request_count:
           type: integer
           title: Failed Request Count

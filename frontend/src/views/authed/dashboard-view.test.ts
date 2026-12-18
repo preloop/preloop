@@ -9,7 +9,13 @@ import {
   readAttentionSummary,
 } from '../../utils/attention-summary';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './dashboard-control-plane-view';
 import { fleetHistoryHref } from '../../components/fleet-activity-card';
@@ -48,6 +54,7 @@ describe('DashboardView', () => {
   let usersResponse: any;
   let budgetPoliciesResponse: any[];
   let budgetPoliciesFail = false;
+  let budgetPoliciesDenied: boolean;
   /** Set by a test that wants to hold the secondary pass open. */
   let aiModelsGate: Promise<void> | null;
   /** Holds `GET /api/v1/tools` so Next steps and the Tools tab can wait. */
@@ -115,6 +122,7 @@ describe('DashboardView', () => {
     seriesGate = null;
     auditCountGate = null;
     auditSecondaryGate = null;
+    budgetPoliciesDenied = false;
     mePermissions = null;
     failNext = new Map();
     extraFeatures = {};
@@ -718,6 +726,7 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/budget/policies')) {
+          if (budgetPoliciesDenied) return new Response('{}', { status: 403 });
           if (budgetPoliciesFail) {
             return new Response('{}', { status: 500 });
           }
@@ -765,6 +774,7 @@ describe('DashboardView', () => {
     const url = new URL(window.location.href);
     url.searchParams.delete('onboard');
     history.replaceState(history.state, '', url);
+    setConsoleSession(null);
     fetchStub.restore();
     connectStub.restore();
     subscribeStub.restore();
@@ -4523,6 +4533,95 @@ describe('DashboardView', () => {
       return element;
     }
 
+    function homeSession(permissions: string[]): ConsoleReadCache {
+      const cache = new ConsoleReadCache({
+        account: profileAccount,
+        person: 'overview-user',
+        effectivePerson: 'overview-user',
+        scope: 'home',
+        accessRevision: 'one',
+      });
+      setConsoleSession({ enabled: true, cache, permissions });
+      return cache;
+    }
+
+    async function mountHome(): Promise<DashboardView> {
+      const element = await fixture<DashboardView>(
+        html`<dashboard-view briefing steps-only></dashboard-view>`
+      );
+      await settleNextSteps(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      return element;
+    }
+
+    it('keeps other Home steps when the budget list is forbidden', async () => {
+      mePermissions = ['manage_agents', 'manage_budgets'];
+      homeSession(mePermissions);
+      budgetPoliciesDenied = true;
+      const element = await mountHome();
+      expect(stepIdsOf(element)).to.include('grow-second-agent');
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+    });
+
+    it('drops a pinned Home budget step when management access ends', async () => {
+      budgetPoliciesResponse = [];
+      mePermissions = ['manage_agents', 'manage_budgets', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await mountHome();
+      expect(element['pinnedSteps'].has('setup-budget')).to.be.true;
+      element['permissions'] = ['manage_agents', 'view_cost'];
+      await element.updateComplete;
+      await nextStepsOf(element).updateComplete;
+      expect(stepIdsOf(element)).to.include('grow-second-agent');
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(element['pinnedSteps'].has('setup-budget')).to.be.false;
+    });
+
+    for (const change of ['refusal', 'scope', 'grant', 'profile', 'login']) {
+      it(`rejects stale Home budget actions after a ${change} change`, async () => {
+        mePermissions = ['view_agents', 'manage_budgets', 'view_cost'];
+        const cache = homeSession(mePermissions);
+        budgetPoliciesResponse.find(
+          (p) => p.subject_type === 'managed_agent'
+        ).current_spend_usd = 30;
+        guideResponse!.delivery_report_enabled = false;
+        const element = await mountHome();
+        const card = nextStepsOf(element);
+        card.expanded = true;
+        await card.updateComplete;
+        const pins = element['pinnedSteps'];
+        expect(pins.has('fix-budget')).to.be.true;
+        if (change === 'refusal') {
+          budgetPoliciesDenied = true;
+          await element['fetchBudgetSummary']();
+        } else if (change === 'login') {
+          localStorage.setItem('accessToken', 'other-inert');
+        } else if (change === 'profile') {
+          mePermissions = ['view_agents', 'view_cost'];
+          invalidateUserProfileCache();
+          await getUserProfile();
+        } else if (change === 'grant') {
+          setConsoleSession({
+            enabled: true,
+            cache,
+            permissions: ['view_agents', 'manage_budgets'],
+          });
+        } else {
+          homeSession(mePermissions);
+        }
+        element['openGuideTarget']({ action: 'open-budget-limits' });
+        expect(element['showBudgetDialog']).to.be.false;
+        element.requestUpdate();
+        await element.updateComplete;
+        await card.updateComplete;
+        expect(nextStepsOf(element) === card && card.expanded).to.be.true;
+        expect(pins.has('fix-budget')).to.be.false;
+        expect(stepIdsOf(element)).not.to.include('fix-budget');
+        expect(stepIdsOf(element)).to.include('grow-delivery-report');
+        expect(guidePatches).to.be.empty;
+      });
+    }
+
     /** An account with nothing yet, so the get-started takeover shows. */
     function emptyAccount(): void {
       agentsResponse = { ...agentsResponse, total: 0, items: [] };
@@ -4553,6 +4652,149 @@ describe('DashboardView', () => {
         ...wizard.shadowRoot.querySelectorAll('.wizard-option-button'),
       ].find((b: HTMLElement) => b.textContent?.includes(text)) as HTMLElement;
     }
+
+    it('never suggests budget setup after a refused policy read', async () => {
+      mePermissions = ['view_agents', 'manage_agents', 'manage_budgets'];
+      budgetPoliciesDenied = true;
+      const element = await mountSettled();
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'setup-budget'
+      );
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'fix-budget'
+      );
+      expect(element['unansweredInputs'].has('budget')).to.be.false;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('holds the initial checklist on a policy veto despite a cost grant', async () => {
+      mePermissions = [
+        'view_agents',
+        'manage_agents',
+        'manage_budgets',
+        'view_cost',
+      ];
+      budgetPoliciesDenied = true;
+      const element = await mountDashboard();
+      await waitUntil(
+        () =>
+          element['unansweredInputs'].has('budget') &&
+          !element['fetchingBudget'] &&
+          element['onboardingResolved']
+      );
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'setup-budget'
+      );
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('removes a pinned over-budget row when cost access is lost', async () => {
+      budgetPoliciesResponse.find(
+        (p) => p.subject_type === 'managed_agent'
+      ).current_spend_usd = 30;
+      mePermissions = ['view_agents', 'manage_budgets', 'view_cost'];
+      guideResponse!.delivery_report_enabled = false;
+      const element = await mountSettled();
+      const pins = element['pinnedSteps'];
+      await waitUntil(
+        () => pins.has('fix-budget') && pins.has('grow-delivery-report')
+      );
+      expect(stepIdsOf(element)).to.include('fix-budget');
+      element['permissions'] = ['view_agents', 'manage_budgets'];
+      await element.updateComplete;
+      await nextStepsOf(element).updateComplete;
+      expect(stepIdsOf(element)).not.to.include('fix-budget');
+      expect(pins.has('fix-budget')).to.be.false;
+      expect(stepIdsOf(element)).to.include('grow-delivery-report');
+      expect(pins.has('grow-delivery-report')).to.be.true;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('retires only the budget pins after losing access', async () => {
+      const policies = budgetPoliciesResponse;
+      budgetPoliciesResponse = [];
+      mePermissions = [
+        'view_agents',
+        'manage_agents',
+        'manage_budgets',
+        'view_cost',
+      ];
+      const element = await mountSettled();
+      const card = nextStepsOf(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const pins = element['pinnedSteps'];
+      expect(pins.has('setup-budget')).to.be.true;
+      const others = [...pins.keys()].filter((id) => id !== 'setup-budget');
+      expect(others.length).to.be.greaterThan(0);
+      const toggle = card.shadowRoot.querySelector('.next-steps-toggle');
+      toggle.click();
+      await card.updateComplete;
+      toggle.focus();
+      expect(card.expanded).to.be.true;
+      expect(card.shadowRoot.activeElement === toggle).to.be.true;
+
+      // The account can refuse independently of the grants in the profile.
+      budgetPoliciesDenied = true;
+      await element['fetchBudgetSummary']();
+      await element.updateComplete;
+      await card.updateComplete;
+      expect(nextStepsOf(element) === card).to.be.true;
+      expect(card.expanded).to.be.true;
+      expect(card.shadowRoot.activeElement === toggle).to.be.true;
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(pins.has('setup-budget')).to.be.false;
+      expect(others.every((id) => pins.has(id))).to.be.true;
+      element['openGuideTarget']({ action: 'open-budget-limits' });
+      expect(element['showBudgetDialog']).to.be.false;
+
+      budgetPoliciesDenied = false;
+      budgetPoliciesResponse = policies;
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      const budget = () =>
+        element['guideSteps'].find((step) => step.id === 'setup-budget');
+      expect(budget()?.done).to.be.true;
+      budgetPoliciesResponse = [];
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(budget()?.done).to.be.false;
+      expect(pins.has('setup-budget')).to.be.true;
+      element['permissions'] = ['view_agents', 'manage_agents', 'view_cost'];
+      await element.updateComplete;
+      await card.updateComplete;
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(pins.has('setup-budget')).to.be.false;
+      expect(others.every((id) => pins.has(id))).to.be.true;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('keeps the expanded Next steps card mounted across budget refreshes', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      const card = nextStepsOf(element);
+      card.expanded = true;
+      await card.updateComplete;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+
+      failNext.set('/api/v1/budget/policies', 1);
+      const refresh = element['fetchBudgetSummary']();
+      await element.updateComplete;
+      expect(element['fetchingBudget']).to.be.true;
+      expect(nextStepsOf(element) === card, 'during a budget event').to.be.true;
+      await refresh;
+      await element.updateComplete;
+      expect(nextStepsOf(element) === card, 'after a failed refresh').to.be
+        .true;
+      expect(stepIdsOf(element)).to.include('setup-budget');
+
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      expect(nextStepsOf(element) === card, 'after recovery').to.be.true;
+      expect(card.expanded).to.be.true;
+    });
 
     // Protects AC 16: the card waits for its own read. Rejects a card drawn
     // from defaults while the server may still say it is hidden.

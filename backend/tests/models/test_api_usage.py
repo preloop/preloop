@@ -843,6 +843,7 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
     log(None, minutes_ago=20)
     log(None, minutes_ago=19)
     log(0.0, minutes_ago=15)
+    log(0.0, status_code=499, cost_source="catalog")
     log(0.0, status_code=500, minutes_ago=5)
     log(0.0, cost_source="subscription", minutes_ago=12)
 
@@ -851,10 +852,10 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
     )
     row = next(item for item in rows if item["ai_model_id"] == str(model.id))
 
-    assert row["request_count"] == 6
+    assert row["request_count"] == 7
     assert row["unpriced_request_count"] == 2
     assert row["zero_priced_request_count"] == 2
-    assert row["failed_request_count"] == 1
+    assert row["failed_request_count"] == 2
     assert row["estimated_cost"] == 0.25
     # The newest call, not the newest priced one.
     assert row["last_request_at"] is not None

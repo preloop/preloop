@@ -5977,7 +5977,9 @@ def _require_terminal(original: Any) -> None:
         )
 
 
-def _retry_trigger_data(original: Any) -> Dict[str, Any]:
+def _retry_trigger_data(
+    original: Any, *, manual_repair: bool = False
+) -> Dict[str, Any]:
     """Return the original trigger to replay, refusing parked continuations.
 
     Continuations owned by a review controller, a conversation or a parked
@@ -5986,6 +5988,7 @@ def _retry_trigger_data(original: Any) -> Dict[str, Any]:
 
     Args:
         original: The execution to run again.
+        manual_repair: Only direct retry can ask the controller for a new attempt.
 
     Returns:
         A copy of the original trigger without its routing record.
@@ -5997,7 +6000,7 @@ def _retry_trigger_data(original: Any) -> Dict[str, Any]:
 
     trigger_data = dict(original.trigger_event_details or {})
     resume = trigger_data.get("_resume")
-    if isinstance(resume, dict) and resume.get("thread_id"):
+    if not manual_repair and isinstance(resume, dict) and resume.get("thread_id"):
         publisher = resume.get("resume_root") or resume.get("execution_id")
         raise HTTPException(
             status_code=409,
@@ -6009,7 +6012,9 @@ def _retry_trigger_data(original: Any) -> Dict[str, Any]:
                 "feedback will determine whether another repair is needed."
             ),
         )
-    if isinstance(resume, dict) and resume.get("resume_root"):
+    if not manual_repair and trigger_data.get("type") == "implementation_feedback":
+        raise HTTPException(409, "This repair requires its review and CI controller.")
+    if not manual_repair and isinstance(resume, dict) and resume.get("resume_root"):
         raise HTTPException(
             status_code=409,
             detail="This run continued a conversation. Open the conversation "
@@ -6075,10 +6080,20 @@ async def retry_flow_execution(
 
     _reject_retired(flow)
 
-    # Trigger a new execution with the same trigger event data
+    from preloop.models.crud.flow_feedback import RepairRetryConflictError
     from preloop.services.flow_trigger_service import FlowTriggerService
 
-    trigger_data = _retry_trigger_data(original)
+    # Only the stored execution can opt into controller revalidation. Guided
+    # editing always uses the standalone guard and cannot replay a repair.
+    details = cast(dict[str, Any] | None, original.trigger_event_details) or {}
+    resume = details.get("_resume")
+    repair = (
+        isinstance(resume, dict)
+        and bool(resume.get("thread_id"))
+        and details.get("type") == "implementation_feedback"
+        and original.status in {"FAILED", "TIMED_OUT"}
+    )
+    trigger_data = _retry_trigger_data(original, manual_repair=repair)
 
     trigger_service = FlowTriggerService(db)
     try:
@@ -6086,6 +6101,7 @@ async def retry_flow_execution(
             flow_id=original.flow_id,
             test_mode=False,
             trigger_event_data=trigger_data,
+            manual_repair=repair,
             retry_of_execution_id=original.id,
             triggered_by=_display_name(current_user),
             authorization_context=AuthorizationContext(
@@ -6094,7 +6110,12 @@ async def retry_flow_execution(
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except (TriageControllerError, ReadOnlyHumanTriggerError) as exc:
+    except (
+        TriageControllerError,
+        ReadOnlyHumanTriggerError,
+        FlowRetiredError,
+        RepairRetryConflictError,
+    ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ModelCredentialsRejectedError as exc:
         raise HTTPException(409, exc.to_detail()) from exc

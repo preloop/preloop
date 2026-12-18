@@ -277,6 +277,7 @@ describe('execution list refresh', () => {
 
   for (const action of ['cancel', 'retry']) {
     it(`dismisses the list's ${action} prompt on a filtered refusal`, async () => {
+      permissions.push('execute_flows');
       page = () => rows(name, action === 'cancel' ? 'RUNNING' : 'FAILED');
       await mount();
       const menu = root.querySelector<ResourceActions>('resource-actions')!;
