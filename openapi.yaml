@@ -14896,6 +14896,43 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/reviewed/create:
+    post:
+      tags:
+      - MCP Servers
+      summary: Create Reviewed Mcp Server
+      description: Create after review and only auto-discover with manage_mcp_servers.
+      operationId: create_reviewed_mcp_server_api_v1_mcp_servers_reviewed_create_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedMCPServerCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPServerResponse'
+        '403':
+          description: Interactive session or creation permission required.
+        '409':
+          description: Server name or tool prefix is already in use.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/mcp-servers:
     post:
       tags:
@@ -99057,6 +99094,161 @@ components:
       - target_revision
       title: ReviewedLink
       description: The selected direction and versions shown in the confirmation.
+    ReviewedMCPServerCreate:
+      properties:
+        agent_key_header:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Agent Key Header
+          description: Dedicated keys on OAuth servers use Bearer for Authorization
+            or the raw key for a custom header.
+          default: Authorization
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+        name:
+          type: string
+          title: Name
+        url:
+          type: string
+          title: Url
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+          description: 'Transport protocol (default: http-streaming)'
+          default: http-streaming
+        auth_type:
+          type: string
+          enum:
+          - none
+          - bearer
+          - api_key
+          - oauth
+          title: Auth Type
+        auth_config:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Auth Config
+          writeOnly: true
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+          description: 'Server status: ''active'', ''error'', ''disabled'''
+          default: active
+        tool_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Prefix
+          description: Optional explicit prefix. When set, this server's tools are
+            exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
+            Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
+            null or an empty string to clear.
+      additionalProperties: false
+      type: object
+      required:
+      - connection_mode
+      - name
+      - url
+      - auth_type
+      title: ReviewedMCPServerCreate
+      description: Require the sign-in choices confirmed in the guided server review.
+    ReviewedMCPServerUpdate:
+      properties:
+        agent_key_header:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Agent Key Header
+          description: Dedicated keys on OAuth servers use Bearer for Authorization
+            or the raw key for a custom header.
+          default: Authorization
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+          default: shared
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: User-defined name for this MCP server
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: URL of the external MCP server
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+          description: 'Transport protocol (default: http-streaming)'
+          default: http-streaming
+        auth_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Type
+          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
+          default: none
+        auth_config:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Auth Config
+          description: 'JSON configuration for authentication. Secret values are write-only:
+            responses return them as ''***REDACTED***''. Sending that marker (or {"redacted":
+            true}) keeps the stored value.'
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+          description: 'Server status: ''active'', ''error'', ''disabled'''
+          default: active
+        tool_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Prefix
+          description: Optional explicit prefix. When set, this server's tools are
+            exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
+            Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
+            null or an empty string to clear.
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+        expected_connection_review:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Expected Connection Review
+          description: Digest from mode-change, required to switch modes or reset
+            individual grants.
+      additionalProperties: false
+      type: object
+      required:
+      - expected_grant_revision
+      title: ReviewedMCPServerUpdate
+      description: Match the server revision and review any reset of individual access.
     ReviewedRepriceRequest:
       properties:
         reviewed:

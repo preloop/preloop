@@ -1254,6 +1254,8 @@
   mcp_oauth_client_metadata_api_v1_mcp_servers_oauth_client_json_get
 - P POST /api/v1/mcp-servers/probe-auth
   probe_auth_api_v1_mcp_servers_probe_auth_post
+- H POST /api/v1/mcp-servers/reviewed/create
+  create_reviewed_mcp_server_api_v1_mcp_servers_reviewed_create_post
 - R GET /api/v1/me/effective-access
   own_access_api_v1_me_effective_access_get
 - R GET /api/v1/notification-preferences/me

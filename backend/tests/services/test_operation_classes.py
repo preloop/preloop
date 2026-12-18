@@ -102,6 +102,7 @@ def test_reviewed_console_writes_are_person_only() -> None:
     for method, path in (
         ("POST", "/api/v1/invitations/reviewed/create"),
         ("POST", "/api/v1/cost/reprice/reviewed"),
+        ("POST", "/api/v1/mcp-servers/reviewed/create"),
         ("PUT", "/api/v1/mcp-servers/{server_id}/reviewed"),
         ("PUT", assignment),
         ("POST", assignment + "/authorize-token"),

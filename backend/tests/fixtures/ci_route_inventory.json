@@ -784,6 +784,7 @@
   "POST /api/v1/mcp-servers": "deny",
   "POST /api/v1/mcp-servers/check": "deny",
   "POST /api/v1/mcp-servers/probe-auth": "deny",
+  "POST /api/v1/mcp-servers/reviewed/create": "deny",
   "POST /api/v1/mcp-servers/{server_id}/impact": "deny",
   "POST /api/v1/mcp-servers/{server_id}/oauth/authorize-token": "deny",
   "POST /api/v1/mcp-servers/{server_id}/oauth/disconnect": "deny",
