@@ -7,7 +7,12 @@
  * groups read returns `as_of` and every later read of the same view echoes it,
  * so counts and pages agree while new runs arrive.
  */
-import { ApiError, fetchWithAuth } from './api';
+import {
+  ApiError,
+  fetchWithAuth,
+  type AuthFetchOptions,
+  type RunnerRecord,
+} from './api';
 import type { GatewayTokenUsage } from './types';
 import type {
   ExecutionModelUsage,
@@ -45,11 +50,16 @@ function detailOf(body: unknown, fallback: string): string {
 async function call<T>(
   path: string,
   fallback: string,
-  init: { signal?: AbortSignal; method?: string; body?: unknown } = {}
+  init: Pick<
+    AuthFetchOptions,
+    'signal' | 'method' | 'isCurrent' | 'noReplay'
+  > & { body?: unknown } = {}
 ): Promise<T> {
   const write = init.method && init.method !== 'GET';
   const response = await fetchWithAuth(REST_API_PREFIX + path, {
     signal: init.signal,
+    isCurrent: init.isCurrent,
+    noReplay: init.noReplay,
     method: init.method,
     passive: !write,
     headers:
@@ -327,9 +337,11 @@ export interface FlowLifecycle {
 
 export function retireFlow(
   id: string,
-  configRevision?: number | null
+  configRevision?: number | null,
+  request: Pick<AuthFetchOptions, 'isCurrent' | 'noReplay'> = {}
 ): Promise<FlowLifecycle> {
   return call(`/flows/${seg(id)}/retire`, 'Could not retire this flow.', {
+    ...request,
     method: 'POST',
     body: configRevision == null ? {} : { config_revision: configRevision },
   });
