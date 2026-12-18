@@ -218,6 +218,7 @@ tracked as follow-up work.
 | `managed_agent_credential.credential_type` | Not a secret: metadata | `20260311_managed_agent_identity` |
 | `managed_agent_credential.key_prefix` | Not a secret: identifier, dedupe or lookup key | `20260311_managed_agent_identity` |
 | `managed_agent_enrollment.adapter_key` | Not a secret: identifier, dedupe or lookup key | `20260311_managed_agent_identity` |
+| `mcp_server.agent_key_header` | Public HTTP header name used for dedicated keys on OAuth servers | `20270222_agent_key_header` |
 | `model_price_overrides.prepaid_token_balance` | Not a secret: count, type or timestamp | `20260408_add_model_price_override_terms` |
 | `notification_preferences.mobile_device_tokens` | Not a secret: push routing tokens, useful only with the server push credentials | `20251105_initial_schema` |
 | `oauth_mcp_access_token.token_hash` | One-way hash | `20260213_add_oauth_mcp_tables` |
@@ -281,6 +282,7 @@ tracked as follow-up work.
 | `tracker.webhook_secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20260712_tracker_credentials_secret` |
 | `upstream_assignment.api_key_id` | Foreign key identifying the assigned machine key | `20270218_member_connections` |
 | `upstream_connection.api_key_id` | Foreign key identifying the owner of a dedicated service credential | `20270218_member_connections` |
+| `upstream_connection.is_service_key` | Boolean identifying a dedicated key on an OAuth server. The key is encrypted in `upstream_connection.encrypted_config`. | `20270222_agent_key_header` |
 | `upstream_mcp_oauth_connection.secret_id` | Reference: value lives in `secret_reference.encrypted_value` (Fernet) | `20261110_upstream_mcp_oauth` |
 | `user_mfa_factor.secret_encrypted` | Fernet, encrypted by the MFA service before persistence | `20261208_user_mfa` |
 | `user_mfa_recovery_code.code_hash` | bcrypt hash; plaintext is shown only when generated | `20261208_user_mfa` |

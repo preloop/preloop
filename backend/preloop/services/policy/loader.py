@@ -1518,6 +1518,8 @@ class PolicyApplier:
                         "transport": server_def.transport,
                         "auth_type": server_def.auth_type,
                     }
+                    if "agent_key_header" in server_def.model_fields_set:
+                        changes["agent_key_header"] = server_def.agent_key_header
                     if "connection_mode" in server_def.model_fields_set:
                         changes["connection_mode"] = server_def.connection_mode
                     if "tool_prefix" in server_def.model_fields_set:
@@ -1578,6 +1580,7 @@ class PolicyApplier:
                             "url": server_def.url,
                             "tool_prefix": server_def.tool_prefix,
                             "connection_mode": server_def.connection_mode,
+                            "agent_key_header": server_def.agent_key_header,
                             "transport": server_def.transport,
                             "auth_type": server_def.auth_type,
                             "auth_config": actual_auth_config,
@@ -2246,6 +2249,7 @@ def export_current_policy(
                     server_id=server.id,
                     tool_prefix=server.tool_prefix,
                     connection_mode=server.connection_mode,
+                    agent_key_header=server.agent_key_header,
                     transport=server.transport,
                     auth_type=server.auth_type,
                     auth_config=auth_config,

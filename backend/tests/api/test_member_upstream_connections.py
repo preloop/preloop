@@ -19,7 +19,9 @@ from sqlalchemy.orm import Session
 from preloop.api.app import create_app
 from preloop.api.auth.jwt import create_access_token
 from preloop.models import crud, models
-from preloop.models.crud import tool_sets
+from preloop.models.crud import tool_sets, upstream_connections
+from preloop.models.crud.upstream_mcp_oauth import crud_upstream_mcp_oauth
+from preloop.utils.encryption import encrypt_value
 from preloop.services.mcp_http import get_mcp_lifespan_manager
 from tests.services.test_mcp_outbound_protocol import Peer, install_peer
 
@@ -70,8 +72,9 @@ def rpc(client: TestClient, path: str, bearer: str, label: str) -> dict[str, Any
     return response.json()["result"]
 
 
+@pytest.mark.parametrize("auth_type", ["bearer", "oauth"])
 def test_authenticated_routes_never_use_discovery(
-    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch, auth_type: str
 ) -> None:
     """Interleave real member calls, including a key, scoped URL, REST and flow."""
     monkeypatch.setenv("PRELOOP_DISABLE_TELEMETRY", "true")
@@ -104,8 +107,10 @@ def test_authenticated_routes_never_use_discovery(
                 "account_id": account_id,
                 "name": "Example",
                 "url": "https://upstream.example.com/mcp",
-                "auth_type": "bearer",
-                "auth_config": {"token": "discovery"},
+                "auth_type": auth_type,
+                "auth_config": {
+                    "access_token" if auth_type == "oauth" else "token": "discovery"
+                },
             },
         )
         server_id = server.id
@@ -258,6 +263,107 @@ def test_authenticated_routes_never_use_discovery(
                 )
                 assert str(server_id) in result["structuredContent"]["connect_url"]
             assert not peer.calls
+            if auth_type == "oauth":
+                # Seed the results of two independent provider callbacks.
+                assert (
+                    client.put(
+                        path + "/token", headers=ah, json={"token": "invalid"}
+                    ).status_code
+                    == 422
+                )
+                with Session(db_engine) as db:
+                    server = upstream_connections.locked_server(
+                        db, server_id, account_id
+                    )
+                    for user_id, value in [(admin_id, "A"), (member_id, "B")]:
+                        grant = upstream_connections.owned(
+                            db, server, {"user_id": user_id}, create=True
+                        )
+                        assert grant
+                        grant.encrypted_config = encrypt_value(
+                            json.dumps({"access_token": value})
+                        )
+                        grant.state = "connected"
+                    db.commit()
+                for kind, uid, credential in (machines[0], machines[-1]):
+                    route = path + f"/assignments/{kind}/{uid}"
+                    assert (
+                        client.put(
+                            route, headers=ah, json={"mode": "service"}
+                        ).status_code
+                        == 204
+                    )
+                    assert rpc(client, "/mcp", credential, "incomplete")["isError"]
+                    assert (
+                        client.get(route, headers=ah).json()["credential_kind"]
+                        == "oauth"
+                    )
+                    assert (
+                        client.put(
+                            route,
+                            headers=ah,
+                            json={"mode": "service", "token": "restricted-" + kind},
+                        ).status_code
+                        == 204
+                    )
+                    assert (
+                        client.get(route, headers=ah).json()["credential_kind"] == "key"
+                    )
+                    assert (
+                        client.post(route + "/authorize-token", headers=ah).status_code
+                        == 404
+                    )
+                assert not peer.calls
+                for header in ("Authorization", "X-API-Key"):
+                    if header != "Authorization":
+                        saved = client.put(
+                            server_path, headers=ah, json={"agent_key_header": header}
+                        )
+                        assert saved.json()["agent_key_header"] == header
+                    for credential, value in [
+                        (browser_a, "A"),
+                        (machines[-1][2], "restricted-agent"),
+                        (browser_b, "B"),
+                        (key, "restricted-key"),
+                    ]:
+                        assert not rpc(
+                            client, "/mcp/v1/sets/example", credential, "mixed"
+                        )["isError"]
+                        sent = [h for m, _, h in peer.calls if m == "tools/call"][-1]
+                        custom = (
+                            value.startswith("restricted-") and header == "X-API-Key"
+                        )
+                        assert sent.get("authorization") == (
+                            None if custom else "Bearer " + value
+                        )
+                        assert sent.get("x-api-key") == (value if custom else None)
+                # A rejected custom key must never trigger OAuth recovery.
+                peer.call_status = 401
+                for attempt in ("reject", "retry"):
+                    refused = rpc(client, "/mcp", key, attempt)
+                    peer.call_status = 200
+                    assert (
+                        refused["structuredContent"]["code"]
+                        == "upstream_reconnect_required"
+                    )
+                assert sum(m == "tools/call" for m, _, _ in peer.calls) == 9
+                assert not rpc(client, "/mcp", browser_b, "B")["isError"]
+                with Session(db_engine) as db:
+                    discovery = crud_upstream_mcp_oauth.prepare(db, server_id)
+                    assert discovery and discovery.config["access_token"] == "discovery"
+                    audits = crud.crud_audit_log.get_by_account(
+                        db, account_id=account_id, action="tool_call"
+                    )
+                    identities = [
+                        a.details.get("upstream_identity", {}) for a in audits
+                    ]
+                    assert {
+                        i["source"]
+                        for i in identities
+                        if i.get("credential_kind") == "key"
+                    } == {"agent_owned", "key_owned"}
+                    assert "restricted-" not in json.dumps(identities)
+                return
             assert (
                 client.put(path + "/token", headers=ah, json={"token": "A"}).status_code
                 == 204

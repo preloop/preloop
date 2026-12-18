@@ -73,6 +73,7 @@ export class MCPServerForm extends LitElement {
   private authType = 'none';
 
   @state() private connectionMode = 'shared';
+  @state() private agentKeyHeader = 'Authorization';
 
   @state()
   private bearerToken = '';
@@ -223,6 +224,7 @@ export class MCPServerForm extends LitElement {
           })
           .catch(() => undefined);
       }
+      this.agentKeyHeader = this.server.agent_key_header || 'Authorization';
       this.connectionMode = this.server.connection_mode || 'shared';
       this.serverName = this.server.name;
       this.serverUrl = this.server.url;
@@ -304,6 +306,21 @@ export class MCPServerForm extends LitElement {
                 ${
                   this.connectionMode === 'per_member'
                     ? html` ${this.server?.connection_mode === 'per_member' ? html`<p>Your connection · <upstream-connections .summary=${this.server}></upstream-connections></p>` : ''}
+                        ${
+                          this.authType === 'oauth'
+                            ? html`
+                                <sl-input
+                                  label="Agent key header"
+                                  name="agent_key_header"
+                                  maxlength="128"
+                                  placeholder="Authorization"
+                                  help-text="Authorization sends a Bearer token. A custom header such as X-API-Key sends the key as entered."
+                                  .value=${this.agentKeyHeader}
+                                  @sl-input=${(e: Event) => (this.agentKeyHeader = (e.target as SlInput).value)}
+                                ></sl-input>
+                              `
+                            : ''
+                        }
                         <h3>Discovery connection</h3>
                         <p>
                           The discovery connection lists tools for the account.
@@ -747,6 +764,7 @@ export class MCPServerForm extends LitElement {
     this.serverUrl = entry?.url || '';
     this.transport = entry?.transport || 'http-streaming';
     this.authType = entry?.auth_type || 'none';
+    this.agentKeyHeader = 'Authorization';
     this.toolPrefix = entry?.suggested_prefix || '';
     if (entry) {
       const usedNames = new Set(
@@ -959,6 +977,9 @@ export class MCPServerForm extends LitElement {
       url: this.serverUrl,
       transport: this.transport,
       connection_mode: this.connectionMode,
+      ...(this.connectionMode === 'per_member' && this.authType === 'oauth'
+        ? { agent_key_header: this.agentKeyHeader.trim() || 'Authorization' }
+        : {}),
       auth_type: this.authType,
       auth_config: authConfigObj,
       ...(this.server?.status === 'error' ? { status: 'active' } : {}),

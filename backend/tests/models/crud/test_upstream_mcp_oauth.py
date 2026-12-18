@@ -948,6 +948,27 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
             ]
             == "service"
         )
+        # Replacing a sign-in removes its authority, including pending refreshes.
+        previous_id = service.id
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=key.id,
+            mode="service",
+            user_id=None,
+            token="restricted",
+        )
+        db.commit()
+        replacement = connections.owned(db, server, {"api_key_id": key.id})
+        assert replacement and replacement.id != previous_id
+        for connection_id in (previous_id, replacement.id):
+            with pytest.raises(OAuthContextError):
+                store.prepare(db, server_id, connection_id=connection_id)
+            with pytest.raises(OAuthContextError):
+                store.member_setup(
+                    db, server_id, account_id, user_id, service_id=connection_id
+                )
         member = store.member_setup(db, server_id, account_id, user_id)
         store.begin(
             db,
@@ -1020,6 +1041,29 @@ async def test_connected_member_uses_current_introspection_on_every_call(
             callback,
             {**CONFIG, "access_token": "member", "expires_at": time.time() + 3600},
         )
+        from preloop.models import crud
+        from preloop.models.crud import upstream_connections as connections
+
+        machine, _ = crud.crud_api_key.issue(
+            db,
+            obj_in={
+                "name": "Example service",
+                "account_id": account_id,
+                "user_id": user_id,
+                "scopes": ["mcp:read"],
+            },
+        )
+        machine_id = machine.id
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=machine_id,
+            mode="service",
+            user_id=None,
+            token="restricted",
+        )
+        db.commit()
     monkeypatch.setattr(
         gateway,
         "_resolve_proxied_tool_server",
@@ -1030,7 +1074,10 @@ async def test_connected_member_uses_current_introspection_on_every_call(
     check = AsyncMock(return_value=GrantResult({"active": False}, "grant_inactive"))
     monkeypatch.setattr(gateway.grant_introspector, "evaluate", check)
     caller = UserContext(str(user_id), str(account_id), "Member")
-    for revision in ("first", "second"):
+    worker = UserContext(
+        str(user_id), str(account_id), "Worker", api_key_id=str(machine_id)
+    )
+    for revision, header in (("first", "Authorization"), ("second", "X-API-Key")):
         with factory() as db:
             server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
             current = store.config_for_edit(db, server)
@@ -1042,17 +1089,23 @@ async def test_connected_member_uses_current_introspection_on_every_call(
             crud_mcp_server.update(
                 db,
                 db_obj=server,
-                obj_in={"auth_config": {**current, "introspection": verifier}},
+                obj_in={
+                    "auth_config": {**current, "introspection": verifier},
+                    "agent_key_header": header,
+                },
             )
-        snapshot, result = await gateway._prepare_grant_dispatch(
-            str(account_id), "read", caller=caller
-        )
-        assert snapshot.identity["connection_id"] == str(member.connection_id)
-        assert result.deny_reason == "grant_inactive"
-        bearer, applied = check.await_args.args
-        assert bearer == "member"
-        assert str(applied.endpoint) == verifier["endpoint"]
-        assert applied.client_secret.get_secret_value() == verifier["client_secret"]
+        for principal, expected in [(caller, "member"), (worker, "restricted")]:
+            snapshot, result = await gateway._prepare_grant_dispatch(
+                str(account_id), "read", caller=principal
+            )
+            assert snapshot and result
+            if principal is caller:
+                assert snapshot.identity["connection_id"] == str(member.connection_id)
+            assert result.deny_reason == "grant_inactive"
+            bearer, applied = check.await_args.args
+            assert bearer == expected
+            assert str(applied.endpoint) == verifier["endpoint"]
+            assert applied.client_secret.get_secret_value() == verifier["client_secret"]
 
 
 @pytest.mark.parametrize("registration", [{}, CONFIG], ids=["token", "registration"])
