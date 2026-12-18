@@ -7,6 +7,12 @@ import {
 } from '@open-wc/testing';
 import sinon from 'sinon';
 
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -35,6 +41,7 @@ describe('Classic run access', () => {
   let calls: string[];
   let permissions: string[] | null;
   let profileDenied: boolean;
+  let account: string;
   let owner: boolean;
   let choice: boolean | null | number;
   let detail: Record<string, unknown>;
@@ -49,6 +56,7 @@ describe('Classic run access', () => {
     writes = [];
     permissions = ['view_flows'];
     profileDenied = false;
+    account = 'account';
     owner = false;
     choice = 404;
     readOnly = true;
@@ -67,7 +75,7 @@ describe('Classic run access', () => {
           if (profileDenied) return new Response(null, { status: 403 });
           return Response.json({
             id: 'member',
-            account_id: 'account',
+            account_id: account,
             permissions,
             is_account_owner: owner,
           });
@@ -101,6 +109,7 @@ describe('Classic run access', () => {
 
   afterEach(() => {
     fixtureCleanup();
+    resetConfirmDialogForTests();
     setConsoleSession(null);
     resetConsolePreferencesForTest();
     sinon.restore();
@@ -231,7 +240,7 @@ describe('Classic run access', () => {
 
   async function open(): Promise<ShadowRoot> {
     await prepareConsoleFrame();
-    if (typeof choice !== 'number') session('account', permissions);
+    if (typeof choice !== 'number') session(account, permissions);
     const view = await fixture<FlowExecutionView>(
       html`<flow-execution-view .executionId=${'run'}></flow-execution-view>`
     );
@@ -269,17 +278,35 @@ describe('Classic run access', () => {
   });
 
   it('does not carry an owner flag to a different account', async () => {
+    const expected = [
+      '/api/v1/auth/users/me',
+      '/api/v1/flows/executions/run',
+      '/api/v1/flows/flow',
+    ];
+    const reads = () => calls.filter((path) => expected.includes(path));
     choice = false;
     owner = true;
     detail = failed;
     const root = await open();
     expect(root.querySelector('execution-refinalize')).to.exist;
+
+    // A replacement cache alone cannot authorize a read for another account.
     session('other', ['view_flows']);
-    await waitUntil(
-      () => calls.filter((path) => path.endsWith('/flows/flow')).length === 2
-    );
-    await waitUntil(() => root.querySelector('sl-tab-group'));
+    await waitUntil(() => root.textContent?.includes('Your access changed.'));
+    expect(root.querySelector('sl-tab-group')).not.to.exist;
     expect(root.querySelector('execution-refinalize')).not.to.exist;
+    expect(reads()).to.deep.equal(expected);
+
+    // The shell replaces the routed view after verifying the new membership.
+    root.host.remove();
+    resetConsolePreferencesForTest();
+    invalidateApiCaches();
+    account = 'other';
+    owner = false;
+    const next = await open();
+    expect(reads()).to.deep.equal([...expected, ...expected]);
+    expect(next.querySelector('sl-tab-group')).to.exist;
+    expect(next.querySelector('execution-refinalize')).not.to.exist;
   });
 
   it('removes the saved answer check after an unscoped identity reset', async () => {
@@ -290,6 +317,37 @@ describe('Classic run access', () => {
     resetConsolePreferencesForTest();
     await waitUntil(() => !root.querySelector('execution-refinalize'));
     expect(root.querySelector('sl-tab-group')).not.to.exist;
+  });
+
+  it('cancels review recovery on edit loss without a preferences cache', async () => {
+    permissions = ['view_flows', 'edit_flows', 'execute_flows'];
+    detail = { ...failed, native_review_recoverable: true };
+    const root = await open();
+    const recover = () =>
+      [...root.querySelectorAll<HTMLElement>('.header-actions sl-button')].find(
+        (button) => button.textContent?.trim() === 'Recover GitHub App review'
+      );
+    recover()!.click();
+    const question = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector('sl-dialog[open]');
+    await waitUntil(question);
+
+    // Recovery needs edit rights independently of ordinary retry.
+    permissions = ['view_flows', 'edit_flows'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    await (root.host as FlowExecutionView).updateComplete;
+    expect(question()).to.exist;
+    permissions = ['view_flows'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    await waitUntil(() => !question() && !recover());
+    expect(root.querySelector('sl-tab-group')).to.exist;
+    expect(
+      calls.filter((path) => path.endsWith('/executions/run'))
+    ).to.have.length(1);
   });
 
   it('does not offer recovery for an unrelated flow', async () => {
