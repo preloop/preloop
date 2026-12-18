@@ -516,6 +516,95 @@ describe('PolicyGenerateDialog', () => {
     });
   }
 
+  const mismatch = {
+    yaml: 'tools: []',
+    deviations: ['You asked to allow pay. This draft has no matching rule.'],
+    tool_matches: [{ server: 'Demo', tool: 'pay', action: 'unmatched' }],
+    checks: [{ label: 'Original example', outcome: 'deny' }],
+    requested_draft: {
+      yaml: 'tools: [{name: pay, source: Demo, conditions: [{expression: "true", action: allow}]}]',
+      tool_matches: [
+        {
+          server: 'Demo',
+          tool: 'pay',
+          action: 'allow',
+          write_warning: 'Writable',
+        },
+      ],
+      changes: [
+        {
+          server: 'Demo',
+          server_label: 'Demo',
+          tool: 'pay',
+          sentences: ['Allow pay.'],
+          rules: [{ expression: 'true', action: 'allow', new: true }],
+        },
+      ],
+    },
+  };
+
+  it('offers the requested decision above the preview and reviews it before Save', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await (el as any)._generate();
+    const root = el.shadowRoot!;
+    const notice = root.querySelector('[data-testid="draft-deviations"]')!;
+    const preview = root.querySelector('.tool-matches')!;
+    expect(notice.textContent).to.contain(mismatch.deviations[0]);
+    expect(
+      notice.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.ok;
+    (el as any)._confirmEvery = true;
+    await el.updateComplete;
+    notice.querySelector<HTMLElement>('[data-testid="use-request"]')!.click();
+    await waitUntil(() =>
+      root.querySelector('.tool-matches')?.textContent?.includes('Writable')
+    );
+    expect(root.querySelector('[data-testid="draft-deviations"]')).not.to.exist;
+    expect(root.querySelector('[data-testid="generate-checks"]')).not.to.exist;
+    expect(root.querySelector('.plain')!.textContent).to.contain('Allow pay.');
+    expect(root.querySelector('.yaml-diff')!.textContent).to.contain(
+      'action: allow'
+    );
+    expect((el as any)._generatedYaml).to.equal(mismatch.requested_draft.yaml);
+    expect(
+      root
+        .querySelector('sl-button[variant="primary"]')!
+        .hasAttribute('disabled')
+    ).to.be.true;
+    expect(
+      fetchStub
+        .getCalls()
+        .filter((c) => String(c.args[0]).endsWith('/generate'))
+    ).to.have.length(1);
+    expect(
+      fetchStub.getCalls().some((c) => String(c.args[0]).endsWith('/upload'))
+    ).to.be.false;
+  });
+
+  it('can keep the original draft and its example checks', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await (el as any)._generate();
+    const root = el.shadowRoot!;
+    const keep = root.querySelector<HTMLElementTagNameMap['sl-button']>(
+      'sl-button[data-testid="keep-draft"]'
+    )!;
+    await keep.updateComplete;
+    keep.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid="draft-deviations"]')).not.to.exist;
+    expect(root.querySelector('.tool-matches')!.textContent).to.contain(
+      'No matching rule'
+    );
+    expect(root.textContent).to.contain('Original example');
+    expect((el as any)._generatedYaml).to.equal(mismatch.yaml);
+  });
+
   const NARROWED = {
     yaml: 'version: "1.0"\nmetadata:\n  name: edited',
     warnings: [],

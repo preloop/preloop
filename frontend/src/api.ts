@@ -10608,6 +10608,8 @@ export interface PolicyToolMatch {
 }
 
 export interface GeneratedPolicy {
+  deviations?: string[];
+  requested_draft?: GeneratedPolicy | null;
   tool_matches?: PolicyToolMatch[];
   yaml: string;
   warnings: string[];

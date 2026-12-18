@@ -150,9 +150,10 @@ def _names(name: str, text: str) -> bool:
     return bool(re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text))
 
 
-def _find_server(
+def find_scope_server(
     prompt: str, inventory: ToolInventory, scope_server: Optional[str]
 ) -> Optional[InventoryServer]:
+    """Resolve the server named or selected for a description."""
     if scope_server:
         return inventory._server(scope_server)
     if _NOT_MCP_RE.search(prompt):
@@ -199,7 +200,7 @@ def edit_scope(
         The scope, or ``None`` when the request names no MCP server the
         account has (the caller then uses the whole-document author).
     """
-    server = _find_server(prompt, inventory, scope_server)
+    server = find_scope_server(prompt, inventory, scope_server)
     if server is None:
         return None
     hints = [

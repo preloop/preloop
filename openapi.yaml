@@ -62712,6 +62712,11 @@ components:
             $ref: '#/components/schemas/PolicyToolMatch'
           type: array
           title: Tool Matches
+        deviations:
+          items:
+            type: string
+          type: array
+          title: Deviations
         changes:
           items:
             $ref: '#/components/schemas/PolicyToolChange'
@@ -62746,11 +62751,15 @@ components:
           type: array
           title: Repairs
           description: Unrelated rules the model rewrote that were put back
+        requested_draft:
+          anyOf:
+          - $ref: '#/components/schemas/PolicyDraft'
+          - type: 'null'
       type: object
       required:
       - yaml
       title: GeneratePolicyResponse
-      description: Response from a policy generation endpoint.
+      description: Generated draft and optional alternative for explicit tool decisions.
     GitCloneConfig-Input:
       properties:
         enabled:
@@ -71648,6 +71657,67 @@ components:
       - summary
       title: PolicyDiffResult
       description: Result of comparing two policies.
+    PolicyDraft:
+      properties:
+        yaml:
+          type: string
+          title: Yaml
+          description: Generated policy YAML
+        warnings:
+          items:
+            type: string
+          type: array
+          title: Warnings
+          description: Non-fatal warnings from validation
+        tool_matches:
+          items:
+            $ref: '#/components/schemas/PolicyToolMatch'
+          type: array
+          title: Tool Matches
+        deviations:
+          items:
+            type: string
+          type: array
+          title: Deviations
+        changes:
+          items:
+            $ref: '#/components/schemas/PolicyToolChange'
+          type: array
+          title: Changes
+          description: MCP tools the proposal adds or edits, in plain words
+        checks:
+          items:
+            $ref: '#/components/schemas/PolicyExampleCheck'
+          type: array
+          title: Checks
+          description: Example calls evaluated against the proposed rules with the
+            policy evaluator, before the proposal was returned
+        already:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Already
+          description: 'Set when the proposal changes nothing: the existing rules
+            that already do what was asked, in plain words'
+        unchanged_elsewhere:
+          type: boolean
+          title: Unchanged Elsewhere
+          description: True when a comparison with the current policy confirmed that
+            nothing outside ``changes`` differs
+          default: false
+        repairs:
+          items:
+            type: string
+          type: array
+          title: Repairs
+          description: Unrelated rules the model rewrote that were put back
+      type: object
+      required:
+      - yaml
+      title: PolicyDraft
+      description: A policy and its review before saving.
     PolicyEvaluationRequest:
       properties:
         name:

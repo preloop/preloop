@@ -187,6 +187,9 @@ export class PolicyGenerateDialog extends LitElement {
   @state() private _activeTab = 'prompt';
   @state() private _startDate = '';
   @state() private _endDate = '';
+  @state() private _deviations: string[] = [];
+  private _requestedDraft?: GeneratedPolicy | null;
+  @state() private _keptDraft = false;
   @state() private _matches: PolicyToolMatch[] = [];
   @state() private _changes: PolicyToolChange[] = [];
   @state() private _modelChanges: ModelIORule[] = [];
@@ -267,12 +270,16 @@ export class PolicyGenerateDialog extends LitElement {
     if (changed.get('_loading') || (changed.has('_error') && this._error)) {
       // The footer button that started generation is gone. Start the review
       // at its first warning, including on narrow screens.
-      this.renderRoot
-        .querySelector<HTMLElement>(
-          '[data-testid=generate-error], .warning-list, .result, sl-alert[variant=primary]'
-        )
-        ?.focus();
+      this._focusReview();
     }
+  }
+
+  private _focusReview(): void {
+    this.renderRoot
+      .querySelector<HTMLElement>(
+        '[data-testid=generate-error], .warning-list, [data-testid=draft-deviations], .result, sl-alert[variant=primary]'
+      )
+      ?.focus();
   }
 
   static styles = [
@@ -459,6 +466,17 @@ export class PolicyGenerateDialog extends LitElement {
       .loading-container sl-spinner {
         font-size: 2rem;
         --track-width: 3px;
+      }
+
+      .draft-review {
+        overflow-wrap: anywhere;
+      }
+
+      .draft-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+        margin-top: 0.75rem;
       }
 
       .warning-list {
@@ -745,6 +763,7 @@ export class PolicyGenerateDialog extends LitElement {
               `
             : ''
         }
+        ${this._renderDeviations()}
         ${
           this._unchanged
             ? html`
@@ -764,7 +783,9 @@ export class PolicyGenerateDialog extends LitElement {
                   tabindex="-1"
                   data-testid="generate-already"
                 >
-                  <h4>This is already the case</h4>
+                  <h4>
+                    ${this._deviations.length ? 'Current rules' : 'This is already the case'}
+                  </h4>
                   ${toolMatchPreview(this._matches)}
                   <ul class="plain">
                     ${this._already.map((s) => html`<li>${s}</li>`)}
@@ -876,7 +897,7 @@ export class PolicyGenerateDialog extends LitElement {
                   >
                   <sl-button
                     variant="primary"
-                    @click=${this._generate}
+                    @click=${() => this._generate()}
                     ?loading=${this._loading}
                     ?disabled=${
                       (this.scopeTool || this._activeTab === 'prompt') &&
@@ -891,6 +912,70 @@ export class PolicyGenerateDialog extends LitElement {
         </div>
       </sl-dialog>
     `;
+  }
+
+  private async _chooseDraft(
+    review: AbortController,
+    revision?: GeneratedPolicy
+  ): Promise<void> {
+    if (
+      !this._isCurrent(review) ||
+      this._loading ||
+      this._saving ||
+      this._keptDraft
+    )
+      return;
+    if (revision) {
+      if (revision === this._requestedDraft) await this._generate(revision);
+      return;
+    }
+    this._keptDraft = true;
+    this._requestedDraft = null;
+    await this.updateComplete;
+    if (this._isCurrent(review)) this._focusReview();
+  }
+
+  private _renderDeviations() {
+    if (!this._deviations.length || this._keptDraft) return '';
+    const review = this._review;
+    const revision = this._requestedDraft;
+    return html`<div
+      class="draft-review"
+      role="region"
+      aria-labelledby="draft-review-heading"
+      tabindex="0"
+      data-testid="draft-deviations"
+    >
+      <sl-alert variant="warning" open>
+        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+        <strong id="draft-review-heading"
+          >Check this draft against your request</strong
+        >
+        <ul class="problems">
+          ${this._deviations.map((message) => html`<li>${message}</li>`)}
+        </ul>
+        <div class="draft-actions">
+          ${
+            revision
+              ? html`<sl-button
+                  size="small"
+                  data-testid="use-request"
+                  ?disabled=${this._loading || this._saving}
+                  @click=${() => this._chooseDraft(review, revision)}
+                  >Apply requested decisions</sl-button
+                >`
+              : ''
+          }
+          <sl-button
+            size="small"
+            data-testid="keep-draft"
+            ?disabled=${this._loading || this._saving}
+            @click=${() => this._chooseDraft(review)}
+            >Keep draft</sl-button
+          >
+        </div>
+      </sl-alert>
+    </div>`;
   }
 
   /** The proposal in plain words, then "Everything else: unchanged." */
@@ -973,6 +1058,8 @@ export class PolicyGenerateDialog extends LitElement {
 
   /** Steps of the request, so a wait for the model does not look stuck. */
   private _renderProgress() {
+    if (!this._timer)
+      return html`<p role="status">Checking the revised draft.</p>`;
     const where = this.scopeServer ? `${this.scopeServer}'s` : 'your';
     const steps = [
       { after: 0, text: `Reading ${where} tools and current rules` },
@@ -1168,7 +1255,14 @@ export class PolicyGenerateDialog extends LitElement {
     throw new Error(message);
   }
 
-  private async _generate(): Promise<void> {
+  private _publishPreview(result: GeneratedPolicy): void {
+    this._matches = result.tool_matches ?? [];
+    this._warnings = result.warnings || [];
+    this._deviations = result.deviations ?? [];
+    this._requestedDraft = result.requested_draft;
+  }
+
+  private async _generate(revision?: GeneratedPolicy): Promise<void> {
     this._checkIdentity();
     if (!this.isConnected || !this.open || this._loading || this._saving)
       return;
@@ -1176,14 +1270,13 @@ export class PolicyGenerateDialog extends LitElement {
     const review = this._review;
     this._inputs = this._reviewInputs();
     this._loading = true;
-    this._startProgress();
+    if (!revision) this._startProgress();
 
     try {
-      const result = await this._requestPolicy(review.signal);
+      const result = revision ?? (await this._requestPolicy(review.signal));
       if (!this._isCurrent(review)) return;
       if (result.already) {
-        this._matches = result.tool_matches ?? [];
-        this._warnings = result.warnings || [];
+        this._publishPreview(result);
         // The server compared the proposal with the current rules: nothing
         // changes, so there is nothing to save.
         this._already = result.already;
@@ -1213,10 +1306,8 @@ export class PolicyGenerateDialog extends LitElement {
         ? ''
         : await this._loadDiffSummary(result.yaml, review.signal);
       if (!this._isCurrent(review)) return;
-      this._warnings = result.warnings || [];
       this._checks = result.checks || [];
       this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
-      this._matches = result.tool_matches ?? [];
       this._changes = withWorkflowRules(
         result.changes || [],
         prior.tools,
@@ -1228,6 +1319,7 @@ export class PolicyGenerateDialog extends LitElement {
             (old) => JSON.stringify(old) === JSON.stringify(rule)
           )
       );
+      this._publishPreview(result);
       this._generatedYaml = result.yaml;
       this._unchanged = unchanged;
       this._unifiedDiff = diff;
@@ -1362,6 +1454,9 @@ export class PolicyGenerateDialog extends LitElement {
     this._modelChanges = [];
     this._changes = [];
     this._matches = [];
+    this._deviations = [];
+    this._requestedDraft = null;
+    this._keptDraft = false;
     this._checks = [];
     this._already = null;
     this._unchangedElsewhere = false;
