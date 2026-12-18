@@ -41,6 +41,7 @@ from .api_usage import (
 )
 from .base import CRUDBase
 from .name_search import NameSearch
+from .session_supervision import _owned_sessions
 
 ApiUsage = models.ApiUsage
 Flow = models.Flow
@@ -1503,6 +1504,8 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         session_ids: Optional[list[str]] = None,
         prompt_since: Optional[datetime] = None,
         include_opening_prompts: bool = True,
+        owner_user_id: uuid.UUID | None = None,
+        include_source_only: bool = False,
         usage_start_date: Optional[datetime] = None,
         usage_end_date: Optional[datetime] = None,
         workspace_id: Optional[str] = None,
@@ -1516,6 +1519,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         either as an empty list matches nothing, which is how a filter that
         resolved to no agent stays a filter instead of widening to the whole
         account.
+
+        ``owner_user_id`` checks the source before the runtime principal.
+        ``include_source_only`` lets the finder include owned legacy rows
+        without a principal when no agent filter was requested.
 
         ``active_within`` keeps open sessions whose last activity (or start,
         before the first activity) is no older than the window.
@@ -1537,6 +1544,10 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             self.model.account_id == account_id,
             ordinary_session_id(self.model.id, account_id),
         )
+        if owner_user_id is not None:
+            session_query = session_query.filter(
+                self.model.id.in_(_owned_sessions(account_id, owner_user_id))
+            )
         if session_ids is not None:
             session_query = session_query.filter(self.model.id.in_(session_ids))
 
@@ -1550,6 +1561,13 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
                 self._principal_condition(principal_type, principal_id)
                 for principal_type, principal_id in (principals or [])
             ]
+            if owner_user_id is not None and include_source_only and principals:
+                alternatives.append(
+                    and_(
+                        self.model.runtime_principal_type.is_(None),
+                        self.model.runtime_principal_id.is_(None),
+                    )
+                )
             if source_types:
                 alternatives.append(self.model.session_source_type.in_(source_types))
             session_query = session_query.filter(
@@ -1597,6 +1615,7 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
 
         use_model_page = (
             workspace_id is None
+            and owner_user_id is None
             and sort == "last_activity"
             and bool(ai_model_id)
             and self._model_page_is_bounded(
