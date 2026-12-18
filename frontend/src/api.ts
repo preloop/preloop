@@ -12042,13 +12042,14 @@ export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
   expectedRules?: Record<string, { id: string; action: string } | null>,
-  readOnlyPreset?: boolean
+  readOnlyPreset?: boolean,
+  options?: Pick<AuthFetchOptions, 'retryAuth'>
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
-      retryAuth: !readOnlyPreset,
+      retryAuth: !readOnlyPreset && options?.retryAuth !== false,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         rules,
