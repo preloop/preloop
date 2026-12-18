@@ -677,14 +677,21 @@ def get_model_directory(
     from sqlalchemy.exc import SQLAlchemyError
     from preloop.models.crud.resource_share import crud_resource_share
     from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
+    from preloop.services.model_directory import can_view_directory_cost
 
     from preloop.services.analytics_history import (
         resolve_history_window,
         restrict_history_window,
     )
 
-    account_id = str(current_user.account_id)
     account = _get_current_account(db=db, current_user=current_user)
+    if not current_user.id or account.id != current_user.account_id:
+        raise HTTPException(404, "Account not found")
+    ensure_permission_in_oss(db, current_user, "view_ai_models")
+    account_id = str(account.id)
+    can_view_cost = can_view_directory_cost(db, current_user)
+    if not can_view_cost and sort.removeprefix("-") == "cost":
+        raise HTTPException(403, "Cost is unavailable")
     history = resolve_history_window(db, account=account)
     requested_start, requested_end = normalize_usage_period(start_date, end_date)
     start, end = restrict_history_window(
@@ -711,29 +718,34 @@ def get_model_directory(
     sessions: dict[str, int] = {}
     available = True
     prior = None
+
+    def usage_groups(since: datetime, until: datetime) -> list[dict[str, Any]]:
+        """Read the same visible model set and price coverage for either window."""
+        return crud_api_usage.get_gateway_usage_by_model(
+            db,
+            account_id=account_id,
+            start_date=since,
+            end_date=until,
+            ai_model_ids=ids,
+            include_zero_priced_count=False,
+            limit=None,
+        )
+
     if ids:
         try:
-            usage = _collapse_usage_by_model(
-                crud_api_usage.get_gateway_usage_by_model(
-                    db,
-                    account_id=account_id,
-                    start_date=start,
-                    end_date=end,
-                    ai_model_ids=ids,
-                    include_zero_priced_count=False,
-                    limit=None,
-                )
-            )
-            if count_only and (
-                history.cutoff is None or start - (end - start) >= history.cutoff
+            usage = _collapse_usage_by_model(usage_groups(start, end))
+            if (
+                can_view_cost
+                and count_only
+                and (history.cutoff is None or start - (end - start) >= history.cutoff)
             ):
-                prior = crud_api_usage.sum_gateway_model_cost(
-                    db,
-                    account_id=account_id,
-                    start_date=start - (end - start),
-                    end_date=start,
-                    ai_model_ids=ids,
-                )
+                previous = usage_groups(start - (end - start), start)
+                if all(
+                    not item.get("unpriced_request_count")
+                    and item.get("estimated_cost") is not None
+                    for item in previous
+                ):
+                    prior = sum(item["estimated_cost"] for item in previous)
             elif not count_only:
                 sessions = crud_runtime_session.count_active_sessions_by_model(
                     db,
@@ -775,6 +787,7 @@ def get_model_directory(
         limit=limit,
         usage_available=available,
         prior_cost=prior,
+        can_view_cost=can_view_cost,
     )
 
 
