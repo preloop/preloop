@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.api.permission_dependencies import permission_checked
 from preloop.models.crud import crud_mcp_server, upstream_connections
 from preloop.models.db.session import get_db_session
 from preloop.models import models
@@ -100,6 +101,7 @@ from preloop.utils.audit import log_config_change
 from preloop.utils.mcp_oauth_privacy import install_mcp_oauth_privacy
 from preloop.services.member_scope import ensure_rules_preserved
 from preloop.utils.permissions import (
+    _rbac_checks_enabled,
     ensure_permission_in_oss,
     require_permission,
     user_holds_permission,
@@ -1068,7 +1070,7 @@ def _unregister_proxied_tools(
         409: {"description": "Stale settings, missing review or update conflict."}
     },
 )
-@require_permission("edit_mcp_servers")
+@permission_checked
 async def update_reviewed_mcp_server(
     server_id: UUID,
     server_update: ReviewedMCPServerUpdate,
@@ -1076,10 +1078,43 @@ async def update_reviewed_mcp_server(
     db: Session = Depends(get_db_session),
 ) -> MCPServerResponse:
     """Save only against the reviewed configuration and affected callers."""
-    from .upstream_connections import interactive
+    # Keep the stricter body intact and enter the same decorated operation.
+    updated: MCPServerResponse = await update_mcp_server(
+        server_id=server_id,
+        server_update=server_update,
+        current_user=current_user,
+        db=db,
+    )
+    return updated
 
-    interactive(current_user)
-    return await _update_mcp_server(server_id, server_update, current_user, db)
+
+def _lock_server_for_edit(
+    db: Session, current_user: User, server_id: UUID
+) -> MCPServer:
+    """Recheck membership and edit authority against the current locked owner."""
+    permission = "edit_mcp_servers"
+    ensure_permission_in_oss(db, current_user, permission, server_id=server_id)
+    server = crud_mcp_server.get(
+        db, id=server_id, account_id=str(current_user.account_id), for_update=True
+    )
+    if server is None:
+        raise HTTPException(404, "MCP server not found or access denied")
+    try:
+        upstream_connections.member(db, server, current_user.id)
+    except upstream_connections.ConnectionUnavailableError:
+        raise HTTPException(403, "Member unavailable.") from None
+
+    # The initial permission check can precede a concurrent reassignment.
+    owned = server.owner_user_id == current_user.id
+    if not _rbac_checks_enabled():
+        ensure_permission_in_oss(
+            db, current_user, permission, server_id=server_id if owned else None
+        )
+    elif not user_holds_permission(db, current_user, permission) and not (
+        owned and user_holds_permission(db, current_user, "manage_own_mcp_servers")
+    ):
+        raise HTTPException(403, "Server edit permission required")
+    return server
 
 
 @router.put("/mcp-servers/{server_id}", response_model=MCPServerResponse)
@@ -1104,29 +1139,15 @@ async def update_mcp_server(
     Raises:
         HTTPException: If server not found or update fails
     """
-    return await _update_mcp_server(server_id, server_update, current_user, db)
-
-
-async def _update_mcp_server(
-    server_id: UUID,
-    server_update: MCPServerUpdate,
-    current_user: User,
-    db: Session,
-) -> MCPServerResponse:
-    """Authorize and check the locked server before changing its configuration."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(
-            db, current_user, "edit_mcp_servers", server_id=server_id
-        )
-    )
-    server = crud_mcp_server.get(
-        db, id=server_id, account_id=str(current_user.account_id), for_update=True
-    )
-
     reviewed = isinstance(server_update, ReviewedMCPServerUpdate)
-    if not server or (
-        reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server])
-    ):
+    if reviewed:
+        from .upstream_connections import interactive
+
+        interactive(current_user)
+    server = await run_db_off_loop(
+        lambda: _lock_server_for_edit(db, current_user, server_id)
+    )
+    if reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
