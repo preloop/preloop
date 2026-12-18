@@ -97,13 +97,17 @@ describe('MCPServerForm catalog', () => {
         if (url.endsWith('/mcp-servers/reports') && method === 'PUT')
           return Response.json({
             id: 'reports',
+            grant_revision: 'saved',
             ...body,
             connection_state: 'connected',
           });
         if (url.endsWith('/mcp-servers') && method === 'POST') {
-          return new Response(JSON.stringify({ id: 'srv-new', ...body }), {
-            status: 200,
-          });
+          return new Response(
+            JSON.stringify({ id: 'srv-new', grant_revision: 'saved', ...body }),
+            {
+              status: 200,
+            }
+          );
         }
         if (url.includes('/oauth/authorize-token')) {
           return new Response('{}', { status: 500 });
@@ -355,7 +359,13 @@ describe('MCPServerForm catalog', () => {
     auth_config: { scopes: ['read'], send_identity_headers: false },
   };
 
-  for (const result of ['saved', 'other server', 'older reply', 'refused']) {
+  for (const result of [
+    'saved',
+    'other server',
+    'older reply',
+    'stale revision',
+    'refused',
+  ]) {
     it(`checks the guided header receipt without starting discovery or replaying a write · ${result}`, async () => {
       const el = await fixture<MCPServerForm>(
         html`<connect-server
@@ -393,7 +403,10 @@ describe('MCPServerForm catalog', () => {
               id: result === 'other server' ? 'other' : 'reports',
               agent_key_header:
                 result === 'older reply' ? undefined : 'X-Changed',
-              grant_revision: 'next',
+              grant_revision:
+                result === 'stale revision'
+                  ? oauthServer.grant_revision
+                  : 'next',
               connection_state: 'disconnected',
             })
       );
@@ -410,8 +423,46 @@ describe('MCPServerForm catalog', () => {
       expect(
         !!el.shadowRoot!.querySelector('a[href*="server=reports"]')
       ).to.equal(result === 'saved');
+      if (result !== 'refused') {
+        await el.handleSave();
+        expect(update.calledOnce).to.be.true;
+      }
     });
   }
+
+  it('keeps an unknown header untouched when an older detail omits it', async () => {
+    const server = { ...oauthServer, agent_key_header: undefined };
+    const el = await fixture<MCPServerForm>(
+      html`<connect-server
+        .canManageDiscovery=${true}
+        .server=${server}
+      ></connect-server>`
+    );
+    Object.assign(el, {
+      step: 1,
+      impact: { can_manage: true, revision: 'inventory', sets: [] },
+    });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[name="agent_key_header"]')).to.be
+      .null;
+    el.shadowRoot!.querySelector<HTMLElement>(
+      'footer [variant=primary]'
+    )!.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).not.to.include(
+      'Bearer token in Authorization'
+    );
+    expect(el.shadowRoot!.textContent).to.include('Header unavailable');
+    const update = fetchStub.withArgs(
+      '/api/v1/mcp-servers/reports?impact_revision=inventory'
+    );
+    update.resolves(Response.json({ ...server, agent_key_header: 'X-Saved' }));
+    await el.handleSave();
+    expect(update.calledOnce).to.be.true;
+    expect(JSON.parse(update.firstCall.args[1].body)).not.to.have.property(
+      'agent_key_header'
+    );
+  });
 
   async function edit(overrides: object = {}): Promise<MCPServerForm> {
     return fixture<MCPServerForm>(
@@ -530,9 +581,16 @@ describe('MCPServerForm catalog', () => {
     await el.handleSave(true);
     expect(el['errorMessage']).to.include('Refresh');
     await el.handleSave();
+    expect(response.callCount).to.equal(1);
+    expect(el.opened).to.be.true;
+    el.remove();
+    const refreshed = await edit();
+    refreshed['agentKeyHeader'] = 'X-Changed';
+    await refreshed.handleSave();
     expect(response.callCount).to.equal(2);
     expect(requests.every((r) => r.method === 'GET')).to.be.true;
-    expect(el.opened).to.be.true;
+    expect(refreshed.opened).to.be.true;
+    expect(refreshed['errorMessage']).to.include('Refresh');
   });
 
   it('never opens OAuth on an unexpected saved method', async () => {

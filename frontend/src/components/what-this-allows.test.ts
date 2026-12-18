@@ -116,6 +116,20 @@ describe('what-this-allows', () => {
     );
   });
 
+  for (const [credential_kind, phrase] of [
+    ['key', 'dedicated API key'],
+    ['oauth', 'dedicated provider account'],
+  ] as const)
+    it(`identifies a ${phrase} without suggesting personal sign-in`, () => {
+      const result = preview({
+        credential: {
+          upstream: { mode: 'service', auth_type: 'oauth', credential_kind },
+        },
+      });
+      expect(signInPhrase(result)).to.contain(phrase);
+      expect(identityPhrase(result, 'Caller', 'Reports')).to.contain(phrase);
+    });
+
   it('distinguishes an assigned member from the caller in both previews', () => {
     const result = preview({
       stages: [

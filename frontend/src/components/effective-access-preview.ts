@@ -77,7 +77,11 @@ export interface EffectiveAccess {
   assignments: PreviewAssignment[];
   credential: {
     preloop?: string;
-    upstream?: { mode: string; auth_type: string };
+    upstream?: {
+      mode: string;
+      auth_type: string;
+      credential_kind?: 'key' | 'oauth';
+    };
   };
   approval_route: {
     workflow_id: string | null;
@@ -152,6 +156,7 @@ export function readPreviewChoices(
 export function afterSignIn(result: EffectiveAccess): EffectiveAccess | null {
   const outcome = result.if_signed_in;
   if (
+    result.credential.upstream?.mode === 'service' ||
     !outcome ||
     !result.signin?.length ||
     result.controlling?.key !== 'credential'
@@ -290,6 +295,12 @@ export function signInPhrase(result: EffectiveAccess): string {
     case 'owner':
       return 'It uses the owner’s sign-in through a legacy assignment.';
     case 'service':
+      if (upstream.credential_kind === 'key')
+        return upstream.auth_type === 'bearer'
+          ? 'It uses a dedicated bearer token.'
+          : 'It uses a dedicated API key.';
+      if (upstream.credential_kind === 'oauth')
+        return 'It uses a dedicated provider account.';
       return 'It uses a dedicated service connection.';
     case 'shared':
       return 'It uses the server’s shared connection.';

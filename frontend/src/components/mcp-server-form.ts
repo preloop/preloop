@@ -96,7 +96,16 @@ export class MCPServerForm extends LitElement {
 
   @state() private accountName = 'this account';
   private manuallySelectedAuth = false;
-  private supportsAgentKeys = false;
+  @state() private supportsAgentKeys = false;
+  @state() protected unverifiedSave = false;
+
+  /** A catalog capability cannot establish the saved header on an older detail. */
+  protected get headerSupported(): boolean {
+    return this.server
+      ? !!this.server.grant_revision && !!this.server.agent_key_header
+      : this.supportsAgentKeys;
+  }
+
   private membership: string | null = null;
   private dispose?: () => void;
   private generation = 0;
@@ -485,6 +494,7 @@ export class MCPServerForm extends LitElement {
               : html`<sl-button
                   variant="primary"
                   @click=${() => this.handleSave()}
+                  ?disabled=${this.unverifiedSave}
                   .loading=${this.isLoading || this.oauthConnecting || this.probing}
                 >
                   ${this.server ? 'Save' : this.authType === 'oauth' ? 'Continue to sign-in' : 'Add'}
@@ -613,6 +623,7 @@ export class MCPServerForm extends LitElement {
   }
 
   protected agentKeyHeaderField() {
+    if (!this.headerSupported) return nothing;
     return this.connectionMode === 'per_member'
       ? this.authType === 'oauth' &&
         this.canManageDiscovery &&
@@ -689,7 +700,8 @@ export class MCPServerForm extends LitElement {
     ) {
       if (
         this.server?.connection_mode === 'per_member' &&
-        this.connectionMode === 'per_member'
+        this.connectionMode === 'per_member' &&
+        this.headerSupported
       )
         return html`<p class="catalog-connect">
           Changing only the agent key header keeps existing sign-ins. Other
@@ -1057,7 +1069,13 @@ export class MCPServerForm extends LitElement {
   }
 
   async handleSave(connect = false) {
-    if (this.isLoading || this.oauthConnecting || this.probing) return;
+    if (
+      this.unverifiedSave ||
+      this.isLoading ||
+      this.oauthConnecting ||
+      this.probing
+    )
+      return;
     if (
       !this.canManageDiscovery &&
       (this.connectionMode === 'per_member' ||
@@ -1175,15 +1193,17 @@ export class MCPServerForm extends LitElement {
         authConfigObj.client_secret = this.oauthClientSecret;
     }
 
-    const header = this.agentKeyHeader.trim() || 'Authorization';
+    const candidate = this.agentKeyHeader.trim();
+    const header =
+      !candidate || candidate.toLowerCase() === 'authorization'
+        ? 'Authorization'
+        : candidate;
     const individualOAuth =
       this.connectionMode === 'per_member' && this.authType === 'oauth';
     const headerChanged =
       individualOAuth &&
       header !== (target?.agent_key_header || 'Authorization');
-    const headerSupported = target
-      ? !!target.grant_revision && !!target.agent_key_header
-      : this.supportsAgentKeys;
+    const headerSupported = this.headerSupported;
     if (headerChanged && !headerSupported) {
       this.errorMessage =
         'Update the server before changing the agent key header.';
@@ -1207,22 +1227,27 @@ export class MCPServerForm extends LitElement {
       tool_prefix: prefix || null,
     };
 
-    const settingsMatch = (saved: Partial<MCPServer>) =>
-      !!saved.id &&
-      (!target || saved.id === target.id) &&
-      !saved.read_only &&
-      !saved.is_shared &&
-      (saved.auth_type === undefined ||
-        saved.auth_type === serverData.auth_type) &&
-      (saved.connection_mode === undefined ||
-        saved.connection_mode === serverData.connection_mode) &&
-      (!serverData.agent_key_header ||
-        (saved.auth_type === serverData.auth_type &&
-          saved.connection_mode === serverData.connection_mode &&
-          saved.agent_key_header ===
-            (header.toLowerCase() === 'authorization'
-              ? 'Authorization'
-              : header)));
+    const settingsMatch = (saved: Partial<MCPServer> | undefined) => {
+      const confirmed =
+        !!saved?.id &&
+        (!target || saved.id === target.id) &&
+        !saved.read_only &&
+        !saved.is_shared &&
+        (saved.auth_type === undefined ||
+          saved.auth_type === serverData.auth_type) &&
+        (saved.connection_mode === undefined ||
+          saved.connection_mode === serverData.connection_mode) &&
+        (!serverData.agent_key_header ||
+          (saved.auth_type === serverData.auth_type &&
+            saved.connection_mode === serverData.connection_mode &&
+            saved.agent_key_header === header &&
+            !!saved.grant_revision &&
+            (!headerChanged ||
+              saved.grant_revision !== target?.grant_revision)));
+      // A successful write can return an incompatible receipt. Never submit it twice.
+      if (!confirmed) this.unverifiedSave = true;
+      return confirmed;
+    };
     let reviewing = false;
     let switchWithOAuth = false;
     let startOAuth = true;
@@ -1294,7 +1319,7 @@ export class MCPServerForm extends LitElement {
           current
         );
         if (!current()) return;
-        if (updatedServer?.id !== server.id || !settingsMatch(updatedServer))
+        if (!settingsMatch(updatedServer))
           throw new Error('Check the saved settings.');
         // If editing an OAuth server, redirect immediately (keep modal open)
         if (
@@ -1317,7 +1342,7 @@ export class MCPServerForm extends LitElement {
       } else {
         const newServer = await this._api.createMCPServer(serverData, current);
         if (!current()) return;
-        if (!newServer?.id || !settingsMatch(newServer))
+        if (!settingsMatch(newServer))
           throw new Error('Check the saved settings.');
         // For new OAuth servers, redirect immediately (keep modal open). The
         // inventory is available on return, when Tools can offer an access choice.

@@ -617,7 +617,7 @@ export class ConnectServer extends MCPServerForm {
         ${this._prefixPreview()}</small
       >
       <h2>What this allows</h2>
-      ${this.connectionMode === 'per_member' && this.authType === 'oauth' ? html`<p>All dedicated keys on this server use ${!this.agentKeyHeader.trim() || this.agentKeyHeader.trim().toLowerCase() === 'authorization' ? 'a Bearer token in Authorization' : 'the raw key in ' + this.agentKeyHeader.trim()}. Member and service account sign-ins stay separate.</p>` : nothing}
+      ${this.connectionMode === 'per_member' && this.authType === 'oauth' ? (!this.headerSupported ? html`<p>Header unavailable. This change leaves any saved agent key header in place.</p>` : html`<p>All dedicated keys on this server use ${!this.agentKeyHeader.trim() || this.agentKeyHeader.trim().toLowerCase() === 'authorization' ? 'a Bearer token in Authorization' : 'the raw key in ' + this.agentKeyHeader.trim()}. Member and service account sign-ins stay separate.</p>`) : nothing}
       ${this.server && this.server.connection_mode !== this.connectionMode ? html`<p>Changing sign-in may require new consent for ${impact.connections ?? 'existing'} connections.</p>` : nothing}
       ${impact.sets.map((set) => html`<div class="line"><strong>${set.name}</strong> ${set.assigned} assignments · ${set.future ? 'Includes future tools' : 'Named tools only'}</div>`)}
       ${!impact.sets.length ? html`<p>${this.server && !impact.can_manage ? 'An account admin can check affected tool sets.' : 'No existing tool set selects this server.'}</p>` : nothing}
@@ -709,18 +709,24 @@ export class ConnectServer extends MCPServerForm {
           size="small"
           ?disabled=${this.isLoading}
           @click=${() => {
-            if (this.step === 3 || choosing || (this.step === 0 && this.server))
+            if (
+              this.unverifiedSave ||
+              this.step === 3 ||
+              choosing ||
+              (this.step === 0 && this.server)
+            )
               this.closeModal();
             else if (this.step === 0) this._showCatalog();
             else this.go(this.step - 1);
           }}
-          >${this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
+          >${this.unverifiedSave || this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
         >
         ${
           !choosing
             ? html`<sl-button
                 size="small"
                 variant="primary"
+                ?disabled=${this.unverifiedSave}
                 ?loading=${this.isLoading || this.oauthConnecting}
                 @click=${() => {
                   if (this.step === 0) void this.check();

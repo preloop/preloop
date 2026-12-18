@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session, defer, load_only
 
 from preloop.models import crud, models
 from preloop.models.crud import oauth_mcp_connection, tool_sets
+from preloop.models.crud.access_request import digest
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
 from preloop.plugins import account_hooks
 from preloop.plugins.ci_authorization import can_administer_ci
@@ -1045,11 +1046,16 @@ def setup(
                 else None,
             )
     elif personal:
+        providers = {svc.id: svc for svc in visible}
         member = models.User
         for binding_row in db.execute(
             select(
                 assignment.server_id,
+                assignment.id.label("assignment_id"),
                 assignment.mode,
+                upstream.id.label("grant_id"),
+                upstream.authorization_id,
+                upstream.is_service_key,
                 assignment.consented_at,
                 *_sign_in_fields(),
                 upstream.version,
@@ -1070,10 +1076,16 @@ def setup(
             )
             .where(assignment.agent_id == agent_id, assignment.server_id.in_(personal))
         ):
+            svc = providers[binding_row.server_id]
+            service = binding_row.mode == "service"
             valid = (
-                binding_row.mode == "service" and binding_row.agent_id == agent_id
+                service
+                and binding_row.agent_id == agent_id
+                and not binding_row.user_id
+                and (not binding_row.is_service_key or svc.auth_type == "oauth")
             ) or (
-                binding_row.is_active
+                not binding_row.is_service_key
+                and binding_row.is_active
                 and (
                     binding_row.mode == "member"
                     or (binding_row.mode == "owner" and binding_row.user_id == actor.id)
@@ -1083,9 +1095,25 @@ def setup(
                 assignment=binding_row.mode,
                 consented=bool(binding_row.consented_at),
                 revision=binding_row.version,
+                # Versions can repeat on replacement. Compare the binding without
+                # disclosing the grant, authorization or selected member.
+                binding_revision=digest(
+                    svc.grant_revision,
+                    binding_row.assignment_id,
+                    binding_row.grant_id,
+                    binding_row.authorization_id,
+                    binding_row.consented_at,
+                    binding_row.is_service_key,
+                ),
                 state=binding_row.state if valid else "disconnected",
             )
-            if valid and admin and binding_row.mode == "service":
+            if valid and service:
+                statuses[svc.id]["credential_kind"] = (
+                    "key"
+                    if binding_row.is_service_key or svc.auth_type != "oauth"
+                    else "oauth"
+                )
+            if valid and admin and service and not binding_row.is_service_key:
                 statuses[binding_row.server_id]["sign_in_error"] = _sign_in(
                     binding_row
                 ).sign_in_error

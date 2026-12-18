@@ -271,6 +271,44 @@ def test_setup_separates_service_and_member_sign_in(
     assert machine.get("sign_in_error") == ("expired" if admin else None)
     assert "provider_identity" not in machine
 
+    assert machine["credential_kind"] == "oauth"
+    assert "binding_revision" in machine
+    assert "binding_revision" not in personal
+
+    def current() -> dict[str, object]:
+        return client.get(path + "/setup", params={"connection": key["id"]}).json()[
+            "servers"
+        ][0]
+
+    grants.update(db_session, db_obj=service, obj_in={"state": "confirmation_required"})
+    pending = current()
+    assert pending["state"] == "confirmation_required"
+    grants.update(
+        db_session,
+        db_obj=service,
+        obj_in={
+            "state": "connected",
+            "is_service_key": True,
+            "provider_identity": "ignored",
+        },
+    )
+    saved = current()
+    assert saved["credential_kind"] == "key"
+    assert saved["binding_revision"] != pending["binding_revision"]
+    assert "provider_identity" not in saved and not saved.get("sign_in_error")
+    from preloop.models.crud import crud_mcp_server
+
+    crud_mcp_server.update(
+        db_session, db_obj=server, obj_in={"agent_key_header": "X-Service"}
+    )
+    changed = current()
+    assert changed["revision"] == saved["revision"]
+    assert changed["binding_revision"] != saved["binding_revision"]
+    assert "agent_key_header" not in changed
+    grants.update(db_session, db_obj=service, obj_in={"state": "reconnect_required"})
+    assert current()["credential_kind"] == "key"
+    assert not current().get("sign_in_error")
+
 
 def test_key_ceiling_and_owner_recheck(
     client: TestClient, db_session: Session, test_user: models.User

@@ -104,6 +104,9 @@ def bindings(
             c.version,
             agent.owner_user_id,
             member.is_active,
+            s.auth_type,
+            c.agent_id,
+            c.is_service_key,
             c.provider_identity,
             c.last_used_at,
         )
@@ -135,16 +138,33 @@ def bindings(
         version,
         owner,
         active,
+        auth_type,
+        machine_id,
+        service_key,
         provider,
         last_used,
     ) in db.execute(query):
         pending = binding == "member" and not consent
+        service = binding == "service" and machine_id == agent_id and not user
+        credential_kind = (
+            ("key" if service_key or auth_type != "oauth" else "oauth")
+            if service
+            else None
+        )
         available = (
             mode == "per_member"
             and status == "active"
             and state == "connected"
             and not pending
-            and (not user or active)
+            and (
+                (service and (not service_key or auth_type == "oauth"))
+                or (
+                    binding in {"member", "owner"}
+                    and user
+                    and active
+                    and not service_key
+                )
+            )
             and (binding != "owner" or owner == user)
         )
         result.append(
@@ -161,7 +181,10 @@ def bindings(
                 revision=digest(revision, version, state, status, mode),
                 **(
                     dict(
-                        provider_identity=provider if available else None,
+                        credential_kind=credential_kind,
+                        provider_identity=provider
+                        if available and credential_kind != "key"
+                        else None,
                         last_used_at=last_used if available else None,
                     )
                     if display

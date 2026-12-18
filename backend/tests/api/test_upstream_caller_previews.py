@@ -131,6 +131,23 @@ def test_key_comparisons(
                     else state
                 )
         assert result["credential"]["upstream"]["mode"] == "service"
+        assert result["credential"]["upstream"]["credential_kind"] == "oauth"
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=key.id,
+            mode="service",
+            user_id=None,
+            token="synthetic-service-value",
+        )
+        db.commit()
+        result = preview(key)
+        assert result["outcome"] == "allowed" and not result["signin"]
+        assert result["credential"]["upstream"]["credential_kind"] == "key"
+        assert "synthetic-service-value" not in str(result)
+        dedicated = connections.owned(db, server, {"api_key_id": key.id})
+        assert dedicated and dedicated.is_service_key
         key.context_data = {
             "managed_agent_id": str(agent.id),
             "credential_kind": "managed_agent_durable",
