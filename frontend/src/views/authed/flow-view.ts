@@ -266,6 +266,16 @@ const TERMINAL_EXECUTION_STATUSES = new Set([
   'SKIPPED',
 ]);
 
+interface DetailAction {
+  id: string;
+  revision: Flow['revision'];
+  grant: 'execute_flows' | 'delete_flows' | 'edit_flows';
+  reader: UserProfile;
+  scope?: string;
+  controller: AbortController;
+  isCurrent: () => boolean;
+}
+
 interface DraftCheck {
   previous: ConsoleReadCache;
   enabled: boolean;
@@ -297,6 +307,7 @@ export class FlowView extends LitElement {
       withoutTab(this._routeSearch) !== withoutTab(nextSearch) ||
       this.isEditing !== nextIsEditing;
 
+    if (changed) this.dismissAction();
     this.flowId = nextFlowId;
     this._routeSearch = nextSearch;
     this.isEditing = nextIsEditing;
@@ -711,6 +722,19 @@ export class FlowView extends LitElement {
       this.costScope = scope;
       this.removeCostListener = scope.onDispose(() => {
         this.withdrawCost();
+        // A Cost-only refresh replaces the cache, but the same reader can
+        // finish the question once the definition has been revalidated.
+        const action = this.detailAction;
+        const profile = currentUserProfile();
+        if (
+          action &&
+          (!profile ||
+            !this.sameFlowReader(action.reader, profile) ||
+            !this.sameDraftAccess(action.reader, profile) ||
+            hasPermission(action.reader.permissions, 'view_cost') ===
+              hasPermission(profile.permissions, 'view_cost'))
+        )
+          this.dismissAction(true);
         if (!this.sessionBoundFlow) return;
         if (
           !this.inert &&
@@ -773,7 +797,6 @@ export class FlowView extends LitElement {
     this.sourcePresetId = undefined;
     this.scheduleNextRuns = [];
     this.showConversationStart = false;
-    this.showTestRunModal = false;
     this.isAdmin = false;
     this.conversationsByExecution = new Map();
     this.recentExecutions = [];
@@ -998,6 +1021,7 @@ export class FlowView extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.dismissAction();
     this.stopProfile?.();
     this.stopReset?.();
     this.costRevision++;
@@ -1033,12 +1057,18 @@ export class FlowView extends LitElement {
   async connectedCallback() {
     super.connectedCallback();
     this.stopProfile = onUserProfileRead((profile) => {
+      if (this.detailAction) {
+        if (this.actionAllowed(this.detailAction, profile))
+          this.detailAction.reader = profile;
+        else this.dismissAction(true);
+      }
       this.reconcileClassic(profile);
       if (this.verificationRead) this.verificationRead.reader ??= profile;
       if (!this.costPermitted()) this.withdrawCost();
       else this.requestUpdate();
     });
     this.stopReset = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh') this.dismissAction();
       const read = this.verificationRead;
       if (read && !read.cache && !isNewConsole()) {
         // A cache clear alone can leave a same-login draft mounted. Retain
@@ -1108,15 +1138,14 @@ export class FlowView extends LitElement {
     );
   }
 
-  /** Without a preference scope Classic has no cache disposal to retire a form. */
+  /** Classic details without verification also survive a scope replacement. */
   private reconcileClassic(profile: UserProfile): void {
     const read = this.verificationRead;
     if (
       !read?.reader ||
-      read.cache ||
-      this.costScope ||
-      currentConsoleSession() ||
-      isNewConsole()
+      isNewConsole() ||
+      (this.sessionBoundFlow &&
+        (read.cache || this.costScope || currentConsoleSession()))
     )
       return;
     const before = read.reader;
@@ -1143,6 +1172,7 @@ export class FlowView extends LitElement {
       return;
     }
     read.reader = profile;
+    read.cache = currentConsoleSession()?.cache;
     this.applyPermissions(profile);
   }
 
@@ -1604,6 +1634,19 @@ export class FlowView extends LitElement {
   private headingAnnounced = false;
 
   protected updated(): void {
+    if (
+      this.detailAction &&
+      this.flowReady &&
+      (this.loadError ||
+        this.flow.id !== this.detailAction.id ||
+        this.flow.revision !== this.detailAction.revision)
+    )
+      this.dismissAction(true);
+    if (
+      this.flow.git_clone_config?.verification?.profile?.version === 'v1' &&
+      this.verificationAccess() === undefined
+    )
+      void getUserProfile().catch(() => null);
     if (!this.consolePage || !this.isConnected) return;
     const label = this.flowReady && !this.loadError ? this.flow.name : '';
     this.flowDocumentTitle = pageTitle(
@@ -1726,6 +1769,10 @@ export class FlowView extends LitElement {
    * money), and it could not delete the flow it was showing.
    */
   private getFlowActions(): ResourceAction[] {
+    const read = this.verificationRead;
+    const revision = this.flow.revision;
+    const current = () =>
+      read === this.verificationRead && revision === this.flow.revision;
     return actionsFor(
       'flow',
       {
@@ -1736,12 +1783,14 @@ export class FlowView extends LitElement {
         retired_at: this.flow?.retired_at ?? null,
       },
       {
-        onRun: () => void this.testRun(),
+        onRun: () => current() && void this.testRun(),
         onToggleEnabled: () => void this.toggleFlowEnabled(),
-        onDelete: () => void this.deleteFlow(),
+        onDelete: () => current() && void this.deleteFlow(),
         // Retirement is part of the new console. A flow already retired
         // can be restored from either frame, so nobody is stuck with it.
-        onRetire: isNewConsole() ? () => void this.retireFlow() : undefined,
+        onRetire: isNewConsole()
+          ? () => current() && void this.retireFlow()
+          : undefined,
         onRestore: () => void this.restoreFlow(),
       }
     );
@@ -1755,14 +1804,122 @@ export class FlowView extends LitElement {
     });
   }
 
+  private detailAction?: DetailAction;
+
+  private actionAllowed(action: DetailAction, profile: UserProfile): boolean {
+    const session = currentConsoleSession();
+    return (
+      !!this.flowLogin &&
+      this.flowLogin === getConsoleReaderIdentity() &&
+      matchesConsoleReader(profile) &&
+      action.scope === session?.cache.scope.scope &&
+      this.sameFlowReader(action.reader, profile) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, action.grant) &&
+      hasPermission(session?.permissions, 'view_flows') &&
+      hasPermission(session?.permissions, action.grant)
+    );
+  }
+
+  /** An expired profile can start a read, never a queued action. */
+  private actionProfileReady(): boolean {
+    if (currentUserProfile()) return true;
+    void getUserProfile().catch(() => null);
+    showToast('Checking access. Nothing was sent. Try again.', 'warning');
+    return false;
+  }
+
+  /** A question, its answer and the response all belong to one detail. */
+  private beginAction(grant: DetailAction['grant']): DetailAction | undefined {
+    const id = this.flowId;
+    const reader = this.verificationRead?.reader;
+    if (!id || !reader || !this.actionProfileReady()) return;
+    const action: DetailAction = {
+      id,
+      grant,
+      reader,
+      scope: currentConsoleSession()?.cache.scope.scope,
+      revision: this.flow.revision,
+      controller: new AbortController(),
+      isCurrent: () => {
+        const profile = currentUserProfile();
+        return (
+          this.detailAction === action &&
+          this.isConnected &&
+          !this.isEditing &&
+          !this.isNew &&
+          this.flowReady &&
+          this.permissionsKnown &&
+          !this.loadError &&
+          this.verificationRead?.confirmed === true &&
+          this.verificationRead.id === id &&
+          this.verificationRead.cache === currentConsoleSession()?.cache &&
+          this.flowId === id &&
+          this.flow.id === id &&
+          this.flow.revision === action.revision &&
+          !!profile &&
+          (!this.flow.account_id ||
+            this.flow.account_id === profile.account_id) &&
+          this.actionAllowed(action, profile)
+        );
+      },
+    };
+    this.dismissAction();
+    this.detailAction = action;
+    if (action.isCurrent()) return action;
+    this.dismissAction();
+  }
+
+  private dismissAction(restoreFocus = false): void {
+    const action = this.detailAction;
+    if (!action) return;
+    this.detailAction = undefined;
+    action.controller.abort();
+    this.showTestRunModal = false;
+    this.testRunPlaceholders = {};
+    if (restoreFocus)
+      void this.updateComplete.then(() => {
+        if (
+          this.isConnected &&
+          this.flowId === action.id &&
+          document.activeElement === document.body
+        )
+          this.detailHeading()?.focus({ preventScroll: true });
+      });
+  }
+
+  private actionTrigger(id: string): HTMLElement | undefined {
+    return (
+      this.shadowRoot
+        ?.querySelector('resource-actions')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          `sl-button[data-action="${id}"], sl-button[slot=trigger]`
+        ) ?? undefined
+    );
+  }
+
+  private detailHeading(): HTMLElement | undefined {
+    return (
+      this.shadowRoot?.querySelector('h1') ??
+      this.shadowRoot
+        ?.querySelector('view-header')
+        ?.shadowRoot?.querySelector('h1') ??
+      undefined
+    );
+  }
+
   /**
    * Retire this flow: nothing starts it any more, manual runs and retries
    * included, and its runs stay. The server refuses while another flow
    * depends on it and when the flow changed since this page read it.
    */
   private async retireFlow(): Promise<void> {
-    if (!this.flowId || this.flow?.retired_at) return;
+    if (!isNewConsole() || this.flow.retired_at) return;
+    const action = this.beginAction('edit_flows');
+    if (!action) return;
     const confirmed = await confirmDialog({
+      signal: action.controller.signal,
+      returnFocusOnCancel: this.detailHeading(),
       title: 'Retire flow',
       message: `Retire "${this.flow?.name || 'this flow'}"?`,
       detail:
@@ -1770,8 +1927,15 @@ export class FlowView extends LitElement {
       confirmLabel: 'Retire flow',
       variant: 'primary',
     });
-    if (!confirmed) return;
-    await this.applyLifecycle('retire');
+    if (
+      confirmed &&
+      this.detailAction === action &&
+      this.actionProfileReady() &&
+      action.isCurrent() &&
+      !this.flow.retired_at
+    )
+      await this.applyLifecycle(action);
+    if (this.detailAction === action) this.dismissAction();
   }
 
   /** Restore a retired flow. It comes back paused and needs its own Resume. */
@@ -1780,36 +1944,47 @@ export class FlowView extends LitElement {
     await this.applyLifecycle('restore');
   }
 
-  private async applyLifecycle(action: 'retire' | 'restore'): Promise<void> {
+  private async applyLifecycle(
+    action: DetailAction | 'restore'
+  ): Promise<void> {
     const id = this.flowId;
     if (!id) return;
+    const retiring = action !== 'restore';
+    const current = retiring ? action.isCurrent : () => id === this.flowId;
     try {
       const { retireFlow, restoreFlow } = await import('../../run-groups-api');
-      const revision = this.flow?.revision ?? null;
-      const result =
-        action === 'retire'
-          ? await retireFlow(id, revision)
-          : await restoreFlow(id, revision);
-      if (id !== this.flowId) return;
+      if (!current()) return;
+      const result = retiring
+        ? await retireFlow(action.id, action.revision ?? null, {
+            isCurrent: current,
+            noReplay: true,
+          })
+        : await restoreFlow(id, this.flow.revision ?? null);
+      if (!current()) return;
       this.flow = {
         ...this.flow,
         is_enabled: result.is_enabled,
         retired_at: result.retired_at,
       };
       showToast(
-        action === 'retire'
+        retiring
           ? 'Flow retired. Its history stays.'
           : 'Flow restored. It stays paused until you resume it.',
         'success'
       );
       // Re-read so the revision and schedule state match the server.
       const fresh = await getFlow(id).catch(() => null);
-      if (fresh && id === this.flowId) this.flow = fresh;
+      if (fresh && current()) {
+        this.flow = this.currentConfiguration(fresh);
+        if (this.runsRefused || fresh.execution_stats === null)
+          this.withholdRunHistory();
+      }
     } catch (error) {
+      if (!current()) return;
       showToast(
         error instanceof Error && error.message
           ? error.message
-          : action === 'retire'
+          : retiring
             ? 'Could not retire this flow.'
             : 'Could not restore this flow.',
         'danger'
@@ -1819,8 +1994,13 @@ export class FlowView extends LitElement {
 
   /** Deletes the flow this page is showing, then goes back to the list. */
   private async deleteFlow(): Promise<void> {
-    if (!this.flowId) return;
+    const action = this.beginAction('delete_flows');
+    if (!action) return;
     const confirmed = await confirmDialog({
+      signal: action.controller.signal,
+      returnFocusOnCancel: this.consolePage
+        ? this.detailHeading()
+        : this.actionTrigger('delete'),
       title: 'Delete flow',
       message: `Delete "${this.flow?.name || 'this flow'}"?`,
       detail:
@@ -1828,16 +2008,29 @@ export class FlowView extends LitElement {
       confirmLabel: 'Delete flow',
       variant: 'danger',
     });
-    if (!confirmed) return;
     try {
-      await deleteFlow(this.flowId);
+      if (
+        !confirmed ||
+        this.detailAction !== action ||
+        !this.actionProfileReady() ||
+        !action.isCurrent()
+      )
+        return;
+      await deleteFlow(action.id, {
+        isCurrent: action.isCurrent,
+        noReplay: true,
+      });
+      if (!action.isCurrent()) return;
       showToast(`Deleted ${this.flow?.name || 'the flow'}.`, 'success');
       Router.go('/console/flows');
     } catch (error) {
+      if (!action.isCurrent()) return;
       showToast(
         readableError(error, 'Could not delete the flow. Try again.'),
         'danger'
       );
+    } finally {
+      if (this.detailAction === action) this.dismissAction();
     }
   }
 
@@ -3490,6 +3683,18 @@ export class FlowView extends LitElement {
         label="Values for the trigger event"
         .open=${this.showTestRunModal}
         @sl-request-close=${this.cancelTestRun}
+        @sl-after-hide=${(event: Event) => {
+          const active = this.shadowRoot?.activeElement;
+          if (
+            this.isConnected &&
+            !this.detailAction &&
+            (document.activeElement === document.body ||
+              active?.closest('sl-dialog') === event.target)
+          )
+            (this.actionTrigger('run-now') ?? this.detailHeading())?.focus({
+              preventScroll: true,
+            });
+        }}
       >
         <p style="margin-bottom: 1rem; color: var(--sl-color-neutral-600);">
           This flow's prompt references trigger event data. Provide the values
@@ -4581,7 +4786,10 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   async testRun() {
-    if (!this.flowId) return;
+    if (!this.flow.is_enabled || this.flow.retired_at || this.isCiOnlyReview)
+      return;
+    const action = this.beginAction('execute_flows');
+    if (!action) return;
 
     // Check if prompt template has trigger_event placeholders
     const placeholders = this.extractTriggerEventPlaceholders();
@@ -4596,7 +4804,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
       this.showTestRunModal = true;
     } else {
       // No placeholders, trigger immediately
-      await this.executeTestRun();
+      await this.executeTestRun(action);
     }
   }
 
@@ -4637,27 +4845,54 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     }
   }
 
-  private async executeTestRun(triggerEventData?: Record<string, any>) {
-    if (!this.flowId) return;
+  private async executeTestRun(
+    action: DetailAction,
+    triggerEventData?: Record<string, any>
+  ) {
     try {
-      const execution = await import('../../api').then((m) =>
-        m.triggerFlowExecution(this.flowId!, triggerEventData)
+      const { triggerFlowExecution } = await import('../../api');
+      if (
+        !action.isCurrent() ||
+        !this.flow.is_enabled ||
+        this.flow.retired_at ||
+        this.isCiOnlyReview
+      )
+        return;
+      const execution = await triggerFlowExecution(
+        action.id,
+        triggerEventData,
+        { isCurrent: action.isCurrent, noReplay: true }
       );
+      if (!action.isCurrent()) return;
       // Navigate to execution view
       window.location.href = consoleHref(
         `/console/flows/executions/${execution.id}`
       );
     } catch (error) {
+      if (!action.isCurrent()) return;
       console.error('Failed to trigger flow execution:', error);
       // The server says why (a read-only review flow names its CI route).
       showToast(
         readableError(error, 'Could not start the run. Try again.'),
         'danger'
       );
+    } finally {
+      if (this.detailAction === action) this.dismissAction();
     }
   }
 
   private async submitTestRun() {
+    const action = this.detailAction;
+    if (
+      !this.showTestRunModal ||
+      action?.grant !== 'execute_flows' ||
+      !this.actionProfileReady()
+    )
+      return;
+    if (!action.isCurrent()) {
+      this.cancelTestRun();
+      return;
+    }
     // Build nested object from placeholder keys
     const triggerEventData: Record<string, any> = {};
 
@@ -4687,15 +4922,15 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     this.showTestRunModal = false;
 
     // Execute test run with custom data
-    await this.executeTestRun(triggerEventData);
+    await this.executeTestRun(action, triggerEventData);
   }
 
   private cancelTestRun() {
-    this.showTestRunModal = false;
-    this.testRunPlaceholders = {};
+    if (this.showTestRunModal) this.dismissAction();
   }
 
   private updatePlaceholderValue(placeholder: string, value: string) {
+    if (!this.showTestRunModal) return;
     this.testRunPlaceholders = {
       ...this.testRunPlaceholders,
       [placeholder]: value,

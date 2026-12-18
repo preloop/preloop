@@ -22,6 +22,7 @@ import {
 import { setConsoleSession } from '../../console-session';
 import { ConsoleReadCache } from '../../console-read-cache';
 import type { FlowView } from './flow-view';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 
 /** Synthetic data only. */
 const FLOW = {
@@ -87,6 +88,8 @@ function stubApi(api: Api = {}) {
     .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(input.toString(), window.location.origin);
       const path = url.pathname;
+      if (init?.method === 'POST' && /\/(trigger|retire)$/.test(path))
+        return json({}, 409);
       if (path.endsWith('/console/me'))
         return api.preference === 'failed'
           ? json({}, 503)
@@ -166,6 +169,141 @@ const q = (el: Element, selector: string) =>
   el.shadowRoot!.querySelector(selector) as HTMLElement | null;
 const text = (node: Element | null) =>
   (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+describe('Flow detail action lifetime', () => {
+  let fetch: sinon.SinonStub;
+  const grants = ['view_flows', 'execute_flows', 'delete_flows', 'edit_flows'];
+  const api: Api = {
+    flow: {
+      ...FLOW,
+      account_id: 'a',
+      prompt_template: 'Check {{trigger_event.label}}',
+    },
+  };
+  const question = () =>
+    document
+      .querySelector('confirm-dialog')
+      ?.shadowRoot?.querySelector('sl-dialog[open]');
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'inert');
+    api.permissions = [...grants, 'view_cost'];
+    fetch = stubApi(api);
+  });
+
+  afterEach(() => {
+    resetConfirmDialogForTests();
+    setConsoleSession(null);
+    setNewConsoleForTest(false);
+    localStorage.clear();
+    fetch.restore();
+    window.history.replaceState(null, '', '/');
+  });
+
+  async function open(id: string, modern = false): Promise<FlowView> {
+    setNewConsoleForTest(modern);
+    const el = await mount();
+    const button = () =>
+      q(el, 'resource-actions')?.shadowRoot?.querySelector<HTMLElement>(
+        `[data-action="${id}"]`
+      );
+    await waitUntil(() => !!button());
+    button()!.click();
+    await waitUntil(() =>
+      id === 'run-now' ? !!q(el, 'sl-dialog[open] sl-input') : !!question()
+    );
+    return el;
+  }
+
+  async function renew(permissions: string[]): Promise<void> {
+    api.permissions = permissions;
+    invalidateApiCaches('refresh');
+    await getUserProfile();
+    await nextFrame();
+  }
+
+  it('dismisses Delete on disconnect and Retire on a new Flow', async () => {
+    const first = await open('delete');
+    first.remove();
+    await nextFrame();
+    expect(!!question()).to.be.false;
+    const second = await open('retire', true);
+    second.onBeforeEnter({ params: { flowId: 'flow-2' } });
+    await nextFrame();
+    expect(!!question()).to.be.false;
+  });
+
+  it('closes Delete on grant loss with a Classic preference scope', async () => {
+    const publish = (permissions: string[]) =>
+      setConsoleSession({
+        enabled: false,
+        permissions,
+        cache: new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 'test',
+          accessRevision: permissions.join(','),
+        }),
+      });
+    await getUserProfile();
+    publish(api.permissions!);
+    const stop = onUserProfileRead((profile) => publish(profile.permissions!));
+    try {
+      const el = await open('delete');
+      await renew(grants);
+      expect(!!question()).to.be.true;
+      await renew(grants.filter((p) => p !== 'delete_flows'));
+      expect(!!question()).to.be.false;
+      const menu = q(el, 'resource-actions')!;
+      expect(q(menu, '[data-action=delete]')).to.equal(null);
+      expect(q(menu, '[data-action=run-now]')).to.exist;
+    } finally {
+      stop();
+    }
+  });
+
+  it('withdraws Retire on edit loss while leaving Delete available', async () => {
+    const el = await open('retire', true);
+    await renew(grants.filter((p) => p !== 'edit_flows'));
+    expect(!!question()).to.be.false;
+    expect(q(q(el, 'resource-actions')!, '[data-action=delete]')).to.exist;
+  });
+
+  it('keeps trigger values on Cost loss and clears them on execute loss', async () => {
+    const el = await open('run-now');
+    const field = q(el, 'sl-dialog[open] sl-input')!;
+    Object.assign(field, { value: 'sample' });
+    field.dispatchEvent(new Event('sl-input'));
+    await renew(grants);
+    expect(q(el, 'sl-dialog[open] sl-input') === field).to.be.true;
+    expect(field).to.have.property('value', 'sample');
+    await renew(grants.filter((p) => p !== 'execute_flows'));
+    expect(q(el, 'sl-dialog[open]')).to.equal(null);
+    expect(q(el, 'sl-dialog sl-input')).to.equal(null);
+  });
+
+  it('drops trigger values and their submit callback on Flow change', async () => {
+    const el = await open('run-now', true);
+    const submit = q(el, 'sl-dialog[open] sl-button[variant=primary]')!;
+    el.onBeforeEnter({ params: { flowId: 'flow-2' } });
+    submit.click();
+    await nextFrame();
+    expect(fetch.args.some(([, init]) => init?.method === 'POST')).to.be.false;
+    expect(q(el, 'sl-dialog[open]')).to.equal(null);
+    expect(q(el, 'sl-dialog sl-input')).to.equal(null);
+  });
+
+  it('does not retarget a settled Retire answer to a replacement revision', async () => {
+    const el = await open('retire', true);
+    question()!
+      .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+      .click();
+    Object.assign(el, { flow: { ...api.flow, revision: 5 } });
+    await nextFrame();
+    expect(fetch.args.some(([, init]) => init?.method === 'POST')).to.be.false;
+  });
+});
 
 describe('FlowView in the new console', () => {
   let fetch: sinon.SinonStub;
