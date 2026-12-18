@@ -156,6 +156,7 @@ def test_flow_list_rechecks_authority(
     """Read current authority on each request, including ordinary flow denial."""
     client = _reader(db_session, test_user)
     _flow(db_session, test_user, "Example")
+    denied: str = ""
     monkeypatch.setattr(
         account_hooks,
         "_authorizer",

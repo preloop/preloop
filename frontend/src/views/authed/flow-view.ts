@@ -24,6 +24,9 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import {
+  currentUserProfile,
+  onApiCachesInvalidated,
+  onUserProfileRead,
   getFlow,
   getFlowExecutions,
   createFlow,
@@ -72,6 +75,11 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '../../components/flow-governance-card';
 import '../../components/flow-platform-review-card';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { hasPermission } from '../../permissions';
 import '../../components/preloop-flow-form';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -527,9 +535,51 @@ export class FlowView extends LitElement {
   private testRunPlaceholders: Record<string, string> = {};
 
   private unsubscribe?: () => void;
+  private stopSummaryAccess?: () => void;
+  private summaryLogin = getConsoleReaderIdentity();
+  private summaryRevision = 0;
+  private summaryReadRevision: number | undefined = 0;
+
+  private canReadSummaryCost(accountId?: string): boolean {
+    const profile = currentUserProfile();
+    const session = currentConsoleSession();
+    return (
+      !!profile?.account_id &&
+      (!accountId || accountId === profile.account_id) &&
+      this.summaryLogin === getConsoleReaderIdentity() &&
+      matchesConsoleReader(profile) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, 'view_cost') &&
+      hasPermission(session?.permissions, 'view_flows') &&
+      hasPermission(session?.permissions, 'view_cost')
+    );
+  }
+
+  /** A later grant cannot authorize a price read before access changed. */
+  private watchSummaryAccess(): () => void {
+    const withdraw = () => {
+      this.summaryRevision++;
+      this.requestUpdate();
+    };
+    let stopFrame = currentConsoleSession()?.cache.onDispose(withdraw);
+    const stopProfile = onUserProfileRead(() => {
+      stopFrame?.();
+      stopFrame = currentConsoleSession()?.cache.onDispose(withdraw);
+      if (!this.canReadSummaryCost()) withdraw();
+      else this.requestUpdate();
+    });
+    const stopReset = onApiCachesInvalidated(withdraw);
+    return () => {
+      stopProfile();
+      stopFrame?.();
+      stopReset();
+      withdraw();
+    };
+  }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.stopSummaryAccess?.();
     this.newWebhookSecret = null;
     ++this.flowLoadGeneration;
     // Disconnect from WebSocket
@@ -538,11 +588,13 @@ export class FlowView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    this.stopSummaryAccess = this.watchSummaryAccess();
 
     void (async () => {
       try {
         const { getUserProfile } = await import('../../api');
         const currentUser = await getUserProfile();
+        this.requestUpdate();
         this.isAdmin = currentUser.is_superuser || false;
         this.canEditFlows = hasPermission(
           currentUser.permissions,
@@ -590,6 +642,11 @@ export class FlowView extends LitElement {
 
     if (this.flowId) {
       this.isNew = false;
+      this.summaryLogin = getConsoleReaderIdentity();
+      const summaryRevision =
+        currentUserProfile() && !this.canReadSummaryCost()
+          ? undefined
+          : this.summaryRevision;
       let flow: Flow;
       try {
         flow = await getFlow(this.flowId);
@@ -605,6 +662,7 @@ export class FlowView extends LitElement {
         return;
       }
       if (generation !== this.flowLoadGeneration) return;
+      this.summaryReadRevision = summaryRevision;
       this.flow = flow;
       if (!this.isEditing) this.flowReady = true;
 
@@ -1819,7 +1877,12 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     if (!stats) return nothing;
     const total = Number(stats.total_execs || 0);
     const running = Number(stats.running_execs || 0);
-    const cost = Number(stats.estimated_cost || 0);
+    const cost = stats.estimated_cost;
+    const showCost =
+      typeof cost === 'number' &&
+      Number.isFinite(cost) &&
+      this.summaryReadRevision === this.summaryRevision &&
+      this.canReadSummaryCost(this.flow.account_id);
     const finished = this.recentExecutions.filter((exec: any) =>
       ['SUCCEEDED', 'FAILED', 'STOPPED', 'CANCELLED', 'TIMEOUT'].includes(
         String(exec.status || '').toUpperCase()
@@ -1866,7 +1929,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
             : nothing
         }
-        ${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>
+        ${showCost ? html`${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>` : nothing}
         ${
           finished.length
             ? html`${sep}<span

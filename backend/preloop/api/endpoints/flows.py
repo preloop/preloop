@@ -5302,8 +5302,12 @@ def read_flow(
     # recent runs and has to be able to say how many there are in total; a
     # link that reads "View all executions" over 95 of them tells the operator
     # nothing about whether it is worth the click.
-    stats = crud_flow_execution.get_execution_stats_for_flows(db, [flow.id])
+    cost_visible = can_view_execution_cost(db, current_user)
+    stats = crud_flow_execution.get_execution_stats_for_flows(
+        db, [flow.id], include_lifetime_usage=cost_visible
+    )
     stat = stats[0] if stats else None
+    cost = getattr(stat, "estimated_cost", None) if cost_visible else None
     flow.execution_stats = {
         "total_execs": int(getattr(stat, "total_execs", 0) or 0),
         "running_execs": int(getattr(stat, "running_execs", 0) or 0),
@@ -5312,8 +5316,8 @@ def read_flow(
             if stat and getattr(stat, "last_seen_at", None)
             else None
         ),
-        "estimated_cost": float(getattr(stat, "estimated_cost", 0.0) or 0.0),
-        "token_usage": getattr(stat, "token_usage", None),
+        "estimated_cost": float(cost) if cost is not None else None,
+        "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
     }
     flow.recent_commit_trigger_skips = [
         {**event.event_data, "timestamp": event.timestamp}
