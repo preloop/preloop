@@ -68,6 +68,28 @@ describe('ApprovalView', () => {
     };
   }
 
+  it('distinguishes a dedicated upstream key from the incoming caller', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        rule_context: {
+          upstream_identity: {
+            mode: 'service',
+            connection_id: 'example',
+            credential_kind: 'key',
+          },
+        },
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'service example · Dedicated API key'
+      )
+    );
+  });
+
   it('leads with the stated intent and treats it as text', async () => {
     const reason = '<img src=x onerror=alert(1)>';
     fetchStub = createFetchStub({

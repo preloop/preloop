@@ -965,7 +965,12 @@ export class AuditView extends AuthedElement {
         assigned_member: 'Assigned member',
         none: 'None',
       };
-      const name = sources[identity.source];
+      const name = Object.prototype.hasOwnProperty.call(
+        sources,
+        identity.source
+      )
+        ? sources[identity.source]
+        : '';
       if (name) {
         const owner =
           typeof identity.owner_id === 'string'
@@ -982,7 +987,14 @@ export class AuditView extends AuthedElement {
           typeof identity.state === 'string'
             ? identity.state.replace(/_/g, ' ')
             : '';
-        return [name, owner, assignment, reason].filter(Boolean).join(' · ');
+        const method =
+          identity.credential_kind === 'key' &&
+          (identity.source === 'agent_owned' || identity.source === 'key_owned')
+            ? 'Dedicated API key'
+            : '';
+        return [name, owner, method, assignment, reason]
+          .filter(Boolean)
+          .join(' · ');
       }
     }
     if (identity.mode === 'member' && typeof identity.user_id === 'string')

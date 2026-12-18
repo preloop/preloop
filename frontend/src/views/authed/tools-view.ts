@@ -1,3 +1,4 @@
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import {
   getConsolePreferences,
@@ -2712,11 +2713,44 @@ export class ToolsView extends LitElement {
     return this._editServer((e.detail.server ?? e.detail).id);
   }
 
+  private serverAction(): () => boolean {
+    const generation = this.toolsLoadGeneration;
+    const membership = getConsoleAuthIdentity();
+    const user = this.currentUser?.id;
+    return () =>
+      this.signInCurrent() &&
+      generation === this.toolsLoadGeneration &&
+      membership === getConsoleAuthIdentity() &&
+      user === this.currentUser?.id;
+  }
+
+  private canEditOAuth(serverId: string): boolean {
+    const server = this.mcpServers.find((item) => item.id === serverId);
+    return (
+      !!this.currentUser &&
+      !!server &&
+      server.auth_type === 'oauth' &&
+      server.status !== 'disabled' &&
+      this.canConfigure(server) &&
+      canManageServer(
+        this.permissions,
+        this.currentUser.id,
+        server,
+        'edit_mcp_servers'
+      )
+    );
+  }
+
+  private editRequest = 0;
   private async _editServer(id: string, useApiKey = false) {
+    const action = this.serverAction();
+    const request = ++this.editRequest;
+    const current = () => action() && this.editRequest === request;
     try {
       // Lists contain public OAuth config only. Fetch redacted credential
       // markers on demand so an edit preserves stored write-only secrets.
-      const detail = await getMCPServer(id);
+      const detail = await getMCPServer(id, current);
+      if (!current()) return;
       if (
         detail.id?.toLowerCase() !== id.toLowerCase() ||
         !canManageServer(
@@ -2733,11 +2767,14 @@ export class ToolsView extends LitElement {
       this.editingMCPServer = detail;
       this.isAddingMCPServer = false;
     } catch (err: any) {
-      this.error = err.message || 'Failed to load MCP server for editing';
+      if (current()) this.error = 'Failed to load MCP server for editing.';
     }
   }
 
   private async _handleConnectOAuth(serverId: string) {
+    const action = this.serverAction();
+    const current = () => action() && this.canEditOAuth(serverId);
+    if (!current()) return;
     this._rememberMcpSetupReturn('discovery', serverId);
     this.mcpServers = this.mcpServers.map((server) =>
       server.id === serverId
@@ -2747,14 +2784,19 @@ export class ToolsView extends LitElement {
     try {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/authorize-token`,
-        { method: 'POST' }
+        { method: 'POST', retryAuth: false, isCurrent: current }
       );
+      if (!current()) return;
       if (!response.ok) throw new Error('Could not start OAuth authorization.');
       const { authorize_token: token } = await response.json();
+      if (!current()) return;
+      if (typeof token !== 'string' || !token)
+        throw new Error('Missing authorization.');
       window.location.assign(
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/authorize?code=${encodeURIComponent(token)}`
       );
     } catch {
+      if (!current()) return;
       this._clearMcpSetupReturn();
       this.oauthRecovery = null;
       this.oauthFailure =
@@ -2765,17 +2807,23 @@ export class ToolsView extends LitElement {
   }
 
   private async _handleDisconnectOAuth(serverId: string) {
+    const action = this.serverAction();
+    const current = () => action() && this.canEditOAuth(serverId);
+    if (!current()) return;
     try {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/mcp-servers/${serverId}/oauth/disconnect`,
-        { method: 'POST' }
+        { method: 'POST', retryAuth: false, isCurrent: current }
       );
+      if (!current()) return;
       if (!response.ok) throw new Error('Could not disconnect OAuth.');
       const updated = await response.json();
+      if (!current() || updated.id !== serverId) return;
       this.mcpServers = this.mcpServers.map((server) =>
         server.id === serverId ? updated : server
       );
     } catch {
+      if (!current()) return;
       this.oauthRecovery = null;
       this.oauthFailure =
         'Preloop could not disconnect the account. Refresh Tools and try again.';
@@ -4865,7 +4913,7 @@ export class ToolsView extends LitElement {
                                   variant="primary"
                                   @click=${() => this._editServer(this.oauthRecovery!.id, true)}
                                 >
-                                  Use an API key
+                                  Change server to an API key
                                 </sl-button>`
                               : nothing
                           }

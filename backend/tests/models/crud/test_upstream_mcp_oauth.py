@@ -847,7 +847,7 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
                 "name": "Example service",
                 "account_id": account_id,
                 "user_id": user_id,
-                "scopes": ["mcp:read"],
+                "scopes": ["mcp:read", "mcp:write"],
             },
         )
         connections.assign(
@@ -1050,7 +1050,7 @@ async def test_connected_member_uses_current_introspection_on_every_call(
                 "name": "Example service",
                 "account_id": account_id,
                 "user_id": user_id,
-                "scopes": ["mcp:read"],
+                "scopes": ["mcp:read", "mcp:write"],
             },
         )
         machine_id = machine.id
@@ -1210,7 +1210,7 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
                 "name": "Example service",
                 "account_id": account_id,
                 "user_id": user_id,
-                "scopes": ["mcp:read"],
+                "scopes": ["mcp:read", "mcp:write"],
             },
         )
 
@@ -1305,3 +1305,88 @@ def test_creator_loses_server_edit_during_sign_in(
         db.rollback()
         server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
         assert not store.config_for_edit(db, server).get("access_token")
+
+
+def test_policy_header_preserves_grants_and_pending_sign_in(storage: tuple) -> None:
+    """Policy round trip keeps the transport without exporting any caller grant."""
+    from preloop.models import crud
+    from preloop.models.crud import upstream_connections as connections
+    from preloop.services.policy.loader import PolicyApplier, export_current_policy
+    from preloop.services.policy.schema import MCPServerDefinition
+
+    factory, (account_id, user_id, server_id) = storage
+    store = grant(storage, access_token="discovery", expires_at=time.time() + 3600)
+    with factory() as db:
+        account = crud.crud_account.get(db, id=account_id)
+        crud.crud_account.update(
+            db, db_obj=account, obj_in={"primary_user_id": user_id}
+        )
+        server = crud_mcp_server.get(db, id=server_id, account_id=str(account_id))
+        crud_mcp_server.update(
+            db, db_obj=server, obj_in={"connection_mode": "per_member"}
+        )
+        key, _ = crud.crud_api_key.issue(
+            db,
+            obj_in={
+                "name": "Example",
+                "account_id": account_id,
+                "user_id": user_id,
+                "scopes": ["mcp:write"],
+            },
+        )
+        connections.assign(
+            db,
+            server,
+            agent_id=None,
+            key_id=key.id,
+            mode="service",
+            user_id=None,
+            token="restricted-service",
+        )
+        db.commit()
+        snapshot = store.member_setup(db, server_id, account_id, user_id)
+        store.begin(
+            db,
+            snapshot,
+            user_id=user_id,
+            state="pending",
+            browser_nonce="browser",
+            verifier="verifier",
+            config=CONFIG,
+        )
+        revision = server.grant_revision
+        applier = PolicyApplier(db, account_id, actor_id=user_id)
+        definition = MCPServerDefinition(
+            name=server.name,
+            url=server.url,
+            auth_type="oauth",
+            transport=server.transport,
+            agent_key_header="X-Example",
+        )
+        with pytest.raises(ValueError, match="administrator"):
+            PolicyApplier(db, account_id)._apply_mcp_servers(
+                [definition], dry_run=False
+            )
+        applier._apply_mcp_servers([definition], dry_run=False)
+        db.commit()
+        assert server.grant_revision != revision
+        assert server.agent_key_header == "X-Example"
+        omitted = MCPServerDefinition.model_validate(
+            definition.model_dump(exclude={"agent_key_header"}, exclude_unset=True)
+        )
+        applier._apply_mcp_servers([omitted], dry_run=False)
+        db.commit()
+        assert server.agent_key_header == "X-Example"
+        policy = export_current_policy(
+            db, account_id=str(account_id), include_credentials=True
+        )
+        assert policy.mcp_servers[0].agent_key_header == "X-Example"
+        assert "restricted-service" not in policy.model_dump_json()
+        applier._apply_mcp_servers(policy.mcp_servers, dry_run=False)
+        db.commit()
+        row = connections.owned(db, server, {"api_key_id": key.id})
+        assert row and row.is_service_key
+        assert connections.credentials(row) == {"api_key": "restricted-service"}
+        assert store.consume(
+            db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
+        )
