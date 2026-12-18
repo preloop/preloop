@@ -109,7 +109,8 @@ from preloop.schemas.gateway_usage import (
     ManagedAgentManualSetupResponse,
     ManagedAgentOnboardingRollbackRequest,
     ManagedAgentOnboardingRollbackResponse,
-    SubscriptionUsageSummary,
+    RuntimeSessionSubscriptionUsage,
+    RuntimeSessionInteractions,
     OnboardingCleanupRemoved,
     OnboardingCreatedResources,
     ManagedAgentEnrollmentRestoreRequest,
@@ -201,6 +202,13 @@ from preloop.services.model_credentials import (
 )
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+from preloop.services.runtime_session_visibility import (
+    gateway_metadata,
+    private_session_response,
+    project_session_list,
+    require_session_reader,
+)
+from preloop.services.execution_visibility import can_view_execution_cost
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
@@ -221,6 +229,7 @@ from preloop.services.member_scope import (
     can_manage_any_agent,
     own_work_user_id,
     restrict_session_list,
+    visible_session_ids,
     ensure_can_manage_agent,
     ensure_rules_preserved,
     ensure_can_manage_agents,
@@ -4252,6 +4261,7 @@ async def merge_account_managed_agents(
 @router.get("/runtime-sessions", response_model=AccountRuntimeSessionListResponse)
 @require_permission("view_runtime_sessions")
 async def list_account_runtime_sessions(
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     background_tasks: BackgroundTasks,
     current_user: UserModel = Depends(get_current_active_user),
@@ -4314,7 +4324,7 @@ async def list_account_runtime_sessions(
         ),
     ),
 ) -> AccountRuntimeSessionListResponse:
-    """List runtime sessions for the current account."""
+    """List sessions. Without cost access, cost sorting uses last activity."""
     if has_artifacts is not None and has_artifacts != "any":
         if has_artifacts not in ARTIFACT_KINDS:
             raise HTTPException(
@@ -4324,15 +4334,13 @@ async def list_account_runtime_sessions(
                     + ", ".join(sorted(ARTIFACT_KINDS))
                 ),
             )
-    # Members kept to their own work see only their agents' sessions,
-    # whatever owner filter they asked for.
-    own_only = await run_db_off_loop(lambda: own_work_user_id(db, current_user))
-    if own_only is not None:
-        owner_user_id = own_only
-    # Off the loop on purpose: the console polls this path, and a saturated
-    # pool must not stall the liveness probe. See preloop.api.loop_safety.
-    listed = await run_db_off_loop(
-        lambda: RuntimeSessionExplorerService(db).list_account_sessions(
+
+    def _query() -> AccountRuntimeSessionListResponse:
+        # Apply permission-sensitive filters and ordering before pagination.
+        own_only = own_work_user_id(db, current_user)
+        owner = own_only if own_only is not None else owner_user_id
+        allowed = require_session_reader(db, current_user, response)
+        listed = RuntimeSessionExplorerService(db).list_account_sessions(
             account=account,
             query=query,
             include_related=include_related,
@@ -4342,7 +4350,7 @@ async def list_account_runtime_sessions(
             end_date=end_date,
             limit=limit,
             offset=offset,
-            sort=sort,
+            sort="last_activity" if sort == "cost" and not allowed else sort,
             background_tasks=background_tasks,
             agent=str(agent_id) if agent_id is not None else agent,
             agent_kind=agent_kind,
@@ -4352,19 +4360,19 @@ async def list_account_runtime_sessions(
             active_within_minutes=active_within_minutes,
             has_artifacts=has_artifacts,
             workspace_id=workspace_id,
-            owner_user_id=str(owner_user_id) if owner_user_id else None,
+            owner_user_id=str(owner) if owner else None,
         )
-    )
-    if own_only is None:
-        return listed
-    return await run_db_off_loop(
-        lambda: restrict_session_list(db, current_user, listed)
-    )
+        if own_only is not None:
+            restrict_session_list(db, current_user, listed)
+        return project_session_list(listed, can_view_cost=allowed)
+
+    return await run_db_off_loop(_query)
 
 
 @router.post("/runtime-sessions", response_model=AccountRuntimeSessionListResponse)
 @require_permission("view_runtime_sessions")
 def search_account_runtime_session_identity(
+    response: Response,
     account: Annotated[Account, Depends(get_account_for_user)],
     background_tasks: BackgroundTasks,
     query: Annotated[str, Body(embed=True, min_length=1, max_length=500)],
@@ -4433,6 +4441,7 @@ def search_account_runtime_session_identity(
                     + ", ".join(sorted(ARTIFACT_KINDS))
                 ),
             )
+    allowed = require_session_reader(db, current_user, response)
     own_only = own_work_user_id(db, current_user)
     if own_only is not None:
         owner_user_id = own_only
@@ -4457,9 +4466,9 @@ def search_account_runtime_session_identity(
         has_artifacts=has_artifacts,
         owner_user_id=str(owner_user_id) if owner_user_id else None,
     )
-    if own_only is None:
-        return listed
-    return restrict_session_list(db, current_user, listed)
+    if own_only is not None:
+        restrict_session_list(db, current_user, listed)
+    return project_session_list(listed, can_view_cost=allowed)
 
 
 @router.get(
@@ -4468,30 +4477,44 @@ def search_account_runtime_session_identity(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_runtime_session_detail(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
-):
+) -> AccountRuntimeSessionDetailResponse:
     """Return one runtime session detail summary without heavy arrays."""
-    return await run_db_off_loop(
-        lambda: RuntimeSessionExplorerService(db).get_account_session_detail(
+
+    def _query() -> AccountRuntimeSessionDetailResponse:
+        detail = RuntimeSessionExplorerService(db).get_account_session_detail(
             account=account,
             runtime_session_id=runtime_session_id,
             start_date=start_date,
             end_date=end_date,
+            can_view_cost=require_session_reader(db, current_user, response),
         )
-    )
+        if detail.related_sessions:
+            visible = visible_session_ids(
+                db, current_user, (row.id for row in detail.related_sessions)
+            )
+            if visible is not None:
+                detail.related_sessions = [
+                    row for row in detail.related_sessions if row.id in visible
+                ]
+        return detail
+
+    return await run_db_off_loop(_query)
 
 
 @router.get(
     "/runtime-sessions/{runtime_session_id}/interactions",
-    response_model=AccountGatewayUsageSearchResponse,
+    response_model=RuntimeSessionInteractions,
 )
 @require_permission("view_runtime_sessions")
 async def get_account_session_interactions(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4501,11 +4524,12 @@ async def get_account_session_interactions(
     end_date: Optional[datetime] = Query(None),
     interaction_limit: int = Query(50, ge=1, le=200),
     interaction_offset: int = Query(0, ge=0),
-):
+) -> RuntimeSessionInteractions:
     """Paginated search across captured interactions for this session."""
     return await run_db_off_loop(
         lambda: RuntimeSessionExplorerService(db).get_account_session_interactions(
             account=account,
+            can_view_cost=require_session_reader(db, current_user, response),
             runtime_session_id=runtime_session_id,
             interaction_query=interaction_query,
             start_date=start_date,
@@ -4522,6 +4546,7 @@ async def get_account_session_interactions(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_session_activity_timeline(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4553,7 +4578,7 @@ async def get_account_session_activity_timeline(
         max_length=64,
         description="Include this delivered note even beyond the recent activity page.",
     ),
-):
+) -> RuntimeSessionActivityListResponse:
     """Activity timeline overview for this session.
 
     Model gateway call items leave out the replayed conversation history in
@@ -4566,6 +4591,7 @@ async def get_account_session_activity_timeline(
     return await run_db_off_loop(
         lambda: RuntimeSessionExplorerService(db).get_account_session_activity_timeline(
             account=account,
+            can_view_cost=require_session_reader(db, current_user, response),
             runtime_session_id=runtime_session_id,
             interaction_limit=limit,
             operator_note_id=operator_note_id,
@@ -4666,12 +4692,13 @@ def _api_equivalent_cost(row: Any, meta: Any) -> Optional[float]:
 
 
 def _session_subscription_usage(
-    totals: dict[str, Any],
-) -> Optional[SubscriptionUsageSummary]:
+    totals: dict[str, Any], *, can_view_cost: bool
+) -> RuntimeSessionSubscriptionUsage | None:
     """Shape a session's subscription totals like the Cost page's block.
 
     Args:
         totals: ``crud_api_usage.get_subscription_usage_summary`` output.
+        can_view_cost: Whether this reader may see the API price estimate.
 
     Returns:
         The summary, or None when the session made no subscription requests.
@@ -4680,18 +4707,21 @@ def _session_subscription_usage(
     if not requests:
         return None
     covered = int(totals.get("coverage_rows") or 0)
-    return SubscriptionUsageSummary(
+    return RuntimeSessionSubscriptionUsage(
         request_count=requests,
         prompt_tokens=totals["prompt_tokens"],
         completion_tokens=totals["completion_tokens"],
         total_tokens=totals["total_tokens"],
-        api_equivalent_cost=totals["api_equivalent_cost"],
+        api_equivalent_cost=totals["api_equivalent_cost"]
+        if can_view_cost and covered
+        else None,
         covered_requests=covered,
         coverage=covered / requests,
+        billed=None,
     )
 
 
-def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
+def _request_row_to_item(row: Any, *, can_view_cost: bool) -> RuntimeSessionRequestItem:
     """Convert an ApiUsage row into a unified-timeline request item.
 
     Also carries the per-call prompt-cache split (read / write / miss) built by
@@ -4699,6 +4729,7 @@ def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
 
     Args:
         row: One ``ApiUsage`` ORM row for a gateway request.
+        can_view_cost: Whether this reader may see spend and estimates.
 
     Returns:
         The serialized per-request timeline item, including its tools (from
@@ -4737,8 +4768,8 @@ def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
         prompt_tokens=int(row.prompt_tokens or 0),
         completion_tokens=int(row.completion_tokens or 0),
         total_tokens=int(row.total_tokens or 0),
-        estimated_cost=float(row.estimated_cost or 0.0),
-        api_equivalent_cost=_api_equivalent_cost(row, meta),
+        estimated_cost=row.estimated_cost if can_view_cost else None,
+        api_equivalent_cost=_api_equivalent_cost(row, meta) if can_view_cost else None,
         endpoint=row.endpoint,
         auth_subject_type=row.auth_subject_type,
         tools=tools,
@@ -4755,6 +4786,7 @@ def _request_row_to_item(row: Any) -> RuntimeSessionRequestItem:
 )
 @require_permission("view_runtime_sessions")
 async def list_account_runtime_session_requests(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4774,6 +4806,7 @@ async def list_account_runtime_session_requests(
     from preloop.models.crud.api_usage import crud_api_usage
 
     def _query() -> RuntimeSessionRequestListResponse:
+        allowed = require_session_reader(db, current_user, response)
         cutoff = history_cutoff(db, account=account)
         session = crud_runtime_session.get_account_session(
             db, account_id=str(account.id), runtime_session_id=runtime_session_id
@@ -4809,7 +4842,7 @@ async def list_account_runtime_session_requests(
             runtime_session_id=runtime_session_id,
             failed_only=True,
         )
-        items = [_request_row_to_item(row) for row in rows]
+        items = [_request_row_to_item(row, can_view_cost=allowed) for row in rows]
         # The cache rollup spans the whole session, not the current page, so
         # the summary block is stable while the user pages or filters the list.
         cache_summary = summarize_session_cache(
@@ -4820,6 +4853,10 @@ async def list_account_runtime_session_requests(
                 runtime_session_id=runtime_session_id,
             )
         )
+        if not allowed:
+            cache_summary.estimated_cache_savings_usd = None
+            cache_summary.savings_basis = None
+            cache_summary.savings_omitted_reason = "cost_withheld"
         subscription_usage = _session_subscription_usage(
             crud_api_usage.get_subscription_usage_summary(
                 db,
@@ -4827,10 +4864,12 @@ async def list_account_runtime_session_requests(
                 start=cutoff,
                 end=None,
                 runtime_session_id=runtime_session_id,
-            )
+            ),
+            can_view_cost=allowed,
         )
         next_offset = offset + len(items)
         return RuntimeSessionRequestListResponse(
+            cost_withheld=not allowed,
             items=items,
             total=total,
             failed_count=failed_count,
@@ -4851,15 +4890,19 @@ async def list_account_runtime_session_requests(
 )
 @require_permission("view_runtime_sessions")
 async def summarize_account_runtime_session(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> RuntimeSessionSummaryInsight:
     """Summarize one runtime session without hidden inspection spend."""
-    return RuntimeSessionExplorerService(db).get_account_session_summary_insight(
-        account=account,
-        runtime_session_id=runtime_session_id,
+    return await run_db_off_loop(
+        lambda: RuntimeSessionExplorerService(db).get_account_session_summary_insight(
+            account=account,
+            runtime_session_id=runtime_session_id,
+            can_view_cost=require_session_reader(db, current_user, response),
+        )
     )
 
 
@@ -4868,6 +4911,7 @@ async def summarize_account_runtime_session(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_runtime_session_gateway_events(
+    response: Response,
     runtime_session_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -4914,6 +4958,7 @@ async def get_account_runtime_session_gateway_events(
     )
 
     def _query() -> dict[str, Any]:
+        allowed = require_session_reader(db, current_user, response)
         cutoff = history_cutoff(db, account=account)
         session = crud_runtime_session.get_account_session(
             db, account_id=str(account.id), runtime_session_id=runtime_session_id
@@ -4986,7 +5031,7 @@ async def get_account_runtime_session_gateway_events(
                 "id": str(row.id),
                 "timestamp": row.timestamp.isoformat() if row.timestamp else None,
                 "type": row.activity_type,
-                "payload": row.metadata_,
+                "payload": gateway_metadata(row.metadata_, can_view_cost=allowed),
             }
             for row in rows
         ]
@@ -5000,6 +5045,7 @@ async def get_account_runtime_session_gateway_events(
             has_more = next_offset < total
         return {
             "source": "database",
+            "cost_withheld": not allowed,
             "logs": events,
             "pagination": {
                 "limit": page_limit,
@@ -5020,6 +5066,7 @@ async def get_account_runtime_session_gateway_events(
 )
 @require_permission("view_runtime_sessions")
 async def get_account_runtime_session_gateway_event_detail(
+    response: Response,
     runtime_session_id: str,
     activity_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
@@ -5032,6 +5079,7 @@ async def get_account_runtime_session_gateway_event_detail(
     )
 
     def _query() -> dict[str, Any]:
+        allowed = require_session_reader(db, current_user, response)
         cutoff = history_cutoff(db, account=account)
         session = crud_runtime_session.get_account_session(
             db, account_id=str(account.id), runtime_session_id=runtime_session_id
@@ -5057,12 +5105,15 @@ async def get_account_runtime_session_gateway_event_detail(
             )
 
         return {
+            "cost_withheld": not allowed,
             "id": str(activity.id),
             "timestamp": (
                 activity.timestamp.isoformat() if activity.timestamp else None
             ),
             "type": activity.activity_type,
-            "payload": activity.metadata_,
+            "payload": gateway_metadata(activity.metadata_, can_view_cost=allowed)
+            if activity.metadata_ is not None
+            else None,
         }
 
     return await run_db_off_loop(_query)
@@ -5128,6 +5179,7 @@ def _stop_runner_session_on_end(
 @router.patch(
     "/runtime-sessions/{runtime_session_id}",
     response_model=RuntimeSessionSummary,
+    dependencies=[Depends(private_session_response)],
 )
 @require_permission("manage_runtime_sessions")
 async def update_account_runtime_session(
@@ -5136,11 +5188,24 @@ async def update_account_runtime_session(
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-):
+) -> RuntimeSessionSummary:
     """Update runtime-session lifecycle controls for the current account."""
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_runtime_sessions")
+    return await run_db_off_loop(
+        lambda: _end_runtime_session(
+            db, current_user, account, runtime_session_id, update
+        )
     )
+
+
+def _end_runtime_session(
+    db: Session,
+    current_user: UserModel,
+    account: Account,
+    runtime_session_id: str,
+    update: RuntimeSessionUpdateRequest,
+) -> RuntimeSessionSummary:
+    """Keep the transition, commit and follow-up reads on a database worker."""
+    ensure_permission_in_oss(db, current_user, "manage_runtime_sessions")
     session = crud_runtime_session.get_account_session(
         db, account_id=str(account.id), runtime_session_id=runtime_session_id
     )
@@ -5242,7 +5307,10 @@ async def update_account_runtime_session(
                 account_id=str(account.id),
                 topic=ACCOUNT_TOPIC_RUNTIME_SESSIONS,
                 event_type="runtime_session_ended",
-                payload=summary.model_dump(mode="json"),
+                # Subscribers do not inherit the caller's authority.
+                payload=summary.with_cost_visibility(can_view_cost=False).model_dump(
+                    mode="json"
+                ),
                 runtime_session_id=summary.id,
                 flow_id=summary.flow_id,
                 execution_id=summary.flow_execution_id,
@@ -5282,7 +5350,9 @@ async def update_account_runtime_session(
                 )
             )
 
-    return summary
+    return summary.with_cost_visibility(
+        can_view_cost=can_view_execution_cost(db, current_user)
+    )
 
 
 DELETION_RECEIVED_MESSAGE = (
