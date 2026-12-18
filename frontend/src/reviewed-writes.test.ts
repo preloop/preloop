@@ -4,6 +4,7 @@ import { createInvitation, repriceCost } from './api';
 import { ConsoleReadCache } from './console-read-cache';
 import { setConsoleSession } from './console-session';
 import { repricePastUsage } from './spend-api';
+import { memberToken } from './test-helpers/member-token';
 import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
@@ -133,9 +134,12 @@ describe('Reviewed writes during a server transition', () => {
   }
 
   it('keeps the normal proof prompt without resubmitting a reviewed write', async () => {
+    // The prompt installs a proof only for the same membership.
+    const fresh = memberToken(2);
+    localStorage.setItem('accessToken', memberToken(1));
     fetchStub.callsFake(async (input) => {
       if (String(input).endsWith('/step-up'))
-        return Response.json({ access_token: 'fresh', refresh_token: 'renew' });
+        return Response.json({ access_token: fresh, refresh_token: 'renew' });
       if (input === invite)
         return Response.json(
           { detail: { code: 'step_up_required', methods: ['totp'] } },
@@ -155,7 +159,7 @@ describe('Reviewed writes during a server transition', () => {
       .shadowRoot!.querySelector('form')!
       .dispatchEvent(new Event('submit', { cancelable: true }));
     await result;
-    expect(localStorage.getItem('accessToken')).to.equal('fresh');
+    expect(localStorage.getItem('accessToken')).to.equal(fresh);
     expect(
       fetchStub.getCalls().filter((c) => c.args[0] === invite)
     ).to.have.length(1);
