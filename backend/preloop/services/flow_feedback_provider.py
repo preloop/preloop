@@ -17,6 +17,7 @@ from preloop.models import models
 from preloop.models.crud import crud_tracker, crud_flow_feedback
 from preloop.models.crud.oauth_app_installation import crud_oauth_app_installation
 from preloop.services.managed_credentials import tracker_credential_source
+from preloop.services.review_publication import is_review_start_notice
 from preloop.sync.trackers import create_tracker_client
 from preloop.sync.exceptions import TrackerPermissionError, TrackerResponseError
 from sqlalchemy.orm import Session
@@ -677,10 +678,16 @@ class FeedbackProvider:
                 or PARK_NOTICE_MARKER in str(item.get("body") or item.get("note") or "")
             ):
                 continue
-            if (
-                actor.get("type") == "Bot" or actor.get("bot")
-            ) and not reviewer_is_trusted(self.thread.policy, actor):
-                continue
+            if actor.get("type") == "Bot" or actor.get("bot"):
+                if not reviewer_is_trusted(self.thread.policy, actor):
+                    continue
+                if kind in {"comment", "review"} and item.get("state") in (
+                    None,
+                    "COMMENTED",
+                ):
+                    body = item.get("body") or ""
+                    if is_review_start_notice(body) or self._automation_summary(body):
+                        continue
             # No marker can authorize a bot. Trusted sender identity is required.
             results.append(receipt(kind, item, head_sha=sha))
         return results
@@ -1011,7 +1018,16 @@ class FeedbackProvider:
             "review",
             sha,
         )
-        state.feedback += [receipt("ci", item, head_sha=sha) for item in failed]
+        # A red reviewer status still gates readiness. Repairing the branch
+        # cannot fix the reviewer itself. Keep unrelated checks named preloop.
+        state.feedback += [
+            receipt("ci", item, head_sha=sha)
+            for item in failed
+            if not (
+                item.get("context") == "preloop"
+                and "/console/flows/executions/" in (item.get("target_url") or "")
+            )
+        ]
         if requirements_unknown:
             state.checks_passed = False
             state.reviews_passed = False
@@ -1108,7 +1124,7 @@ class FeedbackProvider:
         }
 
     @staticmethod
-    def _bitbucket_summary(body: str) -> bool:
+    def _automation_summary(body: str) -> bool:
         """Recognize automation prose without dropping marked inline findings."""
         text = body.lower()
         if "preloop approves this pr" in text:
@@ -1253,7 +1269,7 @@ class FeedbackProvider:
                 item
                 for item in items
                 if item["user"]["id"] in requesting_ids
-                and not self._bitbucket_summary(item["body"])
+                and not self._automation_summary(item["body"])
             ]
             state.feedback.extend(self._comments(actionable_comments, kind, sha))
 

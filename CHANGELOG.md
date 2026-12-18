@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Issue implementation follow-ups reuse the published pull request branch.
+  Failed checkouts no longer replay the same review on every poll. GitHub
+  reviewer progress notices and failed Preloop statuses no longer request
+  code repairs. Trusted review findings still do.
 - Custom MCP servers with read-only hints now offer **Reads run, writes need
   approval** after discovery and under **Write rules for multiple tools**.
   Review both lists before applying. Tools without a hint require approval.

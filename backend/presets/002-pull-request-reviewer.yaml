@@ -43,12 +43,17 @@ prompt_template: |
 
   **Step 0.1: Add Eyes Reaction**
 
-  Immediately add an 👀 reaction so the author sees the review has started.
-  Use `update_pull_request` with:
+  Try `update_pull_request` at most once with exactly these two arguments:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `add_reaction`: "eyes"
 
-  This ONLY adds the reaction — no review_action, no body changes yet.
+  Never post a progress review or a "Starting review" comment. If you cannot
+  send just the reaction, skip it. Continue to Phase 1 even if the call fails.
+  Do not send `review_action` until Step 4.4.
+
+  For every phase, omit unchanged fields, including title and state. Skip
+  writes when the requested content already exists. Never repeat an identical
+  write, even if the result is unclear. Record any uncertainty in the result.
 
   ═══════════════════════════════════════════════════════════
   PHASE 1: GATHER CONTEXT & PREVIOUS REVIEW STATE

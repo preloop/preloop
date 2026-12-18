@@ -912,12 +912,12 @@ async def _reconcile(
             thread.no_progress = (
                 thread.no_progress + 1 if thread.head_sha == state.head_sha else 0
             )
-    # A launch that died before the agent ran already consumed its reviews.
-    # Ingest will not reopen a receipt, so put those reviews back. The next
-    # reservation continues from the published branch.
+    # Only reopen receipts for a launch that qualifies for the retry backoff.
+    # A runtime can fail during checkout without ever saving a CLI session.
+    # Replaying those receipts would spend every turn on the same feedback.
     if thread.active_execution_id is None:
         failed = crud_flow_execution.get(db, id=thread.latest_execution_id)
-        if failed is not None and sessionless_retry(failed):
+        if failed is not None and launch_never_started(failed):
             crud_flow_feedback.release_consumed(db, thread.id, failed.id)
     if completed_execution:
         prior_execution = crud_flow_execution.get(db, id=thread.latest_execution_id)

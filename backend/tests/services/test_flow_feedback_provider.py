@@ -154,6 +154,74 @@ async def test_github_reconciles_inline_review_ci_and_ignores_untrusted_bots() -
 
 
 @pytest.mark.asyncio
+async def test_github_reviewer_progress_and_failed_status_are_not_repairs() -> None:
+    provider, _ = github_fixture()
+    provider.thread.policy = {"trusted_reviewer_ids": ["preloop"]}
+    original = provider.client._request.side_effect
+    bot = {"id": 77, "login": "preloop[bot]", "type": "Bot"}
+    reviews = [
+        {"id": i, "user": bot, "state": "COMMENTED", "body": "Starting review"}
+        for i in range(4)
+    ]
+
+    async def request(method: str, path: str, data: Any = None) -> Any:
+        if "/reviews?" in path:
+            return reviews
+        if "/issues/" in path:
+            return [
+                {
+                    "id": 7,
+                    "user": bot,
+                    "body": "<!-- preloop-implementation:summary -->",
+                },
+                {
+                    "id": 8,
+                    "user": bot,
+                    "body": "<!-- preloop-review:reviewed-sha:abc -->",
+                },
+            ]
+        if "/check-runs" in path:
+            return {"check_runs": [{"name": "tests", "conclusion": "success"}]}
+        if "/status?" in path:
+            return {
+                "statuses": [
+                    {
+                        "id": 55,
+                        "context": "preloop",
+                        "state": "failure",
+                        "target_url": "https://preloop.ai/console/flows/executions/abc",
+                    }
+                ]
+            }
+        return await original(method, path, data)
+
+    provider.client._request.side_effect = request
+    state = await provider.read()
+    assert not state.checks_passed
+    assert state.feedback == []
+    reviews.append(
+        {
+            "id": 5,
+            "user": {"id": 123, "type": "User"},
+            "state": "COMMENTED",
+            "body": "Cover empty input",
+        }
+    )
+    state = await provider.read()
+    assert [item["payload"]["id"] for item in state.feedback] == ["5"]
+    reviews.append(
+        {
+            "id": 6,
+            "user": bot,
+            "state": "CHANGES_REQUESTED",
+            "body": "Handle the missing return",
+        }
+    )
+    state = await provider.read()
+    assert {item["payload"]["id"] for item in state.feedback} == {"5", "6"}
+
+
+@pytest.mark.asyncio
 async def test_github_head_change_during_gate_reads_cannot_be_ready_or_repair() -> None:
     provider, _ = github_fixture(changed_head=True)
     state = await provider.read()
