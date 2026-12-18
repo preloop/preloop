@@ -3938,12 +3938,32 @@ class GitHubTracker(BaseTracker):
                     "id": data.get("id"),
                     "content": data.get("content"),
                     "user": data.get("user", {}).get("login"),
+                    "created": response.status_code == HTTP_STATUS_CREATED,
                 }
             else:
                 error_msg = response.text
                 logger.error("Failed to add reaction: issue_number=%s", issue_number)
                 raise TrackerResponseError(
                     f"Failed to add reaction: {response.status_code} - {error_msg}"
+                )
+
+    async def delete_issue_reaction_by_id(
+        self, issue_number: str, reaction_id: int
+    ) -> None:
+        """Delete the reaction returned by a successful create, including for App tokens."""
+        owner = self.connection_details["owner"]
+        repo = self.connection_details["repo"]
+        url = f"{self.API_BASE_URL}/repos/{owner}/{repo}/issues/{issue_number}/reactions/{reaction_id}"
+        async with httpx.AsyncClient() as client:
+            response = await client.delete(
+                url, headers=await self._get_auth_headers(), timeout=5.0
+            )
+            if response.status_code not in (
+                HTTP_STATUS_NO_CONTENT,
+                HTTP_STATUS_NOT_FOUND,
+            ):
+                raise TrackerResponseError(
+                    f"Failed to delete reaction: {response.status_code}"
                 )
 
     @async_retry()

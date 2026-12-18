@@ -2926,6 +2926,11 @@ class FlowTriggerService:
             # Get NATS client for publishing updates
             nats_client = await get_nats_client()
 
+            from preloop.services.review_publication import (
+                github_metadata_edit,
+                managed_github_reviewer,
+            )
+
             # Extract repo key and commit SHA for deduplication.
             # Dedup is scoped to (repo, commit_sha) so that different repos
             # or different commits for the same repo can run in parallel.
@@ -3018,6 +3023,34 @@ class FlowTriggerService:
                                 flow, event_data, commit_sha, existing
                             )
                             continue
+
+                    if (
+                        account_id
+                        and commit_sha
+                        and github_metadata_edit(event_data)
+                        and managed_github_reviewer(flow, event_data)
+                    ):
+                        pr = event_data["payload"].get("pull_request") or {}
+                        base_ref = (pr.get("base") or {}).get("ref")
+                        pr_key = self._extract_resource_key(event_data)
+                        if (
+                            pr_key
+                            and base_ref
+                            and (pr.get("head") or {}).get("sha") == commit_sha
+                        ):
+                            existing = crud_flow_execution.get_reviewed_github_head(
+                                self.db,
+                                flow_id=flow.id,
+                                account_id=uuid.UUID(str(account_id)),
+                                tracker_object_key=pr_key,
+                                head_sha=commit_sha,
+                                base_ref=base_ref,
+                            )
+                            if existing is not None:
+                                self._record_commit_skip(
+                                    flow, event_data, commit_sha, existing
+                                )
+                                continue
 
                     # Bitbucket emits pullrequest:updated for description and
                     # other metadata edits too. A completed review on this PR

@@ -163,6 +163,7 @@ async def test_github_reviewer_progress_and_failed_status_are_not_repairs() -> N
         {"id": i, "user": bot, "state": "COMMENTED", "body": body}
         for i, body in enumerate(
             [
+                "👀",
                 "Starting review",
                 "Review started.",
                 "👀 Preloop review started.",

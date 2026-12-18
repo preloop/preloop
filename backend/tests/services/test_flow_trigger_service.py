@@ -2187,6 +2187,75 @@ async def test_container_trigger_is_refused_before_execution_creation(
 
 
 @pytest.mark.parametrize("already_reviewed", [True, False])
+async def test_github_unchanged_successful_head_is_not_reviewed_again(
+    flow_trigger_service: FlowTriggerService,
+    sample_flow: MagicMock,
+    already_reviewed: bool,
+) -> None:
+    """A metadata-only PR update must not repeat a successful head review."""
+    sample_flow.git_clone_config = {"review_publication": {"required": True}}
+    sample_flow.prompt_template = "<!-- preloop-review:flow-id:pr-reviewer -->"
+    sample_flow.prompt_customized = False
+    event = {
+        "source": "github",
+        "type": "pull_request_updated",
+        "account_id": str(uuid.uuid4()),
+        "payload": {
+            "repository": {"full_name": "ws/repo"},
+            "action": "edited",
+            "changes": {"body": {"from": "old"}},
+            "pull_request": {
+                "number": 7,
+                "head": {"sha": "head"},
+                "base": {"ref": "main"},
+            },
+        },
+    }
+    with (
+        patch("preloop.services.flow_trigger_service.crud_flow") as flows,
+        patch(
+            "preloop.services.flow_trigger_service.crud_flow_execution"
+        ) as executions,
+        patch(
+            "preloop.services.flow_trigger_service.get_nats_client",
+            new_callable=AsyncMock,
+        ),
+        patch("preloop.services.flow_trigger_service.asyncio.create_task") as launch,
+        patch.object(
+            flow_trigger_service,
+            "_find_running_execution_for_commit",
+            return_value=None,
+        ),
+        patch.object(flow_trigger_service, "_is_out_of_order_head", return_value=False),
+        patch.object(
+            flow_trigger_service,
+            "_find_active_execution_for_tracker_object",
+            return_value=None,
+        ),
+        patch("preloop.models.crud.crud_event.log_event") as record,
+    ):
+        flows.get_by_trigger.return_value = [sample_flow]
+        executions.get_reviewed_github_head.return_value = (
+            MagicMock(status="SUCCEEDED") if already_reviewed else None
+        )
+        await flow_trigger_service.process_event(event)
+        executions.get_reviewed_github_head.assert_called_once_with(
+            flow_trigger_service.db,
+            flow_id=sample_flow.id,
+            account_id=uuid.UUID(event["account_id"]),
+            tracker_object_key="github:ws/repo:pr:7",
+            head_sha="head",
+            base_ref="main",
+        )
+        assert launch.call_count == (0 if already_reviewed else 1)
+        assert record.call_count == int(already_reviewed)
+        if already_reviewed:
+            assert (
+                record.call_args.kwargs["event_data"]["existing_status"] == "SUCCEEDED"
+            )
+
+
+@pytest.mark.parametrize("already_reviewed", [True, False])
 async def test_bitbucket_unchanged_successful_head_is_not_reviewed_again(
     flow_trigger_service: FlowTriggerService,
     sample_flow: MagicMock,

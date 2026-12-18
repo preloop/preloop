@@ -126,6 +126,37 @@ def with_builtin_annotations(tool: Tool) -> Tool:
     )
 
 
+def github_reviewer_tool(tool: Tool) -> Tool:
+    """Offer the reviewer only the fields needed for its two PR writes."""
+    schema = dict(tool.parameters)
+    schema["properties"] = {
+        key: value
+        for key, value in schema["properties"].items()
+        if key
+        in {
+            "project",
+            "pull_request",
+            "review_action",
+            "review_body",
+            "review_comments",
+            "description",
+        }
+    }
+    schema["properties"]["review_action"] = {
+        "type": "string",
+        "enum": ["approve", "request_changes", "comment"],
+    }
+    schema["properties"]["description"] = {"type": "string", "minLength": 1}
+    return tool.model_copy(
+        update={
+            "parameters": schema,
+            "description": "Submit the final review with review_action, review_body and optional inline review_comments. "
+            "For a separate PR summary edit, send a changed description. Read first with get_pull_request. "
+            "Preloop handles reactions. Never send a progress update or repeat a write.",
+        }
+    )
+
+
 def upstream_tool_annotations(mcp_tool: Any) -> Optional[ToolAnnotations]:
     """Rebuild a proxied tool's upstream annotations, unchanged.
 
@@ -2096,6 +2127,13 @@ class DynamicFastMCP(FastMCP):
             if not t.name.startswith("account_")
             and (not surface or surface.allows(None, t.name))
         ]
+        if getattr(user_context, "github_reviewer", False) is True:
+            builtin_tools = [
+                github_reviewer_tool(tool)
+                if tool.name == "update_pull_request"
+                else tool
+                for tool in builtin_tools
+            ]
         if getattr(user_context, "credential_type", "legacy") == "restricted_runtime":
             builtin_tools = [
                 tool
@@ -6000,6 +6038,11 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
 
         from preloop.models.crud import tool_sets
 
+        user_context.github_reviewer = bool(
+            flow_execution_id
+            and api_key
+            and (api_key.context_data or {}).get("github_reviewer") is True
+        )
         user_context.oauth_token_id = getattr(
             auth_user.access_token, "oauth_token_id", None
         )

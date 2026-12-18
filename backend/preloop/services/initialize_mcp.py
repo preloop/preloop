@@ -2137,6 +2137,15 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         if not user_context:
             return "Error: No user context available"
 
+        if getattr(user_context, "github_reviewer", False) is True:
+            from fastmcp.exceptions import ToolError
+            from preloop.services.review_publication import is_review_start_notice
+
+            if is_review_start_notice(comment):
+                raise ToolError(
+                    "Preloop handles the reaction. Continue with get_pull_request."
+                )
+
         # Check approval with streaming
         approved, error = await require_approval(
             tool_name="add_comment",
@@ -2305,6 +2314,22 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
 
         if not user_context:
             return "Error: No user context available"
+
+        if getattr(user_context, "github_reviewer", False) is True:
+            # Some clients reuse an earlier, broader tool schema.
+            title = state = add_reaction = remove_reaction = None
+            labels = assignees = reviewers = draft = None
+            if (description or "").strip().casefold() in {"", "null"}:
+                description = None
+            if (review_action or "").strip().casefold() in {"", "null"}:
+                review_action = None
+            if not review_action and not description:
+                from fastmcp.exceptions import ToolError
+
+                raise ToolError(
+                    "No review or description supplied. Preloop handles reactions. "
+                    "Call get_pull_request now. Use review_action for the final verdict."
+                )
 
         # Check approval with streaming
         approved, error = await require_approval(
