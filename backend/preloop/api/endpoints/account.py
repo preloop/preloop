@@ -65,7 +65,6 @@ from preloop.models.crud import (
     crud_user,
     tool_sets,
 )
-from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.db.session import get_db_session
 from preloop.models.crud.billing import billing
 from preloop.models.models.account import Account
@@ -201,6 +200,7 @@ from preloop.services.model_credentials import (
     check_reasoning_model_empty_content,
     resolve_model_call_credentials,
 )
+from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.services.runtime_session_visibility import (
@@ -1774,27 +1774,6 @@ async def update_account_details(
     )
 
 
-def _require_gateway_usage_reader(
-    db: Session, account: Account, user: UserModel
-) -> None:
-    """Verify active membership and cover the spend decorator's role fallback."""
-    if (
-        user.account_id != account.id
-        or not user.is_active
-        or not crud_managed_agent.active_reader(db, user=user)
-    ):
-        raise HTTPException(403, "Active membership required")
-    ensure_permission_in_oss(db, user, "view_cost")
-
-
-def _gateway_session_scope(db: Session, user: UserModel) -> ModelSessionScope:
-    """Resolve the separate grant and ownership boundary for linked receipts."""
-    allowed = agent_fact_allowed(db, user, "view_runtime_sessions")
-    return ModelSessionScope(
-        allowed=allowed, owner_user_id=own_work_user_id(db, user) if allowed else None
-    )
-
-
 @router.get(
     "/account/gateway-usage/summary",
     response_model=AccountGatewayUsageSummaryResponse,
@@ -1846,11 +1825,14 @@ def get_account_gateway_usage_summary(
     ),
 ) -> AccountGatewayUsageSummaryResponse:
     """Get account-scoped model gateway usage summary."""
-    _require_gateway_usage_reader(db, account, current_user)
     sections: set[str] | None = set(breakdown) if isinstance(breakdown, list) else None
-    session_scope = None
-    if include_breakdown and (sections is None or "sessions" in sections):
-        session_scope = _gateway_session_scope(db, current_user)
+    session_scope = gateway_usage_scope(
+        db,
+        account,
+        current_user,
+        include_sessions=include_breakdown
+        and (sections is None or "sessions" in sections),
+    )
     return ModelGatewayUsageService(db).get_account_summary(
         account=account,
         start_date=start_date,
@@ -1931,10 +1913,12 @@ def search_account_gateway_usage(
     ),
 ) -> AccountGatewayUsageSearchResponse:
     """Search or list indexed gateway interactions for the current account."""
-    _require_gateway_usage_reader(db, account, current_user)
+    session_scope = gateway_usage_scope(
+        db, account, current_user, include_sessions=True
+    )
     return ModelGatewayUsageService(db).search_account_interactions(
         account=account,
-        session_scope=_gateway_session_scope(db, current_user),
+        session_scope=session_scope,
         query=query,
         start_date=start_date,
         end_date=end_date,
