@@ -5,6 +5,7 @@ import { getAccountDetails, getUserProfile } from '../../api';
 import '../../components/briefing-sections';
 import type { BriefingUpdate } from '../../components/briefing-sections';
 import '../../components/fleet-map-launcher';
+import type { InboxNeedsYou } from '../../components/inbox-needs-you';
 import '../../components/inbox-needs-you';
 import '../../components/outcome-rail';
 import '../../components/pinned-views';
@@ -157,6 +158,7 @@ export class BriefingView extends LitElement {
    */
   @state() private stepsReady = false;
   @state() private needsYouShown = true;
+  @state() private deferredInbox = false;
   /**
    * Whether Needs you above the plan has its first real geometry (rows, zero,
    * an error). Until then a plan that arrives first is held inert: the queue
@@ -256,7 +258,32 @@ export class BriefingView extends LitElement {
         min-height: 1.3em;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
-        overflow-wrap: anywhere;
+        display: flex;
+        align-items: baseline;
+        gap: var(--sl-spacing-small);
+      }
+      .state .summary {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .show-inbox {
+        position: relative;
+        margin-inline-start: auto;
+        white-space: nowrap;
+        flex: none;
+        background: none;
+        border: 0;
+        padding: 0;
+        font: inherit;
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      .show-inbox::after {
+        content: '';
+        position: absolute;
+        inset: -4px 0 auto;
+        height: 44px;
       }
       nav.tabs {
         display: flex;
@@ -458,11 +485,8 @@ export class BriefingView extends LitElement {
     });
     // Next steps load after Home's own content, or after a slow section.
     this.stepsTimer = window.setTimeout(() => (this.stepsReady = true), 2500);
-    // A hung queue read never holds the plan for long.
-    this.holdTimer = window.setTimeout(
-      () => (this.queueSettled = true),
-      PLAN_HOLD_MS
-    );
+    // Bound the wait for every control below the queue, even on a hung read.
+    this.holdTimer = window.setTimeout(this.releasePlan, PLAN_HOLD_MS);
     void getAccountDetails()
       .then((details: { organization_name?: string | null }) => {
         const name = details?.organization_name?.trim();
@@ -651,7 +675,7 @@ export class BriefingView extends LitElement {
 
   private renderPlan(): unknown {
     if (this.planFailed && !this.plan)
-      return html`<div class="error" role="alert">
+      return html`<div class="error" role="alert" ?inert=${!this.queueSettled}>
         Could not check your plan.
         <button @click=${() => void this.readPlan()}>Retry</button>
       </div>`;
@@ -663,8 +687,8 @@ export class BriefingView extends LitElement {
             <span class="slot"></span>
           </div>`
         : nothing;
-    // The plan keeps its real size so the sections below settle once; only
-    // its controls wait for the queue above to take its real height.
+    // Plan and sections render at their real sizes while their controls
+    // wait for the queue above to stop moving.
     const held = !this.member && !this.queueSettled;
     return html`<div
       class="plan-hold"
@@ -738,20 +762,27 @@ export class BriefingView extends LitElement {
     }
   };
 
+  private get strip(): InboxNeedsYou | null {
+    const home =
+      this.renderRoot.querySelector('member-home')?.shadowRoot ??
+      this.renderRoot;
+    return home.querySelector<InboxNeedsYou>('inbox-needs-you');
+  }
+
   /** Whether Needs you has anything; an empty Home needs all three empty. */
   private followNeedsYou = (event: Event): void => {
-    const strip = event.target as HTMLElement & {
-      updateComplete?: Promise<unknown>;
-    };
-    void Promise.resolve(strip.updateComplete).then(() => {
-      if (!this.isConnected) return;
+    const strip = event.composedPath()[0] as InboxNeedsYou;
+    void strip.updateComplete.then(() => {
+      if (!this.isConnected || strip !== this.strip) return;
+      this.deferredInbox = strip.deferred;
       this.needsYouShown = !strip.hidden;
       this.releasePlan();
     });
   };
 
-  /** The queue above stands at its real height: the plan is safe to use. */
+  /** Settle the queue's space before enabling the plan and sections. */
   private releasePlan = (): void => {
+    this.strip?.holdPlace();
     this.queueSettled = true;
     window.clearTimeout(this.holdTimer);
   };
@@ -844,15 +875,28 @@ export class BriefingView extends LitElement {
         </div>
       </div>
       <div class="state">
-        ${this.sentence()}${
-          this.planLoading && !this.plan
-            ? html` ·
-                <span
-                  class="slot"
-                  role="status"
-                  aria-busy="true"
-                  aria-label="Checking your plan"
-                ></span>`
+        <span class="summary" title=${this.account}
+          >${this.sentence()}${
+            this.planLoading && !this.plan
+              ? html` ·
+                  <span
+                    class="slot"
+                    role="status"
+                    aria-busy="true"
+                    aria-label="Checking your plan"
+                  ></span>`
+              : nothing
+          }
+        </span>
+        ${
+          this.deferredInbox
+            ? html`<button
+                type="button"
+                class="show-inbox"
+                @click=${() => this.strip?.reveal()}
+              >
+                Show waiting items
+              </button>`
             : nothing
         }
       </div>
@@ -869,6 +913,9 @@ export class BriefingView extends LitElement {
         ${
           this.member
             ? html`<member-home
+                ?inert=${!this.queueSettled}
+                @inbox-ready=${this.followNeedsYou}
+                @inbox-sized=${this.releasePlan}
                 .plan=${this.plan}
                 scope=${this.scope}
                 ?loading=${this.planLoading}
@@ -881,7 +928,7 @@ export class BriefingView extends LitElement {
         }
         ${
           empty
-            ? html`<div class="empty">
+            ? html`<div class="empty" ?inert=${!this.queueSettled}>
                 <p>
                   ${editor ? 'Start with an outcome to see work here.' : 'No activity to show yet.'}
                 </p>
@@ -893,7 +940,21 @@ export class BriefingView extends LitElement {
               </div>`
             : nothing
         }
-        <div class="lower ${this.beside ? 'beside' : ''}">
+        ${
+          !this.member &&
+          this.ownerEmail &&
+          this.outcomes?.landing === 'start' &&
+          this.outcomes.can_edit
+            ? html`<p style="overflow-wrap:anywhere">
+                Waiting for an invitation? Ask your admin to invite
+                <strong>${this.ownerEmail}</strong>
+              </p>`
+            : nothing
+        }
+        <div
+          class="lower ${this.beside ? 'beside' : ''}"
+          ?inert=${!this.queueSettled}
+        >
           ${keyed(
             this.pinned,
             html`<briefing-sections
@@ -912,6 +973,7 @@ export class BriefingView extends LitElement {
             ? keyed(
                 this.planShown,
                 html`<dashboard-view
+                  ?inert=${!this.queueSettled}
                   ?data-steps=${this.hasSteps}
                   @briefing-steps=${(e: CustomEvent<boolean>) => (this.hasSteps = e.detail)}
                   briefing

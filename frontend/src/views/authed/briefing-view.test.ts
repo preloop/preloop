@@ -5,7 +5,7 @@ import {
   loadNavigation,
 } from '../../utils/console-preferences';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import { sendMouse, setViewport } from '@web/test-runner-commands';
+import { sendKeys, sendMouse, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import type { ConsolePlan } from '../../console-plan-api';
@@ -24,6 +24,7 @@ if (!customElements.get('dashboard-view'))
     }
   );
 
+import type { InboxNeedsYou } from '../../components/inbox-needs-you';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import {
@@ -223,6 +224,9 @@ describe('Home in the new frame', () => {
         await setViewport({ width, height: 900 });
         const view = await mountEarly();
         expect(hold(view).inert).to.equal(true);
+        expect(
+          view.shadowRoot!.querySelector('.lower')!.hasAttribute('inert')
+        ).to.equal(true);
         expect(hold(view).getAttribute('aria-busy')).to.equal('true');
         // The plan keeps its place in the order and its real size.
         expect(
@@ -314,6 +318,473 @@ describe('Home in the new frame', () => {
       });
       expect(performance.now() - started).to.be.lessThan(PLAN_HOLD_MS + 1000);
       finishInbox();
+    });
+
+    describe('rows that arrive after the bounded wait', () => {
+      const base = rows(1)[0];
+      // A price notice, an approval with a long argument, then a discovery.
+      const mixed = [
+        {
+          ...base,
+          id: 'limit:price:example-model',
+          kind: 'limits',
+          title: 'Small model needs a price',
+          evidence: { price_gap: true, requests: 34 },
+        },
+        {
+          ...base,
+          id: 'approval:r1',
+          kind: 'approvals',
+          title: 'Review worker asks to publish a change',
+          deadline: new Date(Date.now() + 6 * 60_000).toISOString(),
+          evidence: {
+            request_id: 'r1',
+            tool: 'publish_change',
+            agent: 'Review worker',
+            server: 'Example tools',
+            rule: 'Review before publication',
+            arguments_complete: true,
+            arguments: { project: 'Example project '.repeat(10), revision: 42 },
+            can_approve: true,
+            status: 'pending',
+          },
+        },
+        {
+          ...base,
+          id: 'discovery:claude_code:agent',
+          kind: 'discoveries',
+          title: 'A new agent appeared on 8 devices',
+          evidence: {
+            agent_kind: 'claude_code',
+            extension_kind: 'agent',
+            versions: ['1.0.3'],
+            sources: ['Project settings'],
+            devices: 8,
+            people: 2,
+            device_refs: ['Laptop A', 'Laptop B', 'Builder'],
+            approval_state: 'unknown',
+            effective_state: 'unknown',
+            review_id: 'r1',
+            last_seen_at: asOf,
+          },
+        },
+      ];
+      let writes: string[];
+
+      /** Count at once, rows only when the test lets them go. */
+      const mountLate = async (
+        items: unknown[],
+        waiting = items.length,
+        options: { policy?: Promise<unknown[]>; count?: Promise<void> } = {}
+      ): Promise<BriefingView> => {
+        writes = [];
+        setConsoleSession({
+          enabled: true,
+          permissions: [
+            'view_approvals',
+            'decide_approvals',
+            'manage_agents',
+            'view_agents',
+            ...(options.policy ? ['manage_policies', 'view_policies'] : []),
+          ],
+          cache: new ConsoleReadCache({
+            scope: 'late',
+            person: 'p',
+            effectivePerson: 'p',
+            account: 'a',
+            accessRevision: '1',
+          }),
+        });
+        const fetch = window.fetch as sinon.SinonStub;
+        fetch.callsFake(async (input, init) => {
+          const url = new URL(String(input), location.origin);
+          const method = (init as RequestInit | undefined)?.method ?? 'GET';
+          if (method !== 'GET') {
+            writes.push(`${method} ${url.pathname}`);
+            return json({ detail: 'refused in test' }, 403);
+          }
+          if (url.pathname.endsWith('/console/inbox/count')) {
+            await options.count;
+            return json({ waiting, decided: 0, mine: 0, by_kind: {} });
+          }
+          if (url.pathname.endsWith('/console/inbox')) {
+            await inbox;
+            return json({ items, next_cursor: null });
+          }
+          if (url.pathname.endsWith('/console/outcomes')) return json(read);
+          if (url.pathname.endsWith('/console/plan')) return json(plan);
+          if (url.pathname.endsWith('/console/briefing/usage'))
+            return json({
+              ...section('usage'),
+              visible: true,
+              unit: 'dollars',
+              details: {
+                current: {
+                  requests: 3,
+                  dollars: 4,
+                  tokens: 50,
+                  failed: 0,
+                  unpriced: 0,
+                  missing_tokens: 0,
+                },
+              },
+            });
+          if (url.pathname.includes('/console/briefing/'))
+            return json(section(url.pathname.split('/').pop()!));
+          if (url.pathname.includes('/policies/proposals'))
+            return json((await options.policy) ?? []);
+          return json({ organization_name: 'Example Co' });
+        });
+        const view = await fixture<BriefingView>(
+          html`<briefing-view></briefing-view>`
+        );
+        await waitUntil(() => view.shadowRoot!.querySelector('outcome-rail'));
+        await waitUntil(() => !hold(view).inert, 'still held', {
+          timeout: PLAN_HOLD_MS + 1500,
+        });
+        return view;
+      };
+      const strip = (view: BriefingView) =>
+        view.shadowRoot!.querySelector<InboxNeedsYou>('inbox-needs-you')!;
+      /** The plan's first control, as a person would aim at it. */
+      const target = (view: BriefingView): [number, number] => {
+        const rail = view.shadowRoot!.querySelector('outcome-rail')!;
+        const control =
+          rail.shadowRoot!.querySelector<HTMLButtonElement>('button.link')!;
+        expect(control.textContent?.trim()).to.equal('Expand');
+        expect(control.disabled).to.equal(false);
+        const box = control.getBoundingClientRect();
+        return [
+          Math.round(box.left + box.width / 2),
+          Math.round(box.top + box.height / 2),
+        ];
+      };
+      /** What a click there would reach, through every shadow root. */
+      const hit = (x: number, y: number): Element[] => {
+        const path: Element[] = [];
+        let el = document.elementFromPoint(x, y);
+        while (el && !path.includes(el)) {
+          path.push(el);
+          el = el.shadowRoot?.elementFromPoint(x, y) ?? null;
+        }
+        return path;
+      };
+
+      for (const width of [390, 820, 1280, 1440])
+        it(`keeps the plan control under the pointer when mixed rows land late at ${width}`, async () => {
+          await setViewport({ width, height: 900 });
+          const view = await mountLate(mixed);
+          const before = railTop(view);
+          const height = strip(view).getBoundingClientRect().height;
+          const [x, y] = target(view);
+          const aimed = hit(x, y);
+          expect(aimed.at(-1)?.closest('button')?.textContent?.trim()).to.equal(
+            'Expand'
+          );
+          const lower = view.shadowRoot!.querySelector('.lower')!;
+          expect(lower.hasAttribute('inert')).to.equal(false);
+          const usage = view
+            .shadowRoot!.querySelector('briefing-sections')!
+            .shadowRoot!.querySelector<HTMLElement>(
+              '[data-section="usage"] .head'
+            )!;
+          const usageTop = usage.getBoundingClientRect().top;
+          const box = usage.getBoundingClientRect();
+          const point: [number, number] = [
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          ];
+          const disclosure = hit(...point)
+            .at(-1)
+            ?.closest('button');
+          expect(disclosure === usage).to.equal(true);
+          finishInbox();
+          const shadow = strip(view).shadowRoot!;
+          await waitUntil(
+            () => shadow.querySelectorAll('article[data-id]').length
+          );
+          const decision = shadow.querySelector('inbox-decision')!;
+          const approve = [
+            ...decision.shadowRoot!.querySelectorAll('sl-button'),
+          ].find((button) => button.textContent?.trim() === 'Approve');
+          expect(approve?.disabled).to.equal(false);
+          expect(
+            approve?.shadowRoot?.querySelector('button')?.disabled
+          ).to.equal(false);
+          expect(usage.getBoundingClientRect().top).to.equal(usageTop);
+          expect(
+            hit(...point)
+              .at(-1)
+              ?.closest('button') === disclosure
+          ).to.equal(true);
+          // The late rows fill the strip's place; nothing below moves.
+          expect(railTop(view)).to.equal(before);
+          expect(strip(view).getBoundingClientRect().height).to.equal(height);
+          const landed = hit(x, y);
+          expect(landed.at(-1) === aimed.at(-1)).to.equal(true);
+          expect(
+            landed.some((el) =>
+              ['inbox-decision', 'inbox-needs-you'].includes(el.localName)
+            )
+          ).to.equal(false);
+          // Every row stays reachable: in the place, or by Show in full.
+          const kept = shadow.querySelector<HTMLElement>('.kept-body')!;
+          expect(kept.getAttribute('role')).to.equal('region');
+          expect(shadow.querySelectorAll('article[data-id]')).to.have.length(3);
+          if (kept.scrollHeight > kept.clientHeight) {
+            await waitUntil(() => shadow.querySelector('button.full'));
+            expect(kept.tabIndex).to.equal(0);
+            shadow.querySelector<HTMLButtonElement>('button.full')!.click();
+            await strip(view).updateComplete;
+            await waitUntil(() => !shadow.querySelector('.kept-body'));
+            const first = shadow.querySelector('article[data-id]')!;
+            await waitUntil(() => shadow.activeElement === first);
+            expect(
+              strip(view).getBoundingClientRect().height
+            ).to.be.greaterThan(height);
+          } else expect(!!shadow.querySelector('button.full')).to.equal(false);
+          expect(writes).to.deep.equal([]);
+        });
+
+      // A warm hit is usable during the page entrance. Aim after that
+      // shared translation, before releasing the deferred replies.
+      const entered = (view: BriefingView) =>
+        Promise.all(
+          view
+            .shadowRoot!.querySelector('.page')!
+            .getAnimations()
+            .map((animation) => animation.finished)
+        );
+
+      for (const kind of ['queue', 'policy', 'beside rows']) {
+        it(`keeps an active plan in place on a warm late ${kind} read`, async () => {
+          await setViewport({ width: 820, height: 900 });
+          const initial = kind === 'beside rows' ? mixed : [];
+          finishInbox();
+          const first = await mountLate(initial, initial.length, {
+            policy: Promise.resolve([]),
+          });
+          await waitUntil(
+            () => !strip(first).shadowRoot!.querySelector('[aria-busy]')
+          );
+          first.remove();
+          const fresh = Promise.withResolvers<void>();
+          const fetch = window.fetch as sinon.SinonStub;
+          const items = kind === 'policy' ? [] : mixed;
+          fetch
+            .withArgs(sinon.match(/console\/inbox/))
+            .callsFake(async (input) => {
+              await fresh.promise;
+              return json(
+                String(input).includes('/count')
+                  ? { waiting: items.length, decided: 0, mine: 0, by_kind: {} }
+                  : { items, next_cursor: null }
+              );
+            });
+          fetch
+            .withArgs(sinon.match(/policies\/proposals/))
+            .callsFake(async () => {
+              await fresh.promise;
+              return json(
+                kind === 'queue'
+                  ? []
+                  : [
+                      {
+                        id: 'example',
+                        kind: 'policy_change',
+                        status: 'pending',
+                        summary: {
+                          added: 1,
+                          removed: 0,
+                          changed: 2,
+                          loosens: true,
+                        },
+                        expires_at: new Date(
+                          Date.now() + 3600000
+                        ).toISOString(),
+                      },
+                    ]
+              );
+            });
+          const view = await fixture<BriefingView>(
+            html`<briefing-view></briefing-view>`
+          );
+          await waitUntil(
+            () =>
+              !hold(view).inert &&
+              !!view.shadowRoot!.querySelector('outcome-rail')
+          );
+          await entered(view);
+          const before = railTop(view);
+          const [x, y] = target(view);
+          const aimed = hit(x, y).at(-1);
+          expect(aimed?.closest('button')?.textContent?.trim()).to.equal(
+            'Expand'
+          );
+          const shadow = strip(view).shadowRoot!;
+          const button = () =>
+            kind === 'beside rows'
+              ? shadow.querySelector<HTMLButtonElement>('button.latest')
+              : view.shadowRoot!.querySelector<HTMLButtonElement>(
+                  'button.show-inbox'
+                );
+          fresh.resolve();
+          await waitUntil(button);
+          expect(railTop(view)).to.equal(before);
+          expect(hit(x, y).at(-1) === aimed).to.equal(true);
+          button()!.focus();
+          await sendKeys({ press: 'Enter' });
+          await waitUntil(() => !button());
+          if (kind !== 'queue')
+            expect(
+              shadow.querySelector('[data-policy-review]')?.getAttribute('href')
+            ).to.equal('/console/rules?proposal=example');
+          if (kind !== 'policy')
+            expect(shadow.querySelectorAll('article[data-id]')).to.have.length(
+              3
+            );
+          expect(strip(view).hidden).to.equal(false);
+          expect(writes).to.deep.equal([]);
+        });
+      }
+
+      it('offers the same reveal above a personal plan when an empty queue fills', async () => {
+        await setViewport({ width: 820, height: 900 });
+        read = outcomes({ landing: 'member', can_edit: false });
+        plan = {
+          ...railPlan,
+          can_edit: false,
+          kind: 'personal',
+          rails: [],
+          personal: {
+            steps: [],
+            progress: { verified: 0, skipped: 0, total: 0 },
+          },
+        };
+        const replies = Promise.withResolvers<void>();
+        const fetch = window.fetch as sinon.SinonStub;
+        let waiting = 0;
+        fetch
+          .withArgs(sinon.match(/console\/inbox/))
+          .callsFake(async (input) => {
+            if (waiting) await replies.promise;
+            return json(
+              String(input).includes('/count')
+                ? { waiting, decided: 0, mine: 0, by_kind: {} }
+                : { items: waiting ? mixed : [], next_cursor: null }
+            );
+          });
+        setConsoleSession({
+          enabled: true,
+          permissions: ['view_approvals', 'decide_approvals'],
+          cache: new ConsoleReadCache({
+            scope: 'member',
+            person: 'p',
+            effectivePerson: 'p',
+            account: 'a',
+            accessRevision: '1',
+          }),
+        });
+        const member = (view: BriefingView) =>
+          view.shadowRoot!.querySelector('member-home');
+        const first = await mount();
+        await waitUntil(
+          () =>
+            member(first)?.shadowRoot?.querySelector('inbox-needs-you')?.hidden
+        );
+        first.remove();
+        waiting = 3;
+        const view = await mount();
+        await waitUntil(() => member(view) && !member(view)!.inert);
+        await entered(view);
+        const home = member(view)!.shadowRoot!;
+        const rail = home.querySelector('outcome-rail')!;
+        const before = rail.getBoundingClientRect().top;
+        replies.resolve();
+        const button = () =>
+          view.shadowRoot!.querySelector<HTMLButtonElement>(
+            'button.show-inbox'
+          );
+        await waitUntil(button);
+        expect(rail.getBoundingClientRect().top).to.equal(before);
+        button()!.focus();
+        await sendKeys({ press: 'Enter' });
+        await waitUntil(
+          () =>
+            home
+              .querySelector('inbox-needs-you')!
+              .shadowRoot!.querySelectorAll('article[data-id]').length === 3
+        );
+        expect(button()).to.equal(null);
+      });
+
+      for (const empty of [true, false]) {
+        it(`keeps the released plan stationary for a late count of ${empty ? 'zero' : 'three'}`, async () => {
+          const count = Promise.withResolvers<void>();
+          finishInbox();
+          const view = await mountLate(empty ? [] : mixed, empty ? 0 : 3, {
+            count: count.promise,
+          });
+          const before = railTop(view);
+          const done = new Promise<void>((resolve) =>
+            strip(view).addEventListener('inbox-ready', () => resolve(), {
+              once: true,
+            })
+          );
+          count.resolve();
+          await done;
+          await view.updateComplete;
+          if (!empty)
+            await waitUntil(() =>
+              view.shadowRoot!.querySelector('button.show-inbox')
+            );
+          expect(strip(view).hidden).to.equal(true);
+          expect(railTop(view)).to.equal(before);
+          expect(writes).to.deep.equal([]);
+        });
+      }
+
+      it('offers Show in full by keyboard for a long queue in a short place', async () => {
+        await setViewport({ width: 820, height: 900 });
+        const view = await mountLate(mixed);
+        finishInbox();
+        const shadow = strip(view).shadowRoot!;
+        const full = await waitUntil(
+          () => shadow.querySelector<HTMLButtonElement>('button.full'),
+          'no Show in full'
+        ).then(() => shadow.querySelector<HTMLButtonElement>('button.full')!);
+        full.focus();
+        await sendKeys({ press: 'Enter' });
+        await waitUntil(() => !shadow.querySelector('.kept-body'));
+        expect(shadow.activeElement?.getAttribute('data-id')).to.equal(
+          'limit:price:example-model'
+        );
+        expect(writes).to.deep.equal([]);
+      });
+
+      it('still clears a queue that turns out empty', async () => {
+        const view = await mountLate([], 1);
+        finishInbox();
+        await waitUntil(() => strip(view).hidden, 'kept an empty place');
+      });
+
+      it('keeps the place with Retry when the late read fails', async () => {
+        await setViewport({ width: 820, height: 900 });
+        const view = await mountLate(mixed);
+        const before = railTop(view);
+        (window.fetch as sinon.SinonStub)
+          .withArgs(sinon.match(/console\/inbox\?/))
+          .callsFake(async () => {
+            await inbox;
+            return json({ detail: 'unavailable' }, 500);
+          });
+        strip(view).load();
+        finishInbox();
+        await waitUntil(() =>
+          strip(view).shadowRoot!.textContent!.includes('Retry')
+        );
+        expect(railTop(view)).to.equal(before);
+      });
     });
   });
 

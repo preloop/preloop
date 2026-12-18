@@ -16,6 +16,7 @@ import {
 } from '../console-inbox-item';
 import { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession, setConsoleSession } from '../console-session';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import './inbox-needs-you';
 import type { InboxNeedsYou } from './inbox-needs-you';
 
@@ -1309,5 +1310,288 @@ describe('Needs you: many hidden items beyond the rows read', () => {
       el.shadowRoot!.querySelector('.count')!.textContent!.trim()
     ).to.equal('8 waiting · all hidden from Home');
     expect(el.shadowRoot!.querySelector('.rest')).to.equal(null);
+  });
+});
+
+describe('Needs you: a saved read that the refresh changes', () => {
+  let items: InboxRow[];
+  let waiting: number;
+  let gate: Promise<void>;
+  let open: () => void;
+  let writes: string[];
+  let countGate: Promise<void>;
+  const approval: InboxRow = {
+    ...row(1),
+    id: 'approval:r1',
+    kind: 'approvals',
+    title: 'Review worker asks to publish a change',
+    evidence: {
+      request_id: 'r1',
+      status: 'pending',
+      tool: 'publish_change',
+      agent: 'Review worker',
+      can_approve: true,
+      arguments_complete: true,
+      arguments: { project: 'Restricted project' },
+    },
+  };
+
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    countGate = Promise.resolve();
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_approvals', 'decide_approvals'],
+      cache: new ConsoleReadCache({
+        scope: 'warm',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    items = [1, 2, 3].map(row);
+    waiting = 3;
+    writes = [];
+    gate = Promise.resolve();
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      const method = (init as RequestInit | undefined)?.method ?? 'GET';
+      if (method !== 'GET') {
+        writes.push(method);
+        return new Response('{}', { status: 403 });
+      }
+      await gate;
+      if (url.pathname.endsWith('/console/inbox/count')) {
+        await countGate;
+        return json({ waiting, decided: 0, mine: 0, by_kind: {} });
+      }
+      return json({ items, next_cursor: null });
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  const ids = (el: InboxNeedsYou) =>
+    [...el.shadowRoot!.querySelectorAll('article[data-id]')].map((a) =>
+      a.getAttribute('data-id')
+    );
+
+  /** First visit settles; the second paints the saved read at once. */
+  const revisit = async (): Promise<InboxNeedsYou> => {
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => ids(first).length === items.length);
+    first.remove();
+    gate = new Promise((resolve) => (open = resolve));
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('article[data-id]'));
+    return el;
+  };
+
+  for (const width of [390, 820, 1280, 1440])
+    it(`blanks dropped rows and holds the new one for Show latest at ${width}`, async () => {
+      await setViewport({ width, height: 900 });
+      const el = await revisit();
+      const tops = [...el.shadowRoot!.querySelectorAll('article')].map(
+        (a) => a.getBoundingClientRect().top
+      );
+      const height = el.getBoundingClientRect().height;
+      // Row 2 was decided elsewhere and row 3 was revised; an approval with
+      // its Approve button would take row 2's place.
+      items = [
+        items[0],
+        {
+          ...approval,
+          id: 'approval:new',
+          kind: 'approvals',
+          title: 'Example worker asks to publish',
+          evidence: { ...approval.evidence, request_id: 'new' },
+        } as InboxRow,
+        { ...row(3), revision: '2' },
+      ];
+      open();
+      await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(ids(el)).to.deep.equal(['failure:flow-1:tool_error']);
+      const stale = [...root.querySelectorAll<HTMLElement>('article.stale')];
+      expect(stale).to.have.length(2);
+      for (const a of stale) {
+        expect(a.inert).to.equal(true);
+        expect(a.textContent).not.to.include('Example flow');
+        expect(a.querySelector('button, a')).to.equal(null);
+      }
+      expect(root.querySelector('inbox-decision')).to.equal(null);
+      // Nothing moved: the same rows' tops and the same strip height.
+      expect(
+        [...root.querySelectorAll('article')].map(
+          (a) => a.getBoundingClientRect().top
+        )
+      ).to.deep.equal(tops);
+      expect(el.getBoundingClientRect().height).to.equal(height);
+      root.querySelector<HTMLButtonElement>('button.latest')!.click();
+      await el.updateComplete;
+      expect(ids(el)).to.deep.equal([
+        'failure:flow-1:tool_error',
+        'approval:new',
+        'failure:flow-3:tool_error',
+      ]);
+      await waitUntil(() => root.activeElement?.getAttribute('data-id'));
+      expect(root.activeElement!.getAttribute('data-id')).to.equal(
+        'failure:flow-1:tool_error'
+      );
+      expect(writes).to.deep.equal([]);
+    });
+
+  for (const change of ['removed', 'revised', 'restricted', 'ineligible']) {
+    it(`drops decisions before count refresh when ${change}`, async () => {
+      items = [approval, row(2)];
+      const el = await revisit();
+      const root = el.shadowRoot!;
+      const decision = root.querySelector('inbox-decision')!;
+      const approve = [
+        ...decision.shadowRoot!.querySelectorAll('sl-button'),
+      ].find((button) => button.textContent?.trim() === 'Approve');
+      expect(approve?.disabled).to.equal(false);
+      root.querySelector<HTMLElement>('article[data-id]')!.focus();
+      const count = Promise.withResolvers<void>();
+      countGate = count.promise;
+      const replacement = {
+        ...approval,
+        eligible: change !== 'ineligible',
+        revision: change === 'revised' ? '2' : '1',
+        evidence: { ...approval.evidence, can_approve: false, arguments: {} },
+      };
+      items = change === 'removed' ? [items[1]] : [replacement, items[1]];
+      waiting = items.filter((item) => item.eligible).length;
+      open();
+      try {
+        await waitUntil(() => !decision.isConnected, 'kept a stale decision');
+        expect(root.textContent).not.to.include(approval.title);
+        expect(root.querySelector('inbox-decision')).to.equal(null);
+        expect(root.activeElement?.matches('button.latest')).to.equal(true);
+      } finally {
+        count.resolve();
+      }
+      await waitUntil(() => !!root.querySelector('button.latest'));
+      currentConsoleSession()!.cache.dispose();
+      await el.updateComplete;
+      expect(
+        root.querySelector('button.latest, article, inbox-decision')
+      ).to.equal(null);
+      expect(writes).to.deep.equal([]);
+    });
+  }
+
+  it('reveals only the new permissions and argument projection for the same revision', async () => {
+    items = [approval];
+    waiting = 1;
+    const el = await revisit();
+    items = [
+      {
+        ...approval,
+        evidence: { ...approval.evidence, arguments: {}, can_approve: false },
+      },
+    ];
+    open();
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('button.latest'));
+    await el.reveal();
+    const decision = root.querySelector('inbox-decision')!.shadowRoot!;
+    expect(decision.textContent).not.to.contain('Restricted project');
+    const approve = [...decision.querySelectorAll('sl-button')].find(
+      (button) => button.textContent?.trim() === 'Approve'
+    );
+    expect(approve?.disabled).to.equal(true);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('cannot restore a pending decision after a verified zero and a new count', async () => {
+    items = [approval, row(2)];
+    const el = await revisit();
+    items = [{ ...approval, revision: '2' }];
+    waiting = 1;
+    open();
+    await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+    waiting = 0;
+    await readInboxCounts();
+    await waitUntil(() => el.hidden);
+    el.holdPlace();
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/console\/inbox\?/))
+      .returns(page.promise);
+    waiting = 1;
+    await readInboxCounts();
+    await el.updateComplete;
+    expect(
+      !!el.shadowRoot!.querySelector('article, button.latest, inbox-decision')
+    ).to.equal(false);
+    expect(el.shadowRoot!.textContent).not.to.include(approval.title);
+    page.resolve(json({ items: [row(3)], next_cursor: null }));
+    await waitUntil(() => el.deferred);
+    expect(el.hidden).to.equal(true);
+    await el.reveal();
+    expect(ids(el)).to.deep.equal(['failure:flow-3:tool_error']);
+    expect(el.shadowRoot!.querySelector('inbox-decision')).to.equal(null);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('clears at once when the refresh finds nothing waiting', async () => {
+    const el = await revisit();
+    items = [];
+    waiting = 0;
+    open();
+    await waitUntil(() => el.hidden, 'kept rows nothing waits for');
+    expect(el.shadowRoot!.querySelector('article')).to.equal(null);
+  });
+
+  it('keeps a strip that was empty hidden when rows arrive on refresh', async () => {
+    items = [];
+    waiting = 0;
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => first.hidden);
+    first.remove();
+    gate = new Promise((resolve) => (open = resolve));
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.hidden);
+    el.holdPlace();
+    items = [1, 2].map(row);
+    waiting = 2;
+    open();
+    await waitUntil(() => el.deferred);
+    expect(el.hidden).to.equal(true);
+    await el.reveal();
+    await waitUntil(() => ids(el).length === 2);
+  });
+
+  it('keeps one header line when a late count lengthens it on a phone', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => ids(el).length === 3);
+    const header = el.shadowRoot!.querySelector('header')!;
+    const before = header.getBoundingClientRect().height;
+    window.dispatchEvent(
+      new CustomEvent(INBOX_COUNT_EVENT, { detail: 123456 })
+    );
+    await el.updateComplete;
+    expect(header.getBoundingClientRect().height).to.equal(before);
   });
 });
