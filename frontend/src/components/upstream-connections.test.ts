@@ -49,7 +49,12 @@ describe('Your connections', () => {
             }))
           );
         if (String(url).includes('/assignments/'))
-          return Response.json({ mode: 'member', user_id: 'b' });
+          return Response.json({
+            mode: 'member',
+            user_id: 'b',
+            id: 'assignment',
+            state: 'connected',
+          });
         return Response.json([calendar]);
       });
       const el = await fixture<UpstreamConnections>(
@@ -80,7 +85,11 @@ describe('Your connections', () => {
           return new Response(null, { status: 403 });
         if (String(url).endsWith('/members')) return Response.json([]);
         if (String(url).includes('/assignments/'))
-          return Response.json({ mode: 'owner' });
+          return Response.json({
+            mode: 'owner',
+            id: 'assignment',
+            state: 'connected',
+          });
         return Response.json([calendar]);
       });
       const el = await fixture<UpstreamConnections>(
@@ -206,6 +215,7 @@ describe('Your connections', () => {
         }
         return Response.json({
           mode,
+          id: mode === 'member' ? 'fresh' : null,
           state: mode === 'member' ? 'consent_required' : 'disconnected',
           user_id: 'operator',
         });
@@ -688,6 +698,7 @@ describe('Your connections', () => {
       if (String(url).includes('/assignments/'))
         return Response.json({
           mode: 'owner',
+          state: 'connected',
           id: binding,
           agent_id: 'agent',
         });
@@ -721,27 +732,61 @@ describe('Machine connection choices', () => {
     mode: string,
     server = false,
     auth = 'oauth',
-    identity = 'Provider account'
+    identity = 'Provider account',
+    credentialKind = 'oauth',
+    kind = 'agent',
+    afterPut = 'current'
   ) {
     localStorage.setItem('accessToken', 'synthetic');
     const machine = {
       id: mode === 'unassigned' ? null : 'binding',
       mode,
       state,
+      credential_kind: mode === 'service' ? credentialKind : null,
       principal_name: 'Worker',
-      kind: 'agent',
+      kind,
       principal_id: 'worker',
       user_id: mode === 'service' ? undefined : 'member',
       provider_identity: identity,
       last_used_at: '2026-01-01T00:00:00Z',
-      authorization_id: 'revision',
+      authorization_id:
+        state === 'confirmation_required' ? 'revision' : undefined,
     };
     const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
-      if (init?.method === 'POST' || init?.method === 'PUT')
+      if (init?.method === 'PUT') {
+        if (afterPut === 'refused')
+          return Response.json(
+            { detail: { code: 'step_up_required' } },
+            { status: 401 }
+          );
+        const { mode, token } = JSON.parse(String(init.body));
+        if (afterPut !== 'unchanged' && mode === 'service') {
+          Object.assign(machine, {
+            mode,
+            id: afterPut === 'swapped' ? 'swapped' : 'fresh',
+            state: token ? 'connected' : 'disconnected',
+            credential_kind: token ? 'key' : 'oauth',
+            provider_identity: undefined,
+            user_id: undefined,
+            authorization_id: undefined,
+          });
+        }
+        return new Response(null, {
+          status: 204,
+          headers: { 'X-Assignment-Id': 'fresh' },
+        });
+      }
+      if (init?.method === 'POST') {
+        if (String(url).endsWith('/authorize-token')) {
+          if (afterPut === 'switched') machine.credential_kind = 'key';
+          return Response.json({ authorize_token: 'synthetic' });
+        }
         return new Response(null, { status: 204 });
+      }
       if (String(url).endsWith('/members'))
         return Response.json([
           { user_id: 'member', username: 'Operator', state: 'connected' },
+          { user_id: 'second', username: 'Second member', state: 'connected' },
         ]);
       if (String(url).endsWith('/machines')) return Response.json([machine]);
       if (String(url).includes('/assignments/')) return Response.json(machine);
@@ -750,6 +795,8 @@ describe('Machine connection choices', () => {
           server_id: 'example',
           name: 'Reports',
           auth_type: auth,
+          grant_revision: afterPut === 'old' ? undefined : 'server-generation',
+          agent_key_header: afterPut === 'old' ? undefined : 'X-Service',
           can_administer: true,
           state: 'disconnected',
           assignments: [],
@@ -760,11 +807,13 @@ describe('Machine connection choices', () => {
       html`<upstream-connections
         .serverId=${server ? 'example' : ''}
         .principalId=${server ? '' : 'worker'}
+        .kind=${kind}
       ></upstream-connections>`
     );
     const root = panel.shadowRoot!;
     await waitUntil(() => root.textContent?.includes('Reports') === true);
-    return { root, fetch, machine, panel };
+    const redirect = sinon.stub(panel as any, 'openSignIn');
+    return { root, fetch, machine, panel, redirect };
   }
 
   for (const [state, mode, ...expected] of [
@@ -785,6 +834,136 @@ describe('Machine connection choices', () => {
           'Use own connection'
         );
     });
+
+  for (const kind of ['agent', 'key']) {
+    it(`saves a restricted key on an OAuth server for a ${kind} without starting sign-in`, async () => {
+      const { root, fetch } = await load(
+        'disconnected',
+        'unassigned',
+        false,
+        'oauth',
+        '',
+        '',
+        kind
+      );
+      root.querySelector<HTMLElement>('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('form'));
+      expect(root.textContent).to.include('Sign in with a dedicated account');
+      expect(root.textContent).to.include('Use an API key');
+      root.querySelector<HTMLInputElement>('input[value="key"]')!.click();
+      await waitUntil(() => !!root.querySelector('input[name="token"]'));
+      const input = root.querySelector<HTMLInputElement>(
+        'input[name="token"]'
+      )!;
+      expect(input.type).to.equal('password');
+      expect(input.required).to.be.true;
+      input.value = 'restricted';
+      root.querySelector('form')!.requestSubmit();
+      await waitUntil(() => !root.querySelector('form'));
+      const writes = fetch
+        .getCalls()
+        .filter((c) => ['PUT', 'POST'].includes(c.args[1]?.method || ''));
+      expect(writes).to.have.length(1);
+      expect(String(writes[0].args[0])).to.include(
+        '/assignments/' + kind + '/worker'
+      );
+      expect(JSON.parse(writes[0].args[1]!.body as string)).to.deep.equal({
+        mode: 'service',
+        user_id: null,
+        expected_assignment_id: null,
+        expected_grant_revision: 'server-generation',
+        token: 'restricted',
+      });
+      expect(input.value).to.equal('');
+    });
+  }
+
+  it('does not authorize an unchanged row after a service PUT', async () => {
+    const { root, fetch } = await load(
+      'disconnected',
+      'unassigned',
+      false,
+      'oauth',
+      '',
+      '',
+      'key',
+      'unchanged'
+    );
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(
+      fetch
+        .getCalls()
+        .filter((c) => c.args[1]?.method !== 'GET')
+        .map((c) => c.args[1]?.method)
+    ).to.deep.equal(['PUT']);
+  });
+
+  it('starts dedicated OAuth only after saving the service assignment', async () => {
+    const { root, fetch, redirect } = await load('disconnected', 'unassigned');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    expect(root.querySelector('input[name="token"]')).not.to.exist;
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => redirect.calledOnce);
+    expect(redirect.firstCall.args[0]).to.equal(
+      '/api/v1/mcp-servers/example/oauth/authorize?code=synthetic'
+    );
+    const writes = fetch
+      .getCalls()
+      .filter((c) => ['PUT', 'POST'].includes(c.args[1]?.method || ''));
+    expect(writes.map((c) => c.args[1]?.method)).to.deep.equal(['PUT', 'POST']);
+    expect(JSON.parse(writes[0].args[1]!.body as string)).to.deep.equal({
+      mode: 'service',
+      user_id: null,
+      expected_assignment_id: null,
+      expected_grant_revision: 'server-generation',
+      token: null,
+    });
+    expect(String(writes[1].args[0])).to.include(
+      '/assignments/agent/worker/authorize-token'
+    );
+  });
+
+  it('offers replacement instead of OAuth retry after a rejected API key', async () => {
+    const { root, fetch } = await load(
+      'reconnect_required',
+      'service',
+      false,
+      'oauth',
+      '',
+      'key'
+    );
+    expect(root.textContent).to.include('Needs replacement');
+    expect(root.textContent).to.include('Replace');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('input[name="token"]'));
+    expect(fetch.getCalls().some((c) => c.args[1]?.method === 'POST')).to.be
+      .false;
+  });
+
+  it('identifies active keys and lets an admin replace them with OAuth', async () => {
+    const { root } = await load(
+      'connected',
+      'service',
+      false,
+      'oauth',
+      '',
+      'key'
+    );
+    expect(root.textContent).to.include('Own connection · API key');
+    expect(root.textContent).not.to.include('Identity unverified');
+    expect(root.textContent).to.include('Disconnect');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    expect(root.querySelector<HTMLInputElement>('input[value="key"]')!.checked)
+      .to.be.true;
+    root.querySelector<HTMLInputElement>('input[value="oauth"]')!.click();
+    await waitUntil(() => !root.querySelector('input[name="token"]'));
+    expect(root.querySelector('form')!.textContent).to.include('Sign in');
+  });
 
   for (const auth of ['api_key', 'bearer'])
     it(`writes only a fresh ${auth} to the agent assignment`, async () => {
@@ -811,6 +990,7 @@ describe('Machine connection choices', () => {
         mode: 'service',
         user_id: null,
         expected_assignment_id: null,
+        expected_grant_revision: 'server-generation',
         token: 'restricted',
       });
       expect(input.value).to.equal('');
@@ -894,7 +1074,176 @@ describe('Machine connection choices', () => {
     expect(JSON.parse(req.args[1].body)).to.eql({
       mode: 'unassigned',
       expected_assignment_id: 'binding',
+      expected_grant_revision: 'server-generation',
     });
+  });
+
+  for (const outcome of ['refused', 'swapped', 'switched']) {
+    it(`stops sign-in on a ${outcome} binding without replaying the assignment`, async () => {
+      const { root, fetch, redirect } = await load(
+        'connected',
+        'service',
+        false,
+        'oauth',
+        '',
+        'key',
+        'key',
+        outcome
+      );
+      root.querySelector<HTMLElement>('sl-button')!.click();
+      await waitUntil(() => !!root.querySelector('form'));
+      root.querySelector<HTMLInputElement>('input[value="oauth"]')!.click();
+      await waitUntil(() => !root.querySelector('input[name="token"]'));
+      root.querySelector('form')!.requestSubmit();
+      await waitUntil(() => !!root.querySelector('[role=alert]'));
+      expect(redirect.called).to.be.false;
+      const writes = fetch
+        .getCalls()
+        .filter((c) => c.args[1]?.method !== 'GET');
+      expect(writes.map((c) => c.args[1]?.method)).to.deep.equal(
+        outcome === 'switched' ? ['PUT', 'POST'] : ['PUT']
+      );
+      expect(JSON.parse(String(writes[0].args[1]?.body))).to.include({
+        expected_assignment_id: 'binding',
+        expected_grant_revision: 'server-generation',
+        token: null,
+      });
+    });
+  }
+
+  it('keeps an explicit second member and never submits the previous key', async () => {
+    const { root, fetch, redirect } = await load(
+      'connected',
+      'service',
+      false,
+      'oauth',
+      '',
+      'key'
+    );
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('input[name=token]'));
+    const token = root.querySelector<HTMLInputElement>('input[name=token]')!;
+    token.value = 'discarded';
+    Array.from(root.querySelectorAll('sl-button'))
+      .find((b) => b.textContent!.trim() === 'Assign member')!
+      .click();
+    await waitUntil(() => !!root.querySelector('select'));
+    const member = root.querySelector('select')!;
+    expect(token.value).to.equal('');
+    expect(member.value).to.equal('');
+    member.value = 'second';
+    member.dispatchEvent(new Event('change'));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !root.querySelector('form'));
+    const writes = fetch.getCalls().filter((c) => c.args[1]?.method !== 'GET');
+    expect(writes.map((c) => c.args[1]?.method)).to.deep.equal(['PUT']);
+    expect(JSON.parse(String(writes[0].args[1]?.body))).to.deep.equal({
+      mode: 'member',
+      user_id: 'second',
+      token: null,
+      expected_assignment_id: 'binding',
+      expected_grant_revision: 'server-generation',
+    });
+    expect(redirect.called).to.be.false;
+  });
+
+  for (const [state, method] of [
+    ['connected', 'unknown'],
+    ['confirmation_required', 'key'],
+    ['rejected_key', 'oauth'],
+  ]) {
+    it(`refuses an inconsistent ${method} service reply in ${state}`, async () => {
+      const { root, fetch } = await load(
+        state,
+        'service',
+        false,
+        'oauth',
+        'Hidden identity',
+        method
+      );
+      expect(root.textContent).to.contain('Status unavailable');
+      expect(root.textContent).not.to.contain('Hidden identity');
+      expect(root.querySelector('sl-button')).to.be.null;
+      expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+        .true;
+    });
+  }
+
+  it('does not send a key to an older assignment handler', async () => {
+    const { root, fetch } = await load(
+      'disconnected',
+      'unassigned',
+      false,
+      'oauth',
+      '',
+      '',
+      'agent',
+      'old'
+    );
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const key = root.querySelector<HTMLInputElement>('input[value="key"]')!;
+    expect(key.disabled).to.be.true;
+    key.click();
+    expect(root.textContent).to.contain('Update the server');
+    expect(root.querySelector('input[name="token"]')).to.be.null;
+    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+      .true;
+  });
+
+  it('scrubs method changes and cancellation, and replaces a pending sign-in with one key', async () => {
+    const { root, fetch } = await load('connecting', 'service');
+    const replace = () =>
+      Array.from(root.querySelectorAll('sl-button'))
+        .find((b) => b.textContent!.trim() === 'Replace')!
+        .click();
+    for (const action of ['switch', 'cancel', 'submit']) {
+      if (!root.querySelector('form')) replace();
+      await waitUntil(() => !!root.querySelector('form'));
+      root.querySelector<HTMLInputElement>('input[value="key"]')!.click();
+      await waitUntil(() => !!root.querySelector('input[name="token"]'));
+      expect(root.textContent).to.contain('X-Service');
+      const input = root.querySelector<HTMLInputElement>(
+        'input[name="token"]'
+      )!;
+      expect(input.value).to.equal('');
+      input.value = 'restricted';
+      if (action === 'switch')
+        root.querySelector<HTMLInputElement>('input[value="oauth"]')!.click();
+      else if (action === 'cancel')
+        root.querySelectorAll('form sl-button')[1].click();
+      else root.querySelector('form')!.requestSubmit();
+      await waitUntil(() => !root.querySelector('input[name="token"]'));
+      expect(input.value).to.equal('');
+    }
+    const writes = fetch.getCalls().filter((c) => c.args[1]?.method !== 'GET');
+    expect(writes.map((c) => c.args[1]?.method)).to.deep.equal(['PUT']);
+    expect(JSON.parse(String(writes[0].args[1]?.body))).to.include({
+      expected_assignment_id: 'binding',
+      token: 'restricted',
+    });
+    expect(root.textContent).to.contain('Own connection · API key');
+  });
+
+  it('discards the key on a session replacement before storage notification', async () => {
+    const { root, fetch } = await load(
+      'connected',
+      'service',
+      false,
+      'oauth',
+      '',
+      'key'
+    );
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('input[name="token"]'));
+    const input = root.querySelector<HTMLInputElement>('input[name="token"]')!;
+    input.value = 'restricted';
+    localStorage.setItem('accessToken', 'other');
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !root.querySelector('form'));
+    expect(input.value).to.equal('');
+    expect(fetch.getCalls().every((c) => c.args[1]?.method === 'GET')).to.be
+      .true;
   });
 
   it('lists callers separately and links to the agent credential row', async () => {

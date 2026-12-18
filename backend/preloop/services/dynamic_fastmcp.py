@@ -719,9 +719,12 @@ async def _evaluate_snapshot_grant(
         snapshot.client_config["auth_config"] = auth
     config = IntrospectionConfig.model_validate(auth["introspection"])
     auth_type = snapshot.client_config["auth_type"]
-    if auth_type not in {"bearer", "oauth"}:
+    if auth_type == "api_key" and snapshot.identity.get("credential_kind") == "key":
+        token = auth.get("api_key")
+    elif auth_type in {"bearer", "oauth"}:
+        token = auth.get("token" if auth_type == "bearer" else "access_token")
+    else:
         raise ValueError("introspection requires bearer or OAuth authentication")
-    token = auth.get("token" if auth_type == "bearer" else "access_token")
     result = await grant_introspector.evaluate(
         token if isinstance(token, str) else None,
         config,
@@ -830,6 +833,9 @@ async def _prepare_grant_dispatch(
                 _check_proxy_justification(db, caller, tool_name, server)
             if not per_member:
                 auth = deepcopy(server.auth_config)
+            auth_type = server.auth_type
+            if identity.get("credential_kind") == "key":
+                auth_type = "api_key" if "api_key" in auth else "bearer"
             return GrantDispatchSnapshot(
                 identity=identity,
                 connection_version=version,
@@ -852,12 +858,17 @@ async def _prepare_grant_dispatch(
                 client_config={
                     "server_id": str(server.id),
                     "url": server.url,
-                    "auth_type": server.auth_type,
+                    "auth_type": auth_type,
                     "auth_config": auth,
                     **(
                         {
                             "connection_id": identity["connection_id"],
                             "connection_version": version,
+                            **(
+                                {"grant_revision": server.grant_revision}
+                                if identity.get("credential_kind") == "key"
+                                else {}
+                            ),
                         }
                         if "connection_id" in identity
                         else {}

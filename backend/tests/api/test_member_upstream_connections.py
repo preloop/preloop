@@ -19,7 +19,9 @@ from sqlalchemy.orm import Session
 from preloop.api.app import create_app
 from preloop.api.auth.jwt import create_access_token
 from preloop.models import crud, models
-from preloop.models.crud import tool_sets
+from preloop.models.crud import tool_sets, upstream_connections
+from preloop.models.crud.upstream_mcp_oauth import crud_upstream_mcp_oauth
+from preloop.utils.encryption import encrypt_value
 from preloop.services.mcp_http import get_mcp_lifespan_manager
 from tests.services.test_mcp_outbound_protocol import Peer, install_peer
 
@@ -70,8 +72,9 @@ def rpc(client: TestClient, path: str, bearer: str, label: str) -> dict[str, Any
     return response.json()["result"]
 
 
+@pytest.mark.parametrize("auth_type", ["bearer", "oauth"])
 def test_authenticated_routes_never_use_discovery(
-    db_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    db_engine: Engine, monkeypatch: pytest.MonkeyPatch, auth_type: str
 ) -> None:
     """Interleave real member calls, including a key, scoped URL, REST and flow."""
     monkeypatch.setenv("PRELOOP_DISABLE_TELEMETRY", "true")
@@ -104,8 +107,10 @@ def test_authenticated_routes_never_use_discovery(
                 "account_id": account_id,
                 "name": "Example",
                 "url": "https://upstream.example.com/mcp",
-                "auth_type": "bearer",
-                "auth_config": {"token": "discovery"},
+                "auth_type": auth_type,
+                "auth_config": {
+                    "access_token" if auth_type == "oauth" else "token": "discovery"
+                },
             },
         )
         server_id = server.id
@@ -155,7 +160,7 @@ def test_authenticated_routes_never_use_discovery(
 
         personal_row, personal = issue("Personal", {"interactive_member_id": str(b.id)})
         machine, key = issue("Worker", {})
-        _, inventory_key = crud.crud_api_key.issue(
+        inventory_row, inventory_key = crud.crud_api_key.issue(
             db,
             obj_in={
                 "account_id": account_id,
@@ -200,6 +205,7 @@ def test_authenticated_routes_never_use_discovery(
                 name=f"Transport {index}",
             )
             machines.append(("agent", agent.id, transport))
+        inventory_id = inventory_row.id
         machine_id, member_id, admin_id = machine.id, b.id, a.id
         personal_id = personal_row.id
         flow_id = flow_row.id
@@ -224,6 +230,44 @@ def test_authenticated_routes_never_use_discovery(
             preview = path + "/mode-change"
             assert client.get(preview, headers=bh).status_code == 403
             initial = client.get(preview, headers=ah).json()
+
+            def check_holds(expected: list[str], methods: list[str | None]) -> None:
+                """Hold all six callers on both routes, irrespective of grant type."""
+                workflow_id = str(uuid4())
+                decisions: list[str] = []
+                holds: list[str] = []
+                observed: list[str | None] = []
+
+                async def rule(**kwargs: Any) -> tuple[str, str, str]:
+                    """Apply one approval rule to all six callers."""
+                    identity = kwargs["subject_context"]["upstream_identity"]
+                    decisions.append(identity["source"])
+                    observed.append(identity.get("credential_kind"))
+                    return "require_approval", workflow_id, "Review echo"
+
+                async def hold(**kwargs: Any) -> tuple[bool, str]:
+                    """Refuse dispatch at the normal approval boundary."""
+                    holds.append(kwargs["workflow_id"])
+                    return False, "Approval required"
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(
+                        "preloop.services.policy_evaluator.evaluate_policy_async", rule
+                    )
+                    patch.setattr(
+                        "preloop.services.approval_helper.require_approval", hold
+                    )
+                    for endpoint in ("/mcp", "/mcp/v1/sets/example"):
+                        for credential in (
+                            browser_a,
+                            browser_b,
+                            *(t for _, _, t in machines),
+                        ):
+                            assert rpc(client, endpoint, credential, "held")["isError"]
+                assert decisions == expected * 2
+                assert observed == methods * 2
+                assert holds == [workflow_id] * 12
+
             # The inventory-only key cannot invoke tools in either mode.
             assert all(c["name"] != "Inventory" for c in initial["callers"])
             assert sorted(c["kind"] for c in initial["callers"]) == [
@@ -236,6 +280,7 @@ def test_authenticated_routes_never_use_discovery(
                 "member",
             ]
             assert "discovery" not in json.dumps(initial)
+            switch["expected_connection_review"] = initial["review"]
             switched = client.put(server_path, headers=ah, json=switch)
             assert switched.status_code == 200
             assert switched.json()["member_connection_state"] == "disconnected"
@@ -258,6 +303,294 @@ def test_authenticated_routes_never_use_discovery(
                 )
                 assert str(server_id) in result["structuredContent"]["connect_url"]
             assert not peer.calls
+            if auth_type == "oauth":
+                # Seed the results of two independent provider callbacks.
+                assert (
+                    client.put(
+                        path + "/token", headers=ah, json={"token": "invalid"}
+                    ).status_code
+                    == 422
+                )
+                with Session(db_engine) as db:
+                    server = upstream_connections.locked_server(
+                        db, server_id, account_id
+                    )
+                    for user_id, value in [(admin_id, "A"), (member_id, "B")]:
+                        grant = upstream_connections.owned(
+                            db, server, {"user_id": user_id}, create=True
+                        )
+                        assert grant
+                        grant.encrypted_config = encrypt_value(
+                            json.dumps({"access_token": value})
+                        )
+                        grant.state = "connected"
+                    db.commit()
+                revision = switched.json()["grant_revision"]
+                assert revision
+                assert (
+                    client.get("/api/v1/mcp-servers/catalog", headers=ah).headers[
+                        "X-Preloop-Agent-Key-Header"
+                    ]
+                    == "1"
+                )
+                denied_route = path + f"/assignments/key/{inventory_id}"
+                assert client.get(denied_route, headers=ah).status_code == 404
+                assert (
+                    client.put(
+                        denied_route,
+                        headers=ah,
+                        json={"mode": "service", "token": "ignored"},
+                    ).status_code
+                    == 422
+                )
+                for kind, uid, credential in (machines[0], machines[-1]):
+                    route = path + f"/assignments/{kind}/{uid}"
+                    started = client.put(
+                        route,
+                        headers=ah,
+                        json={"mode": "service", "expected_assignment_id": None},
+                    )
+                    assert started.status_code == 204
+                    assert rpc(client, "/mcp", credential, "incomplete")["isError"]
+                    previous = client.get(route, headers=ah).json()
+                    assert previous["credential_kind"] == "oauth"
+                    assert previous["id"] == started.headers["X-Assignment-Id"]
+                    replaced = client.put(
+                        route,
+                        headers=ah,
+                        json={
+                            "mode": "service",
+                            "token": "restricted-" + kind,
+                            "expected_assignment_id": previous["id"],
+                        },
+                    )
+                    assert replaced.status_code == 204
+                    current = client.get(route, headers=ah).json()
+                    assert current["credential_kind"] == "key"
+                    assert current["id"] == replaced.headers["X-Assignment-Id"]
+                    assert current["id"] != previous["id"]
+                    for token in ("", " padded", "line\nbreak", "a\tb"):
+                        invalid = client.put(
+                            route,
+                            headers=ah,
+                            json={
+                                "mode": "service",
+                                "token": token,
+                                "expected_assignment_id": current["id"],
+                            },
+                        )
+                        assert invalid.status_code == 422
+                        assert client.get(route, headers=ah).json() == current
+                    stale = client.put(
+                        route,
+                        headers=ah,
+                        json={
+                            "mode": "service",
+                            "expected_assignment_id": previous["id"],
+                        },
+                    )
+                    assert stale.status_code == 409
+                    assert client.get(route, headers=ah).json() == current
+                    assert (
+                        client.post(route + "/authorize-token", headers=ah).status_code
+                        == 404
+                    )
+                assert not peer.calls
+                # One OAuth service, one named member with explicit consent and
+                # two dedicated keys coexist with discovery and both self grants.
+                delegated = path + f"/assignments/key/{machines[1][1]}"
+                assert (
+                    client.put(
+                        delegated,
+                        headers=ah,
+                        json={"mode": "member", "user_id": str(member_id)},
+                    ).status_code
+                    == 204
+                )
+                member_binding = client.get(delegated, headers=ah).json()
+                assert rpc(client, "/mcp", flow, "waiting")["isError"]
+                assert (
+                    client.post(
+                        path + "/consent/" + member_binding["id"], headers=bh
+                    ).status_code
+                    == 204
+                )
+                dedicated = path + f"/assignments/agent/{machines[2][1]}"
+                assert (
+                    client.put(
+                        dedicated, headers=ah, json={"mode": "service"}
+                    ).status_code
+                    == 204
+                )
+                with Session(db_engine) as db:
+                    server = upstream_connections.locked_server(
+                        db, server_id, account_id
+                    )
+                    grant = upstream_connections.owned(
+                        db, server, {"agent_id": machines[2][1]}
+                    )
+                    assert grant
+                    grant.encrypted_config = encrypt_value(
+                        json.dumps({"access_token": "service"})
+                    )
+                    grant.state = "confirmation_required"
+                    grant.authorization_id = uuid4()
+                    db.commit()
+                assert rpc(client, "/mcp", machines[2][2], "waiting")["isError"]
+                pending = client.get(dedicated, headers=ah).json()
+                assert (
+                    client.post(
+                        dedicated + "/confirm",
+                        headers=ah,
+                        json={"authorization_id": pending["authorization_id"]},
+                    ).status_code
+                    == 204
+                )
+                assert not peer.calls
+                for header in ("Authorization", "X-API-Key"):
+                    if header != "Authorization":
+                        saved = client.put(
+                            server_path,
+                            headers=ah,
+                            json={
+                                "agent_key_header": header,
+                                "expected_grant_revision": revision,
+                            },
+                        )
+                        assert saved.json()["agent_key_header"] == header
+                        assert saved.json()["grant_revision"] != revision
+                        assert (
+                            client.put(
+                                server_path,
+                                headers=ah,
+                                json={
+                                    "agent_key_header": "X-Other",
+                                    "expected_grant_revision": revision,
+                                },
+                            ).status_code
+                            == 409
+                        )
+                        assert (
+                            client.put(
+                                route,
+                                headers=ah,
+                                json={
+                                    "mode": "service",
+                                    "token": "ignored",
+                                    "expected_grant_revision": revision,
+                                },
+                            ).status_code
+                            == 409
+                        )
+                    for credential, value, endpoint in [
+                        (browser_a, "A", "/mcp"),
+                        (machines[-1][2], "restricted-agent", "/mcp/v1/sets/example"),
+                        (browser_b, "B", "/mcp/v1/sets/example"),
+                        (key, "restricted-key", "/api/v1/tools/echo/exec"),
+                        (flow, "B", "/mcp"),
+                        (machines[2][2], "service", "/mcp/v1/sets/example"),
+                    ]:
+                        assert not rpc(client, endpoint, credential, "mixed")["isError"]
+                        sent = [h for m, _, h in peer.calls if m == "tools/call"][-1]
+                        custom = (
+                            value.startswith("restricted-") and header == "X-API-Key"
+                        )
+                        assert sent.get("authorization") == (
+                            None if custom else "Bearer " + value
+                        )
+                        assert sent.get("x-api-key") == (value if custom else None)
+                check_holds(
+                    [
+                        "member",
+                        "member",
+                        "key_owned",
+                        "assigned_member",
+                        "agent_owned",
+                        "agent_owned",
+                    ],
+                    [None, None, "key", None, None, "key"],
+                )
+                assert sum(m == "tools/call" for m, _, _ in peer.calls) == 12
+                reviewed = client.get(preview, headers=ah).json()
+                assert (
+                    client.put(
+                        delegated,
+                        headers=ah,
+                        json={"mode": "member", "user_id": str(member_id)},
+                    ).status_code
+                    == 204
+                )
+                next_binding = client.get(delegated, headers=ah).json()
+                assert next_binding["id"] != member_binding["id"]
+                assert (
+                    client.post(
+                        path + "/consent/" + member_binding["id"], headers=bh
+                    ).status_code
+                    == 404
+                )
+                assert rpc(client, "/mcp", flow, "waiting")["isError"]
+                assert (
+                    client.post(
+                        path + "/consent/" + next_binding["id"], headers=bh
+                    ).status_code
+                    == 204
+                )
+                assert (
+                    client.get(preview, headers=ah).json()["review"]
+                    != reviewed["review"]
+                )
+                assert (
+                    client.put(
+                        server_path,
+                        headers=ah,
+                        json={
+                            "url": "https://other.example.com",
+                            "expected_connection_review": reviewed["review"],
+                        },
+                    ).status_code
+                    == 409
+                )
+                # Replace a delegated flow with a service key on the same server.
+                assert (
+                    client.put(
+                        delegated,
+                        headers=ah,
+                        json={"mode": "service", "token": "flow-service"},
+                    ).status_code
+                    == 204
+                )
+                assert not rpc(client, "/mcp", flow, "dedicated")["isError"]
+                sent = [h for m, _, h in peer.calls if m == "tools/call"][-1]
+                assert (
+                    sent["x-api-key"] == "flow-service" and "authorization" not in sent
+                )
+                # A rejected custom key must never trigger OAuth recovery.
+                peer.call_status = 401
+                for attempt in ("reject", "retry"):
+                    refused = rpc(client, "/mcp", key, attempt)
+                    peer.call_status = 200
+                    assert (
+                        refused["structuredContent"]["code"]
+                        == "upstream_reconnect_required"
+                    )
+                assert sum(m == "tools/call" for m, _, _ in peer.calls) == 14
+                assert not rpc(client, "/mcp", browser_b, "B")["isError"]
+                with Session(db_engine) as db:
+                    discovery = crud_upstream_mcp_oauth.prepare(db, server_id)
+                    assert discovery and discovery.config["access_token"] == "discovery"
+                    audits = crud.crud_audit_log.get_by_account(
+                        db, account_id=account_id, action="tool_call"
+                    )
+                    identities = [
+                        a.details.get("upstream_identity", {}) for a in audits
+                    ]
+                    assert {
+                        i["source"]
+                        for i in identities
+                        if i.get("credential_kind") == "key"
+                    } == {"agent_owned", "key_owned"}
+                    assert "restricted-" not in json.dumps(identities)
+                return
             assert (
                 client.put(path + "/token", headers=ah, json={"token": "A"}).status_code
                 == 204
@@ -398,47 +731,17 @@ def test_authenticated_routes_never_use_discovery(
                         assert usage["last_request_at"]
                         assert usage["estimated_cost"] == 0
                         assert usage["latest_model_alias"] is None
-            # Hold the same tool on each route, irrespective of the selected grant.
-            workflow_id = str(uuid4())
-            decisions: list[str] = []
-            holds: list[str] = []
-
-            async def rule(**kwargs: Any) -> tuple[str, str, str]:
-                """Apply one approval rule to all six callers."""
-                identity = kwargs["subject_context"]["upstream_identity"]
-                decisions.append(identity["source"])
-                return "require_approval", workflow_id, "Review echo"
-
-            async def hold(**kwargs: Any) -> tuple[bool, str]:
-                """Refuse dispatch at the normal approval boundary."""
-                holds.append(kwargs["workflow_id"])
-                return False, "Approval required"
-
-            with monkeypatch.context() as patch:
-                patch.setattr(
-                    "preloop.services.policy_evaluator.evaluate_policy_async", rule
-                )
-                patch.setattr("preloop.services.approval_helper.require_approval", hold)
-                for endpoint in ("/mcp", "/mcp/v1/sets/example"):
-                    for credential in (
-                        browser_a,
-                        browser_b,
-                        *(t for _, _, t in machines),
-                    ):
-                        assert rpc(client, endpoint, credential, "held")["isError"]
-            assert (
-                decisions
-                == [
+            check_holds(
+                [
                     "member",
                     "member",
                     "key_owned",
                     "key_owned",
                     "agent_owned",
                     "agent_owned",
-                ]
-                * 2
+                ],
+                [None] * 6,
             )
-            assert holds == [workflow_id] * 12
             assert sum(m == "tools/call" for m, _, _ in peer.calls) == 13
             peer.call_status = 401
             denied = rpc(client, "/mcp", key, "rejected")

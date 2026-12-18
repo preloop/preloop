@@ -1,10 +1,11 @@
 """Pydantic schemas for MCP server configuration."""
 
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -157,9 +158,51 @@ def merge_auth_config(incoming: Any, stored: Any) -> Any:
     return merged
 
 
+def validate_agent_key_header(value: str) -> str:
+    """Keep credentials out of routing, framing and identity headers."""
+    name = value.lower()
+    if name.startswith(
+        ("mcp-", "x-preloop-", "proxy-", "sec-", "x-forwarded-", "content-")
+    ) or name in {
+        "host",
+        "connection",
+        "transfer-encoding",
+        "te",
+        "trailer",
+        "upgrade",
+        "cookie",
+        "set-cookie",
+        "user-agent",
+        "accept",
+        "accept-encoding",
+        "origin",
+        "referer",
+        "forwarded",
+        "expect",
+        "keep-alive",
+        "via",
+    }:
+        raise ValueError("Choose a dedicated authentication header.")
+    return "Authorization" if name == "authorization" else value
+
+
+AgentKeyHeader = Annotated[
+    str,
+    Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$", max_length=128),
+    AfterValidator(validate_agent_key_header),
+]
+
+
 class MCPServerBase(BaseModel):
     """Base schema for MCP server configuration."""
 
+    agent_key_header: AgentKeyHeader = Field(
+        "Authorization",
+        description=(
+            "Dedicated keys on OAuth servers use Bearer for Authorization "
+            "or the raw key for a custom header."
+        ),
+    )
     connection_mode: Literal["shared", "per_member"] = "shared"
     name: Optional[str] = Field(
         None, description="User-defined name for this MCP server"
@@ -271,6 +314,9 @@ class MCPServerCreate(MCPServerBase):
 class MCPServerUpdate(MCPServerBase):
     """Schema for updating an MCP server."""
 
+    expected_grant_revision: UUID | None = None
+    expected_connection_review: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+
     @model_validator(mode="after")
     def introspection_requires_delegated_auth(self) -> "MCPServerUpdate":
         """Check the pair only when the update names the authentication type.
@@ -312,6 +358,12 @@ ConnectionState = Literal[
 class MCPServerResponse(MCPServerBase):
     """Schema for MCP server response."""
 
+    @field_validator("agent_key_header", mode="before")
+    @classmethod
+    def default_unflushed_header(cls, value: str | None) -> str:
+        """Supply the SQL default on servers that have not been flushed yet."""
+        return "Authorization" if value is None else value
+
     @field_validator("connection_mode", mode="before")
     @classmethod
     def default_unflushed_mode(cls, value: str | None) -> str:
@@ -324,6 +376,7 @@ class MCPServerResponse(MCPServerBase):
     last_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    grant_revision: UUID | None = None
     owner_user_id: UUID | None = None
     added_by: str | None = Field(None, description="Recorded server creator")
     connection_state: ConnectionState | None = Field(

@@ -364,6 +364,13 @@ describe('ToolsView (approvals + conditions)', () => {
         await (el as any).loadData();
         await el.updateComplete;
         expect(discovery()).to.be.null;
+        await el['_handleConnectOAuth']('calendar');
+        await el['_handleDisconnectOAuth']('calendar');
+        expect(
+          fetchStub
+            .getCalls()
+            .some((c) => String(c.args[0]).includes('/calendar/oauth/'))
+        ).to.be.false;
         expect(personal()?.shadowRoot!.textContent).to.contain('Sign in');
         denied = true;
         invalidateApiCaches();
@@ -1219,6 +1226,10 @@ describe('ToolsView (approvals + conditions)', () => {
     await waitUntil(() => el.shadowRoot!.querySelector('mcp-server-form'));
     const form = el.shadowRoot!.querySelector('mcp-server-form') as any;
     expect(form.server.id).to.equal(id);
+    expect(alert.textContent).to.contain('Change server to an API key');
+    expect(form.shadowRoot.textContent).to.contain(
+      'changes how everyone connects'
+    );
     expect(form.shadowRoot.querySelector('[name="bearer_token"]')).to.exist;
     expect(form.shadowRoot.querySelector('[name="auth_type"]').value).to.equal(
       'bearer'
@@ -1318,6 +1329,7 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(fetchStub.calledWith('/api/v1/mcp-servers/oauth-server')).to.equal(
       false
     );
+    await waitUntil(() => !!el['currentUser']?.id);
     await (el as any)._handleServerEdit(
       new CustomEvent('edit-server', {
         detail: { ...detail, auth_config: { client_id: 'public-client' } },
@@ -1333,6 +1345,7 @@ describe('ToolsView (approvals + conditions)', () => {
       .withArgs('/api/v1/mcp-servers/oauth-server')
       .resolves(new Response('{}', { status: 500 }));
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !!el['currentUser']?.id);
     await (el as any)._handleServerEdit(
       new CustomEvent('edit-server', {
         detail: { id: 'oauth-server' },
@@ -1340,7 +1353,9 @@ describe('ToolsView (approvals + conditions)', () => {
     );
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('mcp-server-form')).to.equal(null);
-    expect((el as any).error).to.equal('Failed to fetch MCP server');
+    expect((el as any).error).to.equal(
+      'Failed to load MCP server for editing.'
+    );
   });
 
   it('renders summary rows while catalogs are pending and loads schemas only on expansion', async () => {

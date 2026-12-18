@@ -31,6 +31,14 @@ describe('AuditView', () => {
       ],
       [{ source: 'agent_owned', owner_id: 'worker' }, 'Agent · worker'],
       [{ source: 'key_owned', owner_id: 'worker' }, 'API key · worker'],
+      [
+        { source: 'agent_owned', owner_id: 'worker', credential_kind: 'key' },
+        'Agent · worker · Dedicated API key',
+      ],
+      [
+        { source: 'key_owned', owner_id: 'worker', credential_kind: 'key' },
+        'API key · worker · Dedicated API key',
+      ],
       [{ source: 'shared', owner_id: 'reports' }, 'Shared · reports'],
       [
         { source: 'none', state: 'consent_required' },
