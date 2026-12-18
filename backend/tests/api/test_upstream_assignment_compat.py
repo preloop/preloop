@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from preloop.api.endpoints import mcp_servers, upstream_connections as endpoint
+from preloop.api.endpoints import upstream_connections as endpoint
 from preloop.models import crud, models
 from preloop.models.crud import upstream_connections as connections
 
@@ -19,8 +19,6 @@ def api(db_session: Session, test_user: models.User) -> TestClient:
     """Run only the connection routes with an interactive administrator."""
     app = FastAPI()
     app.include_router(endpoint.router)
-    app.include_router(mcp_servers.router)
-    app.include_router(mcp_servers.oauth_callback_router)
     app.dependency_overrides[endpoint.get_current_active_user] = lambda: test_user
     app.dependency_overrides[endpoint.get_db_session] = lambda: db_session
     return TestClient(app)
@@ -126,21 +124,11 @@ def test_unreviewed_service_save_stops_before_cleanup(
             assert result.status_code == 409
             assert "review" in result.json()["detail"].lower()
             assert "X-Assignment-Id" not in result.headers
-        reviewed = {
-            "mode": "service",
-            "expected_grant_revision": str(server.grant_revision),
-            "expected_assignment_id": str(uuid4()),
-        }
-        assert api.put(path + "/reviewed", json=reviewed).status_code == 409
         commit.assert_not_called()
     assert api.get(path).json() == before
     assert connections.service_assignment_id(db_session, server, row) == UUID(
         before["id"]
     )
-    reviewed["expected_assignment_id"] = before["id"]
-    replaced = api.put(path + "/reviewed", json=reviewed)
-    assert replaced.status_code == 204
-    assert replaced.headers["X-Assignment-Id"] != before["id"]
 
 
 @pytest.mark.parametrize("with_revision", [False, True])
@@ -255,216 +243,3 @@ def test_legacy_save_checks_authority_before_conflict(
     crud.crud_api_key.deactivate(db_session, key_id=key.id)
     assert api.put(path, json=body).status_code == 422
     assert connections.owned(db_session, server, {"api_key_id": key.id}) is None
-
-
-def test_reviewed_assignment_requires_both_guards_before_cleanup(
-    api: TestClient,
-    server: models.MCPServer,
-    key: models.ApiKey,
-    db_session: Session,
-    test_user: models.User,
-) -> None:
-    """Missing, stale and invalid inputs must leave even pending work intact."""
-    path = f"/upstream-connections/{server.id}/assignments/key/{key.id}"
-    review = path + "/reviewed"
-    initial = {
-        "mode": "service",
-        "expected_assignment_id": None,
-        "expected_grant_revision": str(server.grant_revision),
-    }
-    first = api.put(review, json=initial)
-    assert first.status_code == 204
-    binding = first.headers["X-Assignment-Id"]
-    valid = {**initial, "expected_assignment_id": binding}
-    before = api.get(path).json()
-    with (
-        patch.object(connections, "clear_machine") as clear,
-        patch.object(connections, "encrypt_value") as encrypt,
-        patch.object(db_session, "add") as add,
-        patch.object(db_session, "commit") as commit,
-    ):
-        for field in ("expected_assignment_id", "expected_grant_revision"):
-            missing = valid.copy()
-            del missing[field]
-            assert api.put(review, json=missing).status_code == 422
-            stale = {**valid, field: str(uuid4())}
-            for mode in ("owner", "member", "service", "unassigned"):
-                assert api.put(review, json={**stale, "mode": mode}).status_code == 409
-        for changes in (
-            {"expected_grant_revision": None},
-            {"token": ""},
-            {"token": " padded "},
-            {"mode": "member", "user_id": str(uuid4())},
-            {"mode": "member"},
-            {"mode": "unassigned", "token": "unused"},
-            {"unknown": True},
-        ):
-            assert api.put(review, json={**valid, **changes}).status_code == 422
-        assert api.put(review, json=initial).status_code == 409
-        assert api.put(path, json={"mode": "service"}).status_code == 409
-        with patch.object(endpoint.tool_sets, "can_manage", return_value=False):
-            assert api.put(review, json=valid).status_code == 403
-        with patch.object(test_user, "_auth_api_key", key, create=True):
-            assert api.put(review, json=valid).status_code == 403
-        clear.assert_not_called()
-        encrypt.assert_not_called()
-        add.assert_not_called()
-        commit.assert_not_called()
-    assert api.get(path).json() == before
-    for changes in (
-        {"mode": "owner"},
-        {"mode": "member", "user_id": str(key.user_id)},
-        {"mode": "service", "token": "synthetic"},
-        {"mode": "service", "token": "rotation"},
-    ):
-        with patch.object(connections, "encrypt_value", return_value="opaque"):
-            saved = api.put(review, json={**valid, **changes})
-        assert saved.status_code == 204
-        fresh = saved.headers["X-Assignment-Id"]
-        assert fresh != valid["expected_assignment_id"]
-        assert api.put(review, json=valid).status_code == 409
-        valid["expected_assignment_id"] = fresh
-    removed = api.put(review, json={**valid, "mode": "unassigned"})
-    assert removed.status_code == 204 and "X-Assignment-Id" not in removed.headers
-    crud.crud_api_key.deactivate(db_session, key_id=key.id)
-    with patch.object(connections, "clear_machine") as clear:
-        assert api.put(review, json=initial).status_code == 404
-        clear.assert_not_called()
-
-
-def test_reviewed_service_start_and_latest_confirmation(
-    api: TestClient, server: models.MCPServer, key: models.ApiKey, db_session: Session
-) -> None:
-    """Retry binds the exact OAuth selection and never reassigns it."""
-    path = f"/upstream-connections/{server.id}/assignments/key/{key.id}"
-    start = path + "/reviewed/authorize-token"
-    guards = {
-        "expected_assignment_id": str(uuid4()),
-        "expected_grant_revision": str(server.grant_revision),
-    }
-    with (
-        patch("preloop.api.auth.jwt.create_access_token", return_value="inert") as mint,
-        patch(
-            "preloop.services.authentication_policy.request_authentication_context",
-            return_value={},
-        ),
-    ):
-        assert api.post(start, json=guards).status_code == 409
-        first = api.put(path, json={"mode": "service"})
-        guards["expected_assignment_id"] = first.headers["X-Assignment-Id"]
-        row = connections.owned(db_session, server, {"api_key_id": key.id})
-        assert row
-        with (
-            patch.object(db_session, "commit") as commit,
-            patch.object(connections, "clear_machine") as clear,
-        ):
-            for field in guards:
-                assert api.post(start, json={**guards, field: None}).status_code == 422
-                stale = {**guards, field: str(uuid4())}
-                assert api.post(start, json=stale).status_code == 409
-            with patch.object(connections, "service_assignment_id", return_value=None):
-                assert api.post(start, json=guards).status_code == 404
-            mint.assert_not_called()
-            assert api.post(start, json=guards).status_code == 200
-            commit.assert_not_called()
-            clear.assert_not_called()
-    # Intercept both ends of the browser handoff without creating a ticket.
-    claims = mint.call_args.args[0]
-    assert claims["permission"] == "reviewed_service"
-    assert claims["connection_id"] == str(row.id)
-    assert claims["assignment_id"] == guards["expected_assignment_id"]
-    redirect = f"/api/v1/mcp-servers/{server.id}/oauth/authorize?code=inert"
-    with (
-        patch("jwt.decode", return_value=claims),
-        patch("preloop.services.authentication_policy.authorize_authentication"),
-        patch.object(
-            mcp_servers.crud_upstream_mcp_oauth,
-            "_connection",
-            side_effect=mcp_servers.OAuthContextError("Stop before registration"),
-        ) as registration,
-        patch.object(db_session, "commit") as commit,
-        patch.object(mcp_servers, "discover") as discovery,
-    ):
-        with patch.dict(claims, {"gen": -1}):
-            assert api.get(redirect).status_code == 401
-        with patch.object(endpoint.tool_sets, "can_manage", return_value=False):
-            assert api.get(redirect).status_code == 403
-        with patch.dict(claims, {"connection_id": str(uuid4())}):
-            assert api.get(redirect).status_code == 400
-        for field in ("assignment_id", "grant_revision"):
-            with patch.dict(claims, {field: None}):
-                assert api.get(redirect).status_code == 401
-            with patch.dict(claims, {field: str(uuid4())}):
-                assert api.get(redirect).status_code == 400
-            registration.assert_not_called()
-        assert claims["grant_revision"] == guards["expected_grant_revision"]
-        assert api.get(redirect).status_code == 400
-        registration.assert_called_once()
-        commit.assert_not_called()
-        discovery.assert_not_called()
-    row.state = "confirmation_required"
-    row.authorization_id = uuid4()
-    db_session.flush()
-    latest = {"authorization_id": str(row.authorization_id)}
-    with patch.object(db_session, "commit") as commit:
-        assert (
-            api.post(
-                path + "/confirm", json={"authorization_id": str(uuid4())}
-            ).status_code
-            == 422
-        )
-        commit.assert_not_called()
-    assert api.post(path + "/confirm", json=latest).status_code == 204
-    assert api.post(path + "/confirm", json=latest).status_code == 422
-
-
-def test_reviewed_header_and_mode_check_before_update(
-    api: TestClient, server: models.MCPServer, db_session: Session
-) -> None:
-    """Revision and affected callers must still match under the server lock."""
-    path = f"/mcp-servers/{server.id}"
-    reviewed = path + "/reviewed"
-    header = {"agent_key_header": "X-Example"}
-    revision = {"expected_grant_revision": str(server.grant_revision)}
-    preview = f"/upstream-connections/{server.id}/mode-change"
-    reset = {**revision, "auth_config": {"scope": "read"}}
-    with (
-        patch.object(db_session, "commit", wraps=db_session.commit) as commit,
-        patch.object(mcp_servers, "_evict_mcp_client") as evict,
-        patch.object(mcp_servers, "log_config_change") as audit,
-        patch.object(mcp_servers, "recompute_and_audit"),
-    ):
-        assert api.put(reviewed, json=header).status_code == 422
-        stale = {**header, "expected_grant_revision": str(uuid4())}
-        assert api.put(reviewed, json=stale).status_code == 409
-        assert api.put(reviewed, json=reset).status_code == 409
-        changed = {**reset, "expected_connection_review": "0" * 64}
-        assert api.put(reviewed, json=changed).status_code == 409
-        with patch.object(endpoint.tool_sets, "can_manage", return_value=False):
-            assert api.put(reviewed, json={**revision, **header}).status_code == 403
-        with patch.object(mcp_servers, "filter_viewable", return_value=[]):
-            assert api.put(reviewed, json={**revision, **header}).status_code == 404
-        commit.assert_not_called()
-        audit.assert_not_called()
-        evict.assert_not_called()
-        saved = api.put(reviewed, json={**header, **revision})
-        assert saved.status_code == 200
-        assert saved.json()["agent_key_header"] == "X-Example"
-        assert saved.json()["grant_revision"] != revision["expected_grant_revision"]
-        assert api.put(reviewed, json=reset).status_code == 409
-        commit.assert_called_once()
-        evict.assert_awaited_once()
-        audit.assert_called_once()
-        # The legacy API still supports both unchanged saves and explicit edits.
-        assert api.put(path, json=header).status_code == 200
-        assert api.put(path, json={"agent_key_header": "X-Other"}).status_code == 200
-        switch = {
-            "expected_grant_revision": str(server.grant_revision),
-            "connection_mode": "shared",
-            "auth_type": "bearer",
-            "auth_config": {"token": "synthetic"},
-        }
-        assert api.put(reviewed, json=switch).status_code == 409
-        switch["expected_connection_review"] = api.get(preview).json()["review"]
-        assert api.put(reviewed, json=switch).status_code == 200
-        assert server.connection_mode == "shared"

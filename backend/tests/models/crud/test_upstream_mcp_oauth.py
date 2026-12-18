@@ -1215,7 +1215,9 @@ def test_member_cannot_change_shared_transport(storage: tuple) -> None:
             )
 
 
-@pytest.mark.parametrize("change", ["assignment", "role", "visibility"])
+@pytest.mark.parametrize(
+    "change", ["assignment", "role", "visibility", "scope", "unbound"]
+)
 def test_dedicated_sign_in_rechecks_binding_after_exchange(
     storage: tuple, change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1234,7 +1236,7 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
         crud_mcp_server.update(
             db, db_obj=server, obj_in={"connection_mode": "per_member"}
         )
-        key, _ = crud.crud_api_key.issue(
+        key = crud.crud_api_key.create(
             db,
             obj_in={
                 "name": "Example service",
@@ -1263,15 +1265,35 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
             db, server_id, account_id, user_id, service_id=row.id
         )
         assert snapshot.assignment_id
-        store.begin(
-            db,
-            snapshot,
-            user_id=user_id,
-            state="pending",
-            browser_nonce="browser",
-            verifier="verifier",
-            config=CONFIG,
-        )
+        with monkeypatch.context() as legacy:
+            if change == "unbound":
+                import json
+                from preloop.models.crud import upstream_mcp_oauth
+
+                encrypt = upstream_mcp_oauth.encrypt_value
+
+                def unbound(value: str) -> str:
+                    """Emulate an older dedicated start lacking assignment proof."""
+                    context = json.loads(value)
+                    context.pop("assignment_id", None)
+                    return encrypt(json.dumps(context))
+
+                legacy.setattr(upstream_mcp_oauth, "encrypt_value", unbound)
+            store.begin(
+                db,
+                snapshot,
+                user_id=user_id,
+                state="pending",
+                browser_nonce="browser",
+                verifier="verifier",
+                config=CONFIG,
+            )
+        if change == "unbound":
+            with pytest.raises(OAuthContextError, match="assignment missing"):
+                store.consume(
+                    db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
+                )
+            return
         callback = store.consume(
             db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
         )
@@ -1322,7 +1344,11 @@ def test_creator_loses_server_edit_during_sign_in(
     monkeypatch.setattr(
         permissions, "user_holds_permission", lambda db, user, action: action in grants
     )
+    with pytest.raises(OAuthContextError):
+        begin(storage)
+    grants.add("manage_own_mcp_servers")
     store = begin(storage)
+    grants.clear()
     with factory() as db:
         with pytest.raises(OAuthContextError):
             consume(store, db)

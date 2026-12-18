@@ -2,6 +2,15 @@
 export function getConsoleAuthIdentity(
   token: string | null = localStorage.getItem('accessToken')
 ): string | null {
+  return identity(token, false);
+}
+
+/** Retained reader data also belongs to one login and delegation. */
+export function getConsoleReaderIdentity(): string | null {
+  return identity(localStorage.getItem('accessToken'), true);
+}
+
+function identity(token: string | null, reader: boolean): string | null {
   if (!token) return null;
   try {
     const payload = JSON.parse(

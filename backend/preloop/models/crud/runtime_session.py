@@ -1549,8 +1549,6 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         session_ids: Optional[list[str]] = None,
         prompt_since: Optional[datetime] = None,
         include_opening_prompts: bool = True,
-        owner_user_id: uuid.UUID | None = None,
-        include_source_only: bool = False,
         usage_start_date: Optional[datetime] = None,
         usage_end_date: Optional[datetime] = None,
         workspace_id: Optional[str] = None,

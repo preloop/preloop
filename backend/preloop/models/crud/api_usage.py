@@ -36,6 +36,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from preloop.models import models
 from preloop.models.crud.report_visibility import ordinary_usage
+from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from ...services.cache_accounting import uncached_input_tokens
 from ...utils.jsonb_sanitize import sanitize_for_jsonb
@@ -52,27 +53,15 @@ User = models.User
 logger = logging.getLogger(__name__)
 
 
-def _usage_session_ids(*conditions: ColumnElement[bool]) -> Select[Any]:
-    """Select distinct session candidates before resolving their owners."""
-    session = ApiUsage.runtime_session_id
-    return select(session).where(session.is_not(None), *conditions).distinct()
-
-
 @dataclass(frozen=True)
 class ModelSessionScope:
-    """Which session-linked receipts a gateway usage reader can inspect."""
+    """Which session-linked receipts a model reader can inspect."""
 
     allowed: bool
     owner_user_id: uuid.UUID | None = None
 
-    def condition(
-        self, account_id: str, *, session_ids: Select[Any] | set[Any] | None = None
-    ) -> ColumnElement[bool]:
-        """Check each session or legacy execution link before ranking receipts.
-
-        A bounded read can supply candidate IDs to narrow the ownership lookup.
-        Each candidate still needs a positive match under the current owner.
-        """
+    def condition(self, account_id: str) -> ColumnElement[bool]:
+        """Check each session or legacy execution link before ranking receipts."""
         session = ApiUsage.runtime_session_id
         execution = ApiUsage.flow_execution_id
         principal = ApiUsage.runtime_principal_id
@@ -85,8 +74,6 @@ class ModelSessionScope:
         if self.owner_user_id is None:
             return true()
         owned = _owned_sessions(account_id, self.owner_user_id)
-        if session_ids is not None:
-            owned = owned.where(RuntimeSession.id.in_(session_ids))
         # Older receipts can identify a run through the principal alone.
         runs = (
             select(FlowExecution.id)
@@ -3067,8 +3054,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         api_key_id: Optional[str] = None,
         runtime_principal_id: Optional[str] = None,
         session_scope: ModelSessionScope | None = None,
-        session_ids: set[Any] | None = None,
-        walking: bool = False,
     ) -> list[Any]:
         """Row filter shared by the session aggregate and its key scan."""
         conditions = [
@@ -3083,6 +3068,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.timestamp >= start_date,
             ApiUsage.timestamp < end_date,
         ]
+        if session_scope is not None:
+            conditions.append(session_scope.condition(account_id))
         if ai_model_id:
             conditions.append(ApiUsage.ai_model_id == ai_model_id)
         if api_key_id:
@@ -3259,6 +3246,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         runtime_principal_id: Optional[str] = None,
         session_keys: Optional[Sequence[tuple[Any, Any]]] = None,
         require_complete_cost: bool = False,
+        session_scope: ModelSessionScope | None = None,
     ) -> Any:
         """Aggregate gateway rows by session and model, before descriptive joins.
 
@@ -3277,7 +3265,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             api_key_id: Restrict to one API key.
             runtime_principal_id: Restrict to one runtime principal on the
                 usage row (the same filter the breakdown applied before).
-            session_scope: Reader's access to linked work.
+            session_scope: Model reader's access to linked work.
             session_keys: When given, only rows whose
                 ``(runtime_session_id, flow_execution_id)`` pair is listed
                 are aggregated. Every row of a listed pair is included, so
@@ -3316,7 +3304,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 api_key_id=api_key_id,
                 runtime_principal_id=runtime_principal_id,
                 session_scope=session_scope,
-                session_ids=session_ids if session_keys is not None else None,
             )
         )
         if session_keys is not None:
@@ -3373,6 +3360,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         limit: int = 20,
         session_offset: Optional[int] = None,
         require_complete_cost: bool = False,
+        session_scope: ModelSessionScope | None = None,
     ) -> List[Dict[str, Any]]:
         """Group recent execution-backed gateway usage into session slices.
 

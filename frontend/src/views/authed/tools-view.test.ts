@@ -20,7 +20,13 @@ import { pageTitle } from '../../utils/page-title';
 import './tools-view';
 import type { ToolsView } from './tools-view';
 import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
-import { invalidateApiCaches } from '../../api';
+import { getUserProfile, invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import {
+  beginConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 
 describe('ToolsView (approvals + conditions)', () => {
@@ -4261,7 +4267,7 @@ describe('ToolsView – suggested rules', () => {
     localStorage.setItem('accessToken', 'fixture.' + claims + '.local');
   }
 
-  function publishSession(scope = 'test', accessRevision = 'initial'): void {
+  function publishSession(scope = 'test'): void {
     setConsoleSession({
       enabled: false,
       permissions: member.permissions,
@@ -4270,7 +4276,7 @@ describe('ToolsView – suggested rules', () => {
         effectivePerson: member.id,
         account: member.account_id,
         scope,
-        accessRevision,
+        accessRevision: 'initial',
       }),
     });
   }

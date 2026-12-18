@@ -26,11 +26,12 @@ from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.audit import log_config_change
 from preloop.models import models
 from preloop.models.crud.ai_model import SubscriptionCredentialConflictError
+from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud import (
     crud_account,
     crud_flow,
+    crud_managed_agent,
     crud_secret_reference,
-    crud_user,
 )
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.schemas.ai_model import (
@@ -244,8 +245,7 @@ def _require_model_reader(db: Session, user: models.User) -> None:
     """Verify the membership before any model usage read, including built-ins."""
     if not user.account_id or not user.id or not user.is_active:
         raise HTTPException(403, "Active membership required")
-    member = crud_user.get(db, id=user.id, account_id=str(user.account_id))
-    if member is None or not member.is_active:
+    if not crud_managed_agent.active_reader(db, user=user):
         raise HTTPException(403, "Active membership required")
     ensure_permission_in_oss(db, user, "view_ai_models")
 
@@ -266,6 +266,18 @@ def _can_view_model_cost(db: Session, user: models.User) -> bool:
     return (
         has_permission(user, "view_cost", db)
         and authorize(context, "view_cost").allowed
+    )
+
+
+def _model_session_scope(db: Session, user: models.User) -> ModelSessionScope:
+    """Resolve linked session access independently of model totals and spend."""
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    allowed = (
+        has_permission(user, "view_runtime_sessions", db)
+        and authorize(context, "view_runtime_sessions").allowed
+    )
+    return ModelSessionScope(
+        allowed=allowed, owner_user_id=own_work_user_id(db, user) if allowed else None
     )
 
 
@@ -677,7 +689,7 @@ def get_model_directory(
     account = _get_current_account(db=db, current_user=current_user)
     if not current_user.id or account.id != current_user.account_id:
         raise HTTPException(404, "Account not found")
-    ensure_permission_in_oss(db, current_user, "view_ai_models")
+    _require_model_reader(db, current_user)
     account_id = str(account.id)
     can_view_cost = can_view_directory_cost(db, current_user)
     if not can_view_cost and sort.removeprefix("-") == "cost":
@@ -1214,6 +1226,7 @@ def get_ai_model_usage_summary(
     summary = ModelGatewayUsageService(db).get_ai_model_summary(
         ai_model=db_model,
         can_view_cost=can_view_cost,
+        session_scope=_model_session_scope(db, current_user),
         account_id=current_user.account_id,
         start_date=start_date,
         end_date=end_date,
@@ -1354,9 +1367,15 @@ def list_ai_model_interactions(
     account = _get_current_account(db=db, current_user=current_user)
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
+    # Unlinked captures can contain account work even after filtering sessions.
+    from preloop.services.member_scope import own_work_user_id
+
+    if own_work_user_id(db, current_user) is not None:
+        raise HTTPException(403, "Captured requests require access to account work.")
     page = ModelGatewayUsageService(db).search_account_interactions(
         account=account,
         model_cost_visible=can_view_cost,
+        session_scope=_model_session_scope(db, current_user),
         query=query,
         start_date=start_date,
         end_date=end_date,

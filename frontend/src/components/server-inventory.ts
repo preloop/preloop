@@ -409,6 +409,7 @@ export class ServerInventory extends LitElement {
   @state() private form = false;
   @state() private editing?: MCPServer;
   @state() private resume = '';
+  private resumeMode?: MCPServer['connection_mode'];
   @state() private message = '';
   @state() private scanned?: PresetDiscovery;
   @state() private review?: ServerRuleReview;
@@ -591,6 +592,7 @@ export class ServerInventory extends LitElement {
           (!this.server || this.server === pending) &&
           this.can('view_mcp_servers')
         ) {
+          this.resumeMode = result === 'discovery' ? 'per_member' : 'shared';
           this.resume = pending;
           this.form = true;
         }
@@ -1320,7 +1322,9 @@ export class ServerInventory extends LitElement {
           html`<connect-server
             .server=${this.editing}
             .resume=${this.resume}
-            .existingServers=${(this.list?.pager.rows || []).map((r) => ({ ...r, tool_count: r.tools, is_shared: r.shared }))}
+            .resumeMode=${this.resume ? this.resumeMode : undefined}
+            .canList=${this.can('view_mcp_servers')}
+            .canManageDiscovery=${(this.source ?? this.list)?.confirmedCount?.can_manage === true && !(this.source ?? this.list)?.pager.countFailed}
             .canScan=${this.can('manage_mcp_servers')}
             .canWrite=${canWrite}
             .reviewing=${!!this.review && this.canReview}

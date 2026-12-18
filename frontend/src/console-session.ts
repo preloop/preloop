@@ -4,6 +4,8 @@
  * owns it; routed leaves read it before they connect (never from a URL).
  */
 import type { ConsoleReadCache } from './console-read-cache';
+import { currentUserProfile, type UserProfile } from './api';
+import { getConsoleReaderIdentity } from './utils/console-auth-identity';
 
 export interface ConsoleSession {
   /** The person chose the new frame and both frames are available. */
@@ -17,6 +19,32 @@ export interface ConsoleSession {
 }
 
 let current: ConsoleSession | null = null;
+let readerLogin: string | null = null;
+
+/** A profile may narrow a frame, but cannot belong to another reader.
+ * Older Classic servers can supply a profile without a preferences frame. */
+export function matchesConsoleReader(profile: UserProfile): boolean {
+  if (!profile?.id || profile.enroll_only || currentUserProfile() !== profile)
+    return false;
+  const permissions = profile.permissions;
+  if (
+    permissions != null &&
+    (!Array.isArray(permissions) ||
+      !permissions.every((p) => typeof p === 'string'))
+  )
+    return false;
+  if (!current) return true;
+  // An omitted field on a known RBAC frame cannot switch it to OSS.
+  if (current.permissions !== null && permissions == null) return false;
+  const { scope } = current.cache;
+  return (
+    !current.cache.disposed &&
+    readerLogin === getConsoleReaderIdentity() &&
+    scope.account === profile.account_id &&
+    scope.effectivePerson === profile.id &&
+    scope.person === (profile.person_id ?? profile.id)
+  );
+}
 
 /** The live session, or null before identity resolves or after sign-out. */
 export function currentConsoleSession(): ConsoleSession | null {
@@ -61,6 +89,8 @@ export function publishInboxAdvisories(
 /** Called by the shell only. Disposes the previous cache when it changes. */
 export function setConsoleSession(next: ConsoleSession | null): void {
   if (current && current.cache !== next?.cache) current.cache.dispose();
+  if (current?.cache !== next?.cache)
+    readerLogin = next ? getConsoleReaderIdentity() : null;
   current = next;
 }
 

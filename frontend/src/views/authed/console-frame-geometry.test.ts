@@ -3,6 +3,9 @@ import sinon from 'sinon';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 
 import { getUserProfile, invalidateApiCaches } from '../../api';
+import { SessionCostAccess } from '../../controllers/session-cost-access';
+import { memberToken } from '../../test-helpers/member-token';
+import { readAgentAccess } from './agent-spend';
 import { LOCATION_CHANGED } from '../../router';
 import {
   navOwner,
@@ -2493,6 +2496,214 @@ describe('console frame in the shell', () => {
     expect(page.querySelector('form')).not.to.exist;
     expect(fetchStub.calledWithMatch(sinon.match(/\/(users|teams)$/))).to.be
       .false;
+  });
+
+  describe('warm Classic cost permissions', () => {
+    const viewer = {
+      id: 'member',
+      account_id: 'account',
+      person_id: 'person',
+      permissions: ['view_agents', 'view_runtime_sessions', 'view_ai_models'],
+    };
+    const team = {
+      ...viewer,
+      permissions: [...viewer.permissions, 'view_cost'],
+    };
+    let profileRead: sinon.SinonStub;
+    let shell: ConsoleShell;
+    let clock: sinon.SinonFakeTimers;
+
+    beforeEach(async () => {
+      choice = false;
+      history.replaceState({}, '', '/console/agents');
+      localStorage.setItem('accessToken', memberToken(1));
+      profileRead = fetchStub.withArgs(sinon.match(/auth\/users\/me$/));
+      profileRead.callsFake(async () => json(viewer));
+      shell = await mount();
+      profileRead.resetHistory();
+      clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+    });
+
+    afterEach(() => clock.restore());
+
+    it('reconciles a fresh team grant and removal without replacing the draft', async () => {
+      const original = currentConsoleSession()!;
+      const draft = document.createElement('input');
+      draft.value = 'unsaved';
+      shell.firstElementChild!.append(draft);
+      const costs = new SessionCostAccess(shell);
+      profileRead.callsFake(async () => json(team));
+      expect((await readAgentAccess()).canSpend).to.be.false;
+      expect(profileRead.callCount).to.equal(0);
+      clock.tick(46000);
+      const [access] = await Promise.all([readAgentAccess(), getUserProfile()]);
+      expect(access.canSpend).to.be.true;
+      await waitUntil(() => costs.allowed);
+      const granted = currentConsoleSession()!;
+      expect(original.cache.disposed).to.be.true;
+      expect(granted.cache.scope.accessRevision).to.contain('view_cost');
+      expect(profileRead.callCount).to.equal(1);
+      clock.tick(46000);
+      profileRead.callsFake(async () => json(viewer));
+      await getUserProfile();
+      expect(costs.allowed).to.be.false;
+      expect(granted.cache.disposed).to.be.true;
+      expect((await readAgentAccess()).canSpend).to.be.false;
+      expect(profileRead.callCount).to.equal(2);
+      expect(draft.isConnected && draft.value).to.equal('unsaved');
+    });
+
+    it('uses the returning list read once when it also refreshes the profile', async () => {
+      await import('./agents-view');
+      clock.tick(46000);
+      let finish!: (response: Response) => void;
+      profileRead.returns(
+        new Promise<Response>((resolve) => (finish = resolve))
+      );
+      const lists = fetchStub.withArgs(sinon.match(/\/agents\?/));
+      lists.callsFake(async () =>
+        json({
+          items: [
+            {
+              id: 'mixed',
+              display_name: 'Sample mixed',
+              agent_kind: 'custom',
+              managed_mcp_servers: [],
+              total_requests: 2,
+              estimated_cost: 12.34,
+              cost_unpriced_requests: 1,
+              usage_computed: true,
+            },
+          ],
+          total: 1,
+        })
+      );
+      const list = document.createElement('agents-view');
+      shell.firstElementChild!.append(list);
+      await waitUntil(() => lists.called && profileRead.called);
+      finish(json(team));
+      await waitUntil(() => list.shadowRoot?.textContent?.includes('$12.34'));
+      list.remove();
+      expect(lists.callCount).to.equal(1);
+      expect(profileRead.callCount).to.equal(1);
+    });
+
+    it('keeps the previous scope on a failed read and verifies the next attempt', async () => {
+      const previous = currentConsoleSession()!;
+      clock.tick(46000);
+      profileRead.onFirstCall().resolves(new Response(null, { status: 503 }));
+      profileRead.onSecondCall().resolves(json(team));
+      expect((await readAgentAccess()).canSpend).to.be.false;
+      expect(previous.cache.disposed).to.be.false;
+      expect(profileRead.callCount).to.equal(1);
+      expect((await readAgentAccess()).canSpend).to.be.true;
+      expect(profileRead.callCount).to.equal(2);
+    });
+
+    for (const change of [
+      { id: 'other' },
+      { account_id: 'other' },
+      { person_id: 'other' },
+      { enroll_only: true },
+      { permissions: null },
+      { permissions: undefined },
+    ]) {
+      it(`rejects an incompatible fresh profile (${Object.keys(change)[0]} ${Object.values(change)[0]})`, async () => {
+        clock.tick(46000);
+        profileRead.callsFake(async () => json({ ...team, ...change }));
+        expect((await readAgentAccess()).canSpend).to.be.false;
+        expect(currentConsoleSession()?.permissions).not.to.include(
+          'view_cost'
+        );
+      });
+    }
+
+    it('does not adopt a late grant after a silent actor change', async () => {
+      clock.tick(46000);
+      let finish!: (response: Response) => void;
+      profileRead.returns(
+        new Promise<Response>((resolve) => (finish = resolve))
+      );
+      const reading = readAgentAccess();
+      await waitUntil(() => profileRead.called);
+      localStorage.setItem('accessToken', memberToken(2, 'other'));
+      finish(json(team));
+      expect((await reading).canSpend).to.be.false;
+      expect(currentConsoleSession()?.permissions).not.to.include('view_cost');
+    });
+
+    for (const claims of [
+      { sub: 'other' },
+      { account_id: 'other' },
+      { sid: 'other' },
+      { login_session_id: 'other' },
+      { impersonated_by: 'other' },
+    ]) {
+      it(`rejects a changed ${Object.keys(claims)[0]} before the storage signal`, async () => {
+        clock.tick(46000);
+        const payload = { sub: 'member', account_id: 'account', ...claims };
+        localStorage.setItem(
+          'accessToken',
+          'x.' + btoa(JSON.stringify(payload)) + '.x'
+        );
+        profileRead.callsFake(async () => json(team));
+        expect((await readAgentAccess()).canSpend).to.be.false;
+        expect(currentConsoleSession()?.permissions).not.to.include(
+          'view_cost'
+        );
+        const costs = new SessionCostAccess(shell);
+        await getUserProfile();
+        await shell.updateComplete;
+        expect(costs.allowed).to.be.false;
+      });
+    }
+
+    it('shares one activity check across mounted readers after expiry', async () => {
+      clock.tick(46000);
+      profileRead.callsFake(async () => json(team));
+      await getUserProfile();
+      const readers = [
+        new SessionCostAccess(shell),
+        new SessionCostAccess(shell),
+      ];
+      await waitUntil(() => readers.every((reader) => reader.allowed));
+      const granted = currentConsoleSession()!.cache;
+      profileRead.resetHistory();
+      clock.tick(46000);
+      shell.requestUpdate();
+      await waitUntil(() => readers.every((reader) => reader.allowed));
+      expect(profileRead.callCount).to.equal(1);
+      expect(granted.disposed).to.be.false;
+      clock.tick(46000);
+      profileRead.callsFake(async () => json(viewer));
+      shell.requestUpdate();
+      await waitUntil(() => granted.disposed);
+      expect(readers.some((reader) => reader.allowed)).to.be.false;
+      expect(profileRead.callCount).to.equal(2);
+    });
+
+    it('suspends a grant at expiry and accepts a verified same-login rotation', async () => {
+      const costs = new SessionCostAccess(shell);
+      await readAgentAccess();
+      clock.tick(46000);
+      profileRead.callsFake(async () => json(team));
+      const access = await readAgentAccess();
+      await waitUntil(() => costs.allowed);
+      const cache = currentConsoleSession()!.cache;
+      clock.tick(46000);
+      expect(costs.allowed).to.be.false;
+      expect(access.canSpend).to.be.false;
+      localStorage.setItem('accessToken', memberToken(2));
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      await waitUntil(() => costs.allowed);
+      expect(currentConsoleSession()!.cache === cache).to.be.true;
+      expect(profileRead.callCount).to.equal(2);
+      cache.dispose();
+      expect(costs.allowed).to.be.false;
+      expect((await readAgentAccess()).canSpend).to.be.false;
+    });
   });
 
   describe('same-person permission refresh', () => {

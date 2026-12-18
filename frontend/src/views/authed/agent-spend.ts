@@ -1,7 +1,16 @@
 import { html, type TemplateResult } from 'lit';
-import { getUserProfile, onApiCachesInvalidated } from '../../api';
+import {
+  currentUserProfile,
+  getUserProfile,
+  onApiCachesInvalidated,
+} from '../../api';
+import { sameScope } from '../../console-read-cache';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { subscribeConsolePreferences } from '../../utils/console-preferences';
-import { currentConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
 import { hasPermission } from '../../permissions';
 import type { ManagedAgentSummary } from '../../types';
 import { formatUsd, formatUsdExact } from '../../utils/money';
@@ -42,46 +51,73 @@ export async function readAgentAccess(): Promise<AgentAccess> {
   ]);
   const session = currentConsoleSession();
   const permissions = profile?.permissions;
-  const verified =
+  const allows = (permission: string): boolean =>
     !!scope &&
     !!profile &&
-    (permissions == null ||
-      (Array.isArray(permissions) &&
-        permissions.every((p) => typeof p === 'string'))) &&
-    (!session ||
-      (session.cache.scope.account === profile.account_id &&
-        session.cache.scope.effectivePerson === profile.id));
-  const allows = (permission: string): boolean =>
-    verified &&
+    !session?.cache.disposed &&
+    matchesConsoleReader(profile) &&
     hasPermission(permissions, permission) &&
-    (!session || hasPermission(session.permissions, permission));
+    hasPermission(currentConsoleSession()?.permissions, permission);
   return {
     scope,
     canList: allows('view_agents'),
     canReadSessions: allows('view_runtime_sessions'),
-    canSpend: allows('view_cost'),
+    // The list or a detail section can finish well after the profile.
+    get canSpend(): boolean {
+      return allows('view_cost');
+    },
   };
 }
 
 /** A permission revision can retire a mounted frame without a sign-out. */
 export function watchAgentAccess(
-  reset: (reason?: 'refresh') => void
+  reset: (reason?: 'refresh' | 'cost') => void,
+  retire?: () => void
 ): () => void {
   const stopAuth = onApiCachesInvalidated(reset);
   let stopped = false;
-  let cache = currentConsoleSession()?.cache;
-  let stopFrame = cache?.onDispose(retired);
+  let frame = currentConsoleSession();
+  let login = getConsoleReaderIdentity();
+  let stopFrame = frame?.cache.onDispose(retired);
   function retired(): void {
-    reset();
+    const previous = frame;
+    const previousLogin = login;
     // setConsoleSession disposes the old cache before publishing its successor.
-    queueMicrotask(bindFrame);
+    queueMicrotask(() => {
+      if (stopped) return;
+      bindFrame();
+      const profile = currentUserProfile();
+      const otherGrants = (permissions: string[]): string =>
+        permissions
+          .filter((p) => p !== 'view_cost')
+          .sort()
+          .join(',');
+      const costOnly =
+        previous?.permissions &&
+        frame?.permissions &&
+        login === previousLogin &&
+        profile &&
+        matchesConsoleReader(profile) &&
+        sameScope(previous.cache.scope, {
+          ...frame.cache.scope,
+          accessRevision: previous.cache.scope.accessRevision,
+        }) &&
+        otherGrants(previous.permissions) === otherGrants(frame.permissions) &&
+        previous.permissions.includes('view_cost') !==
+          frame.permissions.includes('view_cost');
+      reset(costOnly ? 'cost' : undefined);
+    });
+    // Cancel old reads immediately. Decide whether to retain the editor once
+    // the replacement frame has been published, before the next render.
+    retire?.();
   }
   function bindFrame(): void {
-    const next = currentConsoleSession()?.cache;
-    if (stopped || cache === next) return;
+    const next = currentConsoleSession();
+    if (stopped || frame?.cache === next?.cache) return;
     stopFrame?.();
-    cache = next;
-    stopFrame = cache?.onDispose(retired);
+    frame = next;
+    login = getConsoleReaderIdentity();
+    stopFrame = frame?.cache.onDispose(retired);
   }
   const stopPreferences = subscribeConsolePreferences((reason) => {
     bindFrame();

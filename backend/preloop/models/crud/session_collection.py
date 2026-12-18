@@ -26,6 +26,11 @@ from .agent_settings import private_sources
 from .console_search import matches_word, normalize_query, normalized
 from .runtime_session import CRUDRuntimeSession, _exclude_internal_usage_condition
 from .runtime_session_activity import prompt_boundary
+from .session_search_document import (
+    SessionSearchFilters,
+    _reader_content,
+    _reader_vector,
+)
 
 Runtime = models.RuntimeSession
 Agent = models.ManagedAgent
@@ -49,6 +54,7 @@ class ReaderScope:
     control: bool
     execute: bool
     costs: bool
+    search_content: bool
     builtin_flow_id: UUID | None = None
     builtin_available: bool = False
 
@@ -290,7 +296,12 @@ def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any
 
 
 def _hosted(
-    scope: ReaderScope, snapshot: datetime, now: datetime, subject: str | None
+    scope: ReaderScope,
+    snapshot: datetime,
+    now: datetime,
+    subject: str | None,
+    *,
+    include_opening: bool,
 ) -> Any:
     """Collapse all run aliases to the first explicitly bound runtime."""
     flow = models.Flow
@@ -349,7 +360,9 @@ def _hosted(
                     .scalar_subquery(),
                 ),
                 else_=flow.name,
-            ),
+            )
+            if include_opening
+            else flow.name,
             literal(None, String),
             literal(None, String),
             admitted,
@@ -405,20 +418,23 @@ def _identity(runtime_id: Any) -> Any:
 def _matches(scope: ReaderScope, text: str, snippets: bool) -> Any:
     """Search only the returnable corpus. Never open gateway bodies."""
     target = _identity(Document.runtime_session_id)
+    filters = SessionSearchFilters(withhold_gateway_cost=not scope.costs)
     return (
         select(
             target.label("target"),
             Document.source_id.label("match_id"),
-            (func.left(Document.content, 320) if snippets else literal(None)).label(
-                "excerpt"
-            ),
+            (
+                func.left(_reader_content(not scope.costs), 320)
+                if snippets
+                else literal(None)
+            ).label("excerpt"),
         )
         .select_from(Document)
         .outerjoin(Binding, _routed(scope.account, Document.runtime_session_id))
         .where(
             Document.account_id == scope.account,
             Document.redaction_state.in_(("clear", "redacted")),
-            Document.search_vector.op("@@")(func.websearch_to_tsquery("simple", text)),
+            _reader_vector(filters).op("@@")(func.websearch_to_tsquery("simple", text)),
         )
         .distinct(target)
         .order_by(target, Document.occurred_at.desc(), Document.id.desc())
@@ -546,8 +562,17 @@ def _filtered_sessions(
 ) -> tuple[Any, Any, Any]:
     """Share the exact visibility and criteria predicate with draft previews."""
     filters = request.filters
+    # The personal thread title is itself an excerpt from the first message.
+    names_only = request.find_scope is not None or not scope.search_content
     sessions = union_all(
-        _runtime(scope, snapshot, subject), _hosted(scope, snapshot, now, subject)
+        _runtime(scope, snapshot, subject),
+        _hosted(
+            scope,
+            snapshot,
+            now,
+            subject,
+            include_opening=not names_only and request.include_snippet_text,
+        ),
     ).subquery()
     s = sessions.c
     target = func.coalesce("thread-" + cast(s.conversation_id, String), s.id)
@@ -603,36 +628,31 @@ def _filtered_sessions(
             )
         )
         return query, sessions, target
-    if text:
-        if filters.source == "preloop_agent":
-            message = models.FlowConversationMessage
-            query = query.where(
-                select(message.id)
-                .where(
-                    message.conversation_id == s.conversation_id,
-                    or_(
-                        message.text.icontains(text, autoescape=True),
-                        message.answer.icontains(text, autoescape=True),
-                    ),
-                )
-                .exists()
-            )
-            text = ""
-    if text:
-        hits = _matches(scope, text, request.include_snippet_text)
-        query = (
-            query.outerjoin(hits, hits.c.target == target)
-            .add_columns(hits.c.match_id, hits.c.excerpt)
+    if text and not names_only and filters.source == "preloop_agent":
+        message = models.FlowConversationMessage
+        query = query.where(
+            select(message.id)
             .where(
+                message.conversation_id == s.conversation_id,
                 or_(
-                    hits.c.target.is_not(None),
-                    *(
-                        column.icontains(text, autoescape=True)
-                        for column in (s.title, s.name, s.tab)
-                    ),
-                )
+                    message.text.icontains(text, autoescape=True),
+                    message.answer.icontains(text, autoescape=True),
+                ),
             )
+            .exists()
         )
+    elif text:
+        matches = [
+            column.icontains(text, autoescape=True)
+            for column in (s.title, s.name, s.tab)
+        ]
+        if not names_only:
+            hits = _matches(scope, text, request.include_snippet_text)
+            query = query.outerjoin(hits, hits.c.target == target).add_columns(
+                hits.c.match_id, hits.c.excerpt
+            )
+            matches.append(hits.c.target.is_not(None))
+        query = query.where(or_(*matches))
     return query, sessions, target
 
 
@@ -862,9 +882,12 @@ def page_facts(
             cost=cost if low == high else None,
         )
     untitled = [row.runtime_id for row in rows if row.runtime_id and not row.title]
-    if untitled and include_opening:
+    if untitled and include_opening and scope.search_content:
         opening = (
-            select(Document.runtime_session_id, func.left(Document.content, 120))
+            select(
+                Document.runtime_session_id,
+                func.left(_reader_content(not scope.costs), 120),
+            )
             .where(
                 Document.account_id == scope.account,
                 Document.runtime_session_id.in_(untitled),
