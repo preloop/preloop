@@ -389,6 +389,7 @@ export class ConnectionSetupPage extends LitElement {
         `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(id)}/oauth/authorize-token`,
         {
           method: 'POST',
+          noReplay: true,
           retryAuth: false,
           isCurrent: current,
           redirect: 'error',

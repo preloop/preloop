@@ -1262,6 +1262,8 @@
   create_mcp_oauth_authorize_token_api_v1_mcp_servers__server_id__oauth_authorize_token_post
 - P POST /api/v1/mcp-servers/{server_id}/oauth/disconnect
   disconnect_mcp_oauth_api_v1_mcp_servers__server_id__oauth_disconnect_post
+- H PUT /api/v1/mcp-servers/{server_id}/reviewed
+  update_reviewed_mcp_server_api_v1_mcp_servers__server_id__reviewed_put
 - P POST /api/v1/mcp-servers/{server_id}/rule-suggestions
   suggest_mcp_server_rules_api_v1_mcp_servers__server_id__rule_suggestions_post
 - P POST /api/v1/mcp-servers/{server_id}/rule-suggestions/save
@@ -1820,6 +1822,10 @@
   authorize_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__authorize_token_post
 - H POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm
   confirm_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__confirm_post
+- H PUT /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed
+  set_reviewed_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_put
+- H POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed/authorize-token
+  authorize_reviewed_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_authorize_token_post
 - P POST /api/v1/upstream-connections/{server_id}/authorize-token
   authorize_member_api_v1_upstream_connections__server_id__authorize_token_post
 - P POST /api/v1/upstream-connections/{server_id}/consent/{assignment_id}

@@ -421,6 +421,7 @@ class CRUDUpstreamMCPOAuth:
         service_id: UUID | None = None,
         *,
         assignment_id: str | None = None,
+        expected_grant_revision: str | None = None,
     ) -> OAuthSnapshot:
         """Start from the server registration without copying its discovery grant."""
         from . import upstream_connections as connections
@@ -428,7 +429,22 @@ class CRUDUpstreamMCPOAuth:
         server = self._server(db, server_id, account_id)
         if server.connection_mode != "per_member":
             raise OAuthContextError("Member sign-in is unavailable.")
+        if expected_grant_revision is not None and expected_grant_revision != str(
+            server.grant_revision
+        ):
+            raise OAuthContextError("Server settings changed. Start sign-in again.")
         actor = connections.member(db, server, user_id)
+        # Loading the registration can create or invalidate a connection.
+        row: models.UpstreamConnection | models.UpstreamMCPOAuthConnection | None = None
+        if service_id is not None:
+            row = self._selected(db, server, service_id)
+            if (
+                not isinstance(row, models.UpstreamConnection)
+                or row.user_id is not None
+            ):
+                raise OAuthContextError("Service connection unavailable.")
+            assignment_id = self._service_binding(db, server, row, assignment_id)
+            _check_service_access(db, server, row, actor)
         shared = self._connection(db, server)
         registration = self._config(db, server, shared)
         config = {
@@ -448,19 +464,9 @@ class CRUDUpstreamMCPOAuth:
                 "token_endpoint_auth_method",
             }
         }
-        if service_id is not None:
-            row = self._selected(db, server, service_id)
-            if (
-                not isinstance(row, models.UpstreamConnection)
-                or row.user_id is not None
-            ):
-                raise OAuthContextError("Service connection unavailable.")
-            assignment_id = self._service_binding(db, server, row, assignment_id)
-            _check_service_access(db, server, row, actor)
-        else:
-            owned = connections.owned(db, server, {"user_id": user_id}, create=True)
-            assert owned is not None
-            row = owned
+        if service_id is None:
+            row = connections.owned(db, server, {"user_id": user_id}, create=True)
+        assert row is not None
         snapshot = OAuthSnapshot(
             server.id,
             server.account_id,

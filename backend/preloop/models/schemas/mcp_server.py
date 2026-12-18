@@ -333,6 +333,17 @@ class MCPServerUpdate(MCPServerBase):
         return self
 
 
+class ReviewedMCPServerUpdate(MCPServerUpdate, extra="forbid"):
+    """Match the server revision and review any reset of individual access."""
+
+    expected_grant_revision: UUID = Field(...)
+    expected_connection_review: str | None = Field(
+        None,
+        pattern="^[0-9a-f]{64}$",
+        description="Digest from mode-change, required to switch modes or reset individual grants.",
+    )
+
+
 def introspection_auth_error(auth_type: Any, auth_config: Any) -> Optional[str]:
     """Explain why a stored server would carry introspection it cannot use.
 

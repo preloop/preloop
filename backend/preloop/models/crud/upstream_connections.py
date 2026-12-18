@@ -288,14 +288,13 @@ def credentials(row: models.UpstreamConnection) -> dict[str, Any]:
     )
 
 
-def write_token(
-    server: models.MCPServer, row: models.UpstreamConnection, value: str
-) -> None:
-    """Replace a bearer or API key. The caller commits the transaction."""
-    field = {"bearer": "token", "api_key": "api_key"}.get(server.auth_type)
-    service_key = server.auth_type == "oauth" and bool(row.agent_id or row.api_key_id)
-    if service_key:
-        field = "api_key"
+def _token_field(auth_type: str, service_key: bool, value: str) -> str:
+    """Validate a replacement before clearing the current connection."""
+    field = (
+        "api_key"
+        if service_key
+        else {"bearer": "token", "api_key": "api_key"}.get(auth_type)
+    )
     if (
         not field
         or not value.strip()
@@ -311,6 +310,15 @@ def write_token(
         raise ConnectionUnavailableError(
             "Supply a valid token for this authentication type."
         )
+    return field
+
+
+def write_token(
+    server: models.MCPServer, row: models.UpstreamConnection, value: str
+) -> None:
+    """Replace a bearer or API key. The caller commits the transaction."""
+    service_key = server.auth_type == "oauth" and bool(row.agent_id or row.api_key_id)
+    field = _token_field(server.auth_type, service_key, value)
     row.is_service_key = service_key
     row.encrypted_config = encrypt_value(json.dumps({field: value}))
     row.state = "connected"
@@ -481,10 +489,6 @@ def assign(
                 "Refresh and review the dedicated connection in the updated console "
                 "before retrying sign-in or replacing it."
             )
-    # Also erase orphaned secrets and pending callbacks from older assignments.
-    clear_machine(db, server_id=server.id, **selector)
-    if mode == "unassigned":
-        return None
     if mode in {"owner", "member"}:
         target = owner if mode == "owner" else user_id
         if not target:
@@ -495,9 +499,15 @@ def assign(
     elif mode == "service":
         if server.auth_type != "oauth" and token is None:
             raise ConnectionUnavailableError("Supply a restricted credential.")
+        if token is not None:
+            _token_field(server.auth_type, server.auth_type == "oauth", token)
         connection_owner = selector
-    else:
+    elif mode != "unassigned":
         raise ConnectionUnavailableError("Unknown assignment mode.")
+    # Validate the target and credential before removing even an orphaned grant.
+    clear_machine(db, server_id=server.id, **selector)
+    if mode == "unassigned":
+        return None
     row = owned(db, server, connection_owner, create=True)
     assert row is not None
     if token is not None and mode == "service":

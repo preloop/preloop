@@ -4,7 +4,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -68,6 +68,28 @@ class AssignmentInput(BaseModel):
     expected_grant_revision: UUID | None = None
     user_id: UUID | None = None
     token: SecretStr | None = None
+
+
+class ReviewedAssignmentInput(AssignmentInput, extra="forbid"):
+    """Match both the server revision and the caller's previous assignment."""
+
+    expected_assignment_id: UUID | None = Field(
+        ..., description="Send null only for a caller with no assignment."
+    )
+    expected_grant_revision: UUID = Field(...)
+
+
+class ReviewedServiceStart(BaseModel, extra="forbid"):
+    """Start sign-in for the specific OAuth assignment just reviewed."""
+
+    expected_assignment_id: UUID
+    expected_grant_revision: UUID
+
+
+class ServiceAuthorization(BaseModel):
+    """Short-lived ticket for the reviewed service sign-in."""
+
+    authorize_token: str
 
 
 @router.get("/upstream-connections")
@@ -220,19 +242,43 @@ def preview_mode_change(
         raise HTTPException(404, str(error)) from None
 
 
+_ASSIGNMENT_RESPONSES: dict[int | str, dict[str, Any]] = {
+    204: {
+        "headers": {
+            "X-Assignment-Id": {
+                "description": "Fresh binding identifier when assigning a caller.",
+                "schema": {"type": "string", "format": "uuid"},
+            }
+        }
+    }
+}
+
+
+@router.put(
+    "/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed",
+    status_code=204,
+    responses={
+        **_ASSIGNMENT_RESPONSES,
+        409: {"description": "Assignment or server revision changed."},
+    },
+)
+def set_reviewed_assignment(
+    kind: Literal["agent", "key"],
+    principal_id: UUID,
+    payload: ReviewedAssignmentInput,
+    response: Response,
+    server: models.MCPServer = Depends(server_for_member),
+    current_user: models.User = Depends(interactive),
+    db: Session = Depends(get_db_session),
+) -> None:
+    """Replace or remove only the reviewed assignment, or return 409 on change."""
+    set_assignment(kind, principal_id, payload, response, server, current_user, db)
+
+
 @router.put(
     "/upstream-connections/{server_id}/assignments/{kind}/{principal_id}",
     status_code=204,
-    responses={
-        204: {
-            "headers": {
-                "X-Assignment-Id": {
-                    "description": "Fresh binding identifier when assigning a caller.",
-                    "schema": {"type": "string", "format": "uuid"},
-                }
-            }
-        }
-    },
+    responses=_ASSIGNMENT_RESPONSES,
 )
 def set_assignment(
     kind: Literal["agent", "key"],
@@ -310,6 +356,27 @@ def authorize_shared(
 
 
 @router.post(
+    "/upstream-connections/{server_id}/assignments/{kind}/{principal_id}"
+    "/reviewed/authorize-token",
+    response_model=ServiceAuthorization,
+    responses={409: {"description": "Assignment or server revision changed."}},
+)
+def authorize_reviewed_service(
+    request: Request,
+    kind: Literal["agent", "key"],
+    principal_id: UUID,
+    payload: ReviewedServiceStart,
+    server: models.MCPServer = Depends(server_for_member),
+    current_user: models.User = Depends(interactive),
+    db: Session = Depends(get_db_session),
+) -> dict[str, str]:
+    """Start dedicated OAuth without replacing the reviewed assignment."""
+    return _service_token(
+        request, kind, principal_id, server, current_user, db, payload
+    )
+
+
+@router.post(
     "/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/authorize-token"
 )
 def authorize_service(
@@ -321,17 +388,44 @@ def authorize_service(
     db: Session = Depends(get_db_session),
 ) -> dict[str, str]:
     """Bind the service provider sign-in to the dedicated machine grant."""
+    return _service_token(request, kind, principal_id, server, current_user, db)
+
+
+def _service_token(
+    request: Request,
+    kind: Literal["agent", "key"],
+    principal_id: UUID,
+    server: models.MCPServer,
+    current_user: models.User,
+    db: Session,
+    review: ReviewedServiceStart | None = None,
+) -> dict[str, str]:
+    """Check the selected assignment and its connection under the server lock."""
     from .mcp_servers import mint_authorize_token
 
-    require_admin(db, current_user)
     assignment = get_assignment(kind, principal_id, server, current_user, db)
+    if review and (
+        review.expected_grant_revision != server.grant_revision
+        or review.expected_assignment_id != assignment["id"]
+    ):
+        raise HTTPException(409, "Connection changed. Review it again.")
     if assignment["mode"] != "service" or assignment["credential_kind"] != "oauth":
         raise HTTPException(404, "Service connection unavailable.")
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
     row = connections.owned(db, server, selector)
     binding = connections.service_assignment_id(db, server, row) if row else None
-    if not row or not binding:
+    if not row or row.is_service_key or not binding or binding != assignment["id"]:
         raise HTTPException(404, "Assign a service connection before signing in.")
+    if review:
+        return mint_authorize_token(
+            request,
+            current_user,
+            str(server.id),
+            "reviewed_service",
+            row.id,
+            binding,
+            grant_revision=review.expected_grant_revision,
+        )
     return mint_authorize_token(
         request, current_user, str(server.id), "service", row.id, binding
     )

@@ -308,7 +308,7 @@ export class ConnectServer extends MCPServerForm {
   }
 
   protected get authorizationTarget(): string | undefined {
-    return this.saved?.id;
+    return this.saved?.id ?? this.server?.id;
   }
 
   protected saveReviewed = async (
@@ -329,22 +329,20 @@ export class ConnectServer extends MCPServerForm {
       this.connectionMode === 'shared' &&
       this.authType === 'oauth';
     if (this.switching) payload.connection_mode = 'per_member';
-    const result = await request<Receipt>(
-      '/mcp-servers' +
-        (this.server ? '/' + this.server.id : '') +
-        (this.server
-          ? '?impact_revision=' +
-            encodeURIComponent(this.impact?.revision ?? '')
-          : '?reviewed=true'),
-      {
-        method: this.server ? 'PUT' : 'POST',
-        retryAuth: false,
-        redirect: 'error',
-        isCurrent: current,
-        body: JSON.stringify(payload),
-        signal: this.lifetime.signal,
-      }
-    );
+    const result: Receipt = this.server
+      ? await this._api.updateMCPServer(this.server.id, payload, current, {
+          revision: this.impact?.revision ?? '',
+          signal: this.lifetime.signal,
+        })
+      : await request<Receipt>('/mcp-servers?reviewed=true', {
+          method: 'POST',
+          noReplay: true,
+          retryAuth: false,
+          redirect: 'error',
+          isCurrent: current,
+          body: JSON.stringify(payload),
+          signal: this.lifetime.signal,
+        });
     if (!current() || this.step !== 2) return;
     if (!matches(result)) throw new Error('Check the saved settings.');
     this.saved = result;
@@ -545,15 +543,30 @@ export class ConnectServer extends MCPServerForm {
               Discovery · ${memberConnection(row.connection_state).label}
               ${
                 this.canManageDiscovery &&
+                this.authType === 'oauth' &&
                 this.step === 0 &&
                 knownState(row.connection_state)
                   ? html`<sl-button
                       size="small"
                       ?loading=${this.oauthConnecting}
                       @click=${async () => {
+                        if (
+                          !this.canManageDiscovery ||
+                          this.oauthConnecting ||
+                          this.isLoading ||
+                          !this.signInCurrent() ||
+                          this.server?.id !== row.id ||
+                          this.step !== 0
+                        )
+                          return;
+                        this.errorMessage = '';
                         rememberRuleSuggestions(row.id);
                         await this._startOAuthFlow(row.id);
-                        if (this.errorMessage) clearRuleSuggestions();
+                        if (this.errorMessage) {
+                          clearRuleSuggestions();
+                          this.errorMessage =
+                            'Could not open discovery sign-in. Refresh and check this server.';
+                        }
                       }}
                       >${row.connection_state === 'disconnected' ? 'Sign in for discovery' : 'Reconnect discovery'}</sl-button
                     >`

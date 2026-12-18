@@ -9462,6 +9462,7 @@ export async function createMCPServer(
 ): Promise<any> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers', {
     method: 'POST',
+    noReplay: true,
     retryAuth: false,
     redirect: 'error',
     isCurrent,
@@ -9493,15 +9494,29 @@ export async function getMCPServer(
   return response.json();
 }
 
+/** A reviewed write cannot be retried on the ordinary endpoint. */
+export class ConnectionReviewUnavailable extends Error {}
+
 export async function updateMCPServer(
   serverId: string,
   server: any,
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  impact?: { revision: string; signal: AbortSignal }
 ): Promise<any> {
+  if (impact && (!impact.revision || !server.expected_grant_revision))
+    throw new ConnectionReviewUnavailable();
+  const reviewed =
+    'expected_grant_revision' in server ||
+    'expected_connection_review' in server;
+  const query = impact
+    ? '?impact_revision=' + encodeURIComponent(impact.revision)
+    : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${serverId}`,
+    `${REST_API_PREFIX}/mcp-servers/${serverId}${reviewed ? '/reviewed' : ''}${query}`,
     {
       method: 'PUT',
+      signal: impact?.signal,
+      noReplay: true,
       retryAuth: false,
       redirect: 'error',
       isCurrent,
@@ -9509,6 +9524,8 @@ export async function updateMCPServer(
       body: JSON.stringify(server),
     }
   );
+  if (reviewed && [404, 405, 409].includes(response.status))
+    throw new ConnectionReviewUnavailable();
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
