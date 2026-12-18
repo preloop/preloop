@@ -2150,6 +2150,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Flows',
     url: 'https://docs.preloop.ai/guide/flows/pull-request-review/',
     headings: [
+      'GitHub review triggers and progress',
       'Issue coverage',
       '1. Finding the reference',
       '2. Reading the issue',
@@ -2193,6 +2194,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'What the agent does and what the flow does',
       'The verification gate',
+      'Edit verification commands',
+      'Profile example',
       'Choosing which issues qualify',
       'Resume on pull request comments',
       'Durable review and CI continuation',
@@ -2216,6 +2219,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Terminal failure classification',
       'Native conversation checkpoints',
       'Deployment prerequisites',
+      'Retry a stopped repair',
       'Adopt one existing publication',
       'Local validation',
     ],
