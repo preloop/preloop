@@ -23,7 +23,7 @@ import {
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
-import { visibleDeliveryReport } from './execution-cost';
+import { ClassicReportAccess, projectReport } from './delivery-report-access';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -244,6 +244,8 @@ export class DeliveryReportsView extends LitElement {
     this.narrow = Boolean(this.media?.matches);
   };
 
+  private access?: ClassicReportAccess;
+
   connectedCallback(): void {
     super.connectedCallback();
     if (typeof window.matchMedia === 'function') {
@@ -251,10 +253,21 @@ export class DeliveryReportsView extends LitElement {
       this.narrow = this.media.matches;
       this.media.addEventListener?.('change', this.onMedia);
     }
+    this.access = new ClassicReportAccess(
+      this,
+      () => this.withhold(),
+      (error) => {
+        this.clearReport();
+        this.permissionError = error;
+      }
+    );
     void this.load();
   }
 
   disconnectedCallback(): void {
+    this.access?.disconnect();
+    this.access = undefined;
+    this.clearReport();
     this.media?.removeEventListener?.('change', this.onMedia);
     super.disconnectedCallback();
   }
@@ -265,27 +278,54 @@ export class DeliveryReportsView extends LitElement {
     return new Date(Date.now() - days * 86400000).toISOString();
   }
 
+  private withhold(): void {
+    this.rows = this.rows.map((row) => projectReport(row, false));
+  }
+
+  private clearReport(): void {
+    this.rows = [];
+    this.failing = [];
+    this.total = this.offset = 0;
+    this.project = this.search = '';
+    this.range = '30';
+    this.loading = false;
+  }
+
   async load(): Promise<void> {
+    if (!this.access?.active) return;
     this.loading = true;
     this.error = null;
-    try {
-      const page = await listDeliveryReports({
-        limit: PAGE_SIZE,
-        offset: this.offset,
-        since: this.since(),
-      });
-      this.rows = page.items.map(visibleDeliveryReport);
-      this.total = page.total;
-      this.failing = page.failing_flows ?? [];
-    } catch (error) {
-      if (error instanceof PermissionError) {
-        this.permissionError = error;
-      } else {
-        this.error = 'Could not load delivery reports.';
+    this.permissionError = null;
+    await this.access.read(
+      (signal) =>
+        listDeliveryReports(
+          {
+            limit: PAGE_SIZE,
+            offset: this.offset,
+            since: this.since(),
+          },
+          signal
+        ),
+      (page, priced) => {
+        this.rows = page.items.map((row) => projectReport(row, priced));
+        this.total = page.total;
+        this.failing = page.failing_flows ?? [];
+        this.loading = false;
+      },
+      (error) => {
+        this.loading = false;
+        if (error instanceof PermissionError) {
+          if (error.requiredPermission === 'view_cost' && this.rows.length) {
+            this.withhold();
+            return;
+          }
+          this.clearReport();
+          this.permissionError = error;
+        } else {
+          this.error = 'Could not load delivery reports.';
+        }
       }
-    } finally {
-      this.loading = false;
-    }
+    );
   }
 
   private visibleRows(): DeliveryReportRow[] {
@@ -430,7 +470,11 @@ export class DeliveryReportsView extends LitElement {
     if (this.error) {
       return html`<div class="empty" role="alert">${this.error}</div>`;
     }
-    const rows = this.visibleRows();
+    const visible = this.visibleRows();
+    const rows =
+      !this.loading && this.access?.can('view_cost')
+        ? visible
+        : visible.map((row) => projectReport(row, false));
     if (rows.length === 0) {
       return html`<div class="empty">
         ${

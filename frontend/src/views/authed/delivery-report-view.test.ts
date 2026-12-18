@@ -29,6 +29,14 @@ function json(data: unknown, status = 200) {
   });
 }
 
+function stubReader(fetchStub: sinon.SinonStub): void {
+  fetchStub
+    .withArgs('/api/v1/auth/users/me')
+    .callsFake(async () =>
+      json({ id: 'member', account_id: 'account', permissions: null })
+    );
+}
+
 describe('delivery report presentation rules', () => {
   it('never paints unverified red: it is a warning tint called an evidence gap', () => {
     const chip = verdictChip('unverified');
@@ -133,6 +141,12 @@ describe('delivery report spend', () => {
         sinon.stub(window, 'fetch').callsFake(async (input, init) => {
           expect(init?.method ?? 'GET').to.equal('GET');
           const path = new URL(String(input), location.origin).pathname;
+          if (path.endsWith('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: ['view_flows', 'view_cost'],
+            });
           if (path.endsWith('/delivery-reports'))
             return json({ items: [row('run-1', price)], total: 1 });
           if (path.endsWith('/delivery-reports/run-1')) return json(payload);
@@ -211,6 +225,7 @@ describe('delivery-report-view', () => {
         return json(payload);
       return json({});
     });
+    stubReader(fetchStub);
   });
 
   afterEach(() => {
@@ -730,6 +745,7 @@ describe('delivery-reports-view', () => {
       }
       return json({});
     });
+    stubReader(fetchStub);
   });
 
   afterEach(() => {
