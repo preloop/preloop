@@ -1283,7 +1283,7 @@ def _unregister_proxied_tools(
     },
 )
 @permission_checked
-async def update_reviewed_mcp_server(
+def update_reviewed_mcp_server(
     server_id: UUID,
     server_update: ReviewedMCPServerUpdate,
     current_user: User = Depends(get_current_active_user),
@@ -1291,7 +1291,7 @@ async def update_reviewed_mcp_server(
 ) -> MCPServerResponse:
     """Save only against the reviewed configuration and affected callers."""
     # Keep the stricter body intact and enter the same decorated operation.
-    updated: MCPServerResponse = await update_mcp_server(
+    updated: MCPServerResponse = update_mcp_server(
         server_id=server_id,
         server_update=server_update,
         current_user=current_user,
@@ -1357,9 +1357,7 @@ def update_mcp_server(
         from .upstream_connections import interactive
 
         interactive(current_user)
-    server = await run_db_off_loop(
-        lambda: _lock_server_for_edit(db, current_user, server_id)
-    )
+    server = _lock_server_for_edit(db, current_user, server_id)
     if reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1382,9 +1380,7 @@ def update_mcp_server(
     if review is not None:
         from .upstream_connections import preview_mode_change
 
-        current = await run_db_off_loop(
-            lambda: preview_mode_change(server_id, current_user, db)
-        )
+        current = preview_mode_change(server_id, current_user, db)
         if current["review"] != review:
             raise HTTPException(409, "Affected callers changed. Review them again.")
     try:

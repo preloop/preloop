@@ -42,6 +42,7 @@ import { hasCapability } from '../../capabilities';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
   ApiError,
+  currentUserProfile,
   getPlanChoice,
   getUserProfile,
   onUserProfileRead,
@@ -57,17 +58,15 @@ import '../../components/route-loading';
 import { consoleRouteLoadingRenderer } from '../../console-loading';
 import { ConsoleReadCache, sameScope } from '../../console-read-cache';
 import {
-  ActionCatalogueStore,
-  type ActionCatalogue,
-} from '../../services/action-catalogue';
-import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { SessionReads } from '../../session-reader-data';
-import {
+  acceptsConsoleProfile,
   beginConsoleSession,
   currentConsoleSession,
+  endConsoleSession,
+  hasCurrentConsoleLogin,
   inboxTotal,
   matchesConsoleReader,
   markHistoryTraversal,
+  setConsoleReader,
   setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
@@ -82,7 +81,12 @@ import {
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
-import { LOCATION_CHANGED, Router, router } from '../../router';
+import {
+  LOCATION_CHANGED,
+  Router,
+  router,
+  type RouterLocation,
+} from '../../router';
 import { inAppDepth } from '../../utils/in-app-history';
 import { planPageUrl, premiumFeatureLabel } from '../../utils/premium-features';
 import {
@@ -253,6 +257,8 @@ export function newFrameOffset(width: number): number {
 
 @customElement('console-shell')
 export class ConsoleShell extends LitElement {
+  declare location?: RouterLocation;
+
   @query('#upgrade-modal')
   private _upgradeModal!: HTMLElement;
 
@@ -354,6 +360,8 @@ export class ConsoleShell extends LitElement {
 
   private _drawerTrigger: HTMLElement | null = null;
   private _unsubscribePreferences?: () => void;
+  private _unsubscribeProfile?: () => void;
+  private _withdrawnUrl?: string;
   private _profile: UserProfile | null = null;
   /** The account's name for the new top bar (a single membership). */
   @state() private _accountName = '';
@@ -943,19 +951,15 @@ export class ConsoleShell extends LitElement {
   private _identityChanged = (event: Event): void => {
     if (isTokenRefresh(event)) {
       // Recheck access without tearing down the current page or its cache.
-      if (this._permissionsLoaded) void this._recheckPermissions();
+      if (this._unsubscribeProfile) void this._recheckPermissions();
       return;
     }
     // The outlet can disappear before its page gets a chance to retitle
     // the tab. This runs in every window, even while the next profile waits.
     document.title = pageTitle('Console');
     this._identityVersion++;
-    this._cancelPermissionCheck();
-    this._forgetEntryOffsets();
-    // Words asked under the previous identity never reach a later panel.
-    clearPendingAsk();
-    clearDraft();
-    this._scopeReset = false;
+    this._stopProfileReads();
+    setConsoleReader(null);
     this._accessRevision = '';
     this._findTarget = undefined;
     this._planChoice = 'settled';
@@ -979,6 +983,13 @@ export class ConsoleShell extends LitElement {
     }
   };
 
+  private _stopProfileReads(): void {
+    this._withdrawnUrl = undefined;
+    this._cancelPermissionCheck();
+    this._unsubscribeProfile?.();
+    this._unsubscribeProfile = undefined;
+  }
+
   private _cancelPermissionCheck(): void {
     window.clearTimeout(this._permissionRetry);
     this._permissionCheck++;
@@ -990,12 +1001,15 @@ export class ConsoleShell extends LitElement {
     const current = (): boolean =>
       check === this._permissionCheck && this.isConnected;
     const previous = this._profile;
-    let profile: UserProfile | null = null;
     try {
-      profile = await getUserProfile();
-    } catch (error) {
+      // Accepted reads go through the same observer as ordinary profile
+      // refreshes. The API can also resolve a GET it has since invalidated.
+      await getUserProfile();
       if (!current()) return;
-      this._profileDenied = error instanceof ApiError && error.status === 403;
+      if (!currentUserProfile()) this._reconcileProfile(null);
+      else if (this._newFrame && this._profile) this._loadNavigation();
+    } catch (error) {
+      if (!current() || currentUserProfile()) return;
       // Only a verified session can survive a temporary read failure. A
       // permission revision or scope reset has already withdrawn that trust.
       const transient =
@@ -1006,7 +1020,7 @@ export class ConsoleShell extends LitElement {
         previous?.id &&
         previous.account_id &&
         !this._profileUnavailable &&
-        localStorage.getItem('accessToken')
+        hasCurrentConsoleLogin()
       ) {
         if (canRetry) {
           this._permissionRetry = window.setTimeout(() => {
@@ -1015,33 +1029,65 @@ export class ConsoleShell extends LitElement {
         }
         return;
       }
+      this._reconcileProfile(null);
     }
-    if (!current()) return;
-    if (
-      !hasConsoleIdentity(profile) ||
-      profile.enroll_only ||
-      (currentConsoleSession() && !matchesConsoleReader(profile)) ||
-      profile.id !== previous?.id ||
-      profile.account_id !== previous.account_id ||
-      (profile.person_id ?? profile.id) !== (previous.person_id ?? previous.id)
-    ) {
-      this._applyProfile(null);
-      this._accountName = '';
-      this._memberships = null;
-    } else {
-      this._applyProfile(profile);
-    }
+  }
+
+  private _reconcileProfile = (profile: UserProfile | null): void => {
     const previousCache = currentConsoleSession()?.cache;
+    if (hasConsoleIdentity(profile) && matchesConsoleReader(profile)) {
+      this._profileDenied = false;
+      this._applyProfile(profile);
+    } else {
+      // Only a committed page removed here can need a fresh child later.
+      // During navigation the router assigns the shell its next location first.
+      if (
+        this.firstElementChild &&
+        this.location === router.location &&
+        this.location?.pathname === location.pathname &&
+        this.location.route.component === this.firstElementChild.localName
+      )
+        this._withdrawnUrl = location.href;
+      this.replaceChildren();
+      this._applyProfile(null);
+    }
     this._refreshSession();
+    if (this._profile && this._withdrawnUrl)
+      void this._restoreWithdrawnPage(this._profile);
     if (
       previousCache !== currentConsoleSession()?.cache &&
       this.firstElementChild instanceof LitElement
     )
       this.firstElementChild.requestUpdate();
-    if (this._newFrame && this._profile) this._loadNavigation();
+  };
+
+  private async _restoreWithdrawnPage(profile: UserProfile): Promise<void> {
+    // A sibling navigation may still be resolving a stale frame choice.
+    // Let its guard enter the shell before considering the old address.
+    if (!preparedConsoleFrame() && !(await prepareConsoleFrame())) return;
+    await this.updateComplete;
+    if (
+      this._withdrawnUrl !== location.href ||
+      this.firstElementChild ||
+      !router.getOutlet()?.contains(this) ||
+      this._profile !== profile ||
+      !matchesConsoleReader(profile) ||
+      this._deniedPermissionForPath(location.pathname)
+    )
+      return;
+    this._withdrawnUrl = undefined;
+    await this._restoreRoute();
   }
 
   private _applyProfile(profile: UserProfile | null): void {
+    if (profile) {
+      setConsoleReader(profile);
+    } else {
+      this._accountName = '';
+      this._memberships = null;
+      this._pendingApprovalsCount = 0;
+      this._findTarget = undefined;
+    }
     this._profile = profile;
     this._profileUnavailable = !profile;
     this._fleetAllowed =
@@ -1116,20 +1162,34 @@ export class ConsoleShell extends LitElement {
       });
     const data = await prepareConsoleFrame();
     if (!data || !current()) return;
-    const { profile, features } = data;
+    const { features } = data;
+    let { profile } = data;
+    if (profile && profile !== currentUserProfile()) {
+      // A renewal during the optional choice read must still respect a
+      // list already received for this reader. Never publish the old grants.
+      setConsoleReader(profile);
+      profile = await getUserProfile().catch(() => null);
+      if (!current()) return;
+      if (!profile || !matchesConsoleReader(profile)) profile = null;
+    }
+    if (profile && !acceptsConsoleProfile(profile)) profile = null;
     if (profile?.enroll_only) {
       Router.go('/enroll-sign-in');
       return;
     }
     const membership = JSON.stringify([
-      profile.id,
-      profile.account_id,
+      profile?.id,
+      profile?.account_id,
+      profile?.person_id ?? profile?.id,
       getConsolePreferences().scope,
     ]);
     const changed = this._membership && membership !== this._membership;
     this._membership = membership;
     if (changed) this.replaceChildren();
     this._applyProfile(profile);
+    // Observe accepted reads for the lifetime of the identity, even when
+    // Classic has no preferences endpoint or a retired scope cache.
+    this._unsubscribeProfile = onUserProfileRead(this._reconcileProfile);
     this.features = features?.features ?? {};
     this.serverVersion = features?.server_version ?? '';
     this._applyFrameAccount();
@@ -1155,10 +1215,7 @@ export class ConsoleShell extends LitElement {
       history.replaceState(history.state, '', target);
       await router.render(target, { history: 'replace' });
     } else if (recovering && router.getOutlet()?.contains(this)) {
-      this._lastNavigationPath = '';
-      await router.render(location.pathname + location.search + location.hash, {
-        history: 'replace',
-      });
+      await this._restoreRoute();
     }
     if (profile && !acceptsConsoleProfile(profile)) profile = null;
     if (profile?.enroll_only) {
@@ -1206,9 +1263,16 @@ export class ConsoleShell extends LitElement {
   }
 
   private _applyFrameAccount(): void {
-    const account = getFrameAccount();
+    const account = this._profile ? getFrameAccount() : undefined;
     this._accountName = account?.accountName ?? '';
     this._memberships = account?.memberships;
+  }
+
+  private _restoreRoute(): Promise<void> {
+    this._lastNavigationPath = '';
+    return router.render(location.pathname + location.search + location.hash, {
+      history: 'replace',
+    });
   }
 
   /**
@@ -1255,25 +1319,6 @@ export class ConsoleShell extends LitElement {
           : undefined,
       cache,
     });
-    if (cache !== session?.cache) {
-      // Ordinary reads can refresh the profile after its TTL without an auth
-      // or preference event. Only this live frame may adopt that revision.
-      const reconcile = (next: UserProfile): void => {
-        const choice = getConsolePreferences();
-        if (
-          currentConsoleSession()?.cache !== cache ||
-          choice.scope !== preferences.scope ||
-          choice.impersonating !== preferences.impersonating ||
-          !matchesConsoleReader(next) ||
-          !Array.isArray(next.permissions) ||
-          [...next.permissions].sort().join(',') === scope.accessRevision
-        )
-          return;
-        this._applyProfile(next);
-        this._refreshSession();
-      };
-      cache.onDispose(onUserProfileRead(reconcile));
-    }
   }
 
   /** Entering the new frame or a new scope reads the permitted tree once. */
@@ -1479,18 +1524,9 @@ export class ConsoleShell extends LitElement {
         this._scope = '';
         return;
       }
-      this._cancelPermissionCheck();
-      // Another tab can change the scope without an identity change. The
-      // reset lands first; the next valid scope reloads access from scratch.
-      this._scopeReset = true;
-      this._forgetEntryOffsets();
-      clearPendingAsk();
-      this._profile = null;
-      this._permissions = [];
-      this._profileUnavailable = true;
-      this._fleetAllowed = this._isSuperuser = this._ciSetupAvailable = false;
-      this._scope = this._accountName = '';
-      this._memberships = null;
+      this._stopProfileReads();
+      this._applyProfile(null);
+      this._ciSetupAvailable = false;
       return;
     }
     if (!this._scope && this._profile && !this._profileUnavailable)
@@ -1500,10 +1536,7 @@ export class ConsoleShell extends LitElement {
       const recheck = !!this._accessRevision;
       this._accessRevision = revision;
       if (recheck) {
-        unifiedWebSocketManager.refreshPermissions();
-        this._permissions = [];
-        this._profileUnavailable = true;
-        this._scope = '';
+        this._applyProfile(null);
         setConsoleSession(null);
         invalidateUserProfileCache();
         void this._recheckPermissions();
@@ -1674,7 +1707,7 @@ export class ConsoleShell extends LitElement {
         ),
       fleetAllowed: this._fleetAllowed,
       superuser: this._isSuperuser,
-      ciSetup: this._ciSetupAvailable,
+      ciSetup: this._ciSetupAvailable && !this._profileUnavailable,
     };
   }
 
@@ -1923,6 +1956,7 @@ export class ConsoleShell extends LitElement {
    * history entry here. An ordinary push will move it only at commit.
    */
   onBeforeEnter(): void {
+    this._withdrawnUrl = undefined;
     if (!this.isConnected || !this._newFrame) return;
     if (!this._pendingEntry) this._rememberEntryOffset();
     this._pendingEntry = scrollEntryKey();
@@ -2313,13 +2347,12 @@ export class ConsoleShell extends LitElement {
     window.removeEventListener('resize', this._onResize);
     this._phoneMap.removeEventListener('change', this._mapWidthChanged);
     this._identityVersion++;
-    this._cancelPermissionCheck();
+    this._stopProfileReads();
     window.removeEventListener('auth-change', this._identityChanged);
     this._unsubscribePreferences?.();
     this._cancelOutletMotion?.();
-    setConsoleSession(null);
+    endConsoleSession();
     void setConsoleFramesAvailable(false);
-    settleConsoleSession();
     window.removeEventListener(
       PENDING_APPROVALS_EVENT,
       this._handlePendingApprovals
@@ -2795,7 +2828,8 @@ export class ConsoleShell extends LitElement {
                               ),
                             ])}
                             ${this._renderNavGroup('Developers', [
-                              this._ciSetupAvailable
+                              this._ciSetupAvailable &&
+                              !this._profileUnavailable
                                 ? this._renderNavLink(
                                     '/console/settings/ci-identities',
                                     html`<span class="nav-row"
