@@ -27,13 +27,14 @@ function allowed(permissions: UserPermissions): boolean {
 /** Keep the row's login and grant, including Classic without preferences. */
 export function bindRetryAccess(permissions: UserPermissions): () => boolean {
   const login = getConsoleReaderIdentity();
-  const session = currentConsoleSession();
+  const cache = currentConsoleSession()?.cache;
   const member = currentUserProfile();
   return () => {
+    const session = currentConsoleSession();
     if (
       !login ||
       login !== getConsoleReaderIdentity() ||
-      session?.cache !== currentConsoleSession()?.cache ||
+      session?.cache !== cache ||
       !allowed(permissions)
     )
       return false;

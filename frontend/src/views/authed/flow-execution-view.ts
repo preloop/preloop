@@ -664,6 +664,11 @@ export class FlowExecutionView extends LitElement {
         gap: 8px;
         flex-wrap: wrap;
       }
+      @media (max-width: 640px) {
+        .header-actions {
+          flex-basis: 100%;
+        }
+      }
       /* The facts about the run live on one hairline row, not in five boxes:
          labels in the meta register, values in body ink. */
       .summary-strip {

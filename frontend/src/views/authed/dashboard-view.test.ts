@@ -48,6 +48,7 @@ describe('DashboardView', () => {
   let usersResponse: any;
   let budgetPoliciesResponse: any[];
   let budgetPoliciesFail = false;
+  let budgetPoliciesDenied: boolean;
   /** Set by a test that wants to hold the secondary pass open. */
   let aiModelsGate: Promise<void> | null;
   /** Holds `GET /api/v1/tools` so Next steps and the Tools tab can wait. */
@@ -115,6 +116,7 @@ describe('DashboardView', () => {
     seriesGate = null;
     auditCountGate = null;
     auditSecondaryGate = null;
+    budgetPoliciesDenied = false;
     mePermissions = null;
     failNext = new Map();
     extraFeatures = {};
@@ -716,6 +718,7 @@ describe('DashboardView', () => {
         }
 
         if (url.startsWith('/api/v1/budget/policies')) {
+          if (budgetPoliciesDenied) return new Response('{}', { status: 403 });
           if (budgetPoliciesFail) {
             return new Response('{}', { status: 500 });
           }
@@ -4552,6 +4555,124 @@ describe('DashboardView', () => {
       ].find((b: HTMLElement) => b.textContent?.includes(text)) as HTMLElement;
     }
 
+    it('never suggests budget setup after a refused policy read', async () => {
+      mePermissions = ['view_agents', 'manage_agents', 'manage_budgets'];
+      budgetPoliciesDenied = true;
+      const element = await mountSettled();
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'setup-budget'
+      );
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'fix-budget'
+      );
+      expect(element['unansweredInputs'].has('budget')).to.be.false;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('holds the initial checklist on a policy veto despite a cost grant', async () => {
+      mePermissions = [
+        'view_agents',
+        'manage_agents',
+        'manage_budgets',
+        'view_cost',
+      ];
+      budgetPoliciesDenied = true;
+      const element = await mountDashboard();
+      await waitUntil(
+        () =>
+          element['unansweredInputs'].has('budget') &&
+          !element['fetchingBudget'] &&
+          element['onboardingResolved']
+      );
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      expect(element['guideSteps'].map((step) => step.id)).not.to.include(
+        'setup-budget'
+      );
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('removes a pinned over-budget row when cost access is lost', async () => {
+      budgetPoliciesResponse.find(
+        (p) => p.subject_type === 'managed_agent'
+      ).current_spend_usd = 30;
+      mePermissions = ['view_agents', 'manage_budgets', 'view_cost'];
+      guideResponse!.delivery_report_enabled = false;
+      const element = await mountSettled();
+      const pins = element['pinnedSteps'];
+      await waitUntil(
+        () => pins.has('fix-budget') && pins.has('grow-delivery-report')
+      );
+      expect(stepIdsOf(element)).to.include('fix-budget');
+      element['permissions'] = ['view_agents', 'manage_budgets'];
+      await element.updateComplete;
+      await nextStepsOf(element).updateComplete;
+      expect(stepIdsOf(element)).not.to.include('fix-budget');
+      expect(pins.has('fix-budget')).to.be.false;
+      expect(stepIdsOf(element)).to.include('grow-delivery-report');
+      expect(pins.has('grow-delivery-report')).to.be.true;
+      expect(guidePatches).to.be.empty;
+    });
+
+    it('retires only the budget pins after losing access', async () => {
+      const policies = budgetPoliciesResponse;
+      budgetPoliciesResponse = [];
+      mePermissions = [
+        'view_agents',
+        'manage_agents',
+        'manage_budgets',
+        'view_cost',
+      ];
+      const element = await mountSettled();
+      const card = nextStepsOf(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const pins = element['pinnedSteps'];
+      expect(pins.has('setup-budget')).to.be.true;
+      const others = [...pins.keys()].filter((id) => id !== 'setup-budget');
+      expect(others.length).to.be.greaterThan(0);
+      const toggle = card.shadowRoot.querySelector('.next-steps-toggle');
+      toggle.click();
+      await card.updateComplete;
+      toggle.focus();
+      expect(card.expanded).to.be.true;
+      expect(card.shadowRoot.activeElement === toggle).to.be.true;
+
+      // The account can refuse independently of the grants in the profile.
+      budgetPoliciesDenied = true;
+      await element['fetchBudgetSummary']();
+      await element.updateComplete;
+      await card.updateComplete;
+      expect(nextStepsOf(element) === card).to.be.true;
+      expect(card.expanded).to.be.true;
+      expect(card.shadowRoot.activeElement === toggle).to.be.true;
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(pins.has('setup-budget')).to.be.false;
+      expect(others.every((id) => pins.has(id))).to.be.true;
+      element['openGuideTarget']({ action: 'open-budget-limits' });
+      expect(element['showBudgetDialog']).to.be.false;
+
+      budgetPoliciesDenied = false;
+      budgetPoliciesResponse = policies;
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      const budget = () =>
+        element['guideSteps'].find((step) => step.id === 'setup-budget');
+      expect(budget()?.done).to.be.true;
+      budgetPoliciesResponse = [];
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(budget()?.done).to.be.false;
+      expect(pins.has('setup-budget')).to.be.true;
+      element['permissions'] = ['view_agents', 'manage_agents', 'view_cost'];
+      await element.updateComplete;
+      await card.updateComplete;
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(pins.has('setup-budget')).to.be.false;
+      expect(others.every((id) => pins.has(id))).to.be.true;
+      expect(guidePatches).to.be.empty;
+    });
+
     it('keeps the expanded Next steps card mounted across budget refreshes', async () => {
       budgetPoliciesResponse = [];
       const element = await mountSettled();
@@ -4569,6 +4690,7 @@ describe('DashboardView', () => {
       await element.updateComplete;
       expect(nextStepsOf(element) === card, 'after a failed refresh').to.be
         .true;
+      expect(stepIdsOf(element)).to.include('setup-budget');
 
       await element['fetchBudgetSummary']();
       await settleNextSteps(element);

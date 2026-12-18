@@ -1,9 +1,13 @@
+import { setViewport } from '@web/test-runner-commands';
 import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ResourceAction } from '../../components/resource-actions';
 import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  setConsoleSession,
+} from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { FlowExecutionView } from './flow-execution-view';
 import './flow-executions-view';
@@ -126,6 +130,11 @@ describe('Classic repair retry', () => {
           const root = await dialog();
           expect(root.textContent).to.contain('automatic turns unchanged');
           expect(root.textContent).to.contain('normal spending limits');
+          // A refreshed frame for the same reader can retain the grant.
+          setConsoleSession({
+            ...currentConsoleSession()!,
+            permissions: [...permissions],
+          });
           root
             .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
             .click();
@@ -135,12 +144,24 @@ describe('Classic repair retry', () => {
         });
       }
     }
-    for (const change of ['selection', 'permission', 'identity', 'cancel']) {
+    for (const change of [
+      'selection',
+      'permission',
+      'updated grant',
+      'identity',
+      'cancel',
+    ]) {
       it(`refuses a stale ${page} confirmation after ${change}`, async () => {
         const { view, retry } = await mount(detail);
         retry.onClick?.();
         const root = await dialog();
         if (change === 'permission') permissions.splice(1);
+        if (change === 'updated grant') {
+          setConsoleSession({
+            ...currentConsoleSession()!,
+            permissions: ['view_flows'],
+          });
+        }
         if (change === 'identity')
           localStorage.setItem('accessToken', 'different-test-reader');
         if (change === 'selection') {
@@ -159,6 +180,31 @@ describe('Classic repair retry', () => {
       });
     }
   }
+
+  it('keeps the detail retry control reachable on a phone', async () => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    try {
+      await setViewport({ width: 390, height: 844 });
+      status = 'TIMED_OUT';
+      const { view } = await mount(true);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      const header = view.shadowRoot!.querySelector('view-header')!;
+      const title = header.shadowRoot!.querySelector('h1')!;
+      const host = header.querySelector('.header-actions resource-actions')!;
+      const trigger = host.shadowRoot!.querySelector<HTMLElement>(
+        'sl-button[data-action=retry],sl-button[slot=trigger]'
+      )!;
+      const rect = trigger.getBoundingClientRect();
+      const bounds = host.getBoundingClientRect();
+      expect(bounds.top).to.be.at.least(title.getBoundingClientRect().bottom);
+      expect(rect.width).to.be.greaterThan(32);
+      expect(rect.left).to.be.at.least(bounds.left - 1);
+      expect(rect.right).to.be.at.most(window.innerWidth);
+    } finally {
+      await setViewport(viewport);
+    }
+  });
 
   it('only opens a returned child of the captured flow', async () => {
     const opened: string[] = [];

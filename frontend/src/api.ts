@@ -10756,7 +10756,8 @@ export async function getBudgetPolicies(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/budget/policies${q ? '?' + q : ''}`
   );
-  if (!response.ok) throw new Error('Failed to fetch budget policies');
+  if (!response.ok)
+    throw new ApiError('Failed to fetch budget policies', response.status);
   return response.json();
 }
 
