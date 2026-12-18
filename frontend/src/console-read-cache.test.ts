@@ -1,5 +1,6 @@
 import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from './test-helpers/member-token';
 import { fetchWithAuth, invalidateApiCaches } from './api';
 import { ConsoleReadCache, type ConsoleScope } from './console-read-cache';
 
@@ -146,7 +147,7 @@ describe('ConsoleReadCache', () => {
   }
 
   it('lets a 401 read and its siblings finish through the real token refresh', async () => {
-    localStorage.setItem('accessToken', 'expired');
+    localStorage.setItem('accessToken', memberToken(1));
     localStorage.setItem('refreshToken', 'refresh');
     let releaseSibling!: () => void;
     const sibling = new Promise<void>((resolve) => (releaseSibling = resolve));
@@ -157,14 +158,18 @@ describe('ConsoleReadCache', () => {
         const auth = new Headers(init?.headers).get('Authorization');
         if (url.endsWith('/auth/refresh'))
           return new Response(
-            JSON.stringify({ access_token: 'fresh', refresh_token: 'next' }),
+            JSON.stringify({
+              access_token: memberToken(2),
+              refresh_token: 'next',
+            }),
             { status: 200 }
           );
         if (url.includes('/sibling')) {
           await sibling;
           return new Response('"sibling"', { status: 200 });
         }
-        if (auth === 'Bearer expired') return new Response('', { status: 401 });
+        if (auth === 'Bearer ' + memberToken(1))
+          return new Response('', { status: 401 });
         return new Response('"flows"', { status: 200 });
       });
     const reset = sinon.spy();
