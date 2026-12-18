@@ -1,4 +1,5 @@
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -16,6 +17,7 @@ import {
 } from './gateway-console';
 import type { TrafficRequest } from '../../spend-api';
 import { forgetPriceGapTargets } from '../../components/price-gap-fix';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 
 /** A server price gap for `alias`, as GET /console/price-gaps lists it. */
 function serverGap(
@@ -402,6 +404,32 @@ describe('gateway-console', () => {
     expect(rows[3].querySelector('td.col-cost')!.textContent).to.contain(
       'No charge'
     );
+  });
+
+  it('keeps one reachable Fix price per unpriced row across breakpoints', async () => {
+    const original = { width: innerWidth, height: innerHeight };
+    try {
+      await loadShoelaceTokens();
+      const element = await mount();
+      const rows = element.shadowRoot!.querySelectorAll('tbody tr');
+      const links = await fixLinks(rows[2]);
+      for (const width of [390, 767, 768, 820, 1023, 1024, 1280, 1440]) {
+        await setViewport({ width, height: 900 });
+        const visible = links.filter((link) => link.getClientRects().length);
+        expect(visible, `Fix price at ${width}px`).to.have.length(1);
+        const [link] = visible;
+        expect(link.textContent).to.equal('Fix price');
+        expect(link.pathname).to.equal('/console/models/model-2');
+        const rect = link.getBoundingClientRect();
+        expect(rect.left).to.be.at.least(0);
+        expect(rect.right).to.be.at.most(width);
+        link.focus();
+        expect(link.matches(':focus')).to.be.true;
+      }
+      expect(rows[3].querySelector('price-gap-fix')).to.equal(null);
+    } finally {
+      await setViewport(original);
+    }
   });
 
   it('filters by state and keeps it in the URL', async () => {

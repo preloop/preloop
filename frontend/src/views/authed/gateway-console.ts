@@ -389,6 +389,16 @@ export class GatewayConsole extends LitElement {
           display: none;
         }
       }
+      /* When Cost is hidden but Model still has a column, keep the price
+         action with the request and leave the phone metadata hidden. */
+      @media (767px < width <= 1023px) {
+        .narrow-line:has(price-gap-fix) {
+          display: block;
+        }
+        .narrow-line > span {
+          display: none;
+        }
+      }
       @media (max-width: 767px) {
         .tools {
           display: grid;
@@ -838,7 +848,9 @@ export class GatewayConsole extends LitElement {
             : name.label
         }
         <span class="narrow-line"
-          >${model} · ${fix ?? cost} · ${relative(row.timestamp)}</span
+          ><span>${model} · </span>${fix ?? cost}<span>
+            · ${relative(row.timestamp)}</span
+          ></span
         >
         <details class="rate-details">
           <summary>Key and rate</summary>
