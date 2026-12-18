@@ -72981,6 +72981,9 @@ components:
           - type: number
           - type: 'null'
           title: Prior Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
       type: object
       required:
       - matched
@@ -72992,6 +72995,7 @@ components:
       - tokens
       - cost
       - prior_cost
+      - cost_withheld
       title: DirectoryCount
       description: Independent facets and totals for the selected window.
     DirectoryPage:
@@ -73009,11 +73013,15 @@ components:
         usage_available:
           type: boolean
           title: Usage Available
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
       type: object
       required:
       - items
       - next_cursor
       - usage_available
+      - cost_withheld
       title: DirectoryPage
       description: One stable page, without count work on the client.
     DirectoryRow:
@@ -73105,6 +73113,10 @@ components:
           - type: number
           - type: 'null'
           title: Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         last_request:
           anyOf:
           - type: string

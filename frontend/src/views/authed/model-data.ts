@@ -4,6 +4,7 @@ import type { ConsoleCount, CursorSource } from '../../console-paging';
 import { ceilToMinute, resolveTimeRange } from '../../utils/time-range';
 import type { AIModelPricingResponse } from '../../types';
 import {
+  readStatus,
   SectionRefused,
   type ConsoleQuery,
   type ConsoleReadCache,
@@ -34,6 +35,7 @@ export type ModelRow = {
   requests: number | null;
   tokens: number | null;
   cost: number | null;
+  cost_withheld?: boolean;
   last_request: string | null;
   last_failure: string | null;
   verified: string | null;
@@ -49,6 +51,16 @@ export interface ModelCount extends ConsoleCount {
   requests: number | null;
   cost: number | null;
   prior_cost: number | null;
+  cost_withheld?: boolean;
+}
+
+/** Amounts belong only to the current directory read, never to saved pages. */
+export interface ModelSpend {
+  amounts: WeakMap<
+    ModelRow | ModelCount,
+    { cost: number | null; prior?: number | null }
+  >;
+  refusedSort: () => void;
 }
 
 export const priceLabels: Record<string, string> = {
@@ -145,30 +157,68 @@ export async function readPrice(
 export function modelSource(
   filters: Record<string, string>,
   range: string,
-  sort: string
+  sort: string,
+  spend?: ModelSpend
 ): CursorSource<ModelRow> {
   const { startDate, endDate } = resolveTimeRange(range, ceilToMinute());
   const params = new URLSearchParams({ ...filters, sort });
   if (startDate) params.set('start_date', startDate);
   if (endDate) params.set('end_date', endDate);
   const path = '/directory?' + params;
+  const byCost = sort === 'cost' || sort === '-cost';
+  function checkSort(withheld?: boolean): void {
+    if (byCost && withheld !== false && spend) {
+      spend.refusedSort();
+      throw new SectionRefused('Cost sort unavailable.');
+    }
+  }
+  async function read<T>(suffix: string, signal: AbortSignal): Promise<T> {
+    try {
+      const result = await readModel<T>(path + suffix, signal);
+      signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      // Retry an optional sort by name. A refusal there still ends the scope.
+      if (!signal.aborted && readStatus(error) === 403) checkSort(true);
+      throw error;
+    }
+  }
   return {
     async page(cursor, limit, signal) {
-      const response = await readModel<{
+      const response = await read<{
         items: ModelRow[];
         next_cursor: string | null;
-        usage_available: boolean;
+        cost_withheld?: boolean;
       }>(
-        path +
-          '&limit=' +
+        '&limit=' +
           limit +
           (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
         signal
       );
-      return { items: response.items, nextCursor: response.next_cursor };
+      const withheld = response.items.some((row) => row.cost_withheld === true)
+        ? true
+        : response.cost_withheld;
+      checkSort(withheld);
+      for (const row of response.items) {
+        if (withheld === false) spend?.amounts.set(row, { cost: row.cost });
+        row.cost = null;
+      }
+      return {
+        items: response.items,
+        nextCursor: response.next_cursor,
+        cost_withheld: withheld,
+      };
     },
-    count(signal) {
-      return readModel<ModelCount>(path + '&count_only=true', signal);
+    async count(signal) {
+      const count = await read<ModelCount>('&count_only=true', signal);
+      checkSort(count.cost_withheld);
+      if (count.cost_withheld === false)
+        spend?.amounts.set(count, {
+          cost: count.cost,
+          prior: count.prior_cost,
+        });
+      count.cost = count.prior_cost = null;
+      return count;
     },
   };
 }
