@@ -43,6 +43,9 @@ prompt_template: |
 
   **Step 0.1: Add Eyes Reaction**
 
+  On GitHub with Preloop-managed reactions, skip directly to Phase 1.
+  The following reaction steps apply only when the agent manages reactions.
+
   Try `update_pull_request` at most once with exactly these two arguments:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `add_reaction`: "eyes"
@@ -1148,7 +1151,8 @@ prompt_template: |
 
   **Step 8.1: Remove Eyes Reaction**
 
-  The review is complete — remove the 👀 reaction added in Phase 0.
+  If Preloop manages reactions, skip directly to Step 8.2.
+  Otherwise remove the 👀 reaction added in Phase 0.
   Use `update_pull_request` with:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `remove_reaction`: "eyes"

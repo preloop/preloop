@@ -16,6 +16,10 @@ from sqlalchemy.orm import Session
 from nats.aio.client import Client
 
 from preloop.agents.docker_lifecycle import retire_successful_agent
+from preloop.services.review_publication import (
+    github_review_prompt,
+    managed_github_reviewer,
+)
 from preloop.services.flow_handoff import wait_for_poll
 from preloop.models import models, schemas
 from preloop.models.crud import (
@@ -1818,7 +1822,13 @@ class FlowExecutionOrchestrator:
                 isinstance(merged_result, dict)
                 and str(merged_result.get("status") or "").lower() == "success"
             )
-            progress = summarize_review_progress(activities, result_confirmed=confirmed)
+            progress = summarize_review_progress(
+                activities,
+                result_confirmed=confirmed,
+                managed_reaction=managed_github_reviewer(
+                    self.flow, getattr(self, "trigger_event_data", None)
+                ),
+            )
         except Exception:
             logger.warning(
                 "Could not read the review progress of execution %s",
@@ -1876,6 +1886,53 @@ class FlowExecutionOrchestrator:
         }:
             return True
         return merged_result.get("_review_integrity") is not None
+
+    async def _review_reaction(
+        self, client: Any, *, pending: Optional[Dict[str, Any]] = None
+    ) -> Optional[Dict[str, Any]]:
+        """Best-effort indicator, scoped to the status client's triggering PR."""
+        try:
+            if self._tracker_kind(client) != "github":
+                return None
+            details = client.connection_details
+            repo = f"{details['owner']}/{details['repo']}".lower()
+            async with asyncio.timeout(6):
+                if pending is not None:
+                    eyes = pending.get("eyes")
+                    if isinstance(eyes, dict) and eyes.get("repo") == repo:
+                        await client.delete_issue_reaction_by_id(
+                            eyes["number"], eyes["id"]
+                        )
+                    return None
+                if not managed_github_reviewer(self.flow, self.trigger_event_data):
+                    return None
+                tools = self.flow.allowed_mcp_tools or []
+                if not any(
+                    (
+                        tool.get("name") or tool.get("tool_name")
+                        if isinstance(tool, dict)
+                        else tool
+                    )
+                    == "update_pull_request"
+                    for tool in tools
+                ):
+                    return None
+                payload = self.trigger_event_data.get("payload") or {}
+                number = str((payload.get("pull_request") or {}).get("number"))
+                if (
+                    not re.fullmatch(r"[1-9][0-9]*", number)
+                    or (payload.get("repository") or {}).get("full_name", "").lower()
+                    != repo
+                ):
+                    return None
+                reaction = await client.add_issue_reaction(number, "eyes")
+                # HTTP 200 means the identity already had a reaction. Only
+                # take ownership of one this execution actually created.
+                if reaction.get("created") and isinstance(reaction.get("id"), int):
+                    return {"repo": repo, "number": number, "id": reaction["id"]}
+        except Exception as exc:
+            logger.warning("GitHub review reaction unavailable: %s", type(exc).__name__)
+        return None
 
     async def _update_commit_status(
         self,
@@ -1994,6 +2051,8 @@ class FlowExecutionOrchestrator:
                 )
                 return
             claimed_final = terminal
+            if pending and pending.get("eyes"):
+                await self._review_reaction(tracker_client, pending=pending)
 
             # Log the API call we're about to make
             logger.info(
@@ -2020,7 +2079,8 @@ class FlowExecutionOrchestrator:
             if terminal:
                 self._record_final_commit_status(posted=True)
             else:
-                self._record_pending_commit_status(status_context, refname)
+                eyes = await self._review_reaction(tracker_client)
+                self._record_pending_commit_status(status_context, refname, eyes)
 
         except Exception as e:
             if claimed_final:
@@ -2057,7 +2117,10 @@ class FlowExecutionOrchestrator:
         return pending
 
     def _record_pending_commit_status(
-        self, context: str, refname: Optional[str]
+        self,
+        context: str,
+        refname: Optional[str],
+        eyes: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Remember the pending status so a terminal path can replace it."""
         execution = getattr(self, "execution_log", None)
@@ -2070,6 +2133,7 @@ class FlowExecutionOrchestrator:
                 sha=self._commit_sha,
                 context=context,
                 refname=refname,
+                eyes=eyes,
             )
         except Exception:
             self.db.rollback()
@@ -2556,6 +2620,9 @@ class FlowExecutionOrchestrator:
         self._ensure_resolvers_registered()
 
         prompt_template = self.flow.prompt_template
+        managed_reviewer = managed_github_reviewer(self.flow, self.trigger_event_data)
+        if managed_reviewer:
+            prompt_template = github_review_prompt(prompt_template)
         # Raw placeholder text -> what replaces it. Applied in one pass at the
         # end, so a resolved value is never itself scanned for placeholders.
         replacements: Dict[str, str] = {}
@@ -2679,7 +2746,8 @@ class FlowExecutionOrchestrator:
         # Existing reviewer clones can still carry an earlier preset prompt.
         # Apply the tool contract at runtime without editing the saved template.
         if (
-            self._review_publication_required()
+            not managed_reviewer
+            and self._review_publication_required()
             and not getattr(self.flow, "prompt_customized", False)
             and "<!-- preloop-review:flow-id:pr-reviewer -->" in prompt_template
         ):

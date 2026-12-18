@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The GitHub Pull Request Reviewer skips title and description edits after a
+  successful review of the same head. Preloop handles the 👀 reaction and
+  keeps placeholder writes out of the reviewer’s PR updates.
 - Reviewer flows skip standalone review-start notices and placeholder titles.
   Unchanged GitHub updates now explain how to submit the final review.
 - Cancelled requests (HTTP 499) no longer raise a $0 pricing alert. Their
