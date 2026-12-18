@@ -61253,7 +61253,7 @@ components:
           type: integer
           title: Zero Priced Request Count
           description: Requests that consumed tokens and recorded zero cost, excluding
-            subscription-covered requests.
+            subscription-covered requests and client cancellations (HTTP 499).
           default: 0
         failed_request_count:
           type: integer

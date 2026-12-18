@@ -126,10 +126,12 @@ to scan the whole table. A reprice rewrites its whole range and had the same
 effect until the next vacuum.
 
 The per-model breakdown also reports requests priced at exactly $0, leaving
-out subscription traffic, which is $0 on purpose. `cost_source` is not in the
+out subscriptions and client cancellations (HTTP 499). A cancelled stream can
+have an input estimate even when the provider sent no final usage. Its
+request, tokens and cost still count in the totals. `cost_source` is not in the
 totals indexes, so that count has its own covering partial index,
-`ix_api_usage_customer_zero_priced` (`account_id`, `timestamp`, including the
-model identity, only zero-priced rows whose `cost_source` is not
+`ix_api_usage_customer_zero_status` (`account_id`, `timestamp`, including the
+model identity and HTTP status, only zero-priced rows whose `cost_source` is not
 `subscription`). The count must not be derived by subtracting subscription
 rows: on an account that routes subscriptions through the gateway those are
 most of the traffic, and reading them through

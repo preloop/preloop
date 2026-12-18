@@ -3126,14 +3126,50 @@ async def update_pull_request(
     tracker_client = await _pull_request_client(
         db, current_user, project_obj, pull_request
     )
-    receipt_execution_id = (
-        _review_receipt_execution_id(db, current_user) if review_action else None
-    )
+    receipt_execution_id = _review_receipt_execution_id(db, current_user)
+    # Some agents serialize an omitted optional field as the literal "null".
+    # Never rename the PR to that placeholder during a flow. Preserve any
+    # actual review, reaction or other field in the same call.
+    if (
+        receipt_execution_id
+        and title is not None
+        and title.strip().casefold() in {"", "null"}
+    ):
+        title = None
     receipt_repository = _review_receipt_repository(
         project_path, owner, repo, project_obj
     )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()
+
+    def unchanged() -> UpdatePullRequestResponse:
+        return UpdatePullRequestResponse(
+            pull_request_id=pr_number,
+            status="unchanged",
+            message="No change needed. Do not repeat this call. No review was submitted. "
+            "Read with get_pull_request and use review_action only for the final review. "
+            "For a reaction, use add_reaction or remove_reaction without metadata.",
+        )
+
+    if (
+        receipt_execution_id
+        and not any(
+            (review_action, review_body, review_comments, add_reaction, remove_reaction)
+        )
+        and all(
+            value is None
+            for value in (
+                title,
+                description,
+                state,
+                labels,
+                assignees,
+                reviewers,
+                draft,
+            )
+        )
+    ):
+        return unchanged()
 
     def record_receipt(provider: str, head_sha: Any, review_id: Any) -> None:
         if not review_action:
@@ -3431,6 +3467,10 @@ async def update_pull_request(
                     labels=labels,
                     draft=draft,
                 )
+                if receipt_execution_id and pr_data.get("metadata_unchanged") is True:
+                    has_updates = False
+                    if not (review_action or add_reaction or remove_reaction):
+                        return unchanged()
                 result_id = result_id or pr_data.get("id")
                 result_url = result_url or pr_data.get("url")
                 logger.info(f"Successfully updated pull request {pr_number}")

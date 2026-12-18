@@ -207,7 +207,7 @@ def test_subscription_totals_use_sparse_index_in_generic_plan(
     assert "Index Scan using ix_api_usage_gateway_subscription" in plan, plan
 
 
-ZERO_PRICED = "ix_api_usage_customer_zero_priced"
+ZERO_PRICED = "ix_api_usage_customer_zero_status"
 
 
 def test_zero_priced_count_reads_only_its_own_index(
@@ -254,6 +254,8 @@ def test_zero_priced_index_is_built_valid(db_session: Session) -> None:
     ).one()
     assert valid is True
     assert '(account_id, "timestamp")' in definition
-    assert "INCLUDE (ai_model_id, model_alias, provider_name)" in definition
+    assert (
+        "INCLUDE (ai_model_id, model_alias, provider_name, status_code)" in definition
+    )
     for clause in ("governance_", "replay_validation", "IS DISTINCT FROM"):
         assert clause in definition, definition

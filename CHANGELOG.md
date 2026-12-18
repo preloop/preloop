@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reviewer flows skip standalone review-start notices and placeholder titles.
+  Unchanged GitHub updates now explain how to submit the final review.
+- Cancelled requests (HTTP 499) no longer raise a $0 pricing alert. Their
+  tokens, costs and failure counts remain in the usage totals.
+
 - Issue implementation follow-ups reuse the published pull request branch.
   A failed repair runtime without a saved session stops with the review
   pending. Reviewer progress notices and failed Preloop statuses on GitHub
