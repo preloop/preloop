@@ -531,3 +531,12 @@ def test_azure_review_identity_and_iteration_contract(preset: dict) -> None:
     assert "do not also post a separate review notice" in prompt
     assert "in `review_body` and every file finding body" in prompt
     assert 'never require an author named "preloop"' in prompt
+
+
+def test_reviewer_does_not_publish_progress_or_repeat_writes(prompt: str) -> None:
+    start = prompt.split("PHASE 0:", 1)[1].split("PHASE 1:", 1)[0]
+    assert "at most once" in start
+    assert "Never post a progress review" in start
+    assert "omit unchanged fields" in start
+    assert "Never repeat an identical write" in start
+    assert "Continue to Phase 1 even if the call fails" in start

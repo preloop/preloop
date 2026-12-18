@@ -2567,13 +2567,16 @@ class GitHubTracker(BaseTracker):
 
             pr_path = f"/repos/{owner}/{repo}/pulls/{pr_number}"
 
-            # Only PATCH the PR if there's data to update
-            # An empty PATCH can result in 422 errors
-            if update_data:
-                pr_data = await self._request("PATCH", pr_path, data=update_data)
-            else:
-                # Just fetch current PR data for assignee/reviewer updates
-                pr_data = await self._request("GET", pr_path)
+            # Reviewers sometimes echo the existing title and state alongside
+            # a review. Avoid generating a PR edit event for unchanged fields.
+            pr_data = await self._request("GET", pr_path)
+            changes = {
+                key: value
+                for key, value in update_data.items()
+                if value != pr_data.get(key)
+            }
+            if changes:
+                pr_data = await self._request("PATCH", pr_path, data=changes)
 
             # Update assignees if provided
             # Note: GitHub's POST endpoint only adds assignees, it doesn't replace.

@@ -1364,6 +1364,26 @@ class TestGitHubTrackerReactions(IsolatedAsyncioTestCase):
 class TestGitHubTrackerPullRequestUpdates(IsolatedAsyncioTestCase):
     """Tests for PR update functionality including assignees/reviewers."""
 
+    async def test_update_pull_request_only_writes_changed_fields(self) -> None:
+        tracker = GitHubTracker(str(uuid4()), "test-token", {"owner": "o", "repo": "r"})
+        current = {
+            "id": 123,
+            "number": 42,
+            "title": "Title",
+            "body": "Summary",
+            "state": "open",
+            "html_url": "https://github.com/o/r/pull/42",
+        }
+        with patch.object(tracker, "_request", return_value=current) as request:
+            await tracker.update_pull_request(
+                "42", title="Title", state="open", description="Summary"
+            )
+            request.assert_awaited_once_with("GET", "/repos/o/r/pulls/42")
+            await tracker.update_pull_request("42", title="Title", description="New")
+            request.assert_awaited_with(
+                "PATCH", "/repos/o/r/pulls/42", data={"body": "New"}
+            )
+
     @patch("preloop.sync.trackers.github.httpx.AsyncClient")
     async def test_update_pull_request_empty_assignees_clears_all(
         self, mock_client_class

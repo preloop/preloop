@@ -406,3 +406,42 @@ def test_receipt_repository_keeps_numeric_id_without_resolved_path():
     # rather than inventing a target.
     project = SimpleNamespace(identifier="4242", slug=None)
     assert mcp._review_receipt_repository("4242", None, None, project) == "4242"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["Starting review", "Review in progress…"])
+async def test_progress_review_cannot_publish_or_edit_pr(body: str) -> None:
+    tracker = _github_tracker()
+    target = {
+        "pr_number": "7",
+        "owner": "example-org",
+        "repo": "example-repo",
+        "project_path": "example-org/example-repo",
+        "platform": "github",
+    }
+    with (
+        patch.object(mcp, "_flow_run_trigger_project_id", return_value=None),
+        patch.object(
+            mcp, "_resolve_pull_request_target", return_value=(MagicMock(), target)
+        ),
+        patch.object(mcp, "_pull_request_client", return_value=tracker),
+        patch.object(mcp, "_review_receipt_execution_id", return_value="run"),
+        patch.object(mcp, "_record_review_receipt") as record,
+        pytest.raises(HTTPException) as error,
+    ):
+        await _call(
+            MagicMock(),
+            MagicMock(),
+            tracker,
+            "run",
+            review_action="comment",
+            review_body=body,
+            review_comments=[],
+            title="Existing",
+            state="open",
+        )
+    assert error.value.status_code == 400
+    assert "get_pull_request" in error.value.detail
+    tracker.submit_pull_request_review.assert_not_called()
+    tracker.update_pull_request.assert_not_called()
+    record.assert_not_called()
