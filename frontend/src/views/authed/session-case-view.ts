@@ -262,6 +262,13 @@ export function sessionFacts(
         ? 'Cost not metered'
         : 'Est. ' + formatEstimate(row.estimated_cost, 'USD')
     );
+  } else if (cost.visible) {
+    if (!cost.metered) facts.push('Cost not metered');
+    else if (cost.currency === 'MIXED') facts.push('Multiple currencies');
+    else if (cost.estimated_cost === null) facts.push('Price unknown');
+    else
+      facts.push('Est. ' + formatEstimate(cost.estimated_cost, cost.currency));
+  }
   const controller = controllerLabel(row);
   if (controller) facts.push(controller);
   return facts;
