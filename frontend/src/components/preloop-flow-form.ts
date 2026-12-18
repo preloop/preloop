@@ -884,15 +884,21 @@ export class PreloopFlowForm extends LitElement {
     this.syncUnloadGuard();
   }
 
+  // The dialog host and pending replies can outlive the mounted draft.
+  private formLifetime = new AbortController();
+
   async confirmLeave(): Promise<boolean> {
     if (!this.isDirty) return true;
+    const { signal } = this.formLifetime;
     const confirmed = await confirmDialog({
+      signal,
       title: 'Discard unsaved changes?',
       message: 'Your flow has unsaved changes.',
       detail: 'Leave without saving these changes?',
       confirmLabel: 'Discard changes',
       variant: 'danger',
     });
+    if (signal.aborted) return false;
     if (confirmed) this.markSaved();
     return confirmed;
   }
@@ -1391,6 +1397,8 @@ export class PreloopFlowForm extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    if (this.formLifetime.signal.aborted)
+      this.formLifetime = new AbortController();
     this.addEventListener(
       'github-oauth-starting',
       this.handleGithubOauthStarting
@@ -1401,6 +1409,7 @@ export class PreloopFlowForm extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.formLifetime.abort();
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.unloadRegistered = false;
     this.removeEventListener(
@@ -1426,6 +1435,7 @@ export class PreloopFlowForm extends LitElement {
   }
 
   async loadReferenceData() {
+    const { signal } = this.formLifetime;
     this._loadingReferenceData = true;
 
     // Restore saved state if returning from OAuth
@@ -1548,6 +1558,7 @@ export class PreloopFlowForm extends LitElement {
           : undefined,
       ]);
 
+      if (signal.aborted) return;
       if (flowsResult.ok) {
         this.accountFlows = flowsResult.flows;
         this.accountFlowsComplete = !flowsResult.truncated;
@@ -1701,11 +1712,15 @@ export class PreloopFlowForm extends LitElement {
         this.formError = 'Could not load choices. Go back and try again.';
       else console.error('Failed to load reference data for flow form:', e);
     } finally {
-      this._loadingReferenceData = false;
-      await this.updateComplete;
-      this.markSaved(this.restoredSnapshot ?? this.formFingerprint());
-      this.restoredSnapshot = null;
-      this.requestUpdate();
+      if (!signal.aborted) {
+        this._loadingReferenceData = false;
+        await this.updateComplete;
+        if (!signal.aborted) {
+          this.markSaved(this.restoredSnapshot ?? this.formFingerprint());
+          this.restoredSnapshot = null;
+          this.requestUpdate();
+        }
+      }
     }
   }
 
@@ -2386,14 +2401,16 @@ export class PreloopFlowForm extends LitElement {
   private async removeGitRepository(
     repository: GitCloneRepository
   ): Promise<void> {
+    const { signal } = this.formLifetime;
     const confirmed = await confirmDialog({
+      signal,
       title: 'Remove repository',
       message: `Remove the checkout at ${repository.clone_path}?`,
       detail: 'The change takes effect when you save the flow.',
       confirmLabel: 'Remove repository',
       variant: 'danger',
     });
-    if (!confirmed) return;
+    if (!confirmed || signal.aborted) return;
     const config = this.flow.git_clone_config!;
     config.repositories = config.repositories?.filter(
       (repo: GitCloneRepository) => repo !== repository
@@ -3117,13 +3134,16 @@ export class PreloopFlowForm extends LitElement {
       // dispatched. A listener that never calls it ends the busy state here.
       const pending: Promise<unknown>[] = [];
       const submittedSnapshot = this.formFingerprint();
+      const { signal } = this.formLifetime;
       this.dispatchEvent(
         new CustomEvent('flow-submit', {
           bubbles: true,
           composed: true,
           detail: {
             flow: this.reviewedFields(payload, submittedSnapshot),
-            markSaved: () => this.markSaved(submittedSnapshot),
+            markSaved: () => {
+              if (!signal.aborted) this.markSaved(submittedSnapshot);
+            },
             waitUntil: (work: Promise<unknown>) => {
               pending.push(Promise.resolve(work));
             },
@@ -3135,6 +3155,7 @@ export class PreloopFlowForm extends LitElement {
         // Continue only previews a draft. The review host calls markSaved
         // after the conditional save, so Back still compares to the original.
         if (
+          !signal.aborted &&
           !this.newEditor &&
           !this.formError &&
           outcomes.every((result) => result.status === 'fulfilled')
