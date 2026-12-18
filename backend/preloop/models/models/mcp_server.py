@@ -56,6 +56,10 @@ class MCPServer(Base):
         String(16), default="shared", server_default="shared"
     )
 
+    agent_key_header: Mapped[str] = mapped_column(
+        String(128), default="Authorization", server_default="Authorization"
+    )
+
     # Authentication configuration
     auth_type: Mapped[str] = mapped_column(
         String(50), nullable=False, default="none"

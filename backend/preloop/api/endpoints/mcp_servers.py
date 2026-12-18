@@ -223,6 +223,7 @@ async def create_mcp_server(
                 "url": new_server.url,
                 "transport": new_server.transport,
                 "connection_mode": server_data.connection_mode,
+                "agent_key_header": server_data.agent_key_header,
                 "auth_type": new_server.auth_type,
                 "auth_config": new_server.auth_config,
                 "tool_prefix": new_server.tool_prefix,

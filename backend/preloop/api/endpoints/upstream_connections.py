@@ -234,7 +234,9 @@ def set_assignment(
             key_id=principal_id if kind == "key" else None,
             mode=payload.mode,
             user_id=payload.user_id,
-            token=payload.token.get_secret_value() if payload.token else None,
+            token=payload.token.get_secret_value()
+            if payload.token is not None
+            else None,
         )
     except connections.ConnectionUnavailableError as error:
         raise HTTPException(422, str(error)) from None
@@ -283,7 +285,7 @@ def authorize_service(
 
     require_admin(db, current_user)
     assignment = get_assignment(kind, principal_id, server, current_user, db)
-    if assignment["mode"] != "service":
+    if assignment["mode"] != "service" or assignment["credential_kind"] != "oauth":
         raise HTTPException(404, "Service connection unavailable.")
     selector = {"agent_id" if kind == "agent" else "api_key_id": principal_id}
     row = connections.owned(db, server, selector)
