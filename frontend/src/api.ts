@@ -614,8 +614,8 @@ export interface AuthFetchOptions extends RequestInit {
   isCurrent?: () => boolean;
   /** Revalidate a scoped operation before replaying a rejected request. */
   verifySession?: () => Promise<boolean>;
-  /** A reviewed write must not be replayed under a refreshed session. */
-  retryAuth?: boolean;
+  /** 'step-up' permits only an explicit challenge followed by revalidation. */
+  retryAuth?: boolean | 'step-up';
 }
 
 /**
@@ -950,11 +950,13 @@ async function performFetchWithAuth(
       if (!(await requestStepUp(errorData.detail.methods || ['enroll'])))
         return response;
       // A reviewed write needs another explicit action after step-up.
-      if (noReplay) return response;
+      if (noReplay || (retryAuth === 'step-up' && !verifySession))
+        return response;
       return retryWith(localStorage.getItem('accessToken'));
     }
     if (
       noReplay ||
+      retryAuth === 'step-up' ||
       ['invalid_code', 'challenge_expired', 'challenge_locked'].includes(
         errorData?.detail?.code
       ) ||
@@ -12460,13 +12462,14 @@ export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
   expectedRules?: Record<string, { id: string; action: string } | null>,
-  readOnlyPreset?: boolean
+  readOnlyPreset?: boolean,
+  options?: Pick<AuthFetchOptions, 'retryAuth'>
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
-      retryAuth: !readOnlyPreset,
+      retryAuth: !readOnlyPreset && options?.retryAuth !== false,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         rules,

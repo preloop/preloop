@@ -1,3 +1,4 @@
+import { memberToken, renewMember } from '../../test-helpers/member-token';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
@@ -6,6 +7,8 @@ import {
 } from '../../test-helpers/console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { Router, type RouterLocation } from '../../router';
 import {
   resetConsolePreferencesForTest,
@@ -314,11 +317,12 @@ describe('Shared rule page', () => {
       );
     return JSON.parse(request!.args[1].body);
   }
-  function reader(extra: string[] = []): void {
+  function reader(extra: string[] = [], person_id?: string): void {
     overrides.features = { features: { rbac: true } };
     overrides['auth/users/me'] = {
       id: 'reader',
       account_id: 'account',
+      person_id,
       permissions: [
         'view_tools',
         'view_policies',
@@ -356,6 +360,201 @@ describe('Shared rule page', () => {
       .find((call) => String(call.args[0]).endsWith('/policies/proposals'));
     return JSON.parse(post!.args[1].body);
   }
+
+  for (const enabled of [false, true]) {
+    it(`keeps an advanced rule through a 401 profile renewal (new frame ${enabled})`, async () => {
+      localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+      localStorage.setItem('refreshToken', 'initial');
+      const cache = startTestSession(enabled, 'viewer');
+      try {
+        const page = await mount(url + '&editor=advanced&step=check');
+        const me = fetch.withArgs('/api/v1/auth/users/me');
+        me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+        const renew = fetch
+          .withArgs('/api/v1/auth/refresh')
+          .callsFake(async () =>
+            Response.json({
+              access_token: memberToken(2, 'viewer'),
+              refresh_token: 'next',
+            })
+          );
+        click(page, 'Save rule');
+        await settled(page);
+        expect(renew.calledOnce).to.be.true;
+        expect(cache.disposed).to.be.false;
+        expect(writes()).to.deep.equal([
+          'auth/refresh',
+          'tool-configurations/configured/access-rules',
+        ]);
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('retains the focused rule draft across membership renewal', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+    const page = await mount(url + '&step=check');
+    const root = page.shadowRoot!;
+    const field = root.querySelector('textarea')!;
+    input(field, 'Review this action');
+    field.focus();
+    field.setSelectionRange(2, 6);
+    renewMember(memberToken(2, 'viewer'));
+    await page.updateComplete;
+    expect(root.querySelector('textarea') === field).to.be.true;
+    expect(root.activeElement === field).to.be.true;
+    expect([field.selectionStart, field.selectionEnd]).to.deep.equal([2, 6]);
+    click(page, 'Save rule');
+    await settled(page);
+    expect(writes()).to.deep.equal([
+      'tool-configurations/configured/access-rules',
+    ]);
+    expect(await saved('/access-rules')).to.include({
+      description: 'Review this action',
+    });
+  });
+
+  it('finishes verification once after membership renewal during the profile read', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+    const page = await mount(url + '&step=check');
+    const me = fetch.withArgs('/api/v1/auth/users/me');
+    me.onCall(me.callCount).callsFake(async (path) => {
+      renewMember(memberToken(2, 'viewer'));
+      return respond(path);
+    });
+    click(page, 'Save rule');
+    click(page, 'Save rule');
+    await settled(page);
+    expect(writes()).to.deep.equal([
+      'tool-configurations/configured/access-rules',
+    ]);
+    expect(me.callCount).to.be.at.least(3);
+    expect(go.calledOnce).to.be.true;
+  });
+
+  it('ignores a late initial profile after renewal', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+    let finish!: (response: Response) => void;
+    const me = fetch.withArgs('/api/v1/auth/users/me');
+    me.onFirstCall().returns(
+      new Promise<Response>((resolve) => (finish = resolve))
+    );
+    const page = await fixture<ToolRulePage>(
+      html`<tool-rule-page></tool-rule-page>`
+    );
+    enter(page, url + '&step=check');
+    await waitUntil(() => me.called);
+    renewMember(memberToken(2, 'viewer'));
+    await waitUntil(() => !!page.shadowRoot!.querySelector('textarea'));
+    finish(Response.json({ permissions: [] }));
+    await page.updateComplete;
+    click(page, 'Save rule');
+    await settled(page);
+    expect(go.calledOnce).to.be.true;
+    expect(writes()).to.have.length(1);
+  });
+
+  it('settles a submitted rule once when the response crosses renewal', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+    const page = await mount(url + '&step=check');
+    const save = fetch.withArgs(
+      '/api/v1/tool-configurations/configured/access-rules'
+    );
+    save.callsFake(async () => {
+      renewMember(memberToken(2, 'viewer'));
+      return Response.json({});
+    });
+    click(page, 'Save rule');
+    await settled(page);
+    expect(go.calledOnce).to.be.true;
+    expect(save.callCount).to.equal(1);
+  });
+
+  for (const [label, next] of [
+    ['account', memberToken(2, 'viewer', 'different')],
+    ['subject', memberToken(2, 'different')],
+    ['malformed token', 'unreadable'],
+    ['missing subject', memberToken(2, '')],
+    ['logout', ''],
+  ]) {
+    it('does not trust a refresh label after a changed ' + label, async () => {
+      localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+      const page = await mount(url + '&step=check');
+      const save =
+        page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+      if (next) localStorage.setItem('accessToken', next);
+      else localStorage.removeItem('accessToken');
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+      await page.updateComplete;
+      save.click();
+      expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+      expect(writes()).to.be.empty;
+    });
+  }
+
+  it('waits for renewed rule authority even if the previous check succeeds', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+    const page = await mount(url + '&step=check');
+    const me = fetch.withArgs('/api/v1/auth/users/me');
+    me.onCall(me.callCount).callsFake(async (path) => {
+      const previous = await respond(path);
+      overrides['auth/users/me'] = {
+        id: 'viewer',
+        account_id: 'account',
+        permissions: ['manage_tools'],
+      };
+      renewMember(memberToken(2, 'viewer'));
+      return previous;
+    });
+    click(page, 'Save rule');
+    await settled(page);
+    expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+    expect(writes()).to.be.empty;
+  });
+
+  it('retires the rule on a new access revision while renewal is pending', async () => {
+    localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+    const publish = (accessRevision: string): void =>
+      setConsoleSession({
+        enabled: false,
+        permissions: [
+          'manage_tools',
+          'view_tools',
+          'manage_policies',
+          'view_policies',
+        ],
+        cache: new ConsoleReadCache({
+          account: 'account',
+          person: 'viewer',
+          effectivePerson: 'viewer',
+          scope: 'test',
+          accessRevision,
+        }),
+      });
+    publish('initial');
+    try {
+      const page = await mount(url + '&step=check');
+      let finish!: (response: Response) => void;
+      const me = fetch.withArgs('/api/v1/auth/users/me');
+      me.onCall(me.callCount).returns(
+        new Promise<Response>((resolve) => (finish = resolve))
+      );
+      renewMember(memberToken(2, 'viewer'));
+      await waitUntil(() => me.callCount === 2);
+      click(page, 'Save rule');
+      publish('changed');
+      finish(await respond('/api/v1/auth/users/me'));
+      await settled(page);
+      expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+      expect(writes()).to.be.empty;
+      expect(go.called).to.be.false;
+    } finally {
+      setConsoleSession(null);
+    }
+  });
 
   it('keeps all controls out until a current profile resolves and denies an empty grant set', async () => {
     reader();
@@ -678,24 +877,31 @@ describe('Shared rule page', () => {
     }
   });
 
-  it('keeps a different account out of a shared editor on first load', async () => {
-    startTestSession(true, 'reader', 'other');
-    try {
-      reader(['view_approvals']);
-      const page = await fixture<ToolRulePage>(
-        html`<tool-rule-page></tool-rule-page>`
+  for (const mismatch of ['account', 'person']) {
+    it(`keeps a different ${mismatch} out of a shared editor on first load`, async () => {
+      startTestSession(
+        true,
+        'reader',
+        mismatch === 'account' ? 'other' : 'account'
       );
-      enter(page, url + '&editor=advanced&step=check');
-      await waitUntil(() =>
-        page.shadowRoot!.textContent!.includes('session changed')
-      );
-      expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
-      expect(fetch.getCalls().some((c) => String(c.args[0]).endsWith('/tools')))
-        .to.be.false;
-    } finally {
-      endTestSession();
-    }
-  });
+      try {
+        reader(['view_approvals'], mismatch === 'person' ? 'other' : undefined);
+        const page = await fixture<ToolRulePage>(
+          html`<tool-rule-page></tool-rule-page>`
+        );
+        enter(page, url + '&editor=advanced&step=check');
+        await waitUntil(() =>
+          page.shadowRoot!.textContent!.includes('session changed')
+        );
+        expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+        expect(
+          fetch.getCalls().some((c) => String(c.args[0]).endsWith('/tools'))
+        ).to.be.false;
+      } finally {
+        endTestSession();
+      }
+    });
+  }
 
   it('rejects a renewed write instead of replaying the old edit as another user', async () => {
     reader(['view_approvals']);

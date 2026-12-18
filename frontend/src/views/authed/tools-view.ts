@@ -1,3 +1,5 @@
+import { EditorSession } from '../../utils/editor-session';
+import { editorIdentity } from '../../utils/rule-editor-review';
 import {
   approvalWarning,
   canReviewPreset,
@@ -6,6 +8,7 @@ import {
   enabledPresetTool,
   expectedRules,
   presetSnapshot,
+  presetService,
   presetVerified,
   renderReadPreset,
   saveReadPreset,
@@ -1047,7 +1050,6 @@ export class ToolsView extends LitElement {
   /** Wait for the shell's choice before consulting the classic remembered tab. */
   connectedCallback(): void {
     super.connectedCallback();
-    window.addEventListener('auth-change', this._clearPreset);
     this.initialized = false;
     this.disposed = false;
     this.releaseApi = onApiCachesInvalidated((reason) => {
@@ -1244,7 +1246,6 @@ export class ToolsView extends LitElement {
     this.unsubscribeScope?.();
     this.unsubscribeFrame?.();
     this.releaseApi?.();
-    window.removeEventListener('auth-change', this._clearPreset);
     this._clearPreset();
     window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
@@ -1387,10 +1388,43 @@ export class ToolsView extends LitElement {
     this.editingPolicy = null;
   }
 
-  private _clearPreset = (): void => {
-    this.presetReady = false;
+  private review?: EditorSession;
+
+  private _watchReview(server: MCPServer): EditorSession {
+    this.review?.dispose();
+    const member = this.currentUser;
+    this.review = new EditorSession(async (review) => {
+      const [profile, servers] = await Promise.all([
+        getUserProfile(),
+        getMCPServers({ cache: 'no-store' }),
+      ]);
+      const matches = servers.filter((row) => row.id === server.id);
+      const current: MCPServer = matches[0];
+      return (
+        !!member &&
+        review.matches(profile) &&
+        editorIdentity(member) === editorIdentity(profile) &&
+        canWriteToolRules(profile.permissions) &&
+        matches.length === 1 &&
+        !current.is_shared &&
+        !current.read_only &&
+        (!current.account_id || current.account_id === profile.account_id) &&
+        presetService(current) === presetService(server)
+      );
+    }, this._clearPreset);
+    return this.review;
+  }
+
+  private _endReview(): void {
+    this.review?.dispose();
+    this.review = undefined;
     this.accessServer = null;
     this.suggestRulesFor = null;
+  }
+
+  private _clearPreset = (): void => {
+    this._endReview();
+    this.presetReady = false;
     this.accessError = '';
   };
 
@@ -1405,7 +1439,8 @@ export class ToolsView extends LitElement {
 
   private async loadData(
     setRead?: Promise<ToolSet[]>,
-    forPreset = false
+    forPreset = false,
+    fresh: () => boolean = () => true
   ): Promise<void> {
     if (this.directorySession) {
       this.renderRoot
@@ -1436,7 +1471,11 @@ export class ToolsView extends LitElement {
     const agents = getAccountAgents({ limit: 100 });
     void agents
       .then((response) => {
-        if (generation === this.toolsLoadGeneration && !this.toolsDenied) {
+        if (
+          fresh() &&
+          generation === this.toolsLoadGeneration &&
+          !this.toolsDenied
+        ) {
           this.importAgents = response.items || [];
         }
       })
@@ -1518,7 +1557,7 @@ export class ToolsView extends LitElement {
         )?.catch(() => null),
       ]);
 
-      if (generation !== this.toolsLoadGeneration) return;
+      if (!fresh() || generation !== this.toolsLoadGeneration) return;
       if (!currentUser?.id || currentUser.enroll_only) {
         this.retireTools();
         return;
@@ -1527,7 +1566,9 @@ export class ToolsView extends LitElement {
       if (
         session &&
         (currentUser.id !== session.cache.scope.effectivePerson ||
-          currentUser.account_id !== session.cache.scope.account)
+          currentUser.account_id !== session.cache.scope.account ||
+          (currentUser.person_id ?? currentUser.id) !==
+            session.cache.scope.person)
       ) {
         this.retireTools();
         return;
@@ -1557,7 +1598,8 @@ export class ToolsView extends LitElement {
       const resolved = Array.isArray(servers)
         ? await withMemberStates(servers, signal, currentUser)
         : null;
-      if (signal.aborted || generation !== this.toolsLoadGeneration) return;
+      if (!fresh() || signal.aborted || generation !== this.toolsLoadGeneration)
+        return;
       const changedViewer =
         this.currentUser?.id !== currentUser.id ||
         this.currentUser?.account_id !== currentUser.account_id ||
@@ -1697,7 +1739,7 @@ export class ToolsView extends LitElement {
       // Same for the native-approvals defaults card: best-effort side data.
       void this._loadGovernanceDefaults(agents);
     } catch (err: unknown) {
-      if (generation !== this.toolsLoadGeneration) return;
+      if (!fresh() || generation !== this.toolsLoadGeneration) return;
       this.clearTools();
       this.toolsDenied = true;
       this.setupError =
@@ -1960,6 +2002,7 @@ export class ToolsView extends LitElement {
     if (!server) return;
     this.accessError = '';
     this.presetSaved = null;
+    this._watchReview(server);
     this.suggestRulesFor = { server, waitSeconds: 45, authoring: true };
   }
 
@@ -1974,7 +2017,7 @@ export class ToolsView extends LitElement {
 
   private _openBulkRule(server: MCPServer) {
     this.bulkServer = server;
-    this.suggestRulesFor = null;
+    this._endReview();
     this.bulkSelected = new Set();
     this.bulkFilter = '';
     this.bulkAction = 'require_approval';
@@ -1988,10 +2031,11 @@ export class ToolsView extends LitElement {
     this.accessError = '';
     this.presetOnly = entry === 'preset';
     this.presetSaved = null;
+    const review = this._watchReview(server);
     this.accessServer = server;
     this.codeModeServerId = null;
     if (this.presetOnly) {
-      void this.loadData(undefined, true);
+      void this._readInventory(review);
       return;
     }
     // Code inspection fetches its own suggestions when mounted.
@@ -2140,8 +2184,7 @@ export class ToolsView extends LitElement {
 
   private async _closePreset(): Promise<void> {
     const id = this.presetOnly && this.accessServer?.id;
-    this.accessServer = null;
-    this.suggestRulesFor = null;
+    this._endReview();
     if (!id) return;
     await this.updateComplete;
     this.shadowRoot
@@ -2155,8 +2198,12 @@ export class ToolsView extends LitElement {
   /** After a successful write, retry only the read until the rules are visible. */
   private async _reloadPreset(server: MCPServer): Promise<void> {
     const saved = this.presetSaved;
-    await this.loadData(undefined, true);
+    const review = this.review;
+    if (!review) return;
+    const generation = await this._readInventory(review);
     if (
+      review !== this.review ||
+      generation !== this.toolsLoadGeneration ||
       !saved ||
       saved !== this.presetSaved ||
       !this.presetReady ||
@@ -2164,10 +2211,24 @@ export class ToolsView extends LitElement {
     )
       return;
     const current = this.mcpServers.find((row) => row.id === server.id);
-    if (!current || !completeInventory(current, this.tools)) return;
+    if (
+      !current ||
+      presetService(current) !== presetService(server) ||
+      !completeInventory(current, this.tools)
+    )
+      return;
     if (!presetVerified(this._presetTools(current), saved)) return;
     this._reportSavedRules(saved, current);
     await this._closePreset();
+  }
+
+  private _readInventory(review: EditorSession): Promise<number | undefined> {
+    return review.read(async (fresh) => {
+      const check = this.loadData(undefined, true, fresh);
+      const load = this.toolsLoadGeneration;
+      await check;
+      return load;
+    });
   }
 
   private async _applyReadPreset(
@@ -2176,7 +2237,9 @@ export class ToolsView extends LitElement {
     reviewer: string | null
   ): Promise<void> {
     const target = this.accessServer ?? this.suggestRulesFor?.server;
+    const review = this.review;
     if (
+      !review ||
       target?.id !== server.id ||
       this.accessSaving ||
       this.checkingPreset ||
@@ -2188,10 +2251,15 @@ export class ToolsView extends LitElement {
     const stillOpen = (): boolean => {
       if (
         !this.isConnected ||
+        review !== this.review ||
         target !== (this.accessServer ?? this.suggestRulesFor?.server)
       )
         return false;
-      if (!reviewer || reviewer !== getConsoleAuthIdentity()) {
+      if (
+        !review.current ||
+        !reviewer ||
+        reviewer !== getConsoleAuthIdentity()
+      ) {
         this._clearPreset();
         return false;
       }
@@ -2201,9 +2269,7 @@ export class ToolsView extends LitElement {
     this.checkingPreset = true;
     this.accessError = '';
     try {
-      const check = this.loadData(undefined, true);
-      const generation = this.toolsLoadGeneration;
-      await check;
+      const generation = await this._readInventory(review);
       if (!stillOpen() || generation !== this.toolsLoadGeneration) return;
       const current = this.mcpServers.find((row) => row.id === server.id);
       const tools = current ? this._presetTools(current) : [];
@@ -2218,12 +2284,13 @@ export class ToolsView extends LitElement {
       }
       this.accessSaving = true;
       const results = await saveReadPreset(server, tools);
+      await review.verified();
       if (!stillOpen()) return;
       this.presetSaved = results;
       await this._reloadPreset(server);
     } catch (error) {
       if (!stillOpen()) return;
-      await this.loadData(undefined, true);
+      await this._readInventory(review);
       if (stillOpen()) {
         const detail = error instanceof Error ? error.message : '';
         this.accessError = `Preloop could not confirm the rules were saved. ${detail} Review the split before trying again.`;
@@ -2239,21 +2306,46 @@ export class ToolsView extends LitElement {
     tools: ToolWithRules[],
     action: 'allow' | 'require_approval'
   ): Promise<void> {
-    if (!tools.length || this.accessSaving) return;
+    const review = this.review;
+    if (!review || !tools.length || this.accessSaving) return;
     this.accessSaving = true;
     this.accessError = '';
     try {
+      if (!(await review.verified()) || this.accessServer?.id !== server.id)
+        return;
+      if (review.revision) {
+        const previous = this._presetSnapshot(server, tools);
+        const load = await this._readInventory(review);
+        if (!review.current || load !== this.toolsLoadGeneration) return;
+        const current = this.mcpServers.find((row) => row.id === server.id);
+        if (
+          !current ||
+          !this.presetReady ||
+          previous !==
+            this._presetSnapshot(current, this._enabledServerTools(server.id))
+        ) {
+          this.accessError =
+            'Tool access changed. Review the current tools before saving.';
+          return;
+        }
+      }
       await saveSuggestedRules(
         server.id,
-        tools.map((tool) => ({ tool: tool.name, action }))
+        tools.map((tool) => ({ tool: tool.name, action })),
+        undefined,
+        undefined,
+        { retryAuth: false }
       );
-      this.accessServer = null;
+      if (!(await review.verified()) || this.accessServer?.id !== server.id)
+        return;
+      this._endReview();
       showToast(
         `Saved ${action === 'allow' ? 'allow' : 'approval'} rules for ${tools.length} ${tools.length === 1 ? 'tool' : 'tools'}.`,
         'success'
       );
       await this.loadData();
     } catch (error) {
+      if (!review.current || this.accessServer?.id !== server.id) return;
       const detail = error instanceof Error ? error.message : '';
       this.accessError = `Preloop could not confirm the rules were saved. ${detail} Try again.`;
     } finally {
@@ -2301,7 +2393,7 @@ export class ToolsView extends LitElement {
       @sl-request-close=${(event: CustomEvent) => {
         if (event.target !== event.currentTarget) return;
         if (this.accessSaving) event.preventDefault();
-        else this.accessServer = null;
+        else this._endReview();
       }}
     >
       ${
@@ -2315,10 +2407,11 @@ export class ToolsView extends LitElement {
                 .map(
                   (tool) =>
                     html` <code-rule-presets
+                      .editorSession=${this.review}
                       .serverId=${server.id}
                       .toolName=${tool.name}
                       @code-rules-added=${(event: CustomEvent) => {
-                        this.accessServer = null;
+                        this._endReview();
                         if (
                           this._reportSavedRules(event.detail.results, server)
                         )
@@ -2356,7 +2449,7 @@ export class ToolsView extends LitElement {
             ? html`<sl-button
                 variant="primary"
                 @click=${() => {
-                  this.accessServer = null;
+                  this._endReview();
                   void this._handleServerEdit(
                     new CustomEvent('edit-server', { detail: server })
                   );
@@ -2394,8 +2487,15 @@ export class ToolsView extends LitElement {
             : html` <sl-button
                   ?disabled=${this.accessSaving}
                   variant="primary"
-                  @click=${() => {
-                    this.accessServer = null;
+                  @click=${async () => {
+                    const review = this.review;
+                    if (
+                      !review ||
+                      !(await review.verified()) ||
+                      review !== this.review
+                    )
+                      return;
+                    this._endReview();
                     this._openRuleSuggestions(server.id);
                   }}
                   >Add rules</sl-button
@@ -2547,9 +2647,17 @@ export class ToolsView extends LitElement {
     </sl-dialog>`;
   }
 
-  private _closeRuleSuggestions(results: SavedSuggestedRule[] = []) {
+  private async _closeRuleSuggestions(
+    results: SavedSuggestedRule[] = []
+  ): Promise<void> {
     const server = this.suggestRulesFor?.server;
-    this.suggestRulesFor = null;
+    const review = this.review;
+    if (
+      results.length &&
+      (!review || !(await review.verified()) || review !== this.review)
+    )
+      return;
+    this._endReview();
     if (this._reportSavedRules(results, server)) void this.loadData();
   }
 
@@ -5607,6 +5715,7 @@ export class ToolsView extends LitElement {
                 ${this._renderReadPreset(this.suggestRulesFor.server)}
                 <server-rule-suggestions
                   ?inert=${this.accessSaving || this.checkingPreset}
+                  .editorSession=${this.review}
                   .authoring=${this.suggestRulesFor.authoring}
                   server-id=${this.suggestRulesFor.server.id}
                   server-name=${this.suggestRulesFor.server.name}
