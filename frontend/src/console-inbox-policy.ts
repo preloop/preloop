@@ -1,5 +1,7 @@
-import { fetchWithAuth } from './api';
-import { REST_API_PREFIX } from './api-path';
+import {
+  policyProposalPage,
+  policyProposalsEndpoint,
+} from './policy-proposals-api';
 import { SectionRefused, type ConsoleReadCache } from './console-read-cache';
 import { currentConsoleSession } from './console-session';
 import { hasPermission } from './permissions';
@@ -7,7 +9,7 @@ import { hasPermission } from './permissions';
 // The review component invalidates this resource on decisions and refusals.
 // Never put a summary in the cache slot used to confirm a full proposal.
 const previewKey = {
-  resource: REST_API_PREFIX + '/policies/proposals',
+  resource: policyProposalsEndpoint,
   filters: { preview: true },
 };
 
@@ -49,36 +51,18 @@ async function load(
   signal: AbortSignal
 ): Promise<PolicyPreview> {
   if (!canPreviewPolicies(cache)) throw new SectionRefused();
-  const response = await fetchWithAuth(previewKey.resource + '?offset=0', {
-    passive: true,
+  const { pending, partial } = await policyProposalPage({
     signal,
-    cache: 'no-store',
     retryAuth: false,
     isCurrent: () => canPreviewPolicies(cache),
   });
-  if ([401, 403, 404].includes(response.status)) throw new SectionRefused();
-  if (!response.ok) throw new Error();
-  const page: unknown = await response.json();
-  if (!Array.isArray(page)) throw new Error();
   if (!canPreviewPolicies(cache)) throw new SectionRefused();
-  const ids = new Set<string>();
-  const preview: PolicyPreview = { count: 0, partial: page.length >= 50 };
-  for (const row of page) {
-    if (
-      row?.kind !== 'policy_change' ||
-      row.status !== 'pending' ||
-      typeof row.id !== 'string' ||
-      !row.id.trim() ||
-      ids.has(row.id)
-    )
-      continue;
+  const preview: PolicyPreview = { count: pending.length, partial };
+  for (const row of pending) {
     const expires = Date.parse(row.expires_at);
-    if (!(expires > Date.now())) continue;
-    ids.add(row.id);
     preview.first ??= { id: row.id, loosens: row.summary?.loosens === true };
     preview.expires = Math.min(preview.expires ?? expires, expires);
   }
-  preview.count = ids.size;
   return preview;
 }
 
