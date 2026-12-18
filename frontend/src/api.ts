@@ -9392,9 +9392,15 @@ export async function getMCPServers(
   return response.json();
 }
 
-export async function createMCPServer(server: any): Promise<any> {
+export async function createMCPServer(
+  server: any,
+  isCurrent?: () => boolean
+): Promise<any> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers', {
     method: 'POST',
+    retryAuth: false,
+    redirect: 'error',
+    isCurrent,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(server),
   });
@@ -9409,9 +9415,13 @@ export async function createMCPServer(server: any): Promise<any> {
   return response.json();
 }
 
-export async function getMCPServer(serverId: string): Promise<any> {
+export async function getMCPServer(
+  serverId: string,
+  isCurrent?: () => boolean
+): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${serverId}`
+    `${REST_API_PREFIX}/mcp-servers/${serverId}`,
+    { cache: 'no-store', isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch MCP server');
@@ -9421,12 +9431,16 @@ export async function getMCPServer(serverId: string): Promise<any> {
 
 export async function updateMCPServer(
   serverId: string,
-  server: any
+  server: any,
+  isCurrent?: () => boolean
 ): Promise<any> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${serverId}`,
     {
       method: 'PUT',
+      retryAuth: false,
+      redirect: 'error',
+      isCurrent,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(server),
     }
@@ -9447,6 +9461,8 @@ export async function deleteMCPServer(serverId: string): Promise<void> {
     `${REST_API_PREFIX}/mcp-servers/${serverId}`,
     {
       method: 'DELETE',
+      noReplay: true,
+      redirect: 'error',
     }
   );
   if (response.status === 403)
@@ -9461,6 +9477,8 @@ export async function scanMCPServer(serverId: string): Promise<any> {
     `${REST_API_PREFIX}/mcp-servers/${serverId}/scan`,
     {
       method: 'POST',
+      noReplay: true,
+      redirect: 'error',
     }
   );
   if (response.status === 403)
@@ -12218,11 +12236,15 @@ export async function probeMcpOAuth(url: string): Promise<boolean> {
   return response.ok && (await response.json()).oauth === true;
 }
 
-export async function getMcpServerCatalog(): Promise<CatalogServer[]> {
+export async function getMcpServerCatalog(
+  onCapabilities?: (supportsAgentKeys: boolean) => void
+): Promise<CatalogServer[]> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/mcp-servers/catalog'
+    REST_API_PREFIX + '/mcp-servers/catalog',
+    { cache: 'no-store' }
   );
   if (!response.ok) return [];
+  onCapabilities?.(response.headers.get('X-Preloop-Agent-Key-Header') === '1');
   return response.json();
 }
 

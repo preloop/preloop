@@ -1,7 +1,9 @@
+import { currentConsoleSession } from '../console-session';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { REST_API_PREFIX } from '../api-path';
 import { confirmDialog } from './confirm-dialog';
 import { setupLink } from './upstream-connections';
-import { LitElement, html, css, render } from 'lit';
+import { LitElement, html, css, render, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import * as api from '../api';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -31,6 +33,7 @@ export function normalizeToolPrefix(prefix: string): string {
 }
 
 interface ModeChange {
+  review: string;
   grants: number;
   assignments: number;
   pending: number;
@@ -76,6 +79,7 @@ export class MCPServerForm extends LitElement {
   @state()
   protected authType = 'none';
 
+  @state() protected agentKeyHeader = 'Authorization';
   @state() protected connectionMode = 'shared';
 
   @state()
@@ -92,6 +96,60 @@ export class MCPServerForm extends LitElement {
 
   @state() private accountName = 'this account';
   private manuallySelectedAuth = false;
+  @state() private supportsAgentKeys = false;
+  @state() protected unverifiedSave = false;
+
+  /** A catalog capability cannot establish the saved header on an older detail. */
+  protected get headerSupported(): boolean {
+    return this.server
+      ? !!this.server.grant_revision && !!this.server.agent_key_header
+      : this.supportsAgentKeys;
+  }
+
+  private membership: string | null = null;
+  private dispose?: () => void;
+  private generation = 0;
+  private editingId?: string;
+  private editingRevision?: string;
+
+  private readonly retire = (): void => {
+    ++this.generation;
+    this.membership = null;
+    this.bearerToken = '';
+    this.oauthClientSecret = '';
+    this.opened = false;
+  };
+
+  private readonly authChanged = (event: Event): void => {
+    if (
+      !api.isTokenRefresh(event) ||
+      this.membership !== getConsoleAuthIdentity()
+    )
+      this.retire();
+  };
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.authChanged);
+    this.dispose?.();
+    this.retire();
+    super.disconnectedCallback();
+  }
+
+  private active(): boolean {
+    return (
+      this.isConnected &&
+      this.editingId === this.server?.id &&
+      this.editingRevision === this.server?.grant_revision &&
+      this.opened &&
+      !!this.membership &&
+      this.membership === getConsoleAuthIdentity() &&
+      !this.server?.read_only &&
+      !this.server?.is_shared &&
+      (this.canManageDiscovery ||
+        (this.connectionMode !== 'per_member' &&
+          this.server?.connection_mode !== 'per_member'))
+    );
+  }
   private authProbeGeneration = 0;
   @state() private probing = false;
   @state() protected oauthClientId = '';
@@ -203,6 +261,12 @@ export class MCPServerForm extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
+    this.membership = getConsoleAuthIdentity();
+    this.editingId = this.server?.id;
+    this.editingRevision = this.server?.grant_revision;
+    const generation = ++this.generation;
+    this.dispose = currentConsoleSession()?.cache.onDispose(this.retire);
+    window.addEventListener('auth-change', this.authChanged);
     void api
       .getAccountDetails()
       .then((account) => {
@@ -211,7 +275,10 @@ export class MCPServerForm extends LitElement {
       .catch(() => undefined);
     if (!this.server) {
       void this._api
-        .getMcpServerCatalog()
+        .getMcpServerCatalog((supported) => {
+          if (generation === this.generation)
+            this.supportsAgentKeys = supported;
+        })
         .then(
           (catalog) => (this._catalog = Array.isArray(catalog) ? catalog : [])
         )
@@ -227,6 +294,7 @@ export class MCPServerForm extends LitElement {
           })
           .catch(() => undefined);
       }
+      this.agentKeyHeader = this.server.agent_key_header || 'Authorization';
       this.connectionMode = this.server.connection_mode || 'shared';
       this.serverName = this.server.name;
       this.serverUrl = this.server.url;
@@ -248,6 +316,14 @@ export class MCPServerForm extends LitElement {
   }
 
   updated(changedProperties: Map<string, unknown>) {
+    if (
+      changedProperties.has('server') &&
+      (this.editingId !== this.server?.id ||
+        this.editingRevision !== this.server?.grant_revision)
+    ) {
+      this.closeModal();
+      return;
+    }
     if (
       !this.saveReviewed &&
       changedProperties.has('opened') &&
@@ -294,6 +370,7 @@ export class MCPServerForm extends LitElement {
                       </sl-button>`
                     : ''
                 }
+                ${this.useApiKey ? html`<p role="note">This changes how everyone connects to this server. To give one caller a key, open that caller’s connection settings.</p>` : ''}
                 <sl-select
                   label="Connection mode"
                   name="connection_mode"
@@ -313,6 +390,7 @@ export class MCPServerForm extends LitElement {
                 ${
                   this.connectionMode === 'per_member'
                     ? html` ${this.server?.connection_mode === 'per_member' ? html`<p>Your connection · <upstream-connections .summary=${this.server}></upstream-connections></p>` : ''}
+                        ${this.agentKeyHeaderField()}
                         <h3>Discovery connection</h3>
                         <p>
                           The discovery connection lists tools for the account.
@@ -416,6 +494,7 @@ export class MCPServerForm extends LitElement {
               : html`<sl-button
                   variant="primary"
                   @click=${() => this.handleSave()}
+                  ?disabled=${this.unverifiedSave}
                   .loading=${this.isLoading || this.oauthConnecting || this.probing}
                 >
                   ${this.server ? 'Save' : this.authType === 'oauth' ? 'Continue to sign-in' : 'Add'}
@@ -489,6 +568,8 @@ export class MCPServerForm extends LitElement {
         @sl-change=${(e: any) => {
           this.manuallySelectedAuth = true;
           this.probing = false;
+          this.bearerToken = '';
+          this.oauthClientSecret = '';
           this.authType = e.target.value;
         }}
       >
@@ -539,6 +620,28 @@ export class MCPServerForm extends LitElement {
           : ''
       }
     `;
+  }
+
+  protected agentKeyHeaderField() {
+    if (!this.headerSupported) return nothing;
+    return this.connectionMode === 'per_member'
+      ? this.authType === 'oauth' &&
+        this.canManageDiscovery &&
+        !this.server?.read_only &&
+        !this.server?.is_shared
+        ? html`
+            <sl-input
+              label="Agent key header"
+              name="agent_key_header"
+              maxlength="128"
+              placeholder="Authorization"
+              help-text="Applies to every dedicated key on this server. Authorization sends a Bearer token. A custom header such as X-API-Key sends the raw key."
+              .value=${this.agentKeyHeader}
+              @sl-input=${(e: Event) => (this.agentKeyHeader = (e.target as SlInput).value)}
+            ></sl-input>
+          `
+        : ''
+      : nothing;
   }
 
   protected _oauthFields() {
@@ -595,6 +698,15 @@ export class MCPServerForm extends LitElement {
       this.server?.status !== 'disabled' &&
       this.server?.connection_state !== 'connected'
     ) {
+      if (
+        this.server?.connection_mode === 'per_member' &&
+        this.connectionMode === 'per_member' &&
+        this.headerSupported
+      )
+        return html`<p class="catalog-connect">
+          Changing only the agent key header keeps existing sign-ins. Other
+          provider changes may require signing in again.
+        </p>`;
       return html`<p
         class="catalog-connect"
         data-testid=${entry ? 'catalog-connect' : 'oauth-sign-in-note'}
@@ -716,6 +828,9 @@ export class MCPServerForm extends LitElement {
   }
 
   protected _showCatalog() {
+    ++this.generation;
+    this.agentKeyHeader = 'Authorization';
+    this.bearerToken = this.oauthClientSecret = '';
     this._catalogEntry = null;
     this._choosing = true;
     this.errorMessage = '';
@@ -758,6 +873,7 @@ export class MCPServerForm extends LitElement {
     this.serverUrl = entry?.url || '';
     this.transport = entry?.transport || 'http-streaming';
     this.authType = entry?.auth_type || 'none';
+    this.agentKeyHeader = 'Authorization';
     this.toolPrefix = entry?.suggested_prefix || '';
     if (entry) {
       const usedNames = new Set(
@@ -825,7 +941,12 @@ export class MCPServerForm extends LitElement {
   }
 
   /** Guided hosts verify the saved identity in place, including scan failures. */
-  protected saveReviewed?: (payload: Record<string, unknown>) => Promise<void>;
+  protected saveReviewed?: (
+    payload: Record<string, unknown>,
+    current: () => boolean,
+    matches: (saved: Partial<MCPServer>) => boolean,
+    startOAuth: boolean
+  ) => Promise<void>;
   private modeSnapshot(impact: ModeChange): string {
     // The roster has no guaranteed database order. Compare every displayed
     // fact and caller identity, retaining duplicate names and counts.
@@ -838,38 +959,62 @@ export class MCPServerForm extends LitElement {
     return JSON.stringify([grants, assignments, pending, rows]);
   }
 
-  private async confirmModeChange(serverId: string): Promise<boolean> {
+  private async confirmModeChange(
+    serverId: string,
+    switching: boolean,
+    current: () => boolean
+  ): Promise<string | null> {
     const response = await this._api.fetchWithAuth(
       REST_API_PREFIX + '/upstream-connections/' + serverId + '/mode-change',
-      { cache: 'no-store' }
+      { cache: 'no-store', isCurrent: current, passive: true }
     );
     if (!response.ok)
       throw new Error(
         'Unable to check affected callers. Try again before changing mode.'
       );
     const reviewed: ModeChange = await response.json();
-    const { callers, grants, assignments, pending } = reviewed;
+    const { callers, grants, assignments, pending, review } = reviewed;
+    if (!current()) return null;
+    if (
+      !/^[0-9a-f]{64}$/.test(review) ||
+      !Array.isArray(callers) ||
+      [grants, assignments, pending].some(
+        (n) => !Number.isSafeInteger(n) || n < 0
+      )
+    )
+      throw new Error('Review unavailable.');
     const shared = this.connectionMode === 'shared';
     const content = document.createElement('div');
     render(
       html`
         <p>
-          Switching modes deletes ${grants} individual connections,
-          ${assignments} assignments and ${pending} pending sign-ins.
+          ${switching ? 'Switching modes' : 'Changing these settings'} deletes
+          ${grants} individual connections, ${assignments} assignments and
+          ${pending} pending sign-ins.
         </p>
+        ${
+          switching && shared && this.authType === 'oauth'
+            ? html`<p>
+                Connections change only after a successful administrator
+                sign-in. Other edits are saved before sign-in.
+              </p>`
+            : nothing
+        }
         <strong>Affected callers (${callers.length})</strong>
         <ul
           style="max-height:35vh;overflow:auto;overflow-wrap:anywhere;padding-left:1.2rem"
         >
           ${callers.map((c) => {
             const machine = c.kind === 'agent' || c.kind === 'key';
-            const effect = shared
-              ? c.state === 'connected'
-                ? 'Switches to shared'
-                : 'Gains shared access'
-              : machine
-                ? 'Blocked until connected or assigned'
-                : 'Blocked until member signs in';
+            const effect = !switching
+              ? 'Must reconnect or be assigned again'
+              : shared
+                ? c.state === 'connected'
+                  ? 'Switches to shared'
+                  : 'Gains shared access'
+                : machine
+                  ? 'Blocked until connected or assigned'
+                  : 'Blocked until member signs in';
             return html`<li>
               ${c.kind === 'key' ? 'API key' : c.kind} · ${c.name} — ${effect}
               ${machine ? html`<a style="color:var(--sl-color-primary-600)" href=${setupLink(c.kind, c.principal_id, serverId)} target="_blank" rel="noopener">${shared ? 'Review connection' : 'Set up connection'}</a>` : ''}
@@ -884,40 +1029,53 @@ export class MCPServerForm extends LitElement {
       content
     );
     const accepted = await confirmDialog({
-      title: 'Change connection mode?',
-      message: shared
-        ? 'Everyone with access to ' +
-          this.serverName +
-          ' will use the shared credential. This can increase their permissions.'
-        : 'The shared credential for ' +
-          this.serverName +
-          ' will only be used for discovery.',
+      title: switching
+        ? 'Change connection mode?'
+        : 'Reset individual connections?',
+      message: !switching
+        ? 'Changing the provider settings removes individual access, including dedicated keys.'
+        : shared
+          ? 'Everyone with access to ' +
+            this.serverName +
+            ' will use the shared credential. This can increase their permissions.'
+          : 'The shared credential for ' +
+            this.serverName +
+            ' will only be used for discovery.',
       content,
       variant: 'danger',
       confirmLabel: 'Apply changes',
     });
     if (
       !accepted ||
-      !this.isConnected ||
+      !current() ||
       !this.opened ||
       !this.canManageDiscovery ||
       this.server?.id !== serverId
     )
-      return false;
+      return null;
     const latest = await this._api.fetchWithAuth(
       REST_API_PREFIX + '/upstream-connections/' + serverId + '/mode-change',
-      { cache: 'no-store' }
+      { cache: 'no-store', isCurrent: current, passive: true }
     );
+    const verified: ModeChange | null = latest.ok ? await latest.json() : null;
     if (
-      !latest.ok ||
-      this.modeSnapshot(await latest.json()) !== this.modeSnapshot(reviewed)
+      !verified ||
+      !current() ||
+      verified.review !== review ||
+      this.modeSnapshot(verified) !== this.modeSnapshot(reviewed)
     )
       throw new Error('Affected callers changed. Review the connection again.');
-    return true;
+    return review;
   }
 
   async handleSave(connect = false) {
-    if (this.isLoading || this.oauthConnecting || this.probing) return;
+    if (
+      this.unverifiedSave ||
+      this.isLoading ||
+      this.oauthConnecting ||
+      this.probing
+    )
+      return;
     if (
       !this.canManageDiscovery &&
       (this.connectionMode === 'per_member' ||
@@ -927,6 +1085,33 @@ export class MCPServerForm extends LitElement {
         'An account administrator must configure individual sign-in.';
       return;
     }
+    if (!this.active()) {
+      this.errorMessage = 'Connection settings changed. Reopen this form.';
+      return;
+    }
+    const generation = this.generation;
+    const target = this.server;
+    const draft = () =>
+      JSON.stringify([
+        this.connectionMode,
+        this.authType,
+        this.serverName,
+        this.serverUrl,
+        this.transport,
+        this.agentKeyHeader,
+        this.toolPrefix,
+        this.bearerToken,
+        this.oauthClientId,
+        this.oauthClientSecret,
+        this.oauthIssuer,
+        this.oauthScope,
+      ]);
+    const original = draft();
+    const current = () =>
+      this.active() &&
+      this.generation === generation &&
+      this.server === target &&
+      original === draft();
     const connectRequested = connect === true;
     this.isLoading = true;
     this.errorMessage = '';
@@ -981,7 +1166,8 @@ export class MCPServerForm extends LitElement {
         [this.authType === 'api_key' ? 'api_key' : 'token']: this.bearerToken,
       };
     } else if (this.authType === 'oauth') {
-      const saved = this.server?.auth_config || {};
+      const saved =
+        this.server?.auth_type === 'oauth' ? this.server.auth_config || {} : {};
       authConfigObj = { ...saved };
       const clientId = this.oauthClientId.trim();
       if (clientId !== (saved.client_id || '')) {
@@ -1007,36 +1193,113 @@ export class MCPServerForm extends LitElement {
         authConfigObj.client_secret = this.oauthClientSecret;
     }
 
+    const candidate = this.agentKeyHeader.trim();
+    const header =
+      !candidate || candidate.toLowerCase() === 'authorization'
+        ? 'Authorization'
+        : candidate;
+    const individualOAuth =
+      this.connectionMode === 'per_member' && this.authType === 'oauth';
+    const headerChanged =
+      individualOAuth &&
+      header !== (target?.agent_key_header || 'Authorization');
+    const headerSupported = this.headerSupported;
+    if (headerChanged && !headerSupported) {
+      this.errorMessage =
+        'Update the server before changing the agent key header.';
+      this.isLoading = false;
+      return;
+    }
     const serverData = {
+      ...(target?.grant_revision
+        ? { expected_grant_revision: target.grant_revision }
+        : {}),
       name: this.serverName,
       url: this.serverUrl,
       transport: this.transport,
       connection_mode: this.connectionMode,
+      ...(individualOAuth && headerSupported
+        ? { agent_key_header: header }
+        : {}),
       auth_type: this.authType,
       auth_config: authConfigObj,
       ...(this.server?.status === 'error' ? { status: 'active' } : {}),
       tool_prefix: prefix || null,
     };
 
+    const settingsMatch = (saved: Partial<MCPServer> | undefined) => {
+      const confirmed =
+        !!saved?.id &&
+        (!target || saved.id === target.id) &&
+        !saved.read_only &&
+        !saved.is_shared &&
+        (saved.auth_type === undefined ||
+          saved.auth_type === serverData.auth_type) &&
+        (saved.connection_mode === undefined ||
+          saved.connection_mode === serverData.connection_mode) &&
+        (!serverData.agent_key_header ||
+          (saved.auth_type === serverData.auth_type &&
+            saved.connection_mode === serverData.connection_mode &&
+            saved.agent_key_header === header &&
+            !!saved.grant_revision &&
+            (!headerChanged ||
+              saved.grant_revision !== target?.grant_revision)));
+      // A successful write can return an incompatible receipt. Never submit it twice.
+      if (!confirmed) this.unverifiedSave = true;
+      return confirmed;
+    };
+    let reviewing = false;
+    let switchWithOAuth = false;
+    let startOAuth = true;
     try {
       if (this.server) {
         const server = this.server;
-        if ((server.connection_mode || 'shared') !== this.connectionMode) {
-          const session = localStorage.getItem('accessToken');
-          if (!(await this.confirmModeChange(server.id))) return;
-          if (
-            !this.isConnected ||
-            !this.opened ||
-            this.server !== server ||
-            !this.canManageDiscovery ||
-            session !== localStorage.getItem('accessToken') ||
-            this.connectionMode !== serverData.connection_mode
-          ) {
+        const switching =
+          (server.connection_mode || 'shared') !== this.connectionMode;
+        const reset =
+          server.connection_mode === 'per_member' &&
+          (server.auth_type !== this.authType ||
+            server.url !== this.serverUrl ||
+            (server.transport || 'http-streaming') !== this.transport ||
+            [
+              'issuer',
+              'client_id',
+              'client_secret',
+              'scope',
+              'scopes',
+              'key_name',
+            ].some(
+              (key) =>
+                JSON.stringify(server.auth_config?.[key]) !==
+                JSON.stringify(authConfigObj?.[key])
+            ));
+        switchWithOAuth =
+          this.server.connection_mode === 'per_member' &&
+          this.connectionMode === 'shared' &&
+          this.authType === 'oauth';
+        if (switchWithOAuth && reset) {
+          this.errorMessage =
+            'Review and save the provider changes in individual mode first. They remove individual connections even if you cancel shared sign-in.';
+          return;
+        }
+        if (switching || reset) {
+          reviewing = true;
+          const review = await this.confirmModeChange(
+            server.id,
+            switching,
+            current
+          );
+          if (!review) return;
+          if (!current()) {
             this.errorMessage =
               'Connection settings changed. Review them again.';
             return;
           }
+          Object.assign(serverData, { expected_connection_review: review });
+          reviewing = false;
         }
+        if (switchWithOAuth) serverData.connection_mode = 'per_member';
+        startOAuth = reset || switching || !headerChanged;
       }
       if (this.saveReviewed) {
         if (
@@ -1045,27 +1308,26 @@ export class MCPServerForm extends LitElement {
           ['api_key', 'bearer'].includes(this.authType)
         )
           serverData.auth_config = { redacted: true };
-        await this.saveReviewed(serverData);
+        await this.saveReviewed(serverData, current, settingsMatch, startOAuth);
         return;
       }
       if (this.server) {
         const server = this.server;
-        const switchWithOAuth =
-          this.server.connection_mode === 'per_member' &&
-          this.connectionMode === 'shared' &&
-          this.authType === 'oauth';
-        if (switchWithOAuth) serverData.connection_mode = 'per_member';
         const updatedServer = await this._api.updateMCPServer(
-          this.server.id,
-          serverData
+          server.id,
+          serverData,
+          current
         );
+        if (!current()) return;
+        if (!settingsMatch(updatedServer))
+          throw new Error('Check the saved settings.');
         // If editing an OAuth server, redirect immediately (keep modal open)
         if (
           this.authType === 'oauth' &&
           updatedServer.status !== 'disabled' &&
           (switchWithOAuth ||
             connectRequested ||
-            updatedServer.connection_state !== 'connected')
+            (startOAuth && updatedServer.connection_state !== 'connected'))
         ) {
           if (switchWithOAuth)
             await this._startOAuthFlow(updatedServer.id, true);
@@ -1078,11 +1340,16 @@ export class MCPServerForm extends LitElement {
           })
         );
       } else {
-        const newServer = await this._api.createMCPServer(serverData);
+        const newServer = await this._api.createMCPServer(serverData, current);
+        if (!current()) return;
+        if (!settingsMatch(newServer))
+          throw new Error('Check the saved settings.');
         // For new OAuth servers, redirect immediately (keep modal open). The
         // inventory is available on return, when Tools can offer an access choice.
         if (this.authType === 'oauth') {
           rememberRuleSuggestions(newServer.id);
+          this.editingId = newServer.id;
+          this.editingRevision = newServer.grant_revision;
           this.server = newServer;
           await this._startOAuthFlow(newServer.id);
           return;
@@ -1092,16 +1359,34 @@ export class MCPServerForm extends LitElement {
         );
       }
       this.closeModal(true);
-    } catch (error: any) {
-      this.errorMessage = error.message;
+    } catch {
+      if (current()) {
+        this.oauthClientSecret = this.bearerToken = '';
+        this.errorMessage = reviewing
+          ? 'Unable to check affected callers. Refresh before making changes.'
+          : 'Could not verify the saved server. Refresh and check its settings before trying again.';
+      }
     } finally {
       this.isLoading = false;
     }
   }
 
+  protected get authorizationTarget(): string | undefined {
+    return this.server?.id;
+  }
+
   protected async _startOAuthFlow(serverId?: string, switchShared = false) {
     const id = serverId || this.server?.id;
-    if (!id) return;
+    if (!id || !this.active()) return;
+    const generation = this.generation;
+    const target = this.server;
+    const current = () =>
+      this.active() &&
+      generation === this.generation &&
+      this.server === target &&
+      this.authorizationTarget === id &&
+      this.authType === 'oauth';
+    if (!current()) return;
     // Exchange the session for a short-lived, server-scoped authorize token so
     // the reusable access token never lands in the URL (browser history, server
     // logs, Referer). The browser then does a full-page redirect that the
@@ -1112,27 +1397,38 @@ export class MCPServerForm extends LitElement {
         switchShared
           ? `${REST_API_PREFIX}/upstream-connections/${id}/shared-authorize-token`
           : `${REST_API_PREFIX}/mcp-servers/${id}/oauth/authorize-token`,
-        { method: 'POST' }
+        {
+          method: 'POST',
+          retryAuth: false,
+          redirect: 'error',
+          isCurrent: current,
+        }
       );
+      if (!current()) return;
       if (!response.ok) {
         this.oauthConnecting = false;
         this.errorMessage =
-          'Preloop saved the server but could not open provider sign-in. Save to try again.';
+          'Preloop saved the server but could not open provider sign-in. Refresh and check its settings before trying again.';
         return;
       }
       const { authorize_token: authorizeToken } = await response.json();
-      if (!this.isConnected || !authorizeToken) return;
+      if (!current()) return;
+      if (typeof authorizeToken !== 'string' || !authorizeToken)
+        throw new Error('Missing authorization.');
       window.location.href = `${REST_API_PREFIX}/mcp-servers/${id}/oauth/authorize?code=${encodeURIComponent(
         authorizeToken
       )}`;
-    } catch (error) {
+    } catch {
+      if (!current()) return;
       this.oauthConnecting = false;
       this.errorMessage =
-        'Preloop could not open provider sign-in. Check your connection and save to try again.';
+        'Preloop could not open provider sign-in. Refresh and check its settings before trying again.';
     }
   }
 
   closeModal(success = false) {
+    ++this.generation;
+    this.oauthClientSecret = this.bearerToken = '';
     if (typeof success !== 'boolean') {
       success = false;
     }

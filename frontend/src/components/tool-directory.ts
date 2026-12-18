@@ -1,7 +1,7 @@
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { toolsLayout } from './tools-route';
-import { fetchWithAuth, type UserProfile } from '../api';
+import { fetchWithAuth, type AuthFetchOptions, type UserProfile } from '../api';
 import { currentConsoleSession } from '../console-session';
 import {
   knownState,
@@ -83,7 +83,7 @@ export class DirectoryError extends Error {
 /** Only passive, credential-free projections may enter the frame cache. */
 export async function request<T>(
   path: string,
-  options: RequestInit = {}
+  options: AuthFetchOptions = {}
 ): Promise<T> {
   const response = await fetchWithAuth(REST_API_PREFIX + path, {
     passive: !options.method,

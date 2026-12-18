@@ -111,7 +111,7 @@ def review(
         if server.status != "active":
             raise ValueError("Choose an active server.")
         if server.connection_mode == "per_member":
-            if server.auth_type not in {"api_key", "bearer"}:
+            if server.auth_type not in {"api_key", "bearer", "oauth"}:
                 raise ValueError("Choose a server that supports a service sign-in.")
             service.add(sid)
         elif server.connection_mode != "shared" or (

@@ -13,6 +13,7 @@ from preloop.models.crud import crud_approval_workflow, crud_mcp_server
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.models.schemas.mcp_server import (
     MCPServerCreate,
+    MCPServerUpdate,
     merge_auth_config,
     redact_auth_config,
     redact_snapshot_credentials,
@@ -189,3 +190,31 @@ def test_documented_grant_policy_validates_and_imports(monkeypatch) -> None:
     assert config["fail_open"] is False
     assert config["required_scopes"] == ["records:read"]
     assert policy.tools[0].conditions[0].condition_type == "cel"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "",
+        "X Auth",
+        "X-Auth: value",
+        "X-Key\r\nOther",
+        "Host",
+        "content-length",
+        "X-Preloop-Instance",
+        "Mcp-Session-Id",
+        "a" * 129,
+    ],
+)
+def test_agent_key_header_rejects_malformed_and_reserved_names(header: str) -> None:
+    """A credential cannot be placed in a protocol or routing header."""
+    with pytest.raises(ValidationError):
+        MCPServerUpdate(agent_key_header=header)
+
+
+def test_agent_key_header_normalizes_authorization() -> None:
+    """Authorization always has bearer semantics, regardless of case."""
+    assert (
+        MCPServerUpdate(agent_key_header="authorization").agent_key_header
+        == "Authorization"
+    )

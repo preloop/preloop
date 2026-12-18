@@ -250,6 +250,8 @@ class AgentProviderPlan(BaseModel):
     server_name: str
     mode: Literal["service", "shared", "none"]
     auth_type: str
+    credential_kind: Literal["key"] | None = None
+    agent_key_header: str | None = None
 
 
 class AgentAccessReview(BaseModel):
@@ -317,6 +319,13 @@ def preview_agent_access(
                     if s.auth_type == "none"
                     else "shared",
                     auth_type=s.auth_type,
+                    credential_kind="key"
+                    if s.id in checked.overlay.service_servers
+                    else None,
+                    agent_key_header=s.agent_key_header
+                    if s.id in checked.overlay.service_servers
+                    and s.auth_type == "oauth"
+                    else None,
                 )
                 for s in checked.servers.values()
             ],
@@ -574,6 +583,7 @@ class AgentProviderBinding(BaseModel):
     effective_user_id: UUID | None
     consented_at: datetime | None
     consent_required: bool
+    credential_kind: Literal["oauth", "key"] | None = None
     available: bool
     provider_identity: str | None
     last_used_at: datetime | None

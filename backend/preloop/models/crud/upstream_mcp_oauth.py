@@ -267,7 +267,7 @@ class CRUDUpstreamMCPOAuth:
                 .with_for_update()
                 .one_or_none()
             )
-            if row:
+            if row and not row.is_service_key:
                 return row
         raise OAuthContextError("Connection unavailable. Start sign-in again.")
 

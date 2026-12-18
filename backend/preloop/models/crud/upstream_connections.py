@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -57,9 +58,21 @@ def record_use(db: Session, row: models.UpstreamConnection) -> None:
 
 
 def mark_rejected(
-    db: Session, server_id: UUID, connection_id: UUID, version: int
+    db: Session,
+    server_id: UUID,
+    connection_id: UUID,
+    version: int,
+    grant_revision: UUID | None = None,
 ) -> None:
     """A stale 401 cannot invalidate a credential the member already replaced."""
+    if grant_revision is not None:
+        revision = db.scalar(
+            select(models.MCPServer.grant_revision)
+            .filter_by(id=server_id)
+            .with_for_update()
+        )
+        if grant_revision != revision:
+            return
     db.query(models.UpstreamConnection).filter_by(
         server_id=server_id, id=connection_id, version=version
     ).update({"state": "reconnect_required"})
@@ -276,10 +289,25 @@ def write_token(
 ) -> None:
     """Replace a bearer or API key. The caller commits the transaction."""
     field = {"bearer": "token", "api_key": "api_key"}.get(server.auth_type)
-    if not field or not value.strip() or "\r" in value or "\n" in value:
+    service_key = server.auth_type == "oauth" and bool(row.agent_id or row.api_key_id)
+    if service_key:
+        field = "api_key"
+    if (
+        not field
+        or not value.strip()
+        or "\r" in value
+        or "\n" in value
+        or (
+            service_key
+            and (
+                not value.isascii() or not value.isprintable() or value != value.strip()
+            )
+        )
+    ):
         raise ConnectionUnavailableError(
             "Supply a valid token for this authentication type."
         )
+    row.is_service_key = service_key
     row.encrypted_config = encrypt_value(json.dumps({field: value}))
     row.state = "connected"
     row.sign_in_error = None
@@ -417,17 +445,19 @@ def assign(
     mode: str,
     user_id: UUID | None,
     token: str | None,
-) -> None:
+) -> UUID | None:
     """Replace a machine assignment and reset consent on every reassignment."""
     selector, owner, personal_key = principal(db, server, agent_id, key_id, lock=True)
     if personal_key:
         raise ConnectionUnavailableError(
             "This interactive MCP client key uses its member's own connection."
         )
+    if token is not None and mode != "service":
+        raise ConnectionUnavailableError("Only a dedicated connection takes a token.")
     # Also erase orphaned secrets and pending callbacks from older assignments.
     clear_machine(db, server_id=server.id, **selector)
     if mode == "unassigned":
-        return
+        return None
     if mode in {"owner", "member"}:
         target = owner if mode == "owner" else user_id
         if not target:
@@ -436,20 +466,21 @@ def assign(
         mode = "member"
         connection_owner = {"user_id": target}
     elif mode == "service":
-        if server.auth_type != "oauth" and not token:
+        if server.auth_type != "oauth" and token is None:
             raise ConnectionUnavailableError("Supply a restricted credential.")
         connection_owner = selector
     else:
         raise ConnectionUnavailableError("Unknown assignment mode.")
     row = owned(db, server, connection_owner, create=True)
     assert row is not None
-    if token and mode == "service":
+    if token is not None and mode == "service":
         write_token(server, row, token)
-    db.add(
-        models.UpstreamAssignment(
-            server_id=server.id, connection_id=row.id, mode=mode, **selector
-        )
+    assignment = models.UpstreamAssignment(
+        server_id=server.id, connection_id=row.id, mode=mode, **selector
     )
+    db.add(assignment)
+    db.flush()
+    return assignment.id
 
 
 def consent(
@@ -841,6 +872,13 @@ def machine_roster(
                 principal_id=uid,
                 principal_name=name,
                 mode=mode,
+                credential_kind=(
+                    "key"
+                    if row.is_service_key or server.auth_type != "oauth"
+                    else "oauth"
+                )
+                if row and mode == "service"
+                else None,
                 state=state or "disconnected",
                 sign_in_error=(
                     "expired" if row.state == "connecting" else row.sign_in_error
@@ -854,10 +892,14 @@ def machine_roster(
                 api_key_id=key_id,
                 last_used_at=row.last_used_at if row else None,
                 provider_identity=row.provider_identity
-                if row and mode == "service"
+                if row
+                and mode == "service"
+                and not row.is_service_key
+                and server.auth_type == "oauth"
+                and state in {"connected", "confirmation_required"}
                 else None,
                 authorization_id=row.authorization_id
-                if row and state == "confirmation_required"
+                if row and not row.is_service_key and state == "confirmation_required"
                 else None,
                 **(
                     {
@@ -892,6 +934,8 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
                 model.connection_mode,
                 model.name,
                 model.tool_prefix,
+                model.grant_revision,
+                model.auth_type,
             )
         )
         .filter_by(id=server_id, account_id=user.account_id)
@@ -1042,16 +1086,31 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
                 binding=client["tool_set_id"],
                 member_id=client["user_id"],
             )
+
+    def bindings(model: Any) -> list[str]:
+        """Get stable IDs for the rows that changing the binding would remove."""
+        query = select(model.id).filter_by(server_id=server_id)
+        if model is models.UpstreamMCPOAuthTransaction:
+            query = query.filter(model.connection_id.is_not(None))
+        return sorted(str(uid) for uid in db.scalars(query))
+
+    grants = bindings(models.UpstreamConnection)
+    assignments = bindings(models.UpstreamAssignment)
+    pending = bindings(models.UpstreamMCPOAuthTransaction)
+    review = json.dumps(
+        [
+            server.grant_revision,
+            grants,
+            assignments,
+            pending,
+            sorted(json.dumps(c, default=str, sort_keys=True) for c in callers),
+        ],
+        default=str,
+    )
     return dict(
         callers=callers,
-        grants=db.query(models.UpstreamConnection.id)
-        .filter_by(server_id=server_id)
-        .count(),
-        assignments=db.query(models.UpstreamAssignment)
-        .filter_by(server_id=server_id)
-        .count(),
-        pending=db.query(models.UpstreamMCPOAuthTransaction.id)
-        .filter_by(server_id=server_id)
-        .filter(models.UpstreamMCPOAuthTransaction.connection_id.is_not(None))
-        .count(),
+        grants=len(grants),
+        assignments=len(assignments),
+        pending=len(pending),
+        review=hashlib.sha256(review.encode()).hexdigest(),
     )
