@@ -249,7 +249,10 @@ def _require_model_reader(db: Session, user: models.User) -> None:
 
 def _check_model_order(request: Request, can_view_cost: bool) -> None:
     """Reject explicit spend ordering before reading any model pages."""
-    if not can_view_cost and request.query_params.get("sort") == "cost":
+    if (
+        not can_view_cost
+        and request.query_params.get("sort", "").removeprefix("-") == "cost"
+    ):
         raise HTTPException(403, "Cost ordering requires access to spend")
 
 
@@ -1222,8 +1225,27 @@ def get_ai_model_usage_summary(
         from preloop.services.ai_model_usage_links import can_access_consumers
 
         if own is None and can_access_consumers(db, current_user, "view_flows"):
+            from preloop.plugins.account_hooks import (
+                VISIBLE_FLOW,
+                filter_viewable,
+                get_authorizer,
+            )
+
+            visible_flow_ids = None
+            if get_authorizer() is not None:
+                flows = crud_flow.get_multi(
+                    db,
+                    account_id=str(current_user.account_id),
+                    lightweight=True,
+                    limit=None,
+                )
+                visible_flow_ids = [
+                    flow.id
+                    for flow in filter_viewable(db, current_user, VISIBLE_FLOW, flows)
+                ]
             summary.review_runs, review_cost = crud_api_usage.model_review_cost(
                 db,
+                visible_flow_ids=visible_flow_ids,
                 account_id=str(current_user.account_id),
                 model_id=str(model_id),
                 start=summary.period_start,

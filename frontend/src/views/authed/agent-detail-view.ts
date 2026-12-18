@@ -327,6 +327,15 @@ export class AgentDetailView extends LitElement {
 
   private clearSessions(withheld = true): void {
     this.sessionsWithheld = withheld;
+    if (withheld) {
+      ++this.newestGeneration;
+      this.newestSession = null;
+      this.newestLoaded = false;
+      currentConsoleSession()?.cache.invalidate(
+        'agent-sessions',
+        'agent-newest-session'
+      );
+    }
     this.sessions = [];
     this.sessionTotal = null;
     this.sessionsLoading = this.sessionsLoadingMore = false;
@@ -5574,7 +5583,12 @@ export class AgentDetailView extends LitElement {
   private async loadNewestSession(refresh = false): Promise<SessionRow | null> {
     const agentId = this.agentId;
     const generation = ++this.newestGeneration;
-    if (!agentId || !this.pagePermission('view_runtime_sessions')) return null;
+    if (
+      !agentId ||
+      this.sessionsWithheld ||
+      !this.pagePermission('view_runtime_sessions')
+    )
+      return null;
     if (refresh) invalidateAgentPage();
     try {
       const read = readNewestSession(agentId);
@@ -5701,6 +5715,7 @@ export class AgentDetailView extends LitElement {
       !agent ||
       agent.is_shared ||
       agent.read_only ||
+      this.sessionsWithheld ||
       !this.newestLoaded ||
       !this.pagePermission('view_runtime_sessions') ||
       !this.pagePermission('control_managed_agent')
@@ -6124,8 +6139,9 @@ export class AgentDetailView extends LitElement {
 
   /** Six facts for the range; all six change together. */
   private renderPageFacts(): TemplateResult {
-    const canSpend = this.pagePermission('view_cost');
-    const canSeeSessions = this.pagePermission('view_runtime_sessions');
+    const canSpend = !this.hideCost && this.pagePermission('view_cost');
+    const canSeeSessions =
+      !this.sessionsWithheld && this.pagePermission('view_runtime_sessions');
     const canSeeCases =
       this.pagePermission('view_approvals') &&
       !!this.pageActivity?.cases_visible;
@@ -6140,7 +6156,9 @@ export class AgentDetailView extends LitElement {
     const busy = this.spendLoading || this.pageActivityLoading;
     const unknown = !!this.spendError || !!this.pageActivityError;
     const seen = [
-      canSeeSessions || canSeeCases ? activity?.totals.last_seen : null,
+      canSeeSessions || (canSeeCases && activity?.totals.sessions == null)
+        ? activity?.totals.last_seen
+        : null,
       aggregate?.last_request_at,
     ]
       .filter((value): value is string => !!value)
@@ -6396,8 +6414,8 @@ export class AgentDetailView extends LitElement {
           .agentName=${agent.display_name}
           .account=${currentConsoleSession()?.cache.scope.account ?? ''}
           .range=${this.pageRange}
-          .canSeeSessions=${this.pagePermission('view_runtime_sessions')}
-          .canSeeCost=${this.pagePermission('view_cost')}
+          .canSeeSessions=${!this.sessionsWithheld && this.pagePermission('view_runtime_sessions')}
+          .canSeeCost=${!this.hideCost && this.pagePermission('view_cost')}
           .canSeeCases=${this.pagePermission('view_approvals')}
           .activity=${this.pageActivity}
           ?activityLoading=${this.pageActivityLoading}

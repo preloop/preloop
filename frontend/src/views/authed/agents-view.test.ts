@@ -476,6 +476,18 @@ describe('AgentsView', () => {
       return el;
     }
 
+    it('rechecks the Classic profile on renewal with no frame choice', async () => {
+      const el = await mount();
+      expect(el.shadowRoot!.textContent).to.contain('$12.34');
+      invalidateApiCaches('refresh');
+      await waitUntil(() => !!el['agents']?.items.length);
+      expect(el['getListRows']()[0].spend.kind).to.equal('amount');
+      profile = null;
+      invalidateApiCaches('refresh');
+      await waitUntil(() => !!el['agents']?.items.length);
+      expect(el['getListRows']()[0].spend.kind).to.equal('withheld');
+    });
+
     it('requires complete metered spend for a list subscription estimate', async () => {
       const el = await mount();
       const row = (): AgentListRow => el['getListRows']()[0];

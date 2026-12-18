@@ -132,7 +132,9 @@ async def search_runtime_sessions(
                 ),
             ),
         )
-        return restrict_search_results(db, current_user, found)
+        return SessionSearchResponse.model_validate(
+            restrict_search_results(db, current_user, found)
+        )
 
     return await run_db_off_loop(_query)
 

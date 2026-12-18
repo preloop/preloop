@@ -247,20 +247,24 @@ export function sessionFacts(
   facts.push(
     row.turn_count === 1 ? '1 turn' : row.turn_count.toLocaleString() + ' turns'
   );
-  // The case read supersedes the summary, including when visibility changes.
-  if (!cost) {
-    facts.push(
-      row.estimated_cost === null
-        ? 'Cost not metered'
-        : 'Est. ' + formatEstimate(row.estimated_cost, 'USD')
-    );
-  } else if (cost.visible) {
+  // The summary can be cached or come from a server without a cost decision.
+  if (cost?.visible === true && row.cost_withheld === false) {
     if (!cost.metered) facts.push('Cost not metered');
     else if (cost.currency === 'MIXED') facts.push('Multiple currencies');
-    else if (cost.estimated_cost === null) facts.push('Price unknown');
+    else if (
+      !Number.isFinite(cost.estimated_cost) ||
+      !cost.currency ||
+      cost.unpriced_requests == null
+    )
+      facts.push('Price unknown');
     else
-      facts.push('Est. ' + formatEstimate(cost.estimated_cost, cost.currency));
-  }
+      facts.push(
+        'Est. ' +
+          formatEstimate(cost.estimated_cost!, cost.currency) +
+          (cost.unpriced_requests ? ' (partial)' : '')
+      );
+  } else if (!cost && row.cost_withheld === false && row.request_count === 0)
+    facts.push('Cost not metered');
   const controller = controllerLabel(row);
   if (controller) facts.push(controller);
   return facts;
@@ -339,6 +343,17 @@ export class SessionCaseView extends LitElement {
 
   protected updated(): void {
     const id = this.row?.runtime_session_id;
+    if (this.hideCost) {
+      // A reconnect pauses an outstanding job until both reads settle.
+      if (
+        (this.freshCase && this.freshSummary) ||
+        this.caseFailed ||
+        this.error
+      )
+        this.analysis.reset();
+      else this.analysis.sync(id ?? '', false);
+      return;
+    }
     this.analysis.sync(
       id ?? '',
       Boolean(id && this.optimize && this.query.mode === 'optimize')
@@ -381,6 +396,42 @@ export class SessionCaseView extends LitElement {
   private threadRequestText = '';
   private threadTimer: number | null = null;
   private caseFor = '';
+  @state() private freshSummary = false;
+  @state() private freshCase = false;
+  private caseRevision = 0;
+  @state() private readerRefused = false;
+
+  private refuseSpend(): void {
+    this.readerRefused = true;
+    currentConsoleSession()?.cache.invalidateList('session.analysis');
+  }
+
+  private get hideCost(): boolean {
+    const session = currentConsoleSession();
+    return (
+      this.readerRefused ||
+      !session?.enabled ||
+      !hasPermission(session.permissions, 'view_cost') ||
+      !this.freshSummary ||
+      !this.freshCase ||
+      this.row?.cost_withheld !== false ||
+      this.caseData?.cost?.visible !== true ||
+      this.caseData.id !== this.row.id
+    );
+  }
+
+  private get visibleCase(): SessionCase | null {
+    if (!this.caseData || !this.hideCost) return this.caseData;
+    return {
+      ...this.caseData,
+      cost: {
+        ...this.caseData.cost,
+        visible: false,
+        estimated_cost: null,
+        spend_href: null,
+      },
+    };
+  }
   /** The thread alias of a bound session, so its hints reach this copy. */
   private aliasSync: SessionSync | null = null;
   private forgetScope?: () => void;
@@ -571,7 +622,6 @@ export class SessionCaseView extends LitElement {
     this.composeFocused = false;
     this.caseData = null;
     this.caseFailed = false;
-    this.caseFor = '';
     this.thread = null;
     this.agentEnabled = false;
     this.threadError = '';
@@ -584,6 +634,8 @@ export class SessionCaseView extends LitElement {
     this.forgetScope?.();
     this.forgetScope = undefined;
     this.analysis.reset();
+    this.caseFor = '';
+    this.freshCase = this.freshSummary = false;
     this.inspecting = false;
     this.generation++;
     this.reads?.abort();
@@ -652,6 +704,8 @@ export class SessionCaseView extends LitElement {
   private load(): void {
     const session = currentConsoleSession();
     if (!session || !this.sessionId) return;
+    this.readerRefused = false;
+    this.freshSummary = this.freshCase = false;
     this.reads?.abort();
     const reads = new AbortController();
     this.reads = reads;
@@ -676,6 +730,8 @@ export class SessionCaseView extends LitElement {
           session.cache.disposed
         )
           return;
+        this.freshSummary = true;
+        if (row.cost_withheld !== false) this.refuseSpend();
         this.apply(row);
       },
       (error: unknown) => {
@@ -742,7 +798,9 @@ export class SessionCaseView extends LitElement {
     const session = currentConsoleSession();
     if (!session || this.caseFor === row.id) return;
     this.caseFor = row.id;
-    this.caseFailed = false;
+    this.caseFailed = this.freshCase = false;
+    const revision = ++this.caseRevision;
+    const signal = this.reads?.signal;
     const generation = this.generation;
     const id = this.sessionId;
     let read;
@@ -755,15 +813,28 @@ export class SessionCaseView extends LitElement {
     } catch {
       return;
     }
-    if (read.hit) this.caseData = read.hit.value;
+    const current = () =>
+      generation === this.generation &&
+      revision === this.caseRevision &&
+      !signal?.aborted &&
+      currentConsoleSession()?.cache === session.cache &&
+      this.row?.id === row.id;
+    this.caseData = read.hit?.value.id === row.id ? read.hit.value : null;
     read.refresh.then(
       (data) => {
-        if (generation === this.generation) this.caseData = data;
+        if (!current()) return;
+        if (data.id !== row.id) {
+          this.caseFailed = true;
+          return;
+        }
+        this.caseData = data;
+        this.freshCase = true;
+        if (data.cost?.visible !== true) this.refuseSpend();
       },
       () => {
         // Access is decided by the summary read; a failed case read only
         // marks the blocks, so the transcript stays readable.
-        if (generation === this.generation) this.caseFailed = true;
+        if (current()) this.caseFailed = true;
       }
     );
   }
@@ -1154,7 +1225,7 @@ export class SessionCaseView extends LitElement {
         </sl-menu>
       </sl-dropdown>
       <!-- The primary action sits last, after the secondary buttons. -->
-      ${this.optimize && row && this.query.mode === 'optimize' ? this.analysis.primary() : nothing}
+      ${!this.hideCost && this.optimize && row && this.query.mode === 'optimize' ? this.analysis.primary() : nothing}
       ${
         this.query.mode === 'replay'
           ? html`<sl-button
@@ -1218,6 +1289,8 @@ export class SessionCaseView extends LitElement {
       thread.id === row.conversation_id;
     if (builtin) void import('../../components/preloop-agent-panel');
     return html`<session-live-transcript
+        @session-cost-withheld=${this.refuseSpend}
+        .hideCost=${this.hideCost}
         .conversationId=${row.conversation_id!}
         .ended=${row.state === 'ended' || thread?.state === 'ended' || thread?.state === 'failed'}
         .turnId=${this.query.turn}
@@ -1296,10 +1369,22 @@ export class SessionCaseView extends LitElement {
             </button>`
           : nothing
       }
-      ${row?.runtime_session_id && this.optimize && this.query.mode === 'optimize' ? this.analysis.render() : nothing}
+      ${
+        row?.runtime_session_id &&
+        this.optimize &&
+        this.query.mode === 'optimize'
+          ? this.hideCost
+            ? html`<p class="reason">
+                ${this.freshSummary && this.freshCase ? 'You need access to this session and its costs to read analysis.' : 'Analysis needs verified cost access.'}
+              </p>`
+            : this.analysis.render()
+          : nothing
+      }
       ${
         row?.runtime_session_id && live && !this.query.requests
           ? html`<session-live-transcript
+              @session-cost-withheld=${this.refuseSpend}
+              .hideCost=${this.hideCost}
               .sessionId=${row.runtime_session_id}
               .ended=${row.state === 'ended'}
               .turnId=${this.query.turn}
@@ -1329,6 +1414,8 @@ export class SessionCaseView extends LitElement {
               listDetail
               showDetail
               .autoSelect=${false}
+              @session-cost-withheld=${this.refuseSpend}
+              .hideCost=${this.hideCost}
               .sessions=${[]}
               .selectedSessionId=${row.runtime_session_id}
               .focusTurnId=${this.query.turn}
@@ -1418,13 +1505,13 @@ export class SessionCaseView extends LitElement {
               ? [
                   // The thread's turn budget replaces the turn count, and
                   // there is no controller to name without takeover.
-                  ...sessionFacts(row, this.caseData?.cost).filter(
+                  ...sessionFacts(row, this.visibleCase?.cost).filter(
                     (fact) =>
                       !/ turns?$/.test(fact) && fact !== controllerLabel(row)
                   ),
                   ...hostedFacts(row, this.thread),
                 ]
-              : sessionFacts(row, this.caseData?.cost)
+              : sessionFacts(row, this.visibleCase?.cost)
             : []
         }
         .links=${row ? sessionLinks(row) : []}
@@ -1458,7 +1545,7 @@ export class SessionCaseView extends LitElement {
             ? nothing
             : html`<session-case-blocks
                 slot="case-blocks"
-                .data=${this.caseData}
+                .data=${this.visibleCase}
                 .loading=${this.loading || (!this.caseData && !this.caseFailed)}
                 .failed=${this.caseFailed}
                 .retry=${() => this.retryCase()}

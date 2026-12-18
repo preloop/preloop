@@ -1943,6 +1943,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         meta = event.metadata_
         tokens = meta["total_tokens"].astext
         cost = meta["estimated_cost"].astext
+        priced = and_(gateway, cost.op("~")(r"^[0-9]{1,15}(\.[0-9]{1,18})?$"))
+        unit = case((priced, func.upper(func.coalesce(meta["currency"].astext, "USD"))))
         ranked = (
             select(
                 b.id.label("turn_id"),
@@ -1962,18 +1964,15 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 )
                 .over(partition_by=b.id)
                 .label("tokens"),
-                func.sum(
-                    case(
-                        (
-                            and_(
-                                gateway, cost.op("~")(r"^[0-9]{1,15}(\.[0-9]{1,18})?$")
-                            ),
-                            cast(cost, Float),
-                        )
-                    )
-                )
+                func.sum(case((priced, cast(cost, Float))))
                 .over(partition_by=b.id)
                 .label("cost"),
+                func.min(unit).over(partition_by=b.id).label("low"),
+                func.max(unit).over(partition_by=b.id).label("high"),
+                func.count()
+                .filter(gateway, priced.is_not(True))
+                .over(partition_by=b.id)
+                .label("unpriced"),
             )
             .select_from(bounds)
             .join(event, within)
@@ -2050,7 +2049,12 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 turn.total_tokens = (
                     int(item.tokens) if item.tokens is not None else None
                 )
-                turn.estimated_cost = item.cost if costs else None
+                if costs:
+                    turn.unpriced_requests = item.unpriced
+                    turn.currency = (
+                        (item.low or "USD") if item.low == item.high else "MIXED"
+                    )
+                    turn.estimated_cost = item.cost if item.low == item.high else None
             elif item.preview:
                 preview = redact_text(item.preview)[0][:512]
                 turn.truncated |= len(item.preview) > 512

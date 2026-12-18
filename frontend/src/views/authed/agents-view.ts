@@ -449,7 +449,6 @@ export class AgentsView extends LitElement {
   @state() private edition: Edition = 'oss';
   @state() private isAdmin = false;
   /** view_cost from the profile, for a frame without a console session. */
-  @state() private profileCostPermission: boolean | null = null;
   @state() private showDeployDialog = false;
 
   // Canvas Viewport State
@@ -1525,7 +1524,6 @@ export class AgentsView extends LitElement {
     this.unsubscribeCacheReset = watchAgentAccess(() => {
       forgetAgentSnapshots(this.access?.scope ?? null);
       this.access = null;
-      this.profileCostPermission = null;
       const identity = getConsoleAuthIdentity();
       if (identity !== this.extensionSessionIdentity) {
         this.extensionsMounted = false;
@@ -1605,10 +1603,6 @@ export class AgentsView extends LitElement {
     try {
       const user = await getUserProfile();
       this.isAdmin = user?.is_superuser || false;
-      this.profileCostPermission = hasPermission(
-        user?.permissions ?? null,
-        'view_cost'
-      );
     } catch (error) {
       console.error('Failed to fetch user profile:', error);
       this.isAdmin = false;
@@ -3996,7 +3990,6 @@ export class AgentsView extends LitElement {
     `;
   }
 
-  /** Model label + link target for one agent, shared by the list and cards. */
   /**
    * One spend figure: the amount (a lower bound when some requests have no
    * price), "Unpriced" when none has, or a dash for nothing measured or a
@@ -4046,8 +4039,8 @@ export class AgentsView extends LitElement {
     if (!this.access?.canSpend) return false;
     const session = currentConsoleSession();
     if (session) return hasPermission(session.permissions, 'view_cost');
-    if (consoleSessionResolving()) return false;
-    return this.profileCostPermission === true;
+    // readAgentAccess already verified the profile for this generation.
+    return !consoleSessionResolving();
   }
 
   /** Strip spend from a page before it reaches state, a snapshot or a sort. */

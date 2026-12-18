@@ -59068,6 +59068,19 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+        currency:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Currency
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
         can_continue:
           type: boolean
           title: Can Continue
@@ -59110,6 +59123,7 @@ components:
       - duration_seconds
       - turn_count
       - request_count
+      - cost_withheld
       - can_continue
       - control
       - tool_calls
@@ -105926,6 +105940,9 @@ components:
       title: SessionOptionRepository
     SessionPage:
       properties:
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
         items:
           items:
             $ref: '#/components/schemas/SessionRow'
@@ -105953,6 +105970,7 @@ components:
           title: Coverage
       type: object
       required:
+      - cost_withheld
       - items
       - total
       - snapshot
@@ -106160,6 +106178,19 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+        currency:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Currency
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
         can_continue:
           type: boolean
           title: Can Continue
@@ -106187,6 +106218,7 @@ components:
       - duration_seconds
       - turn_count
       - request_count
+      - cost_withheld
       - can_continue
       - control
       title: SessionRow
@@ -112965,6 +112997,16 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        currency:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Currency
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
         tools:
           items:
             $ref: '#/components/schemas/ToolMarker'
@@ -113002,6 +113044,9 @@ components:
       description: One turn with bounded speaker previews and event markers.
     TurnWindow:
       properties:
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
         items:
           items:
             $ref: '#/components/schemas/Turn'
@@ -113035,6 +113080,7 @@ components:
           default: false
       type: object
       required:
+      - cost_withheld
       - items
       - total
       - watermark

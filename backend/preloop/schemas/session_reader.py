@@ -124,6 +124,9 @@ class SessionRow(BaseModel):
     turn_count: int
     request_count: int
     estimated_cost: float | None = None
+    cost_withheld: bool
+    currency: str | None = None
+    unpriced_requests: int | None = None
     can_continue: bool
     control: SessionControl
     match_id: str | None = None
@@ -133,6 +136,7 @@ class SessionRow(BaseModel):
 class SessionPage(BaseModel):
     """A stable page and independent size of the visible filtered collection."""
 
+    cost_withheld: bool
     items: list[SessionRow]
     total: int
     next_cursor: str | None = None
@@ -158,6 +162,8 @@ class Turn(BaseModel):
     model: str | None = None
     total_tokens: int | None = None
     estimated_cost: float | None = None
+    currency: str | None = None
+    unpriced_requests: int | None = None
     tools: list[ToolMarker] = Field(default_factory=list)
     tool_count: int = 0
     status: str | None = None
@@ -169,6 +175,7 @@ class Turn(BaseModel):
 class TurnWindow(BaseModel):
     """Chronological turns, plus the independent live and control positions."""
 
+    cost_withheld: bool
     items: list[Turn]
     total: int
     next_before: str | None = None

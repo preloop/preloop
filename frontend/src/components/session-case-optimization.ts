@@ -31,7 +31,7 @@ const SOURCES = {
 const RESOURCE = 'session.analysis';
 const HISTORY = 'session.analysis.history';
 const money = (value?: number | null): string =>
-  value == null
+  value == null || !Number.isFinite(value)
     ? 'Unavailable'
     : '$' + value.toFixed(value > 0 && value < 0.01 ? 4 : 2);
 const number = (value = 0): string => value.toLocaleString();
@@ -1157,14 +1157,14 @@ export class CaseOptimization {
           ? html`<div class="metrics">
                 <div>
                   Potential savings<strong
-                    >${result.metered && result.potential_savings_usd ? money(result.potential_savings_usd) + ' est.' : number(result.potential_savings_tokens) + ' tokens'}</strong
+                    >${result.metered && Number.isFinite(result.potential_savings_usd) ? money(result.potential_savings_usd) + ' est.' : number(result.potential_savings_tokens) + ' tokens'}</strong
                   >
-                  ${result.metered && result.potential_savings_usd ? number(result.potential_savings_tokens) + ' tokens · ' : ''}Unverified
+                  ${result.metered && Number.isFinite(result.potential_savings_usd) ? number(result.potential_savings_tokens) + ' tokens · ' : ''}Unverified
                   estimate
                 </div>
                 <div>
                   Recorded spend<strong
-                    >${result.metered ? money(result.analyzed_scope_estimated_cost) + ' est.' : 'Not metered'}</strong
+                    >${!result.metered ? 'Not metered' : Number.isFinite(result.analyzed_scope_estimated_cost) ? money(result.analyzed_scope_estimated_cost) + ' est.' : 'Price unknown'}</strong
                   >
                   ${number(result.analyzed_scope_total_tokens)} tokens
                 </div>
@@ -1173,7 +1173,7 @@ export class CaseOptimization {
                     >${
                       result.generated_by === 'local'
                         ? 'Local analysis'
-                        : result.estimated_optimization_cost
+                        : Number.isFinite(result.estimated_optimization_cost)
                           ? money(result.estimated_optimization_cost) + ' est.'
                           : 'Not reported'
                     }</strong

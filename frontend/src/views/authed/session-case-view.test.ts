@@ -55,6 +55,7 @@ function row(overrides: Partial<SessionRow> = {}): SessionRow {
     turn_count: 4,
     request_count: 9,
     estimated_cost: 0.0123,
+    cost_withheld: false,
     can_continue: true,
     control: {
       version: 'v1',
@@ -176,6 +177,8 @@ describe('session-case-view', () => {
           total: 155,
           watermark: 201,
         });
+      if (optimizeRequest && url.pathname.includes('/cases/session/'))
+        return json(evidence());
       const special = extra(url, init);
       if (special) return special;
       if (url.pathname === '/api/v1/sessions/resolve') {
@@ -232,6 +235,11 @@ describe('session-case-view', () => {
   });
 
   it('orders Live, Replay, Optimize and draws no chain around the transcript', async () => {
+    const current = evidence();
+    current.cost.estimated_cost = 0.0123;
+    current.cost.unpriced_requests = 0;
+    extra = (url) =>
+      url.pathname.includes('/cases/session/') ? json(current) : null;
     expect(sessionTabs(true).map((tab) => tab.label)).to.deep.equal([
       'Live',
       'Replay',
@@ -822,7 +830,7 @@ describe('session-case-view', () => {
     const live = await mount();
     expect(frame(live)!.empty).to.equal('');
     expect(
-      sessionFacts(row({ model: null, estimated_cost: null }))
+      sessionFacts(row({ model: null, estimated_cost: null, request_count: 0 }))
     ).to.include.members(['Model not reported', 'Cost not metered']);
     expect(controllerLabel(row())).to.equal('Local session');
   });
@@ -1018,6 +1026,24 @@ describe('session-case-view', () => {
     });
     afterEach(() => {
       optimizeRequest = undefined;
+    });
+
+    it('preserves a zero charge and never prints missing scope spend as zero', async () => {
+      scope = () =>
+        json({
+          ...data,
+          result: {
+            ...result,
+            metered: true,
+            estimated_optimization_cost: 0,
+            potential_savings_usd: 0,
+          },
+        });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, 'article'));
+      const body = shadow(el, '.analysis')!.textContent!;
+      expect(body.match(/\$0\.00 est\./g)).to.have.length(2);
+      expect(body).not.to.include('Unavailable est.');
     });
 
     it('keeps Verify beside Apply and uses touch targets at narrow widths', async () => {
@@ -1739,67 +1765,186 @@ describe('session-case-view', () => {
     ]);
   });
 
+  const evidence = () => ({
+    kind: 'session',
+    id: ID,
+    asked_by: {
+      person: 'Example member',
+      person_hidden: false,
+      connection: 'Claude Code',
+      sign_in: 'Agent sign-in',
+      missing: false,
+    },
+    rules: {
+      total: 2,
+      pending: 1,
+      approved: 1,
+      declined: 0,
+      other: 0,
+      rows: [
+        {
+          id: 'r1',
+          tool_name: 'create_refund',
+          server_name: 'payments',
+          rule_name: 'Refunds over 100',
+          status: 'pending',
+          requested_at: null,
+          href: '/console/approvals/r1',
+        },
+      ],
+      can_open: true,
+      href: '/console/inbox?tab=decided',
+    },
+    result: {
+      state: 'live',
+      ended_at: null,
+      stop_reason: null,
+      summary: 'Checked refund retries.',
+      run_status: null,
+      run_href: null,
+    },
+    cost: {
+      visible: true,
+      estimated_cost: 0.25,
+      currency: 'USD',
+      requests: 2,
+      unpriced_requests: 1,
+      metered: true,
+      spend_href: '/console/spend',
+    },
+    record: {
+      retention_days: 90,
+      retention_class: 'evidence',
+      can_open: true,
+      events: [],
+      more: false,
+      missing: true,
+      href: '/console/audit?q=' + ID,
+    },
+  });
+
+  for (const search of ['?mode=replay', '?mode=live&replay=timeline']) {
+    it('passes a fresh case veto to the pinned reader ' + search, async () => {
+      const current = evidence();
+      extra = (url) =>
+        url.pathname.includes('/cases/session/') ? json(current) : null;
+      const el = await mount(search);
+      const observer = () =>
+        shadow(el, 'preloop-session-observer') as HTMLElement & {
+          hideCost: boolean;
+        };
+      await waitUntil(() => observer()?.hideCost === false);
+      current.cost.visible = false;
+      el['refresh']();
+      await waitUntil(() => observer().hideCost === true);
+      expect(frame(el)!.facts.join(' ')).not.to.include('$');
+      expect(
+        shadow(el, 'session-case-blocks')!.shadowRoot!.querySelector(
+          'a[href="/console/spend"]'
+        )
+      ).to.equal(null);
+    });
+  }
+
+  it('rechecks both the case and the Live window when reattached', async () => {
+    let cases = 0;
+    let windows = 0;
+    extra = (url) => {
+      if (url.pathname.includes('/cases/session/')) {
+        cases++;
+        return json(evidence());
+      }
+      if (url.pathname.endsWith('/turns')) {
+        windows++;
+        return json({
+          items: [],
+          total: 0,
+          watermark: 0,
+          cost_withheld: false,
+        });
+      }
+      return null;
+    };
+    const el = await mount();
+    await waitUntil(
+      () => windows > 0 && frame(el)!.facts.join(' ').includes('0.25')
+    );
+    const parent = el.parentElement!;
+    const seen = [cases, windows];
+    el.remove();
+    parent.append(el);
+    await waitUntil(
+      () => cases > seen[0]! && windows > seen[1]!,
+      'readers did not resume'
+    );
+    await waitUntil(() => frame(el)!.facts.join(' ').includes('0.25'));
+  });
+
+  it('withdraws case spend on an empty Live veto while keeping the transcript', async () => {
+    let refused = false;
+    extra = (url) =>
+      url.pathname.includes('/cases/session/')
+        ? json(evidence())
+        : url.pathname.endsWith('/turns')
+          ? json({ items: [], total: 0, watermark: 0, cost_withheld: refused })
+          : null;
+    const el = await mount();
+    await waitUntil(() => frame(el)!.facts.join(' ').includes('0.25'));
+    const reader = el['transcript']!;
+    refused = true;
+    await reader.delta();
+    await el.updateComplete;
+    expect(frame(el)!.facts.join(' ')).not.to.include('$');
+    expect(el['transcript']).to.equal(reader);
+    expect(
+      shadow(el, 'session-case-blocks')!.shadowRoot!.textContent
+    ).not.to.include('0.25');
+  });
+
+  it('keeps spend hidden after a newer refusal beats a late case response', async () => {
+    const current = evidence();
+    extra = (url) =>
+      url.pathname.includes('/cases/session/') ? json(current) : null;
+    const el = await mount();
+    await waitUntil(() => frame(el)!.facts.join(' ').includes('0.25'));
+    let finish!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const read = (window.fetch as sinon.SinonStub).withArgs(
+      sinon.match(/\/cases\/session\//)
+    );
+    read.returns(pending);
+    const before = read.callCount;
+    el['refresh']();
+    await waitUntil(() => read.callCount > before);
+    read.callsFake(async () =>
+      json({ ...current, cost: { ...current.cost, visible: false } })
+    );
+    expect(frame(el)!.facts.join(' ')).not.to.include('$');
+    el['refresh']();
+    await waitUntil(() => el['caseData']?.cost.visible === false);
+    finish(json(current));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(frame(el)!.facts.join(' ')).not.to.include('$');
+    expect(el['caseData']?.cost.visible).to.equal(false);
+  });
+
+  it('keeps case spend closed on missing decisions or a frame denial', async () => {
+    expect(sessionFacts(row()).join(' ')).not.to.include('$');
+    extra = (url) =>
+      url.pathname.includes('/cases/session/') ? json(evidence()) : null;
+    const el = await mount('?mode=live', ['view_runtime_sessions']);
+    await waitUntil(() => !!el['caseData']);
+    expect(frame(el)!.facts.join(' ')).not.to.include('$');
+    expect(
+      shadow(el, 'session-case-blocks')!.shadowRoot!.textContent
+    ).not.to.include('0.25');
+  });
+
   it('shows Asked by, Rules evaluated, Result, Cost and Record', async () => {
     extra = (url) =>
-      url.pathname === `/api/v1/cases/session/${ID}`
-        ? json({
-            kind: 'session',
-            id: ID,
-            asked_by: {
-              person: 'Example member',
-              person_hidden: false,
-              connection: 'Claude Code',
-              sign_in: 'Agent sign-in',
-              missing: false,
-            },
-            rules: {
-              total: 2,
-              pending: 1,
-              approved: 1,
-              declined: 0,
-              other: 0,
-              rows: [
-                {
-                  id: 'r1',
-                  tool_name: 'create_refund',
-                  server_name: 'payments',
-                  rule_name: 'Refunds over 100',
-                  status: 'pending',
-                  requested_at: null,
-                  href: '/console/approvals/r1',
-                },
-              ],
-              can_open: true,
-              href: '/console/inbox?tab=decided',
-            },
-            result: {
-              state: 'live',
-              ended_at: null,
-              stop_reason: null,
-              summary: 'Checked refund retries.',
-              run_status: null,
-              run_href: null,
-            },
-            cost: {
-              visible: true,
-              estimated_cost: 0.25,
-              currency: 'USD',
-              requests: 2,
-              unpriced_requests: 1,
-              metered: true,
-              spend_href: '/console/spend',
-            },
-            record: {
-              retention_days: 90,
-              retention_class: 'evidence',
-              can_open: true,
-              events: [],
-              more: false,
-              missing: true,
-              href: '/console/audit?q=' + ID,
-            },
-          })
-        : null;
+      url.pathname.includes('/cases/session/') ? json(evidence()) : null;
     const el = await mount();
     const blocks = shadow(el, 'session-case-blocks')!;
     expect(blocks.getAttribute('slot')).to.equal('case-blocks');
@@ -1821,7 +1966,7 @@ describe('session-case-view', () => {
     expect(body).to.contain(price + ' · 2 model requests');
     // The header states the same figure as the Cost block, from the same
     // read, even where the list row priced it differently.
-    await waitUntil(() => frame(el)!.facts.includes(price));
+    await waitUntil(() => frame(el)!.facts.includes(price + ' (partial)'));
     expect(frame(el)!.facts.join(' ')).not.to.contain('0.0123');
     // Retention is stated once: in Record, not again under the body.
     expect(shadow(frame(el)!, '[data-testid="record-line"]')).to.equal(null);
@@ -1858,6 +2003,7 @@ describe('session-case-view', () => {
           visible: true,
           metered: true,
           estimated_cost: 0.02,
+          unpriced_requests: 0,
           requests: 2,
           currency: 'USD',
           spend_href: '/console/spend',

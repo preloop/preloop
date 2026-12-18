@@ -968,72 +968,6 @@ def _parse_detail_sections(include: Optional[str]) -> frozenset[str]:
     return frozenset(requested)
 
 
-def _agent_fact_allowed(db: Session, user: UserModel, permission: str) -> bool:
-    """Check the underlying reader grant and current account restrictions."""
-    from preloop.plugins.account_hooks import AuthorizationContext, authorize
-    from preloop.utils.permissions import user_holds_permission
-
-    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
-    return (
-        user_holds_permission(db, user, permission)
-        and authorize(context, permission).allowed
-    )
-
-
-def _withhold_restricted_cost(
-    db: Session, user: UserModel, summaries: list[dict]
-) -> list[dict]:
-    """Remove spend a reader may not see from agent summaries, in place.
-
-    Applies the agent detail check per row: ``view_cost`` under the current
-    account restrictions, and only for agents inside the reader's own-work
-    scope. Request and token counts stay; they are not cost. A withheld row
-    reports ``estimated_cost`` as null and ``cost_withheld`` true, so a
-    client can tell a refused figure from an unknown or a real zero.
-
-    Args:
-        db: Active database session.
-        user: The reader.
-        summaries: Managed-agent summary dicts.
-
-    Returns:
-        The same list.
-    """
-    if not summaries:
-        return summaries
-    allowed = _agent_fact_allowed(db, user, "view_cost")
-    own = own_work_user_id(db, user) if allowed else None
-    for summary in summaries:
-        if allowed and (own is None or str(summary.get("owner_user_id")) == str(own)):
-            continue
-        if summary.get("is_shared") is True:
-            # Only shared models have a public tariff. Agent projections
-            # forbid even null spend fields. Check the closed shape so a
-            # flag alone cannot exempt an ordinary agent with private usage.
-            summary["price"] = None
-            SharedResourceRead.model_validate(summary)
-            continue
-        _mark_cost_withheld(summary)
-    return summaries
-
-
-def _mark_cost_withheld(summary: dict) -> dict:
-    """Replace a summary's spend with an explicit withheld marker, in place.
-
-    Args:
-        summary: Managed-agent summary dict.
-
-    Returns:
-        The same dict, with no cost figure and ``cost_withheld`` set.
-    """
-    summary["estimated_cost"] = None
-    summary["cost_unpriced_requests"] = None
-    summary["subscription_usage"] = None
-    summary["subscription_usage_computed"] = False
-    summary["cost_withheld"] = True
-    return summary
-
-
 #: Spend keys an account event never carries. Every subscriber of the topic
 #: gets the same payload whatever its own view_cost, so cost is left to each
 #: reader's own scoped read of the agent. Matching by name also drops spend
@@ -2025,9 +1959,8 @@ def agent_directory_page(
     """List visible agents and isolated discovery reports, or count that scope."""
     from preloop.models.crud import agent_directory
     from preloop.services.harness_inventory import viewer_is_account_admin
-    from preloop.utils.permissions import ensure_permission_in_oss
 
-    ensure_permission_in_oss(db, current_user, "view_agents")
+    require_agent_reader(db, current_user, account.id)
     try:
         page = agent_directory.agents(
             db,
@@ -2069,18 +2002,11 @@ def agent_directory_page(
         result = crud_managed_agent.list_for_account(
             db, account_id=str(account.id), page_ids=list(selected), limit=limit
         )
-        for summary in _withhold_restricted_cost(
-            db,
-            current_user,
-            _enrich_managed_agent_summaries(
-                db, account_id=str(account.id), summaries=result["items"]
-            ),
+        access = AgentAccess.for_reader(db, current_user)
+        for summary in _enrich_managed_agent_summaries(
+            db, account_id=str(account.id), summaries=result["items"]
         ):
-            selected[str(summary["id"])]["agent"] = (
-                SharedResourceRead(**summary)
-                if summary.get("is_shared") is True
-                else ManagedAgentSummary(**summary)
-            )
+            selected[str(summary["id"])]["agent"] = access.list_item(summary)
     return page
 
 
@@ -2498,8 +2424,8 @@ def read_agent_activity(
         raise HTTPException(422, "Choose an end after the start.")
     own = own_work_user_id(db, current_user)
     in_scope = own is None or str(summary.get("owner_user_id")) == str(own)
-    cases_visible = in_scope and _agent_fact_allowed(db, current_user, "view_approvals")
-    sessions_visible = in_scope and _agent_fact_allowed(
+    cases_visible = in_scope and agent_fact_allowed(db, current_user, "view_approvals")
+    sessions_visible = in_scope and agent_fact_allowed(
         db, current_user, "view_runtime_sessions"
     )
     from preloop.models.crud import console_preference
@@ -2523,7 +2449,7 @@ def read_agent_activity(
         until=until,
     )
     cost = None
-    if enhanced and scope and _agent_fact_allowed(db, current_user, "view_cost"):
+    if enhanced and scope and agent_fact_allowed(db, current_user, "view_cost"):
         from preloop.models.crud import session_collection
 
         cost = session_collection.agent_range_cost(db, scope, agent_uuid, since, until)

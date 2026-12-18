@@ -749,6 +749,7 @@ export interface RuntimeSessionSummary {
 }
 
 export interface AccountRuntimeSessionListResponse {
+  cost_withheld?: boolean;
   period_start: string;
   period_end: string;
   query: string | null;

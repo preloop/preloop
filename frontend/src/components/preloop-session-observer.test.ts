@@ -665,6 +665,24 @@ describe('PreloopSessionObserver', () => {
     expect(find.callCount).to.equal(2);
   });
 
+  it('rechecks a masked case pin after the case authorizes spend', async () => {
+    const path = '/api/v1/runtime-sessions/' + session.id;
+    fetchStub.withArgs(path).callsFake(async () => Response.json({ session }));
+    const el = await fixture<PreloopSessionObserver>(
+      html`<preloop-session-observer
+        caseMode="replay"
+        .hideCost=${true}
+        .sessions=${[]}
+        .selectedSessionId=${session.id}
+      ></preloop-session-observer>`
+    );
+    await waitUntil(() => !!el['activeSession']);
+    expect(el['activeSession']!.raw.cost_withheld).to.equal(true);
+    el.hideCost = false;
+    await waitUntil(() => el['activeSession']?.raw.estimated_cost === 0.42);
+    expect(fetchStub.withArgs(path).callCount).to.equal(2);
+  });
+
   it('masks a retained pin, cached activity and later live charges on refusal', async () => {
     const older = { ...session, id: 'older-session', agent_id: 'agent-1' };
     fetchStub

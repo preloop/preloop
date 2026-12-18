@@ -215,7 +215,7 @@ def test_budget_pages_and_thresholds(
 
 
 def test_estimated_cost_per_bound_review(
-    client: TestClient, db_session: Session, test_user: models.User
+    client: TestClient, db_session: Session, test_user: models.User, monkeypatch: Any
 ) -> None:
     """Multiple calls in a review share a denominator and gaps stay unknown."""
     from preloop.models.schemas.flow import FlowCreate
@@ -271,6 +271,38 @@ def test_estimated_cost_per_bound_review(
     summary = client.get(url).json()
     assert summary["review_runs"] == 2
     assert summary["cost_per_review"] == 0.5
+    assert summary["cost_withheld"] is False
+    from preloop.plugins import account_hooks
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if action == "view_cost" else "allow"
+            ),
+        )
+        denied = client.get(url).json()
+        assert denied["cost_withheld"] and denied["cost_per_review"] is None
+        assert denied["review_runs"] == 2
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if getattr(resource, "id", None) == flow.id else "allow"
+            ),
+        )
+        assert client.get(url).json()["review_runs"] == 0
+    from preloop.models.crud.base import CRUDBase
+
+    CRUDBase(models.Flow).update(
+        db_session, db_obj=flow, obj_in={"builtin_agent": True}
+    )
+    assert client.get(url).json()["review_runs"] == 0
+    CRUDBase(models.Flow).update(
+        db_session, db_obj=flow, obj_in={"builtin_agent": False}
+    )
     record(second, None)
     assert client.get(url).json()["cost_per_review"] is None
 

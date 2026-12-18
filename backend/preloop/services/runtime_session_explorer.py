@@ -1460,6 +1460,7 @@ class RuntimeSessionExplorerService:
             total_requests=row["total_requests"],
             usage_source=row.get("usage_source", "gateway"),
             cost_is_known=row.get("cost_is_known", True),
+            cost_withheld=row.get("cost_withheld", False),
             successful_requests=row["successful_requests"],
             failed_requests=row["failed_requests"],
             token_usage=GatewayTokenUsage.from_row(row),
