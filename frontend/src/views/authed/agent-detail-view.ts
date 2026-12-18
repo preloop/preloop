@@ -98,7 +98,6 @@ import {
   type SessionStartConsent,
 } from '../../utils/owner-consent';
 import type {
-  GatewayUsageByModel,
   ManagedAgentDetailResponse,
   ManagedAgentDevice,
   ManagedAgentModelBindingSummary,
@@ -106,6 +105,7 @@ import type {
   ManagedAgentSummary,
   ManagedAgentToolActivitySummary,
   ManagedAgentUsageAggregate,
+  ManagedAgentUsageByModel,
   RuntimeSessionActivityItem,
   RuntimeSessionSummary,
   SubjectGovernanceConfig,
@@ -249,6 +249,15 @@ export class AgentDetailView extends LitElement {
   private access: AgentAccess | null = null;
   private stopWatchingAccess?: () => void;
 
+  private get hideCost(): boolean {
+    return (
+      this.spendWithheld ||
+      !this.agent ||
+      !!this.agent.cost_withheld ||
+      !!this.agent.is_shared
+    );
+  }
+
   private clearSpend(): void {
     this.spendWithheld = true;
     this.aggregate = null;
@@ -299,7 +308,7 @@ export class AgentDetailView extends LitElement {
   private devices: ManagedAgentDevice[] = [];
 
   @state()
-  private usageByModel: GatewayUsageByModel[] = [];
+  private usageByModel: ManagedAgentUsageByModel[] = [];
 
   @state()
   private activityByServer: ManagedAgentServerActivitySummary[] = [];
@@ -1862,7 +1871,9 @@ export class AgentDetailView extends LitElement {
     });
   }
 
-  private getUsageForDisplayedModel(model: string): GatewayUsageByModel | null {
+  private getUsageForDisplayedModel(
+    model: string
+  ): ManagedAgentUsageByModel | null {
     const configuredBinding = this.getConfiguredModelBinding(model);
     const isConfiguredModel = !!configuredBinding;
     const configuredModelId =
@@ -1941,10 +1952,9 @@ export class AgentDetailView extends LitElement {
     if (!this.agent) return nothing;
     // Lightweight identity omits lifetime usage even when a separate
     // window was measured. Only that window can supply this strip.
-    const spend =
-      this.spendWithheld || this.agent.cost_withheld || this.agent.is_shared
-        ? agentSpend({ ...this.agent, cost_withheld: true })
-        : spendFigure(aggregate?.estimated_cost, aggregate?.unpriced_requests);
+    const spend = this.hideCost
+      ? agentSpend({ ...this.agent, cost_withheld: true })
+      : spendFigure(aggregate?.estimated_cost, aggregate?.unpriced_requests);
     const requests = aggregate?.total_requests ?? 0;
     const reference = this.agent.session_reference;
     return html`
@@ -1990,7 +2000,14 @@ export class AgentDetailView extends LitElement {
             }
           </span>
           <span class="strip-value">${renderSpend(spend)}</span>
-          ${spend.complete ? this.renderWithoutSubscriptions(aggregate) : nothing}
+          ${
+            spend.complete && spend.amount !== null
+              ? this.renderWithoutSubscriptions(
+                  spend.amount,
+                  aggregate?.subscription_usage
+                )
+              : nothing
+          }
           <span
             class="strip-requests"
             title=${aggregate ? `${formatCountExact(requests)} request${requests === 1 ? '' : 's'}` : 'Usage unavailable'}
@@ -2018,13 +2035,11 @@ export class AgentDetailView extends LitElement {
    * coverage the Cost page uses. Nothing for an agent with no subscription use.
    */
   private renderWithoutSubscriptions(
-    aggregate: ManagedAgentUsageAggregate | null
+    amount: number,
+    usage: ManagedAgentUsageAggregate['subscription_usage']
   ): TemplateResult | typeof nothing {
-    if (!aggregate?.subscription_usage?.request_count) return nothing;
-    const estimate = subscriptionEstimate(
-      aggregate.estimated_cost,
-      aggregate.subscription_usage
-    );
+    if (!usage?.request_count) return nothing;
+    const estimate = subscriptionEstimate(amount, usage);
     return html`<span
       class="strip-estimate"
       data-testid="agent-without-subscriptions"
@@ -2444,7 +2459,11 @@ export class AgentDetailView extends LitElement {
       forgetAgentSnapshots(this.access?.scope ?? null);
       this.clearSpend();
     }
-    if (type === 'model_gateway_call' && this.aggregate) {
+    if (type === 'model_gateway_call' && this.aggregate && !this.hideCost) {
+      // Only a refreshed aggregate can establish a missing historical subtotal.
+      const subtotal = this.aggregate.estimated_cost;
+      const price: unknown = payload.estimated_cost;
+      const priced = typeof price === 'number' && Number.isFinite(price);
       this.aggregate = {
         ...this.aggregate,
         total_requests: this.aggregate.total_requests + 1,
@@ -2455,13 +2474,10 @@ export class AgentDetailView extends LitElement {
           this.aggregate.failed_requests +
           ((payload.status_code ?? 200) >= 400 ? 1 : 0),
         estimated_cost:
-          payload.estimated_cost == null
-            ? this.aggregate.estimated_cost
-            : this.aggregate.estimated_cost + Number(payload.estimated_cost),
-        unpriced_requests:
-          payload.estimated_cost == null
-            ? null
-            : this.aggregate.unpriced_requests,
+          priced && typeof subtotal === 'number' && Number.isFinite(subtotal)
+            ? subtotal + price
+            : subtotal,
+        unpriced_requests: priced ? this.aggregate.unpriced_requests : null,
         last_request_at: nextActivityAt ?? this.aggregate.last_request_at,
         latest_model_alias:
           (payload.model_alias as string | null) ??
@@ -2723,6 +2739,7 @@ export class AgentDetailView extends LitElement {
                 : html`<preloop-session-observer
                     scope="managed_agent"
                     .scopeId=${this.agentId}
+                    .hideCost=${this.hideCost}
                     .sessions=${this.sessions}
                     .selectedSessionId=${this.selectedSessionId}
                     @session-selected=${(
@@ -4929,13 +4946,9 @@ export class AgentDetailView extends LitElement {
                               const currentBudgets =
                                 this.getParsedModelBudgets();
                               const budget = currentBudgets[model] || {};
-                              const usage =
-                                this.spendWithheld ||
-                                !this.agent ||
-                                this.agent.cost_withheld ||
-                                this.agent.is_shared
-                                  ? null
-                                  : this.getUsageForDisplayedModel(model);
+                              const usage = this.hideCost
+                                ? null
+                                : this.getUsageForDisplayedModel(model);
                               const figure =
                                 usage &&
                                 spendFigure(

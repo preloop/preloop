@@ -1113,13 +1113,24 @@ export interface ManagedAgentUsageAggregate {
   successful_requests: number;
   failed_requests: number;
   token_usage: GatewayTokenUsage;
-  estimated_cost: number;
+  /** Priced subtotal, or null when no price could be established. */
+  estimated_cost: number | null;
+  /** Older servers omit this count. Null means coverage was not checked. */
   unpriced_requests?: number | null;
   latest_model_alias: string | null;
   latest_provider_name: string | null;
   last_request_at: string | null;
   /** Subscription-routed requests: $0 spend, an API-equivalent estimate. */
   subscription_usage?: SubscriptionUsageSummary | null;
+}
+
+/** Agent detail can return model traffic without a priced subtotal. */
+export interface ManagedAgentUsageByModel extends Omit<
+  GatewayUsageByModel,
+  'estimated_cost' | 'unpriced_request_count'
+> {
+  estimated_cost: number | null;
+  unpriced_request_count?: number | null;
 }
 
 export interface ManagedAgentServerActivitySummary {
@@ -1155,7 +1166,7 @@ export interface ManagedAgentDetailResponse {
   /** A runtime access refusal applies to previously loaded pages too. */
   sessions_withheld?: boolean;
   aggregate: ManagedAgentUsageAggregate | null;
-  usage_by_model: GatewayUsageByModel[];
+  usage_by_model: ManagedAgentUsageByModel[];
   activity_by_server: ManagedAgentServerActivitySummary[];
   activity_by_tool: ManagedAgentToolActivitySummary[];
   sessions: RuntimeSessionSummary[];
