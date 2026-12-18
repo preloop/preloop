@@ -30,7 +30,9 @@ def ordinary_flow_ids(account_id: UUID | str) -> Select[Any]:
     )
 
 
-def ordinary_usage(account_id: UUID | str) -> ColumnElement[bool]:
+def ordinary_usage(
+    account_id: UUID | str, *, candidates: Select[tuple[UUID | None]] | None = None
+) -> ColumnElement[bool]:
     """Require every populated resource link to be ordinary in this account.
 
     Legacy rows can have only an execution, a session or a typed principal.
@@ -40,10 +42,14 @@ def ordinary_usage(account_id: UUID | str) -> ColumnElement[bool]:
 
     Args:
         account_id: Account already selected by the report.
+        candidates: Session IDs in the report selection. Only the starting
+            IDs are restricted. Their history is checked at all ages.
 
     Returns:
         A predicate on ApiUsage for projections that can identify work.
     """
     from .spend_visibility import ordinary_usage as identifiable_usage
 
-    return identifiable_usage(account_id, models.ApiUsage.account_id == account_id)
+    return identifiable_usage(
+        account_id, models.ApiUsage.account_id == account_id, candidates=candidates
+    )
