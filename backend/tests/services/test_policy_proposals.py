@@ -16,14 +16,17 @@ from preloop.api.auth import get_current_active_user
 from preloop.models import models, schemas
 from preloop.models.crud import (
     crud_audit_log,
+    crud_role,
     crud_tool_configuration,
     crud_user,
+    crud_user_role,
     tool_sets,
 )
 from preloop.schemas.management_tools import MANAGEMENT_NAMES, AuditSearch
 from preloop.services import management_tools as mcp
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.policy import export_current_policy
+from preloop.utils.permissions import members_have_full_access
 
 NAMES = {
     "propose_policy_change",
@@ -496,6 +499,13 @@ def test_console_proposal(
     )
     vars(reader)["_auth_session_digest"] = "reader-session"
     app.dependency_overrides[get_current_active_user] = lambda: reader
+    if not members_have_full_access():
+        assert client.post(ROOT, json=body).status_code == 403
+
+    viewer_role = crud_role.get_by_name(db_session, name="viewer")
+    assert viewer_role is not None
+    crud_user_role.assign_role(db_session, user_id=reader.id, role_id=viewer_role.id)
+
     assert client.post(ROOT, json={"yaml": "version: invalid"}).status_code == 422
     response = client.post(ROOT, json=body)
     assert response.status_code == 201, response.text
