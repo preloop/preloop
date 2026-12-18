@@ -1172,6 +1172,45 @@ describe('FlowView review instructions', () => {
   });
 });
 
+describe('FlowView editor permissions', () => {
+  for (const servers of [[], ['custom-mcp']]) {
+    it(`preserves the saved MCP list [${servers}] on a project edit`, async () => {
+      const el = document.createElement('flow-view') as any;
+      localStorage.setItem('accessToken', 'test-token');
+      el.flowId = 'flow-1';
+      el.isEditing = true;
+      const saved = {
+        id: el.flowId,
+        name: 'PR review',
+        agent_type: 'codex',
+        trigger_project_ids: ['keep', 'pause'],
+        allowed_mcp_servers: servers,
+        allowed_mcp_tools: [],
+      };
+      const fetchStub = sinon
+        .stub(window, 'fetch')
+        .callsFake(async (input) =>
+          Response.json(
+            input.toString().startsWith('/api/v1/flows/flow-1')
+              ? saved
+              : { items: [] }
+          )
+        );
+      try {
+        await el.loadFlowData();
+        expect(el.loadError).to.equal(null);
+        expect(el.flow.id).to.equal(saved.id);
+        el.flow.trigger_project_ids = ['keep'];
+        expect(el.flow.allowed_mcp_servers).to.deep.equal(servers);
+        expect(el.flow.allowed_mcp_tools).to.deep.equal([]);
+      } finally {
+        localStorage.removeItem('accessToken');
+        fetchStub.restore();
+      }
+    });
+  }
+});
+
 describe('FlowView progressive detail', () => {
   it('shows flow details without waiting for executions and avoids editor-only catalogs', async () => {
     localStorage.setItem('accessToken', 'test-token');
