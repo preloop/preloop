@@ -1,3 +1,5 @@
+import { EditorSession } from '../utils/editor-session';
+import { memberToken, renewMember } from '../test-helpers/member-token';
 import { html, fixture, expect, waitUntil, oneEvent } from '@open-wc/testing';
 import sinon from 'sinon';
 
@@ -438,6 +440,47 @@ describe('ServerRuleSuggestions', () => {
     const el = await mount();
     expect(text(el.shadowRoot!)).to.contain(message);
   });
+
+  for (const current of [false, true]) {
+    it(`waits for the renewed server review before saving suggestions · current ${current}`, async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      localStorage.setItem('refreshToken', 'initial');
+      const el = await mount();
+      let release!: (ok: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => (release = resolve));
+      const session = new EditorSession(
+        () => pending,
+        () => el.remove()
+      );
+      el.editorSession = session;
+      try {
+        const root = el.shadowRoot!;
+        const box = root.querySelector('sl-checkbox')!;
+        box.checked = true;
+        box.dispatchEvent(new Event('sl-change'));
+        const save = fetchStub.withArgs(
+          '/api/v1/mcp-servers/srv-1/rule-suggestions/save'
+        );
+        save.callsFake(async () => Response.json({}, { status: 401 }));
+        renewMember(memberToken(2));
+        root
+          .querySelector<HTMLElement>('[data-testid=suggestions-save]')!
+          .click();
+        await el.updateComplete;
+        expect(save.called).to.be.false;
+        release(current);
+        await waitUntil(
+          () => !el.isConnected || !!root.querySelector('.error')
+        );
+        expect(save.callCount).to.equal(current ? 1 : 0);
+        expect(fetchStub.withArgs('/api/v1/auth/refresh').called).to.equal(
+          false
+        );
+      } finally {
+        session.dispose();
+      }
+    });
+  }
 
   it('saves only the ticked rules with one action', async () => {
     answers = [SUGGESTIONS, REVISED];

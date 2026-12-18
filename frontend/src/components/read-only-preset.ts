@@ -99,16 +99,8 @@ export function completeInventory(
   );
 }
 
-/** Compare the reviewed targets independently of API row order or table filters. */
-export function presetSnapshot(
-  server: MCPServer,
-  tools: PresetTool[],
-  user: UserProfile | null,
-  workflows: { id: string; is_default?: boolean }[]
-): string {
+export function presetService(server: MCPServer): string {
   return JSON.stringify([
-    user?.account_id,
-    user?.id,
     server.id,
     server.account_id,
     server.owner_user_id,
@@ -120,6 +112,23 @@ export function presetSnapshot(
     server.auth_type,
     server.connection_mode,
     server.tool_prefix,
+    server.status,
+    server.connection_state,
+    server.transport,
+  ]);
+}
+
+/** Compare the reviewed targets independently of API row order or table filters. */
+export function presetSnapshot(
+  server: MCPServer,
+  tools: PresetTool[],
+  user: UserProfile | null,
+  workflows: { id: string; is_default?: boolean }[]
+): string {
+  return JSON.stringify([
+    user?.account_id,
+    user?.id,
+    presetService(server),
     workflows.find((policy) => policy.is_default)?.id,
     tools
       .map((tool) =>
