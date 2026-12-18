@@ -452,7 +452,7 @@ describe('price-gap-repair', () => {
       .filter(
         (call) =>
           !(
-            call.path === '/api/v1/cost/reprice' &&
+            call.path === '/api/v1/cost/reprice/reviewed' &&
             JSON.parse(String(call.body)).dry_run === true
           )
       );
@@ -466,7 +466,7 @@ describe('price-gap-repair', () => {
         created.push(JSON.parse(String(init.body)));
         return json({ id: 'override-1' });
       },
-      'POST /api/v1/cost/reprice': (init) => {
+      'POST /api/v1/cost/reprice/reviewed': (init) => {
         const sent = JSON.parse(String(init.body));
         reprices.push(sent);
         return json(
@@ -615,7 +615,7 @@ describe('price-gap-repair', () => {
 
   it('reports a failed apply without removing the saved price', async () => {
     happy({
-      'POST /api/v1/cost/reprice': (init) =>
+      'POST /api/v1/cost/reprice/reviewed': (init) =>
         JSON.parse(String(init.body)).dry_run
           ? json(preview)
           : json({ detail: 'failed' }, 500),
@@ -635,7 +635,7 @@ describe('price-gap-repair', () => {
 
   it('asks for a new preview when the preview went stale', async () => {
     happy({
-      'POST /api/v1/cost/reprice': (init) =>
+      'POST /api/v1/cost/reprice/reviewed': (init) =>
         JSON.parse(String(init.body)).dry_run
           ? json(preview)
           : json({ detail: 'Review the change again.' }, 409),
@@ -678,6 +678,7 @@ describe('price-gap-repair', () => {
   /** A fake shell session; a new one is a new scope. */
   function session(): ConsoleSession {
     const cache = {
+      scope: { effectivePerson: 'person-a' },
       disposed: false,
       dispose() {
         this.disposed = true;
@@ -727,7 +728,7 @@ describe('price-gap-repair', () => {
         created.push(JSON.parse(String(init.body)));
         return json({ id: 'override-1' });
       },
-      'POST /api/v1/cost/reprice': () => json(preview),
+      'POST /api/v1/cost/reprice/reviewed': () => json(preview),
     });
     return { gate, created, reads: () => reads };
   }
@@ -785,7 +786,7 @@ describe('price-gap-repair', () => {
         created.push(JSON.parse(String(init.body)));
         return saveGate.promise as never;
       },
-      'POST /api/v1/cost/reprice': (init) => {
+      'POST /api/v1/cost/reprice/reviewed': (init) => {
         const sent = JSON.parse(String(init.body));
         if (sent.dry_run) return json(preview);
         applied.push(sent);
@@ -823,7 +824,7 @@ describe('price-gap-repair', () => {
         created.push(JSON.parse(String(init.body)));
         return gate.promise as never;
       },
-      'POST /api/v1/cost/reprice': () => {
+      'POST /api/v1/cost/reprice/reviewed': () => {
         previews += 1;
         return json(preview);
       },
@@ -887,7 +888,7 @@ describe('price-gap-repair', () => {
       'GET /api/v1/console/price-gaps': () => json({ items: [offer] }),
       'POST /api/v1/billing/cost/pricing-overrides': () =>
         json({ id: 'override-1' }),
-      'POST /api/v1/cost/reprice': (init) =>
+      'POST /api/v1/cost/reprice/reviewed': (init) =>
         JSON.parse(String(init.body)).dry_run
           ? json(preview)
           : (applyGate.promise as never),
@@ -926,7 +927,7 @@ describe('price-gap-repair', () => {
         created.push(JSON.parse(String(init.body)));
         return gate.promise as never;
       },
-      'POST /api/v1/cost/reprice': () => json(preview),
+      'POST /api/v1/cost/reprice/reviewed': () => json(preview),
     });
     const element = await toConfirm();
     footer(element, 'Save historical price')!.click();
@@ -964,7 +965,7 @@ describe('price-gap-repair', () => {
         posts += 1;
         return gate.promise as never;
       },
-      'POST /api/v1/cost/reprice': () => json(preview),
+      'POST /api/v1/cost/reprice/reviewed': () => json(preview),
     });
     const element = await toConfirm();
     footer(element, 'Save historical price')!.click();

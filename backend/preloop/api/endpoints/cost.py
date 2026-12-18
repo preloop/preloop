@@ -17,6 +17,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
 )
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_or_404
+from preloop.api.endpoints import console_rules
 from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_api_usage
@@ -46,10 +48,12 @@ from preloop.schemas.cost_analytics import (
     PriceCatalogInfo,
     RepriceRequest,
     RepriceResponse,
+    ReviewedRepriceRequest,
     SubscriptionUsageSummary,
     UnpricedModelUsage,
 )
 from preloop.schemas.gateway_usage import UsageBreakdown, GatewayTokenUsage
+from preloop.services import key_reveal
 from preloop.services.analytics_history import restrict_history_window
 from preloop.services.gateway_accounting_check import run_accounting_checks
 from preloop.services.ledger_backfill import (
@@ -928,6 +932,30 @@ def reprice_account_gateway_usage(
     rewritten; provider-side actuals (``provider``/``reconciled``/
     ``imported``) and ``subscription`` rows are never touched.
     """
+    return _reprice_usage(reprice_in, db, current_user)
+
+
+@router.post(
+    "/reprice/reviewed",
+    response_model=RepriceResponse,
+    dependencies=[Depends(console_rules.enabled)],
+)
+@require_permission("manage_budgets")
+def reprice_reviewed_usage(
+    request: Request,
+    reprice_in: ReviewedRepriceRequest,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> RepriceResponse:
+    """Preview historical estimates or apply the matching reviewed change."""
+    key_reveal.require_person(request, current_user)
+    return _reprice_usage(reprice_in, db, current_user)
+
+
+def _reprice_usage(
+    reprice_in: RepriceRequest, db: Session, current_user: models.User
+) -> RepriceResponse:
+    """Check authority, scan usage and record the result for both routes."""
     ensure_permission_in_oss(db, current_user, "manage_budgets")
     account = get_account_or_404(db, current_user)
     label = account.organization_name
