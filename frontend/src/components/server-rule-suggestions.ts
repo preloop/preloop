@@ -3,6 +3,7 @@ import './code-rule-presets';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { stringify } from 'yaml';
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import {
   saveSuggestedRules,
   suggestServerRules,
@@ -20,6 +21,12 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 
 type ExampleOutcome = RuleAction | 'existing_policy';
+
+interface SuggestionReview {
+  serverId: string;
+  identity: string | null;
+  controller: AbortController;
+}
 
 const OUTCOME_TEXT: Record<ExampleOutcome, string> = {
   existing_policy: 'follows existing policy',
@@ -87,7 +94,7 @@ export class ServerRuleSuggestions extends LitElement {
   @state() private _saving = false;
   @state() private _error: string | null = null;
 
-  private _request: AbortController | null = null;
+  private _review?: SuggestionReview;
 
   static styles = css`
     ${toolMatchStyles}
@@ -257,39 +264,61 @@ export class ServerRuleSuggestions extends LitElement {
     }
   `;
 
-  updated(changed: Map<string, unknown>) {
-    if (changed.has('serverId') && this.serverId) void this._load();
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('serverId')) void this._load();
   }
 
-  disconnectedCallback() {
+  disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._request?.abort();
+    this._review?.controller.abort();
+  }
+
+  // A response body can settle after abort, even after switching back to
+  // the same server. Only the original review may page, publish or finish.
+  private _current(review: SuggestionReview): boolean {
+    return (
+      this.isConnected &&
+      !review.controller.signal.aborted &&
+      review.serverId === this.serverId &&
+      !!review.identity &&
+      review.identity === getConsoleAuthIdentity()
+    );
   }
 
   /** Ask for suggestions for the current server. */
-  private async _load() {
-    this._request?.abort();
-    const request = new AbortController();
-    this._request = request;
-    this._loading = true;
+  private async _load(): Promise<void> {
+    this._review?.controller.abort();
+    const review = {
+      serverId: this.serverId,
+      identity: getConsoleAuthIdentity(),
+      controller: new AbortController(),
+    };
+    this._review = review;
+    this._loading = !!this.serverId && this._current(review);
+    this._revising = false;
+    this._saving = false;
     this._data = null;
     this._filter = '';
     this._instruction = '';
     this._revisionNote = null;
     this._rules = [];
     this._error = null;
+    if (!this._loading) return;
     let data: RuleSuggestions | null = null;
     try {
-      data = await suggestServerRules(this.serverId, {
+      const result = await suggestServerRules(review.serverId, {
         waitSeconds: this.waitSeconds,
-        signal: request.signal,
+        signal: review.controller.signal,
       });
+      if (result.server_id !== review.serverId)
+        throw new Error('Suggestions belong to a different server.');
+      data = result;
     } catch {
-      if (request.signal.aborted) return;
+      if (!this._current(review)) return;
       this._error =
         'Suggestions could not be loaded. Choose tools to add a rule manually.';
     }
-    if (request.signal.aborted) return;
+    if (!this._current(review)) return;
     this._loading = false;
     this._data = data;
     this._rules = data?.rules ?? [];
@@ -338,7 +367,9 @@ export class ServerRuleSuggestions extends LitElement {
   }
 
   /** Revise the draft through the rule author, in the user's words. */
-  private async _revise() {
+  private async _revise(): Promise<void> {
+    const review = this._review;
+    if (!review || !this._current(review) || this._saving) return;
     const instruction = this._instruction.trim();
     if (!instruction || this._revising) return;
     this._revising = true;
@@ -357,10 +388,13 @@ export class ServerRuleSuggestions extends LitElement {
           })
         ),
         waitSeconds: 45,
-        signal: this._request?.signal,
+        signal: review.controller.signal,
       };
       this._revisionNote = 'Checking tools…';
-      const data = await suggestServerRules(this.serverId, options);
+      const data = await suggestServerRules(review.serverId, options);
+      if (!this._current(review)) return;
+      if (data.server_id !== review.serverId)
+        throw new Error('Suggestions belong to a different server.');
       let cursor = data.next_tool;
       const seen = new Set<string>();
       while (cursor) {
@@ -368,11 +402,13 @@ export class ServerRuleSuggestions extends LitElement {
           throw new Error('The inventory changed. Try again.');
         seen.add(cursor);
         this._revisionNote = `Checked ${data.checked_tools} of ${data.total_tools} tools…`;
-        const page = await suggestServerRules(this.serverId, {
+        const page = await suggestServerRules(review.serverId, {
           ...options,
           startTool: cursor,
         });
+        if (!this._current(review)) return;
         if (
+          page.server_id !== review.serverId ||
           page.tool_class !== data.tool_class ||
           page.inventory_version !== data.inventory_version ||
           page.total_tools !== data.total_tools
@@ -400,14 +436,18 @@ export class ServerRuleSuggestions extends LitElement {
       this._instruction = '';
       this._revisionNote = data.message ?? null;
     } catch (err: any) {
+      if (!this._current(review)) return;
       this._revisionNote =
         err?.message || 'Could not make that change. Try other words.';
     } finally {
-      this._revising = false;
+      if (this._current(review)) this._revising = false;
     }
   }
 
-  private async _save() {
+  private async _save(): Promise<void> {
+    const review = this._review;
+    if (!review || !this._current(review) || this._saving || this._revising)
+      return;
     const chosen = this._ticked();
     if (chosen.length === 0) {
       this._finish([]);
@@ -417,7 +457,7 @@ export class ServerRuleSuggestions extends LitElement {
     this._error = null;
     try {
       const results = await saveSuggestedRules(
-        this.serverId,
+        review.serverId,
         chosen.map(({ tool, expression, action, description }) => ({
           tool,
           expression,
@@ -425,11 +465,12 @@ export class ServerRuleSuggestions extends LitElement {
           description,
         }))
       );
-      this._finish(results);
+      if (this._current(review)) this._finish(results);
     } catch (err: any) {
+      if (!this._current(review)) return;
       this._error = err?.message || 'The rules could not be saved.';
     } finally {
-      this._saving = false;
+      if (this._current(review)) this._saving = false;
     }
   }
 
@@ -652,11 +693,12 @@ export class ServerRuleSuggestions extends LitElement {
       return html`<section data-testid="rule-suggestions">${revise}</section>`;
     }
     const ticked = this._ticked().length;
+    const server = this.serverName || data.server_label;
     return html`
       <section data-testid="rule-suggestions">
         ${presets}
         <h3>
-          ${data.tool_class ? `${ticked} of ${data.total_tools} tools selected for approval` : `Suggested rules for ${data.server_label}`}
+          ${data.tool_class ? `${ticked} of ${data.total_tools} tools selected for approval` : `Suggested rules for ${server}`}
         </h3>
         ${
           data.origin_line && !data.tool_class
@@ -668,7 +710,15 @@ export class ServerRuleSuggestions extends LitElement {
         ${
           data.tool_class
             ? this._renderCoverage(data)
-            : html`${toolMatchPreview(this._ticked().map((rule) => ({ ...rule, server: data.server_label })))}${renderRules(this._rules)}`
+            : html`${toolMatchPreview(
+                this._ticked().map((rule) => ({
+                  ...rule,
+                  server,
+                  conditional: !['', 'true'].includes(
+                    rule.expression?.trim().toLowerCase() ?? ''
+                  ),
+                }))
+              )}${renderRules(this._rules)}`
         }
         ${
           data.origin === 'catalog' && data.message

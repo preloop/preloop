@@ -1086,6 +1086,32 @@ describe('Generated policy review lifetime', () => {
     await el.updateComplete;
   }
 
+  for (const reason of ['already covered', 'same YAML']) {
+    it(`reviews coverage without uploading when there is no change (${reason})`, async () => {
+      el.currentYaml = proposal.yaml;
+      fetchStub.withArgs(sinon.match(/\/generate$/)).callsFake(async () =>
+        Response.json({
+          ...proposal,
+          already: reason === 'already covered' ? ['Review archiving'] : null,
+        })
+      );
+      await el.updateComplete;
+      primary().click();
+      const coverage = () => root.querySelector('[data-testid=tool-matches]');
+      await waitUntil(coverage);
+      expect(coverage()!.textContent).to.include('archive_record');
+      expect(confirm()).to.be.null;
+      expect(
+        primary().textContent?.trim() !== 'Save' ||
+          primary().hasAttribute('disabled')
+      ).to.be.true;
+      edit(prompt(), 'Block archiving');
+      await el.updateComplete;
+      expect(coverage()).to.be.null;
+      expect(upload.called).to.be.false;
+    });
+  }
+
   for (const change of [
     'prompt',
     'mode',
