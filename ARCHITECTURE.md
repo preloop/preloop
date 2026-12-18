@@ -32,6 +32,18 @@ it was unchecked or withheld. Clients must preserve these distinctions on
 refresh. Older numeric decoders may reject null, and readers that substitute
 zero can display a false price.
 
+Standalone session reads apply the same cost decision after checking session
+access and ownership. A reader without cost access keeps the permitted
+sessions, request counts, tokens and captured content. Cost ordering falls
+back to last activity before pagination. Detail, interactions, activity,
+requests and stored gateway events withhold structured prices and savings.
+For these readers, keyword matches, ranks and previews use gateway text
+without generated charge fields. User messages and tool inputs stay intact.
+Readers must discard cached amounts on a withheld response, including amounts
+on related sessions and earlier pages. A session end event shared across
+the account always withholds cost. An authorized reader can refresh the
+session to get its current amount.
+
 Policy variable references are resolved by the CLI from the operator's local
 environment before upload. API validation, application, and version restore
 preserve submitted values; the shared policy applier does no environment

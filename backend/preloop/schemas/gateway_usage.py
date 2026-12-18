@@ -312,8 +312,8 @@ class GatewayUsageBySession(BaseModel):
     claude_seat_email: Optional[str] = None
 
 
-class GatewayUsageSearchResultItem(BaseModel):
-    """One account-scoped gateway interaction search hit."""
+class RuntimeSessionInteraction(BaseModel):
+    """Session interaction with a nullable price."""
 
     api_usage_id: str
     ai_model_id: Optional[str] = None
@@ -338,7 +338,7 @@ class GatewayUsageSearchResultItem(BaseModel):
     auth_subject_type: Optional[str] = None
     api_key_id: Optional[str] = None
     api_key_name: Optional[str] = None
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = None
     token_usage: GatewayTokenUsage
     #: ``upstream`` when the provider reported a cache split for this request,
     #: ``absent`` when it did not. With ``absent`` the zero cache counts mean
@@ -357,8 +357,14 @@ class GatewayUsageSearchResultItem(BaseModel):
     meta_data: dict = Field(default_factory=dict)
 
 
-class AccountGatewayUsageSearchResponse(BaseModel):
-    """Account-scoped gateway interaction search results."""
+class GatewayUsageSearchResultItem(RuntimeSessionInteraction):
+    """One account-scoped gateway interaction search hit."""
+
+    estimated_cost: float = 0.0
+
+
+class _InteractionPage(BaseModel):
+    """Shared interaction search pagination."""
 
     period_start: Optional[datetime] = None
     period_end: Optional[datetime] = None
@@ -372,7 +378,19 @@ class AccountGatewayUsageSearchResponse(BaseModel):
     )
     limit: int = 20
     offset: int = 0
+
+
+class AccountGatewayUsageSearchResponse(_InteractionPage):
+    """Account-scoped gateway interaction search results."""
+
     items: List[GatewayUsageSearchResultItem] = Field(default_factory=list)
+
+
+class RuntimeSessionInteractions(_InteractionPage):
+    """Session interactions, retaining permitted content without cost access."""
+
+    items: list[RuntimeSessionInteraction] = Field(default_factory=list)
+    cost_withheld: bool = False
 
 
 class RuntimeSessionSummary(BaseModel):
@@ -578,23 +596,15 @@ class AccountRuntimeSessionListResponse(BaseModel):
     next_offset: int | None = None
 
 
-class SubscriptionUsageSummary(BaseModel):
-    """Subscription-covered gateway workload, kept apart from marginal spend.
-
-    Subscription rows record $0 marginal API spend. ``api_equivalent_cost``
-    is an ESTIMATE of what the same calls would cost at pay-per-use API
-    prices; it is not a bill. Billed subscription dollars and provider
-    credits are not tracked, so ``billed`` is always null and
-    ``billed_available`` false until an authoritative reconciliation source
-    exists. They are never derived from token totals (#1401).
-    """
+class RuntimeSessionSubscriptionUsage(BaseModel):
+    """Session subscription counters and the estimate when available."""
 
     request_count: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
-    api_equivalent_cost: float = Field(
-        0.0,
+    api_equivalent_cost: float | None = Field(
+        None,
         description=(
             "Estimate: sum of the API-equivalent cost over covered rows. "
             "Not a billed amount."
@@ -617,6 +627,26 @@ class SubscriptionUsageSummary(BaseModel):
         None, description="Billed subscription dollars: not tracked, always null."
     )
     billed_available: Literal[False] = False
+
+
+class SubscriptionUsageSummary(RuntimeSessionSubscriptionUsage):
+    """Subscription-covered gateway workload, kept apart from marginal spend.
+
+    Subscription rows record $0 marginal API spend. ``api_equivalent_cost``
+    is an ESTIMATE of what the same calls would cost at pay-per-use API
+    prices; it is not a bill. Billed subscription dollars and provider
+    credits are not tracked, so ``billed`` is always null and
+    ``billed_available`` false until an authoritative reconciliation source
+    exists. They are never derived from token totals (#1401).
+    """
+
+    api_equivalent_cost: float = Field(
+        0.0,
+        description=(
+            "Estimate: sum of the API-equivalent cost over covered rows. "
+            "Not a billed amount."
+        ),
+    )
 
 
 class ManagedAgentSummary(BaseModel):
@@ -1260,6 +1290,7 @@ class RuntimeSessionActivityListResponse(BaseModel):
     next_after: Optional[str] = None
     partial_turn: bool = False
     items: List[RuntimeSessionActivityItem] = Field(default_factory=list)
+    cost_withheld: bool = False
 
 
 class RuntimeSessionRequestTool(BaseModel):
@@ -1311,7 +1342,7 @@ class RuntimeSessionRequestItem(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
-    estimated_cost: float = 0.0
+    estimated_cost: float | None = None
     api_equivalent_cost: Optional[float] = Field(
         None,
         description=(
@@ -1407,7 +1438,8 @@ class RuntimeSessionRequestListResponse(BaseModel):
     # Subscription workload over the whole session: $0 spend, with the
     # API-equivalent ESTIMATE kept apart from it. Null without subscription
     # requests (#2592).
-    subscription_usage: Optional[SubscriptionUsageSummary] = None
+    subscription_usage: RuntimeSessionSubscriptionUsage | None = None
+    cost_withheld: bool = False
 
 
 class RuntimeSessionSummaryInsight(BaseModel):
@@ -1420,7 +1452,8 @@ class RuntimeSessionSummaryInsight(BaseModel):
     next_action: Optional[str] = None
     generated_by: str = "local"
     fast_model_name: Optional[str] = None
-    estimated_summary_cost: float = 0.0
+    estimated_summary_cost: float | None = None
+    cost_withheld: bool = False
 
 
 class RuntimeSessionInteractionSummary(BaseModel):
@@ -1552,6 +1585,25 @@ class RuntimeSessionOptimizationResponse(BaseModel):
     example_pricing_note: Optional[str] = None
 
 
+class RuntimeSessionUsageByModel(BaseModel):
+    """Model workload for one session, including only permitted price facts."""
+
+    ai_model_id: str | None = None
+    model_alias: str | None = None
+    provider_name: str | None = None
+    request_count: int
+    token_usage: GatewayTokenUsage
+    estimated_cost: float | None = Field(
+        default=None, description="Priced subtotal, null when unavailable or withheld."
+    )
+    unpriced_request_count: int = 0
+    zero_priced_request_count: int | None = Field(
+        default=None, description="Zero-priced requests, null when cost is withheld."
+    )
+    failed_request_count: int = 0
+    last_request_at: datetime | None = None
+
+
 class AccountRuntimeSessionDetailResponse(BaseModel):
     """One runtime session detail summary. (Interactions and activity moved to sub-endpoints)."""
 
@@ -1560,7 +1612,7 @@ class AccountRuntimeSessionDetailResponse(BaseModel):
     session: RuntimeSessionSummary
     related_sessions: List[RuntimeSessionSummary] = Field(default_factory=list)
     related_truncated: bool = False
-    usage_by_model: List[GatewayUsageByModel] = Field(default_factory=list)
+    usage_by_model: list[RuntimeSessionUsageByModel] = Field(default_factory=list)
 
 
 class RateLimitTotals(BaseModel):

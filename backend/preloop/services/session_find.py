@@ -25,6 +25,7 @@ def _content_page(
     actor: session_search_audit.SearchActor,
     query: str,
     filters: SessionSearchFilters,
+    withhold_gateway_cost: bool,
     limit: int,
     offset: int,
 ) -> SessionSearchResponse:
@@ -45,7 +46,10 @@ def _content_page(
             # refresh in a savepoint that the commit would close.
             with db.begin_nested():
                 return session_search.search_sessions(
-                    db, account_id=account.id, request=request
+                    db,
+                    account_id=account.id,
+                    request=request,
+                    withhold_gateway_cost=withhold_gateway_cost,
                 )
 
         return session_search_audit.audited_search(
@@ -87,6 +91,8 @@ def find_sessions(
     account: models.Account,
     payload: SessionFindRequest,
     actor: Any,
+    owner_user_id: str | None = None,
+    withhold_gateway_cost: bool = False,
 ) -> AccountRuntimeSessionListResponse:
     """Return matching rows plus bounded family context in one HTTP response.
 
@@ -97,6 +103,8 @@ def find_sessions(
     explorer = RuntimeSessionExplorerService(db)
     query = payload.query.strip()
     filters = payload.model_dump(exclude={"query", "offset", "limit", "session_ids"})
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     try:
         with db.begin_nested():
             page = explorer.list_account_sessions(
@@ -129,7 +137,10 @@ def find_sessions(
         filters["start_date"] = page.period_start
         filters["end_date"] = page.period_end
         principals, source_types = explorer._resolve_agent_filters(
-            account=account, agent=payload.agent, agent_kind=payload.agent_kind
+            account=account,
+            agent=payload.agent,
+            agent_kind=payload.agent_kind,
+            owner_user_id=owner_user_id,
         )
         try:
             matches = _content_page(
@@ -139,6 +150,7 @@ def find_sessions(
                 query=query,
                 limit=payload.limit,
                 offset=payload.offset,
+                withhold_gateway_cost=withhold_gateway_cost,
                 filters=SessionSearchFilters(
                     start_date=page.period_start,
                     end_date=page.period_end,

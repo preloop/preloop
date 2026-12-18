@@ -1677,6 +1677,7 @@ def test_session_activity_passes_the_turn_limit(
         *,
         account: object,
         runtime_session_id: str,
+        can_view_cost: bool,
         interaction_limit: int = 100,
         operator_note_id: str | None = None,
         page_by_turn: bool = False,
@@ -1684,6 +1685,7 @@ def test_session_activity_passes_the_turn_limit(
         after: str | None = None,
         around: str | None = None,
     ) -> dict[str, list[object]]:
+        assert can_view_cost is True
         seen["limit"] = interaction_limit
         seen["operator_note_id"] = operator_note_id
         seen["page_by_turn"] = page_by_turn
