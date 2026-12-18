@@ -481,7 +481,9 @@ describe('SessionRequestTimeline API-equivalent estimate (#2592)', () => {
     );
     expect(rows.length).to.equal(1);
     expect(rows[0].textContent).to.contain('$0.25');
-    expect(rows[0].textContent).to.contain('at API prices');
+    expect(rows[0].textContent!.replace(/\s+/g, ' ')).to.contain(
+      'at API prices'
+    );
     const session = el
       .shadowRoot!.querySelector('[data-testid="session-api-equivalent"]')!
       .textContent!.replace(/\s+/g, ' ');
