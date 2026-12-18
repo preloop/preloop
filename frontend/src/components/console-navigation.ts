@@ -3,7 +3,7 @@ import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '../components/logo-component';
-import { Router } from '../router';
+import { Router, warmDestination } from '../router';
 import * as preferences from '../utils/console-preferences';
 import {
   growNavigation,
@@ -11,8 +11,6 @@ import {
   type Revealable,
   type Sidebar,
 } from './navigation-growth';
-import { warmDestination } from './navigation-more';
-import './navigation-more';
 import { consolePanel, legacyConsolePath } from '../console-route-aliases';
 import { consolePanelMotion } from '../console-transition';
 
@@ -657,6 +655,7 @@ export class ConsoleNavigation extends LitElement {
   /** Owner whose branch was last revealed, so a collapse sticks until it changes. */
   private _revealed: NavEntryId | null = null;
   private _trigger?: HTMLElement;
+  private _moreFailed = false;
   private _unsubscribe?: () => void;
   private _sidebar!: Sidebar;
   private _actions!: Sidebar;
@@ -669,6 +668,7 @@ export class ConsoleNavigation extends LitElement {
   private _all = false;
 
   @query('.vnav .close') private _closeButton?: HTMLButtonElement;
+  @query('dialog.retry') private _moreStatus?: HTMLDialogElement;
 
   static styles = [
     frameStyles,
@@ -798,6 +798,19 @@ export class ConsoleNavigation extends LitElement {
         min-height: var(--frame-hit);
         color: var(--console-link-color);
       }
+      dialog.retry {
+        background: var(--console-surface-raised);
+        color: var(--console-body-color);
+        border: none;
+        border-radius: 8px;
+        box-shadow: var(--console-raised-shadow);
+      }
+      dialog.retry button {
+        min-width: var(--frame-hit);
+      }
+      dialog.retry button + button {
+        margin-left: 20px;
+      }
       @media (max-width: 767px) {
         .vnav[data-more] {
           visibility: hidden;
@@ -918,6 +931,7 @@ export class ConsoleNavigation extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    void this._prepareMore();
     this._unsubscribe = preferences.subscribeConsolePreferences(() =>
       this.requestUpdate()
     );
@@ -927,6 +941,21 @@ export class ConsoleNavigation extends LitElement {
   disconnectedCallback(): void {
     this._unsubscribe?.();
     super.disconnectedCallback();
+  }
+
+  static async loadMore(): Promise<void> {
+    await import('./navigation-more');
+  }
+
+  /** Only the new frame mounts this element. Do not block its first page. */
+  private async _prepareMore(): Promise<void> {
+    if (customElements.get('navigation-more')) return;
+    try {
+      await ConsoleNavigation.loadMore();
+    } catch {
+      this._moreFailed = true;
+    }
+    if (this._moreOpen) this.requestUpdate();
   }
 
   private async _refresh(): Promise<void> {
@@ -1041,6 +1070,8 @@ export class ConsoleNavigation extends LitElement {
     if (changed.has('path') && changed.get('path') !== undefined)
       void this._refresh();
     if (!this._ready) return;
+    if (this.isConnected && this._moreStatus && !this._moreStatus.open)
+      this._moreStatus.showModal();
     if (changed.has('path') || changed.has('open')) {
       this.renderRoot
         .querySelector<HTMLElement>(
@@ -1256,6 +1287,46 @@ export class ConsoleNavigation extends LitElement {
     </button>`;
   }
 
+  private async _closeMore(): Promise<void> {
+    this._moreOpen = false;
+    await this.updateComplete;
+    this._trigger?.focus();
+  }
+
+  private _moreDialog(): TemplateResult {
+    if (customElements.get('navigation-more')) {
+      return html`<navigation-more
+        .entries=${this._sidebar.dormant}
+        .showAll=${this._all}
+        .start=${this.canStart ? '/console/start' : null}
+        @more-close=${this._closeMore}
+      ></navigation-more>`;
+    }
+    // A failed module URL can stay failed for this document. Offer a
+    // voluntary reload, as for a failed route, and leave the page usable.
+    return html`<dialog
+      class="retry"
+      aria-label="More"
+      aria-describedby="more-status"
+      @cancel=${this._closeMore}
+      @keydown=${(event: KeyboardEvent) => {
+        if (event.key === 'Escape') event.stopPropagation();
+      }}
+    >
+      <p id="more-status" role=${this._moreFailed ? 'alert' : 'status'}>
+        ${this._moreFailed ? 'More could not load.' : 'Loading More…'}
+      </p>
+      <button type="button" @click=${this._closeMore}>Close</button>
+      ${
+        this._moreFailed
+          ? html`<button type="button" @click=${() => window.location.reload()}>
+              Reload the page
+            </button>`
+          : nothing
+      }
+    </dialog>`;
+  }
+
   private _retry(): TemplateResult {
     return html`<div class="retry" role="alert">
       ${this._loadFailed ? 'Navigation could not load.' : 'Could not save your sidebar.'}
@@ -1365,20 +1436,7 @@ export class ConsoleNavigation extends LitElement {
             ${this._side(true)}`
         : nothing
     }
-    ${
-      this._moreOpen && this._ready
-        ? html`<navigation-more
-            .entries=${this._sidebar.dormant}
-            .showAll=${this._all}
-            .start=${this.canStart ? '/console/start' : null}
-            @more-close=${async () => {
-              this._moreOpen = false;
-              await this.updateComplete;
-              this._trigger?.focus();
-            }}
-          ></navigation-more>`
-        : nothing
-    }`;
+    ${this._moreOpen && this._ready ? this._moreDialog() : nothing}`;
   }
 }
 
