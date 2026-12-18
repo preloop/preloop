@@ -61,7 +61,12 @@ class ModelSessionScope:
     allowed: bool
     owner_user_id: uuid.UUID | None = None
 
-    def condition(self, account_id: str) -> ColumnElement[bool]:
+    def condition(
+        self,
+        account_id: str,
+        *,
+        session_ids: Select[tuple[uuid.UUID | None]] | None = None,
+    ) -> ColumnElement[bool]:
         """Check each session or legacy execution link before ranking receipts."""
         session = ApiUsage.runtime_session_id
         execution = ApiUsage.flow_execution_id
@@ -75,6 +80,8 @@ class ModelSessionScope:
         if self.owner_user_id is None:
             return true()
         owned = _owned_sessions(account_id, self.owner_user_id)
+        if session_ids is not None:
+            owned = owned.where(RuntimeSession.id.in_(session_ids))
         # Older receipts can identify a run through the principal alone.
         runs = (
             select(FlowExecution.id)
@@ -94,6 +101,42 @@ class ModelSessionScope:
                 ),
             ),
         )
+
+
+def _cost_visibility(
+    account_id: str,
+    conditions: Sequence[ColumnElement[bool]],
+    session_scope: ModelSessionScope | None,
+    *,
+    session_ids: set[uuid.UUID] | None = None,
+) -> ColumnElement[bool]:
+    """Share the selected sessions between history and ownership in one query.
+
+    Counts, ranking and attribution need the whole filtered window. For model
+    slices the key scan has already narrowed that set to a page. Recheck all
+    links even on that page, since the associations may have changed.
+    """
+    if session_ids is None:
+        selected = (
+            select(ApiUsage.runtime_session_id)
+            .where(*conditions, ApiUsage.runtime_session_id.is_not(None))
+            .distinct()
+            .cte()
+        )
+    else:
+        selected = (
+            select(RuntimeSession.id)
+            .where(
+                RuntimeSession.account_id == account_id,
+                RuntimeSession.id.in_(session_ids),
+            )
+            .cte()
+        )
+    candidates = select(selected.c[0])
+    ordinary = ordinary_usage(account_id, candidates=candidates)
+    if session_scope is None:
+        return ordinary
+    return and_(ordinary, session_scope.condition(account_id, session_ids=candidates))
 
 
 def _refresh_committed_row(db: Session, db_obj: Any) -> None:
@@ -2707,9 +2750,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         """
         # Group hidden links separately, even when they share a flow or
         # principal with visible work. Their charges still belong in Other.
-        identifiable = ordinary_usage(account_id)
-        if session_scope is not None:
-            identifiable = and_(identifiable, session_scope.condition(account_id))
+        window = self._cost_filters(account_id=account_id, **filters)
+        identifiable = _cost_visibility(account_id, window, session_scope)
         identity = [
             ApiUsage.flow_id,
             identifiable.label("identifiable"),
@@ -2731,7 +2773,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 *(func.sum(getattr(ApiUsage, key)).label(key) for key in sums),
                 *cache_split_columns(),
             )
-            .filter(*self._cost_filters(account_id=account_id, **filters))
+            .filter(*window)
             .group_by(*identity)
             .subquery()
         )
@@ -3012,10 +3054,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         api_key_id: Optional[str] = None,
         runtime_principal_id: Optional[str] = None,
         session_scope: ModelSessionScope | None = None,
+        session_ids: set[uuid.UUID] | None = None,
     ) -> list[Any]:
         """Row filter shared by the session aggregate and its key scan."""
         conditions = [
-            ordinary_usage(account_id),
             gateway_action_condition(),
             ApiUsage.account_id == account_id,
             exclude_customer_overhead_condition(),
@@ -3026,14 +3068,17 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.timestamp >= start_date,
             ApiUsage.timestamp < end_date,
         ]
-        if session_scope is not None:
-            conditions.append(session_scope.condition(account_id))
         if ai_model_id:
             conditions.append(ApiUsage.ai_model_id == ai_model_id)
         if api_key_id:
             conditions.append(ApiUsage.api_key_id == api_key_id)
         if runtime_principal_id:
             conditions.append(ApiUsage.runtime_principal_id == runtime_principal_id)
+        conditions.append(
+            _cost_visibility(
+                account_id, conditions, session_scope, session_ids=session_ids
+            )
+        )
         return conditions
 
     #: Rows fetched per round trip while walking usage newest first.
@@ -3223,6 +3268,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             A subquery of one row per identity group with summed tokens, cost,
             request count, and the latest timestamp.
         """
+        session_ids = (
+            {key[0] for key in session_keys if key[0] is not None}
+            if session_keys is not None
+            else None
+        )
         aggregated = db.query(
             ApiUsage.runtime_session_id.label("runtime_session_id"),
             ApiUsage.ai_model_id.label("ai_model_id"),
@@ -3251,10 +3301,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 api_key_id=api_key_id,
                 runtime_principal_id=runtime_principal_id,
                 session_scope=session_scope,
+                session_ids=session_ids,
             )
         )
-        if session_keys is not None:
-            session_ids = {key[0] for key in session_keys if key[0] is not None}
+        if session_keys is not None and session_ids is not None:
             execution_ids = {key[1] for key in session_keys if key[1] is not None}
             # The two IN lists let the planner use the per-column indexes;
             # the pair test then drops rows of a listed session that belong
