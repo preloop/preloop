@@ -2793,6 +2793,11 @@ export interface UserInvitation {
   email: string;
   invited_by: string | null;
   role_ids: string | null;
+  team_ids?: string | null;
+  tool_set_id?: string | null;
+  workflow_id?: string | null;
+  scope_digest?: string | null;
+  no_tools?: boolean;
   status: 'pending' | 'accepted' | 'expired' | 'cancelled';
   expires_at: string;
   accepted_at: string | null;

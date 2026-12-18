@@ -5,11 +5,12 @@ from datetime import datetime, timezone
 from typing import Annotated, Any, Optional
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.identity import login_membership
 from preloop.api.auth.jwt import get_current_active_user, get_password_hash
+from preloop.api.endpoints import console_rules
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -37,8 +38,10 @@ from preloop.schemas.invitation import (
     InvitationResendResult,
     InvitationResponse,
     InvitationSsoAccept,
+    ReviewedInvitationCreate,
+    ReviewedInvitationCreated,
 )
-from preloop.services import multiuser
+from preloop.services import key_reveal, multiuser
 from preloop.services.multiuser import (
     InvitationScopeUnavailableError,
     apply_invitation_roles,
@@ -284,6 +287,34 @@ def create_invitation(
         HTTPException: If user already exists, invitation already pending, or
             the account has no seat left on its plan (402).
     """
+    return _create_invitation(db, current_user, invitation_data)
+
+
+@router.post(
+    "/invitations/reviewed/create",
+    response_model=ReviewedInvitationCreated,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(console_rules.enabled)],
+)
+@require_permission("invite_users")
+def create_reviewed_invitation(
+    request: Request,
+    invitation_data: ReviewedInvitationCreate,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db_session),
+) -> ReviewedInvitationCreated:
+    """Issue an invitation with a required tool set or explicit No tools."""
+    key_reveal.require_person(request, current_user)
+    created = _create_invitation(db, current_user, invitation_data)
+    return ReviewedInvitationCreated(
+        **created.model_dump(), no_tools=invitation_data.no_tools
+    )
+
+
+def _create_invitation(
+    db: Session, current_user: User, invitation_data: InvitationCreate
+) -> InvitationCreated:
+    """Apply the same plan gates and delivery contract to both create routes."""
     try:
         return issue_invitation(db, current_user, invitation_data)
     except HTTPException as exc:

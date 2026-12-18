@@ -4,7 +4,14 @@ from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    field_serializer,
+    model_validator,
+)
 
 # role_ids/team_ids are stored comma-separated in String(500) columns:
 # 13 UUIDs (13 * 36 + 12 commas = 480 chars) fit, 14 do not.
@@ -27,6 +34,19 @@ class InvitationCreate(BaseModel):
     no_tools: bool = False
     # Approver intent: the invitee joins this workflow's approvers.
     workflow_id: Optional[UUID] = None
+
+
+class ReviewedInvitationCreate(InvitationCreate):
+    """Require a single explicit tool scope, including for approvers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def require_scope(self) -> "ReviewedInvitationCreate":
+        """Prevent the reviewed route from issuing a legacy invitation."""
+        if (self.tool_set_id is not None) == self.no_tools:
+            raise ValueError("Choose either tool_set_id or no_tools")
+        return self
 
 
 class InvitationAccept(BaseModel):
@@ -98,6 +118,14 @@ class InvitationEmailDelivery(BaseModel):
 
 class InvitationCreated(InvitationResponse, InvitationEmailDelivery):
     """A new invitation and the outcome of its email."""
+
+
+class ReviewedInvitationCreated(InvitationCreated):
+    """Confirm the scope, including a server-resolved No tools selection."""
+
+    no_tools: bool
+    tool_set_id: UUID
+    scope_digest: str
 
 
 class InvitationResendResult(InvitationEmailDelivery):

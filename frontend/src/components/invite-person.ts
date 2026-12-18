@@ -435,20 +435,16 @@ export class InvitePerson extends LitElement {
     this.sending = true;
     this.sendError = '';
     try {
-      const response = await fetchWithAuth(REST_API_PREFIX + '/invitations', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          invitationBody({
-            email: this.email,
-            role: this.roleChoice,
-            roles: this.roles,
-            rolesEnforced: this.rolesEnforced,
-            toolSet: this.toolSet,
-            workflowId: this.workflowId,
-            teamIds: this.teamIds,
-          })
-        ),
+      if (
+        this.renewal.checking &&
+        (!(await this.renewal.verified()) || !current())
+      )
+        return;
+      const body = await createInvitation(this.body, {
+        reviewed: !this.plain,
+        passive: true,
+        isCurrent: current,
+        verifySession: this.renewal.verified,
       });
       const body = await response.json().catch(() => ({}));
       if (

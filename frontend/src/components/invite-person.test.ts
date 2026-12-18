@@ -61,8 +61,19 @@ function stubApi(
   const writes: { url: string; body: unknown }[] = [];
   sinon.stub(window, 'fetch').callsFake(async (input, init) => {
     const url = String(input);
-    if (init?.method === 'POST' && url.endsWith('/invitations')) {
-      writes.push({ url, body: JSON.parse(init.body as string) });
+    if (
+      init?.method === 'POST' &&
+      (url.endsWith('/invitations') ||
+        url.endsWith('/invitations/reviewed/create'))
+    ) {
+      const sent = JSON.parse(String(init.body));
+      writes.push({ url, body: sent });
+      if (options.delayed) return options.delayed;
+      if (options.sendStatus === 402)
+        return json(
+          { detail: { code: 'seat_limit_reached', plan_id: 'free' } },
+          402
+        );
       return options.sendStatus && options.sendStatus >= 400
         ? json(
             { detail: 'A pending invitation already exists for this email' },
@@ -71,7 +82,13 @@ function stubApi(
         : json(
             {
               id: 'inv-1',
-              email: 'jane@example.com',
+              scope_digest: 'scope',
+              no_tools: !!sent.no_tools,
+              tool_set_id: sent.tool_set_id ?? 'empty',
+              role_ids: sent.role_ids?.join(',') || null,
+              team_ids: sent.team_ids?.join(',') || null,
+              workflow_id: sent.workflow_id ?? null,
+              email: 'invite@example.com',
               status: 'pending',
               email_sent: options.emailSent ?? true,
               email_error: options.emailSent === false ? 'SMTP refused' : null,
@@ -151,7 +168,7 @@ async function fillPerson(el: InvitePerson, role = 'Member'): Promise<void> {
   const email = root(el).querySelector<HTMLInputElement>(
     'input[type="email"]'
   )!;
-  email.value = 'jane@example.com';
+  email.value = 'invite@example.com';
   email.dispatchEvent(new Event('input'));
   const radio = [...root(el).querySelectorAll<HTMLLabelElement>('label.choice')]
     .find((l) => l.textContent!.trim().startsWith(role))!
@@ -195,7 +212,7 @@ describe('invite-person', () => {
   it('builds the exact invitation body from labels', () => {
     expect(
       invitationBody({
-        email: ' jane@example.com ',
+        email: ' invite@example.com ',
         role: 'approver',
         roles,
         rolesEnforced: true,
@@ -204,7 +221,7 @@ describe('invite-person', () => {
         teamIds: ['t-1'],
       })
     ).to.deep.equal({
-      email: 'jane@example.com',
+      email: 'invite@example.com',
       team_ids: ['t-1'],
       role_ids: ['r-exec'],
       tool_set_id: 'set-support',
@@ -294,6 +311,131 @@ describe('invite-person', () => {
     }
   });
 
+  async function review(): Promise<InvitePerson> {
+    localStorage.setItem('accessToken', 'local');
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    primary(el).click();
+    await el.updateComplete;
+    await waitUntil(() => !primary(el).hasAttribute('disabled'));
+    return el;
+  }
+
+  for (const status of [402, 503]) {
+    it(`requires explicit retry after refusal and stops on uncertainty (${status})`, async () => {
+      const writes = stubApi({ sendStatus: status });
+      const el = await review();
+      await el.send();
+      await el.updateComplete;
+      expect(root(el).textContent).to.include('Step 3 of 4');
+      expect(writes.length).to.equal(1);
+      if (status === 402) {
+        expect(root(el).textContent)
+          .to.include('Start Team trial')
+          .and.include('Inviting teammates needs the Team plan');
+        expect(root(el).activeElement?.getAttribute('role')).to.equal('alert');
+      } else expect(root(el).textContent).to.include('Check People');
+      await el.send();
+      expect(writes.length).to.equal(status === 402 ? 2 : 1);
+      if (status === 402) expect(writes[1]).to.deep.equal(writes[0]);
+    });
+  }
+
+  it('never falls back to an ordinary invitation when review is unavailable', async () => {
+    const writes = stubApi({
+      delayed: Promise.resolve(json({ detail: 'Not Found' }, 404)),
+    });
+    const el = await review();
+    await el.send();
+    expect(root(el).textContent).to.include('reviewed access are unavailable');
+    expect(root(el).textContent).not.to.include('Awaiting acceptance');
+    expect(writes.map((w) => w.url)).to.deep.equal([
+      '/api/v1/invitations/reviewed/create',
+    ]);
+  });
+
+  for (const problem of [
+    'HTML',
+    'legacy receipt',
+    'different set',
+    'different workflow',
+    'different role',
+  ]) {
+    it(`keeps an ambiguous ${problem} response out of Verify and blocks a second send`, async () => {
+      const partial = {
+        id: 'pending',
+        email: 'invite@example.com',
+        status: 'pending',
+        email_sent: true,
+      };
+      const reply =
+        problem === 'HTML'
+          ? new Response('<html></html>')
+          : json(
+              problem === 'legacy receipt'
+                ? partial
+                : {
+                    ...partial,
+                    scope_digest: 'scope',
+                    no_tools: false,
+                    team_ids: null,
+                    tool_set_id:
+                      problem === 'different set' ? 'other' : 'set-support',
+                    workflow_id:
+                      problem === 'different workflow' ? 'other' : null,
+                    role_ids: problem === 'different role' ? 'other' : 'r-exec',
+                  },
+              201
+            );
+      const writes = stubApi({ delayed: Promise.resolve(reply) });
+      const el = await review();
+      const sent = sinon.spy();
+      el.addEventListener('invite-person-sent', sent);
+      await el.send();
+      await el.send();
+      expect(writes).to.have.length(1);
+      expect(sent.called).to.be.false;
+      expect(root(el).textContent).to.include('Check People');
+    });
+  }
+
+  for (const action of ['send', 'resend'] as const) {
+    it(`blocks hidden ${action} and ignores the last opening's reply`, async () => {
+      let finish!: (response: Response) => void;
+      const writes = stubApi({
+        delayed: new Promise<Response>((resolve) => (finish = resolve)),
+      });
+      const el = await review();
+      if (action === 'resend')
+        el['sent'] = {
+          id: 'existing',
+          email: 'member@example.com',
+          status: 'pending',
+          email_sent: false,
+        };
+      el.hidden = true;
+      await el[action]();
+      expect(writes.length).to.equal(0);
+      el.hidden = false;
+      const pending = el[action]();
+      await waitUntil(() => writes.length === 1);
+      el.open = false;
+      await el.updateComplete;
+      el.open = true;
+      await el.updateComplete;
+      finish(json({ detail: 'Previous refusal' }, 400));
+      await pending;
+      expect(el['sending']).to.equal(false);
+      expect(el['sent']).to.equal(null);
+      expect(el['email']).to.equal('');
+      expect(el['sendError']).to.equal('');
+      expect(writes.length).to.equal(1);
+    });
+  }
+
   it('walks Person, Tools, Review and Verify with one primary each', async () => {
     localStorage.setItem('accessToken', 'test');
     const writes = stubApi();
@@ -334,8 +476,9 @@ describe('invite-person', () => {
 
     primary(el).click();
     await waitUntil(() => root(el).textContent!.includes('Step 4 of 4'));
+    expect(writes[0]!.url).to.equal('/api/v1/invitations/reviewed/create');
     expect(writes[0]!.body).to.deep.equal({
-      email: 'jane@example.com',
+      email: 'invite@example.com',
       team_ids: [],
       role_ids: ['r-exec'],
       tool_set_id: 'set-support',
@@ -367,10 +510,10 @@ describe('invite-person', () => {
       .getCalls()
       .map((c) => String(c.args[0]));
     expect(reads.some((u) => u.includes('/effective-access/'))).to.be.false;
-    // The existing legacy body: no tool set, no explicit empty set.
+    expect(writes[0]!.url).to.equal('/api/v1/invitations');
     expect(writes).to.have.length(1);
     expect(writes[0]!.body).to.deep.equal({
-      email: 'jane@example.com',
+      email: 'invite@example.com',
       team_ids: [],
       role_ids: ['r-exec'],
     });
@@ -427,7 +570,8 @@ describe('invite-person', () => {
       writes.some((w) => w.url.endsWith('/invitations/inv-1/resend'))
     );
     expect(
-      writes.filter((w) => w.url.endsWith('/invitations')).length
+      writes.filter((w) => w.url.endsWith('/invitations/reviewed/create'))
+        .length
     ).to.equal(1);
   });
 

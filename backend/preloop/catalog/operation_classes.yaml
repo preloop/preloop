@@ -898,6 +898,18 @@
   get_weekly_report_items_api_v1_cost_report_items_get
 - W POST /api/v1/cost/reprice
   reprice_account_gateway_usage_api_v1_cost_reprice_post
+- H POST /api/v1/cost/reprice/reviewed
+  reprice_reviewed_usage_api_v1_cost_reprice_reviewed_post
+- R GET /api/v1/cost/spend/attention
+  get_spend_attention_api_v1_cost_spend_attention_get
+- R GET /api/v1/cost/spend/groups
+  get_spend_groups_api_v1_cost_spend_groups_get
+- R GET /api/v1/cost/spend/groups/count
+  count_spend_groups_api_v1_cost_spend_groups_count_get
+- R GET /api/v1/cost/spend/series
+  get_spend_series_api_v1_cost_spend_series_get
+- R GET /api/v1/cost/spend/work
+  get_spend_work_api_v1_cost_spend_work_get
 - R GET /api/v1/cost/summary
   get_cost_summary_api_v1_cost_summary_get
 - R GET /api/v1/cost/timeseries
@@ -1166,6 +1178,8 @@
   accept_sso_invitation_api_v1_invitations_accept_sso_post
 - R GET /api/v1/invitations/public/{token}
   get_invitation_info_api_v1_invitations_public__token__get
+- H POST /api/v1/invitations/reviewed/create
+  create_reviewed_invitation_api_v1_invitations_reviewed_create_post
 - R GET /api/v1/issues
   list_issues_api_v1_issues_get
 - W POST /api/v1/issues

@@ -9,6 +9,7 @@ import {
   invalidateOverviewLoads,
 } from './utils/overview-bootstrap';
 import { REST_API_PREFIX } from './api-path';
+import { currentConsoleSession } from './console-session';
 import { resetConsoleSnapshotScopes } from './utils/console-snapshot';
 import type { FlowPrecheck, PrecheckEvaluation } from './utils/flow-precheck';
 import { LitElement } from 'lit';
@@ -606,6 +607,8 @@ export async function fetchWithTimeout(
  */
 export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
+  /** A reviewed write needs another explicit action after authentication. */
+  noReplay?: boolean;
   /** A superseded operation must not be replayed after authentication. */
   isCurrent?: () => boolean;
 }
@@ -848,7 +851,13 @@ async function performFetchWithAuth(
   accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
-  const { passive: isPassive, isCurrent, ...options } = requested;
+  const {
+    passive: isPassive,
+    noReplay,
+    isCurrent,
+    verifySession,
+    ...options
+  } = requested;
   const passive = isPassive === true;
   // A response can arrive before abort while its body is still being parsed.
   const current = (): boolean =>
@@ -903,7 +912,9 @@ async function performFetchWithAuth(
         const { requestStepUp } = await import('./components/step-up-dialog');
         if (!current()) return response;
         if (await requestStepUp(errorData.detail.methods || ['enroll'])) {
-          if (!current()) return response;
+          if (noReplay || !current()) return response;
+          if (verifySession && (!(await verifySession()) || !current()))
+            return response;
           headers.set(
             'Authorization',
             `Bearer ${localStorage.getItem('accessToken')}`
@@ -927,7 +938,7 @@ async function performFetchWithAuth(
       // Ignore parse errors, assume it's a normal access token expiration
     }
 
-    if (isUpstreamGatewayError || !current()) {
+    if (noReplay || isUpstreamGatewayError || !current()) {
       return response;
     }
 
@@ -10017,14 +10028,75 @@ export async function getInvitations(
   return response.json();
 }
 
+/** Bind a review to its membership, including storage changes before events. */
+export function reviewedWriteCurrent(): () => boolean {
+  const epoch = sessionEpoch;
+  const cache = currentConsoleSession()?.cache;
+  const token = localStorage.getItem('accessToken');
+  const subject = tokenSubject(token);
+  return () => {
+    const active = localStorage.getItem('accessToken');
+    return (
+      !!active &&
+      epoch === sessionEpoch &&
+      currentConsoleSession()?.cache === cache &&
+      (!cache || !subject || cache.scope.effectivePerson === subject) &&
+      (subject ? tokenSubject(active) === subject : active === token)
+    );
+  };
+}
+
+function matchesInvitation(
+  sent: import('./types').InvitationCreate,
+  receipt: import('./types').UserInvitation
+): boolean {
+  const scope = currentConsoleSession()?.cache.scope;
+  return (
+    typeof receipt?.id === 'string' &&
+    !!receipt.id &&
+    receipt.status === 'pending' &&
+    typeof receipt.email === 'string' &&
+    receipt.email.toLowerCase() === sent.email.trim().toLowerCase() &&
+    typeof receipt.email_sent === 'boolean' &&
+    (!scope ||
+      (receipt.account_id === scope.account &&
+        receipt.invited_by === scope.effectivePerson)) &&
+    typeof receipt.scope_digest === 'string' &&
+    !!receipt.scope_digest &&
+    typeof receipt.tool_set_id === 'string' &&
+    !!receipt.tool_set_id &&
+    receipt.no_tools === (sent.no_tools === true) &&
+    (sent.no_tools || receipt.tool_set_id === sent.tool_set_id) &&
+    receipt.workflow_id === (sent.workflow_id ?? null) &&
+    receipt.role_ids === (sent.role_ids?.join(',') || null) &&
+    receipt.team_ids === (sent.team_ids?.join(',') || null)
+  );
+}
+
 export async function createInvitation(
   invitationData: import('./types').InvitationCreate,
-  options: Pick<AuthFetchOptions, 'passive' | 'isCurrent'> = {}
+  options: Pick<AuthFetchOptions, 'passive' | 'isCurrent' | 'verifySession'> & {
+    reviewed?: boolean;
+  } = {}
 ): Promise<import('./types').UserInvitation> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/invitations', {
+  // Old handlers silently discard scope fields. Never send them to that path.
+  const reviewed =
+    options.reviewed ||
+    'tool_set_id' in invitationData ||
+    'no_tools' in invitationData ||
+    'workflow_id' in invitationData;
+  const current = reviewed ? reviewedWriteCurrent() : undefined;
+  if (current && (!current() || options.isCurrent?.() === false))
+    throw new ApiError('Access changed. Review access again.', 409);
+  const path = reviewed ? '/invitations/reviewed/create' : '/invitations';
+  const response = await fetchWithAuth(REST_API_PREFIX + path, {
     method: 'POST',
+    ...(reviewed ? { redirect: 'error' as const, noReplay: true } : {}),
     passive: options.passive,
-    isCurrent: options.isCurrent,
+    isCurrent: current
+      ? () => current() && options.isCurrent?.() !== false
+      : options.isCurrent,
+    verifySession: options.verifySession,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(invitationData),
   });
@@ -10040,7 +10112,14 @@ export async function createInvitation(
           ['free', 'pro'].includes(detail.plan_id)) ||
         (code === 'upgrade_required' && detail.feature === 'rbac'));
     let message = extractErrorMessage(data, 'Failed to create invitation');
-    if (teamRequired) {
+    if (
+      reviewed &&
+      (response.status === 405 ||
+        (response.status === 404 && (!detail || detail === 'Not Found')))
+    ) {
+      message =
+        'Invitations with reviewed access are unavailable here. Try again later.';
+    } else if (teamRequired) {
       message = 'Inviting teammates needs the Team plan';
     } else if (
       detail &&
@@ -10060,7 +10139,15 @@ export async function createInvitation(
       teamRequired ? { ...detail, required_plan: 'team' } : detail
     );
   }
-  return response.json();
+  const receipt = await response.json();
+  if (
+    current &&
+    (response.status !== 201 ||
+      !current() ||
+      !matchesInvitation(invitationData, receipt))
+  )
+    throw new Error('Could not confirm the reviewed invitation.');
+  return receipt;
 }
 
 export async function resendInvitation(

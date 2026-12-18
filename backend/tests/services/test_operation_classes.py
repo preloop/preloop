@@ -80,6 +80,25 @@ def test_deployed_schema() -> None:
     build_manifest(create_app().openapi()).require_coverage()
 
 
+def test_reviewed_console_writes_are_person_only() -> None:
+    """Even explicit operation grants cannot dispatch either reviewed write."""
+    from preloop.api.endpoints import cost, invitations
+
+    app = FastAPI()
+    app.include_router(cost.router, prefix="/api/v1")
+    app.include_router(invitations.router, prefix="/api/v1")
+    bridge = ManagementBridge(app, AsyncMock())
+    for path in (
+        "/api/v1/invitations/reviewed/create",
+        "/api/v1/cost/reprice/reviewed",
+    ):
+        operation, kind = CORE_ROUTES["POST", path]
+        assert kind == Kind.PERSON_ONLY
+        assert operation not in bridge.http.handlers
+        with pytest.raises(ToolError, match="Only a person"):
+            bridge.checked_operation(operation, frozenset({operation}))
+
+
 def test_explicit_plugin_reviews() -> None:
     """Only deployed, independently reviewed plugin operations are callable."""
     key = ("GET", "/api/v1/example")
