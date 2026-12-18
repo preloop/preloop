@@ -7,6 +7,7 @@ import {
   classicInboxTarget,
   consoleSwitchState,
   isNewConsole,
+  isNewHomePage,
 } from './utils/console-preferences';
 import { legacySessionReader } from './utils/runtime-session-route';
 
@@ -478,6 +479,7 @@ export function classicConsoleTarget(
   search: string,
   canViewUsers: boolean
 ): string | undefined {
+  if (isNewHomePage(pathname)) return '/console';
   switch (normalizePath(pathname)) {
     case '/console/inbox':
       return classicInboxTarget(search);
@@ -486,9 +488,6 @@ export function classicConsoleTarget(
       return classicInboxTarget(search, true) === '/console/inbox'
         ? '/console/inbox'
         : undefined;
-    case '/console/start':
-    case '/console/plan':
-      return '/console';
     case '/console/people/roles':
     case '/console/settings/roles':
       // The authorized Classic leaf opens the role catalogue.

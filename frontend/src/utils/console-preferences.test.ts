@@ -438,6 +438,43 @@ describe('console preferences', () => {
     expect(await revealEntry('audit')).to.be.false;
   });
 
+  it('drops stale and queued reveals when a conflict returns Classic', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await loadNavigation();
+    server = { ...server, revision: '1', new_console: false };
+    expect(
+      await Promise.all([revealEntry('flows'), revealEntry('models')])
+    ).to.deep.equal([false, false]);
+    expect(patches).to.deep.equal([{ revision: '0', revealed: ['flows'] }]);
+    expect(getConsolePreferences().revealed).to.deep.equal([]);
+    expect(isNewConsole()).to.be.true;
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await waitUntil(() => !isNewConsole());
+  });
+
+  it('never replays a switch back against a newer opt-in', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    server = { ...server, revision: '2', revealed: ['flows'] };
+    expect(await setNewConsole(false).catch(() => false)).to.be.false;
+    expect(patches).to.deep.equal([{ revision: '0', new_console: false }]);
+    expect(isNewConsole()).to.be.true;
+    expect(await setNewConsole(false)).to.be.true;
+    expect(patches[1]).to.deep.equal({ revision: '2', new_console: false });
+    expect(server.revealed).to.deep.equal(['flows']);
+  });
+
+  it('accepts a sibling’s confirmed Classic choice without another write', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    server = { ...server, revision: '1', new_console: false };
+    expect(await setNewConsole(false)).to.be.true;
+    expect(patches).to.deep.equal([{ revision: '0', new_console: false }]);
+    expect(isNewConsole()).to.be.false;
+    expect(localStorage.getItem('preloop.console.changed')).to.be.null;
+  });
+
   it('does not retry a write across an account boundary or after a second conflict', async () => {
     await setConsoleFramesAvailable(true);
     server = { ...server, scope: 'other', revision: '1' };
@@ -703,6 +740,9 @@ describe('console preferences', () => {
     }
   });
   for (const [from, to, suffix] of [
+    ['/console/delivery', '/console', '?range=7d#preview'],
+    ['/console/delivery', '/console', '?token=example#part'],
+    ['/console/map', '/console', '?view=table#node'],
     ['/console/start', '/console', '?via=guide#step'],
     ['/console/plan', '/console', '?via=guide#step'],
     [
