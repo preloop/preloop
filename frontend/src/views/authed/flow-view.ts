@@ -22,6 +22,7 @@ import {
   failureCategoryTooltip,
 } from '../../utils/failure-category';
 import { REST_API_PREFIX } from '../../api-path';
+import { flowPrice } from './flow-price';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -1180,6 +1181,8 @@ export class FlowView extends LitElement {
           flow.execution_stats = {
             ...flow.execution_stats,
             estimated_cost: null,
+            cost: null,
+            window_unpriced_requests: null,
             token_usage: null,
             unpriced_requests: null,
           };
@@ -2561,13 +2564,10 @@ export class FlowView extends LitElement {
                         }}
                         >See Cost</a
                       >`
-                    : cost == null
-                      ? html`<strong>Unavailable</strong>`
-                      : html`<strong
-                          title=${`${formatUsdExact(cost)} over ${formatCountExact(total)} cases`}
-                          >${formatUsd(cost)}
-                          ${stats?.unpriced_requests ? 'subtotal' : 'est.'}</strong
-                        >`
+                    : html`<strong
+                        title=${`Over ${formatCountExact(total)} cases`}
+                        >${cost === nothing ? 'Unavailable' : cost}</strong
+                      >`
               }
             </div>`
           : nothing
@@ -2860,9 +2860,11 @@ export class FlowView extends LitElement {
     `;
   }
 
-  private get lifetimeCost(): number | null {
-    const cost = this.flow.execution_stats?.estimated_cost;
-    return typeof cost === 'number' && Number.isFinite(cost) ? cost : null;
+  private get lifetimeCost() {
+    const stats = this.flow.execution_stats;
+    return this.canViewCost
+      ? flowPrice(stats?.estimated_cost, stats?.unpriced_requests)
+      : nothing;
   }
 
   private renderCostTab() {
@@ -2884,8 +2886,8 @@ export class FlowView extends LitElement {
       <section class="flow-card" data-testid="flow-run-cost">
         <h2>All runs · lifetime</h2>
         <p>
-          ${cost == null ? 'Cost unavailable' : `${formatUsd(cost)} ${stats.unpriced_requests ? 'subtotal' : 'est.'}`}
-          over ${formatCount(total)} case${total === 1 ? '' : 's'}.
+          ${cost === nothing ? 'Cost unavailable' : cost} over
+          ${formatCount(total)} case${total === 1 ? '' : 's'}.
         </p>
         <p class="meta">
           Only priced model calls count toward the total. A case may show its
@@ -3998,7 +4000,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
             : nothing
         }
-        ${this.canViewCost && cost != null ? html`${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>` : nothing}
+        ${cost === nothing ? nothing : html`${sep}${cost}`}
         ${
           finished.length
             ? html`${sep}<span

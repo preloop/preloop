@@ -21,7 +21,10 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
-from preloop.models.crud.api_usage import exclude_replay_usage_condition
+from preloop.models.crud.api_usage import (
+    exclude_replay_usage_condition,
+    flow_price_columns,
+)
 from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.services.flow_failure_category import FAILURE_STATUSES
 
@@ -175,10 +178,11 @@ class FlowListQuery:
             )
             fields["trigger"] = func.lower(labels[cast(flow.id, String)].astext)
         if keys & {"tokens", "cost"}:
+            cost, _ = flow_price_columns()
             spend = (
                 select(
                     run.flow_id,
-                    func.sum(usage.estimated_cost).label("cost"),
+                    cost.label("cost"),
                     func.sum(usage.total_tokens).label("tokens"),
                     func.sum(usage.prompt_tokens).label("inputs"),
                     func.sum(usage.completion_tokens).label("outputs"),
@@ -199,9 +203,7 @@ class FlowListQuery:
                 else_=func.coalesce(spend.c.inputs, 0)
                 + func.coalesce(spend.c.outputs, 0),
             )
-            fields["cost"] = case(
-                (fields["runs"] > 0, func.coalesce(spend.c.cost, 0)), else_=0
-            )
+            fields["cost"] = case((fields["runs"] > 0, spend.c.cost))
             fields["tokens"] = case((fields["runs"] > 0, tokens), else_=0)
         for key in self.sort:
             value = fields.get(key.removeprefix("-"))
@@ -209,9 +211,10 @@ class FlowListQuery:
                 if key.removeprefix("-") in run_keys:
                     # Unknown history sorts behind measured values in either direction.
                     query = query.order_by(case((owned, 0), else_=1))
+                order = value.desc() if key.startswith("-") else value.asc()
                 query = query.order_by(
-                    value.desc().nulls_last()
-                    if key.startswith("-")
-                    else value.asc().nulls_first()
+                    order.nulls_last()
+                    if key.startswith("-") or key == "cost"
+                    else order.nulls_first()
                 )
         return query.order_by(flow.id)

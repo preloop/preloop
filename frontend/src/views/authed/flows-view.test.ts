@@ -209,6 +209,7 @@ describe('FlowsView', () => {
         runs: 7,
         failed: 2,
         cost,
+        window_unpriced_requests: 1,
         token_usage: { total_tokens: cost * 10 },
       };
       if (hold) await new Promise<void>((resolve) => (release = resolve));
@@ -245,7 +246,9 @@ describe('FlowsView', () => {
       });
       expect(view.table.sorting).to.deep.equal([{ id: 'runs', desc: true }]);
       expect(view.shadowRoot!.querySelector('token-figures')).to.equal(null);
-      expect(JSON.stringify(saved)).not.to.match(/cost|token_usage/);
+      expect(JSON.stringify(saved)).not.to.match(
+        /cost|token_usage|unpriced_requests/
+      );
       await read(['view_flows', 'view_cost']);
     } finally {
       hold = false;
@@ -1684,7 +1687,7 @@ describe('FlowsView', () => {
       // the window. One period, one story: the cell says nothing rather than
       // printing money next to "No run in the last 30d".
       expect(nightly?.runs).to.equal(0);
-      expect(nightly?.cost).to.equal(0);
+      expect(nightly?.cost).to.equal(null);
 
       const row = [
         ...(element.shadowRoot?.querySelectorAll('tbody tr.flow-row') || []),

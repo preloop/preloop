@@ -1549,11 +1549,15 @@ def _attach_flow_stats(
             if stats_since is None:
                 return {}
             last_run_at = getattr(stat, "last_run_at", None) if stat else None
+            cost = getattr(stat, "cost", None) if cost_visible else None
             return {
                 "since": stats_since.isoformat(),
                 "runs": int(getattr(stat, "runs", 0) or 0) if stat else 0,
                 "failed": int(getattr(stat, "failed", 0) or 0) if stat else 0,
-                "cost": float(getattr(stat, "cost", 0.0) or 0.0)
+                "cost": float(cost) if cost is not None else None,
+                "window_unpriced_requests": getattr(
+                    stat, "window_unpriced_requests", None
+                )
                 if cost_visible
                 else None,
                 # Tokens before cost: null when no run fell in the window,
@@ -1582,10 +1586,13 @@ def _attach_flow_stats(
                 "running_execs": int(s.running_execs or 0),
                 "last_seen_at": s.last_seen_at.isoformat() if s.last_seen_at else None,
                 "estimated_cost": (
-                    float(s.estimated_cost or 0.0)
-                    if cost_visible and s.estimated_cost is not None
+                    float(s.estimated_cost)
+                    if cost_visible and lifetime_usage and s.estimated_cost is not None
                     else None
                 ),
+                "unpriced_requests": getattr(s, "unpriced_requests", None)
+                if cost_visible and lifetime_usage
+                else None,
                 # All-time tokens beside the all-time spend. A row that
                 # states money and no volume reads as unmeasured traffic.
                 "token_usage": getattr(s, "token_usage", None)
@@ -1604,7 +1611,8 @@ def _attach_flow_stats(
                     "total_execs": 0,
                     "running_execs": 0,
                     "last_seen_at": None,
-                    "estimated_cost": 0.0 if cost_visible else None,
+                    "estimated_cost": None,
+                    "unpriced_requests": None,
                     "token_usage": None,
                     **_window_fields(),
                     "last_run": None,
@@ -6861,7 +6869,7 @@ def read_flow(
             "estimated_cost": float(stat.estimated_cost)
             if cost_visible and stat and getattr(stat, "has_priced_usage", False)
             else None,
-            "unpriced_requests": getattr(stat, "lifetime_unpriced", 0)
+            "unpriced_requests": getattr(stat, "lifetime_unpriced", None)
             if cost_visible
             else None,
             "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
