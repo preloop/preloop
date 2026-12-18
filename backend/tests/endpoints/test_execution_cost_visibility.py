@@ -512,6 +512,11 @@ def test_unmetered_application_report(
     monkeypatch.setattr(permissions, "_plugin_require_permission", object())
     flow = _create_flow(db_session, test_viewer_user)
     result = {
+        "continuation": {
+            "thread_id": "invoice",
+            "state": "open",
+            "estimated_cost": 12,
+        },
         "invoice_usd": 12,
         "cost": "123",
         "usage": {"unit": "hours", "rent_usd": 9},
@@ -535,6 +540,73 @@ def test_unmetered_application_report(
             body = client.get(url).json()
             assert body["result"] == result
             results_bind_content(body["result"], result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("amount", [4.625, 0.0])
+async def test_feedback_continuation_cost(
+    db_session: Session,
+    test_viewer_user: models.User,
+    realtime_reads: None,
+    monkeypatch: pytest.MonkeyPatch,
+    amount: float,
+) -> None:
+    """A feedback snapshot alone can carry spend on a result-only update."""
+    user = test_viewer_user
+    flow = _create_flow(db_session, user)
+    prior = crud.crud_flow_execution.create(db_session, _run(flow_id=flow.id))
+    continuation = {
+        "thread_id": str(uuid4()),
+        "state": "stopped",
+        "stop_reason": "repair_runtime_failed",
+        "repair_turns": 2,
+        "max_turns": 5,
+        "pending_feedback": 1,
+        "head_sha": None,
+        "expires_at": "2026-01-02T00:00:00",
+    }
+    limited = {
+        "continuation": continuation,
+        "resume_count": 1,
+        "data": {"continuation": {**continuation, "estimated_cost": 23}},
+    }
+    result = {**limited, "continuation": {**continuation, "estimated_cost": amount}}
+    digest = result_sha256(result)
+    run = crud.crud_flow_execution.create(
+        db_session,
+        _run(
+            flow_id=flow.id,
+            status="FAILED",
+            retry_of_execution_id=prior.id,
+            result=deepcopy(result),
+        ),
+    )
+    event: dict[str, Any] = {
+        "type": "status_update",
+        "account_id": str(user.account_id),
+        "execution_id": str(run.id),
+        "payload": {"result": deepcopy(result)},
+    }
+    manager, sink, _ = await _status_reader(db_session, user, event, monkeypatch)
+    path = f"/flows/executions/{run.id}"
+    with _reader(db_session, user) as client:
+        for access in ("oss", "viewer", "denied", "oss"):
+            allowed = _set_cost_access(monkeypatch, access)
+            expected = result if allowed else limited
+            detail = client.get(path).json()
+            assert detail["retry_of_execution_id"] == str(prior.id)
+            assert detail["result"] == expected
+            standalone = client.get(f"{path}/result").json()
+            assert standalone["result"] == expected
+            assert standalone["result_sha256"] == digest
+            (stored,) = client.get(f"{path}/logs").json()["logs"]
+            assert stored["payload"]["result"] == expected
+            sink.reset_mock()
+            await manager.broadcast_json(event, event["account_id"])
+            sink.send_text.assert_awaited_once()
+            live = json.loads(sink.send_text.await_args.args[0])
+            assert live["payload"]["result"] == expected
+    assert run.result == event["payload"]["result"] == result
 
 
 @pytest.mark.asyncio
