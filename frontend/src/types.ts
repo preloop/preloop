@@ -133,6 +133,8 @@ export interface FlowExecutionStats {
   runs?: number;
   failed?: number;
   cost?: number | null;
+  /** Same coverage as above, for the requested window only. */
+  window_unpriced_requests?: number | null;
   last_run_at?: string | null;
 }
 

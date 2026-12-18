@@ -39,6 +39,8 @@ export interface ConsoleRouteShape {
   more?: readonly Link[];
   /** Count noun; with it the count always reads "N of M <noun>". */
   noun?: string;
+  /** Replaces the lowercased heading for a standalone count of one. */
+  singularNoun?: string;
   chain?: readonly string[];
   reader?: boolean;
   /** A page with its own grid can share that layout before its module loads. */
@@ -103,6 +105,8 @@ export class ConsoleRouteSkeleton extends LitElement {
       this.shape;
     const current = this.shape.current ?? heading;
     const noun = this.shape.noun;
+    const singular =
+      this.count?.total === 1 ? this.shape.singularNoun : undefined;
     return html`<section aria-busy=${this.busy && !this.retry}>
       <header>
         <div>
@@ -148,7 +152,7 @@ export class ConsoleRouteSkeleton extends LitElement {
                               : this.count.matched === this.count.total
                                 ? this.count.total.toLocaleString() +
                                   ' ' +
-                                  heading.toLowerCase()
+                                  (singular ?? heading.toLowerCase())
                                 : this.count.matched.toLocaleString() +
                                   ' of ' +
                                   this.count.total.toLocaleString()

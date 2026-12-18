@@ -70,7 +70,7 @@ const initial: FlowQuery = {
 };
 
 /** Cache only display fields. Never retain configuration, subjects or their URLs. */
-function project(summary: FlowSummary): FlowListItem {
+function project(summary: FlowSummary, usage: boolean): FlowListItem {
   const stats = summary.execution_stats;
   const last = stats?.last_run;
   return withSafeIcon({
@@ -93,8 +93,11 @@ function project(summary: FlowSummary): FlowListItem {
           since: stats.since,
           runs: stats.runs,
           failed: stats.failed,
-          cost: stats.cost,
-          token_usage: stats.token_usage,
+          cost: usage ? stats.cost : null,
+          window_unpriced_requests: usage
+            ? stats.window_unpriced_requests
+            : null,
+          token_usage: usage ? stats.token_usage : null,
           total_execs: stats.total_execs,
           running_execs: stats.running_execs,
           last_run_at: stats.last_run_at,
@@ -105,7 +108,7 @@ function project(summary: FlowSummary): FlowListItem {
             end_time: last.end_time,
           },
         }
-      : undefined,
+      : stats,
   });
 }
 
@@ -235,8 +238,21 @@ export function rangeStartDate(range: FlowRange): string {
   return date.toISOString();
 }
 
-async function read(path: string, signal: AbortSignal): Promise<Response> {
+async function read(
+  path: string,
+  signal: AbortSignal,
+  onUsageDenied?: () => void
+): Promise<Response> {
   const response = await fetchWithAuth(flows + path, { signal, passive: true });
+  if (response.status === 403 && onUsageDenied) {
+    const body = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (body?.detail === 'Cost access required') {
+      // Only this sort was refused. A general 403 still retires the cache.
+      onUsageDenied();
+      throw new Error('Cost access required');
+    }
+  }
   if (!response.ok)
     throw new ApiError('Could not load flows.', response.status);
   return response;
@@ -258,7 +274,9 @@ function listQuery({ filters, sort, range }: FlowQuery) {
 
 function source(
   { filters, sort, range }: FlowQuery,
-  subjects?: WeakMap<FlowListItem, ExecutionSubjectSource>
+  usage: boolean,
+  subjects?: WeakMap<FlowListItem, ExecutionSubjectSource>,
+  onUsageDenied?: () => void
 ): CursorSource<FlowListItem> {
   const params = new URLSearchParams();
   if (filters.query.trim()) params.set('search', filters.query.trim());
@@ -274,11 +292,14 @@ function source(
       for (const key of sort) query.append('sort', key);
       const response = await read(
         `/summary?skip=${skip}&limit=${limit}&include_stats=true&${query}`,
-        signal
+        signal,
+        sort.some((key) => /^-?(cost|tokens)$/.test(key))
+          ? onUsageDenied
+          : undefined
       );
       const summaries: FlowSummary[] = await response.json();
       const items = summaries.map((summary) => {
-        const item = project(summary);
+        const item = project(summary, usage);
         const run = summary.execution_stats?.last_run;
         if (subjects && run)
           subjects.set(item, {
@@ -343,7 +364,12 @@ export function warmFlowsList(session: FlowListSession): () => void {
   const flat = warmOnIntent({
     ...common,
     query: { ...listQuery(initial), cursor: null },
-    summary: (signal) => source(initial).page(null, CONSOLE_PAGE_SIZE, signal),
+    summary: (signal) =>
+      source(initial, hasPermission(session.permissions, 'view_cost')).page(
+        null,
+        CONSOLE_PAGE_SIZE,
+        signal
+      ),
   });
   return () => {
     if (cache.disposed || !common.allowed()) return;
@@ -406,7 +432,9 @@ export class PagedFlows {
   constructor(
     private readonly host: LitElement & { location?: RouterLocation },
     private readonly session: FlowListSession,
-    changed: (busy: boolean) => void
+    changed: (busy: boolean) => void,
+    private readonly canViewCost: () => boolean,
+    private readonly onUsageDenied: () => void
   ) {
     this.cache = session.cache;
     this.writes = new ConsoleWrites(this.cache);
@@ -440,32 +468,21 @@ export class PagedFlows {
 
   update(query: FlowQuery, grouped = false): void {
     if (!this.allowed || !this.connected) return;
-    const key = JSON.stringify(listQuery(query));
-    if (key === this.key && this.grouped === grouped) return;
-    if (!grouped) this.groupSince = undefined;
-    else if (!this.groupSince || this.query?.range !== query.range) {
-      const previous =
-        !this.key && this.back?.query.range === query.range
-          ? this.back.since
-          : undefined;
-      const intent = warming.get(this.cache);
-      const joining =
-        intent?.by === grouped &&
-        query.range === initial.range &&
-        !query.filters.query.trim() &&
-        !query.filters.presets.length &&
-        !query.filters.statuses.length;
-      this.groupSince =
-        previous ?? (joining ? intent.since : rangeStartDate(query.range));
-    }
-    this.grouped = grouped;
+    const usage = this.can('view_cost') && this.canViewCost();
+    const key = JSON.stringify([listQuery(query), usage]);
+    if (key === this.key) return;
     this.key = key;
     this.query = query;
     const previous = this.pager;
     this.pager = new ConsolePager(
       this.cache,
       listQuery(query),
-      source(query, this.subjects),
+      source(query, usage, this.subjects, () => {
+        if (this.connected && this.key === key) {
+          this.cache.invalidate('flows');
+          this.onUsageDenied();
+        }
+      }),
       () => {
         if (this.connected)
           this.changed(

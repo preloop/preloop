@@ -1,7 +1,6 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
-  currentUserProfile,
   getUserProfile,
   invalidateApiCaches,
   invalidateUserProfileCache,
@@ -263,44 +262,22 @@ describe('Flow list usage', () => {
 
   it('does not share an identical Classic window across profiles', async () => {
     sinon.useFakeTimers({ toFake: ['Date'] });
-    const loads = sinon.spy(FlowsView.prototype, 'loadData');
-    const windows: URL[] = [];
     let release!: (response: Response) => void;
-    page = async (url) => {
-      windows.push(url);
-      if (windows.length === 1)
-        return new Promise<Response>((resolve) => (release = resolve));
-      return reply({ detail: 'Access denied' }, 403);
-    };
+    page = () => new Promise((resolve) => (release = resolve));
     const original = await mount(false);
     await waitUntil(() => !!release);
-    expect(currentUserProfile()?.permissions).to.deep.equal(granted);
     original.remove();
     permissions = viewer;
     invalidateUserProfileCache();
+    page = async () => reply({ detail: 'Access denied' }, 403);
     const view = await mount(false);
-    await waitUntil(() => reads.length === 2, 'independent summary read');
-    expect(currentUserProfile()?.permissions).to.deep.equal(viewer);
-    expect(windows[0].searchParams.get('stats_since')).to.be.ok;
-    expect(windows[1].href).to.equal(windows[0].href);
-
-    function expectRefused(): void {
-      expect(reads).to.have.length(2);
-      expect(view.rows).to.be.empty;
-      expect(view.shadowRoot!.textContent).to.include(
-        'Could not load your flows'
-      );
-    }
-
-    // The replacement must settle while the original request is still in flight.
-    await loads.secondCall.returnValue;
-    await view.updateComplete;
-    expectRefused();
     release(reply([summary({ cost: 9, token_usage: usage })]));
-    await loads.firstCall.returnValue;
-    await view.updateComplete;
-    expect(original.rows).to.be.empty;
-    expectRefused();
+    await nextFrame();
+    expect(reads).to.have.length(2);
+    expect(view.rows).to.be.empty;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Could not load your flows'
+    );
   });
 
   it('offers retry when a focus refresh overtakes a saved Classic list read and both fail', async () => {

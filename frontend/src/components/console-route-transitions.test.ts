@@ -520,7 +520,7 @@ describe('console route transitions', () => {
       );
     }
     if (entry.undefinedElement) {
-      expect(!!customElements.get(entry.tag)).to.be.false;
+      expect(customElements.get(entry.tag)).to.equal(undefined);
     } else {
       expect(view.matches(':defined'), `${how}: ${entry.tag} upgraded`).to.be
         .true;
@@ -612,9 +612,10 @@ describe('console route transitions', () => {
     // for every first import in series can exhaust the whole file's deadline.
     // Use only the installed routes for these destinations, including redirects.
     const loaders = new Set(
-      MATRIX.map(
-        ({ path, url }) => router.match(url ?? path)?.chain.at(-1)?.load
-      )
+      MATRIX.map(({ path, url }) => {
+        const chain = router.match(url ?? path)?.chain;
+        return chain?.[chain.length - 1]?.load;
+      })
     );
     await Promise.all([...loaders].map((load) => load?.()));
   });

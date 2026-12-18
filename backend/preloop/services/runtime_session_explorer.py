@@ -199,6 +199,7 @@ class RuntimeSessionExplorerService:
             sort=sort,
             principals=principals,
             owner_user_id=owner,
+            include_source_only=include_source_only,
             source_types=source_types,
             alias=alias,
             parent_session_id=parent_session_id,

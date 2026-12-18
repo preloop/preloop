@@ -4,6 +4,8 @@ import { sendKeys } from '@web/test-runner-commands';
 import { consoleRouteLoadingRenderer } from '../console-loading';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
+import { extensionsRoute } from '../views/authed/agent-routes';
+import { flowsRoute } from '../views/authed/flows-route';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import { resetInputModalityForTests } from '../utils/input-modality';
 import { Router } from '../router';
@@ -21,6 +23,46 @@ const deferred = (): { load: () => Promise<void>; resolve: () => void } => {
 };
 
 describe('ConsoleRouteSkeleton', () => {
+  it('uses the singular for one flow and preserves filtered and grouped counts', async () => {
+    const flows = flowsRoute({ permissions: ['view_flows'] });
+    const el = await fixture<ConsoleRouteSkeleton>(
+      html`<console-route-skeleton></console-route-skeleton>`
+    );
+    for (const [shape, matched, total, busy, label] of [
+      [flows, 0, 0, true, ''],
+      [flows, 0, 0, false, '0 flows'],
+      [flows, 1, 1, false, '1 flow'],
+      [flows, 2, 2, false, '2 flows'],
+      [flows, 1, 2, false, '1 of 2'],
+      [flows, 0, 1, false, '0 of 1'],
+      [flows, 1, 1, true, '1 flow'],
+      [extensionsRoute, 1, 1, false, '1 of 1 definitions'],
+      [extensionsRoute, 1, 2, false, '1 of 2 definitions'],
+    ] as const) {
+      el.shape = shape;
+      el.count = { matched, total };
+      el.busy = busy;
+      await el.updateComplete;
+      const count = el.shadowRoot!.querySelector('[data-skeleton-count]')!;
+      expect(count.textContent?.trim()).to.equal(label);
+    }
+  });
+
+  it('moves focus to the title on a full load without drawing a ring', async () => {
+    const element = await fixture<ConsoleRouteSkeleton>(
+      html`<console-route-skeleton
+        .shape=${{ heading: 'Flows', state: 'Choose what runs and when.' }}
+      ></console-route-skeleton>`
+    );
+    // After a key press Chrome treats script focus as focus-visible, which
+    // is when the ring appeared on a full load.
+    await sendKeys({ press: 'Shift' });
+    element.focusHeading();
+    const heading = element.shadowRoot!.querySelector('h1')!;
+    expect(element.shadowRoot!.activeElement).to.equal(heading);
+    expect(getComputedStyle(heading).outlineStyle).to.equal('none');
+  });
+
   it('focuses a cold or pointer title quietly and shows keyboard focus', async () => {
     await loadShoelaceTokens();
     resetInputModalityForTests();
