@@ -293,6 +293,61 @@ describe('price-gap-dismissed', () => {
     });
   }
 
+  it('keeps the row, count and focus on a route 404 until an explicit restore result', async () => {
+    const prefix = 'a/?#%' + '𐐀'.repeat(249);
+    items = [gap(prefix + 'a', true), gap(prefix + 'b', true)];
+    restoreReply = () => json({ detail: 'Not Found' }, 404);
+    const element = await mount();
+    await open(element);
+    const root = element.shadowRoot!;
+    const restore = root.querySelector<HTMLElement>('li sl-button')!;
+    const changed = sinon.spy();
+    window.addEventListener(INBOX_CHANGED_EVENT, changed);
+    try {
+      restore.focus();
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => root.querySelector('[role="status"]')!.textContent);
+      expect(text(element)).to.contain('Could not restore');
+      expect(text(element)).to.contain('Dismissed for you (2)');
+      expect(root.activeElement).to.equal(restore);
+      expect(root.querySelectorAll('li[data-id]')).to.have.length(2);
+      expect(changed.called).to.be.false;
+      const path = '/api/v1/console/price-gaps/dismissals/' + items[0].id;
+      expect(deletes()).to.deep.equal([path]);
+
+      restoreReply = () => json({ detail: 'Dismissal not found' }, 404);
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() =>
+        text(element).includes('shows in your Inbox again')
+      );
+      expect(text(element)).to.contain('Dismissed for you (1)');
+      expect(root.querySelector('li')!.dataset.id).to.equal(items[1].id);
+      expect(root.activeElement?.getAttribute('role')).to.equal('status');
+      expect(changed.calledOnce).to.be.true;
+      expect(deletes()).to.deep.equal([path, path]);
+    } finally {
+      window.removeEventListener(INBOX_CHANGED_EVENT, changed);
+    }
+  });
+
+  it('ignores the old account’s restore even if the new one has the same alias', async () => {
+    let finish!: (response: Response) => void;
+    restoreReply = () => new Promise((resolve) => (finish = resolve));
+    const element = await mount();
+    await open(element);
+    const root = element.shadowRoot!;
+    root.querySelector<HTMLElement>('li sl-button')!.click();
+    await waitUntil(() => deletes().length === 1);
+    items = [gap('example/one', true), gap('example/two', true)];
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    await waitUntil(() => root.querySelectorAll('li[data-id]').length === 2);
+    finish(json(null, 204));
+    await new Promise(requestAnimationFrame);
+    expect(text(element)).to.contain('Dismissed for you (2)');
+    expect(root.querySelector('[role="status"]')!.textContent).to.equal('');
+    expect(deletes()).to.have.length(1);
+  });
+
   it('keeps the notice dismissed when the restore is refused', async () => {
     restoreReply = () => json({ detail: 'no' }, 403);
     const element = await mount();

@@ -1,5 +1,6 @@
 import { extractErrorMessage, fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
+import { currentConsoleSession } from './console-session';
 
 /** Why a model has unpriced past requests, as the server traced it. */
 export type PriceGapCause =
@@ -111,12 +112,31 @@ export async function dismissPriceGap(gap: {
 
 /** Show a gap this person dismissed again. */
 export async function restorePriceGap(id: string): Promise<void> {
-  const response = await fetchWithAuth(
-    `${BASE}/dismissals/${encodeURIComponent(id)}`,
-    { method: 'DELETE' }
-  );
-  if (!response.ok && response.status !== 404)
-    await failure(response, 'Could not restore this notice.');
+  const cache = currentConsoleSession()?.cache;
+  const url = `${BASE}/dismissals/${encodeURIComponent(id)}`;
+  const response = await fetchWithAuth(url, {
+    method: 'DELETE',
+    // Never forward or replay a personal write after a redirect or sign-in.
+    redirect: 'manual',
+    isCurrent: () => !cache?.disposed,
+    verifySession: async () => false,
+  });
+  const direct =
+    !response.redirected &&
+    (!response.url || response.url === new URL(url, location.href).href);
+  if (direct && response.status === 204) return;
+  // Only the dismissal handler's own 404 means it was already restored.
+  // An older server may have no route at all.
+  const type = response.headers.get('Content-Type')?.split(';')[0].trim();
+  if (
+    direct &&
+    response.status === 404 &&
+    type?.toLowerCase() === 'application/json'
+  ) {
+    const body = await response.json().catch(() => null);
+    if (body?.detail === 'Dismissal not found') return;
+  }
+  throw new PriceGapError('Could not restore this notice.', response.status);
 }
 
 /** At most this many aliases per targeted read, and rows per personal page. */
