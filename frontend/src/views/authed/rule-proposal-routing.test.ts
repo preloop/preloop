@@ -107,7 +107,7 @@ describe('Exact rule proposal routing', () => {
       reads.push(path + url.search);
       if (url.searchParams.has('count'))
         return Response.json({ matched: 0, total: 0 });
-      const data = replies[path] ?? [];
+      const data = (await replies[path]) ?? [];
       return data instanceof Response ? data.clone() : Response.json(data);
     });
   });
@@ -238,6 +238,7 @@ describe('Exact rule proposal routing', () => {
         grants(access);
         const root = await rules('/console/rules?q=items#list');
         expect(root.textContent).not.to.contain('Write a rule');
+        expect(root.textContent).not.to.contain('Describe a change');
         const action = root.querySelector<HTMLElement>(
           'header [variant=primary]'
         );
@@ -261,6 +262,97 @@ describe('Exact rule proposal routing', () => {
       }
     );
   }
+
+  it('opens the current policy directly and returns focus without leaving Rules', async () => {
+    grants([...permissions, 'manage_tools', 'manage_policies']);
+    const root = await rules('/console/rules?q=items#list');
+    const trigger = root.querySelector<HTMLElement>('header #generate-policy')!;
+    expect(trigger?.textContent?.trim()).to.equal('Describe a change');
+    expect(trigger.closest('sl-dropdown')).to.be.null;
+    expect(
+      root.querySelector('header [variant=primary]')?.textContent
+    ).to.equal('Write a rule');
+    const advanced = root.querySelector(
+      'sl-menu-item[value="/console/rules/edit?editor=advanced"]'
+    );
+    expect(advanced?.textContent?.trim()).to.equal(
+      'Advanced conditions and past calls'
+    );
+    expect(reads).not.to.include('/policies/export?format=yaml');
+    for (const revision of ['first', 'second']) {
+      const yaml = 'version: "1.0"\nmetadata:\n  name: ' + revision;
+      replies['/policies/export'] = new Response(yaml);
+      trigger.focus();
+      await sendKeys({ press: 'Enter' });
+      const dialog = root.querySelector('policy-generate-dialog')!;
+      await waitUntil(
+        () => dialog.shadowRoot!.activeElement?.localName === 'sl-textarea'
+      );
+      expect(dialog.currentYaml).to.equal(yaml);
+      expect(dialog.workflows).to.eql([flow]);
+      expect(dialog.scopeTool).to.equal('');
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(() => !dialog.open && root.activeElement === trigger);
+    }
+    expect(location.search + location.hash).to.equal('?q=items#list');
+    expect(go.called).to.be.false;
+    expect(writes).to.be.empty;
+  });
+
+  it('opens a policy-only draft without tool or workflow reads and retires it on revocation', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => !!root.querySelector('policy-generate-dialog')?.open);
+    expect(reads).not.to.include('/approval-workflows');
+    expect(reads.some((path) => path.startsWith('/tools'))).to.be.false;
+    currentConsoleSession()!.cache.dispose();
+    await waitUntil(() => !root.querySelector('policy-generate-dialog'));
+    expect(root.querySelector('#generate-policy')).to.be.null;
+    expect(writes).to.be.empty;
+  });
+
+  it('refuses a stale policy grant before reading the export', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    replies['/auth/users/me'] = {
+      id: 'reader',
+      account_id: 'account',
+      permissions: ['view_policies'],
+    };
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('#generate-policy')).to.be.null;
+    expect(reads).not.to.include('/policies/export?format=yaml');
+    expect(writes).to.be.empty;
+  });
+
+  it('withdraws the policy entry when the export is refused', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    replies['/policies/export'] = new Response('', { status: 403 });
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('#generate-policy, policy-generate-dialog')).to.be
+      .null;
+    expect(writes).to.be.empty;
+  });
+
+  it('ignores a late export after the permission revision changes', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    let finish!: (response: Response) => void;
+    replies['/policies/export'] = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => reads.includes('/policies/export?format=yaml'));
+    currentConsoleSession()!.cache.dispose();
+    finish(new Response('version: "1.0"'));
+    await new Promise(requestAnimationFrame);
+    expect(root.querySelector('policy-generate-dialog')).to.be.null;
+    expect(writes).to.be.empty;
+  });
 
   it('keeps native creation and editing for an authorized writer', async () => {
     grants([...permissions, 'manage_tools', 'manage_policies']);
