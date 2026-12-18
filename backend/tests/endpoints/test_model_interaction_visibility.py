@@ -18,6 +18,7 @@ from preloop.models.crud.base import CRUDBase
 from preloop.models.crud.session_search_document import SessionSearchChunk
 from preloop.plugins import account_hooks
 from preloop.services.gateway_usage_search import GatewayUsageSearchService
+from preloop.services.model_gateway_usage import ModelGatewayUsageService
 from preloop.utils import permissions
 
 
@@ -265,13 +266,37 @@ def test_existing_metering_lines(
         assert response.json()["total"] == int(match)
         if not allowed:
             assert "4.56" not in str(response.json()["results"])
+    for query, match in (
+        ("4.56", allowed),
+        ("2.34", allowed),
+        ("invoice", True),
+        ("74.26", True),
+        ("86.41", True),
+    ):
+        for count in (True, False):
+            response = client.post(
+                "/sessions/query", json={"query": query, "count_only": count}
+            )
+            assert response.status_code == 200
+            page = response.json()
+            assert page["total"] == int(match)
+            if count or not match:
+                assert not page["items"]
+                continue
+            (item,) = page["items"]
+            assert item["match_id"] == str(row.id)
+            assert ("4.56" in item["excerpt"]) is allowed
+            assert ("2.34" in item["excerpt"]) is allowed
+            assert "86.41" in item["excerpt"]
     assert doc.searchable_text == text
 
 
-def _members(db: Session, *grants: str) -> tuple[models.User, models.User]:
-    """Create peers in a private-work account with explicit grants for the reader."""
+def _members(
+    db: Session, *grants: str, shared: bool = False
+) -> tuple[models.User, models.User]:
+    """Create peers with independent work and role settings."""
     organization = crud.crud_account.create(
-        db, obj_in=dict(organization_name="Example", members_view_others_work=False)
+        db, obj_in=dict(organization_name="Example", members_view_others_work=shared)
     )
     user, other = [
         crud.crud_user.create(
@@ -297,12 +322,25 @@ def _members(db: Session, *grants: str) -> tuple[models.User, models.User]:
     return user, other
 
 
-@pytest.mark.parametrize("access", ["model_only", "missing", "veto", "own", "all"])
+@pytest.mark.parametrize(
+    ("access", "shared"),
+    [
+        ("model_only", False),
+        ("missing", False),
+        ("veto", False),
+        ("own", False),
+        ("all", False),
+        ("model_only", True),
+        ("missing", True),
+        ("veto", True),
+    ],
+)
 def test_model_session_scope(
     db_session: Session,
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
     access: str,
+    shared: bool,
 ) -> None:
     """Apply session access before grouping, paging and matching model receipts."""
     db = db_session
@@ -313,7 +351,8 @@ def test_model_session_scope(
         grants.append("view_runtime_sessions")
     if access == "all":
         grants.append("view_others_work")
-    user, other = _members(db, *grants)
+    user, other = _members(db, *grants, shared=shared)
+    private = not shared and access != "all"
     client = _reader(
         db, user, monkeypatch, "view_runtime_sessions" if access == "veto" else ""
     )
@@ -337,46 +376,85 @@ def test_model_session_scope(
         )
     base = f"/ai-models/{model.id}"
     sessions = {"own": [mine], "all": [theirs, mine]}.get(access, [])
-    assert client.get(base + "/runtime-sessions").status_code == (
-        200 if sessions else 403
-    )
+    linked = client.get(base + "/runtime-sessions")
+    assert linked.status_code == (200 if sessions else 403)
     response = client.get(base + "/summary")
     assert response.status_code == 200
     summary = response.json()
     assert summary["total_requests"] == 4
     assert summary["token_usage"]["total_tokens"] == 136
-    assert summary["cost_withheld"] == (access == "model_only")
-    assert summary["estimated_cost"] == (
-        None if access == "model_only" else pytest.approx(49.36)
-    )
+    withheld = private or access == "model_only"
+    assert summary["cost_withheld"] == withheld
+    assert summary["estimated_cost"] == (None if withheld else pytest.approx(49.36))
     expected = [str(session.id) for session in sessions]
     path = base + "/interactions"
-    recent = client.get(path, params={"limit": 1})
-    matches = client.get(path, params={"query": "invoice"})
-    filtered = client.get(path, params={"session_source_type": "example"})
-    assert recent.status_code == matches.status_code == filtered.status_code == 200
+    if private:
+        # Private-work model pages refuse captures, including unlinked ones.
+        # Check the narrower service projection independently below.
+        assert not summary["usage_by_session"]
+        if sessions:
+            assert [item["id"] for item in linked.json()["items"]] == expected
+        summary = (
+            ModelGatewayUsageService(db)
+            .get_ai_model_summary(
+                ai_model=model,
+                can_view_cost=False,
+                session_scope=ai_models._model_session_scope(db, user),
+            )
+            .model_dump(mode="json")
+        )
+
+    def read(**params: Any) -> dict[str, Any]:
+        """Check the HTTP ceiling and the linked receipt scope together."""
+        response = client.get(path, params=params)
+        if private:
+            assert response.status_code == 403
+            return _scoped_receipts(db, user, model, **params)
+        assert response.status_code == 200
+        page = response.json()
+        assert isinstance(page, dict)
+        return page
+
+    recent = read(limit=1)
+    matches = read(query="invoice")
+    filtered = read(session_source_type="example")
     assert [
         row["runtime_session_id"] for row in summary["usage_by_session"]
     ] == expected
     for row, session in zip(summary["usage_by_session"], sessions, strict=True):
         assert row["title"] == session.title
         assert row["session_summary"] == session.summary
-    assert recent.json()["items"][0]["runtime_session_id"] == (expected + [None])[0]
-    assert recent.json()["has_more"] == bool(sessions)
-    assert matches.json()["total"] == len(sessions) + 1
-    assert [
-        hit["runtime_session_id"] for hit in matches.json()["items"]
-    ] == expected + [None]
-    assert matches.json()["items"][-1]["excerpt"] == "invoice plain"
-    assert filtered.json()["total"] == len(sessions)
-    last = client.get(path, params={"offset": len(sessions), "limit": 1}).json()
+    assert recent["items"][0]["runtime_session_id"] == (expected + [None])[0]
+    assert recent["has_more"] == bool(sessions)
+    assert matches["total"] == len(sessions) + 1
+    assert [hit["runtime_session_id"] for hit in matches["items"]] == expected + [None]
+    assert matches["items"][-1]["excerpt"] == "invoice plain"
+    assert filtered["total"] == len(sessions)
+    last = read(offset=len(sessions), limit=1)
     assert last["total"] == len(sessions) + 1 and not last["has_more"]
     assert last["items"][0]["excerpt"] == "invoice plain"
-    assert client.get(path, params={"query": "theirs"}).json()["total"] == int(
-        access == "all"
+    assert read(query="theirs")["total"] == int(access == "all")
+    result = read(runtime_session_id=str(mine.id))
+    assert result["total"] == int(bool(sessions))
+
+
+def _scoped_receipts(
+    db: Session, user: models.User, model: models.AIModel, **params: Any
+) -> dict[str, Any]:
+    """Exercise the private-work filter below the account-wide HTTP gate."""
+    organization = crud.crud_account.get(db, id=user.account_id)
+    assert organization
+    return (
+        ModelGatewayUsageService(db)
+        .search_account_interactions(
+            account=organization,
+            ai_model_id=str(model.id),
+            model_cost_visible=False,
+            session_scope=ai_models._model_session_scope(db, user),
+            **params,
+        )
+        .model_dump(mode="json")
     )
-    result = client.get(path, params={"runtime_session_id": str(mine.id)})
-    assert result.status_code == 200 and result.json()["total"] == int(bool(sessions))
 
 
 def test_legacy_execution_links(
@@ -422,9 +500,33 @@ def test_legacy_execution_links(
     base = f"/ai-models/{model.id}"
     for veto, expected in (("", ["mine"]), ("view_runtime_sessions", [])):
         client = _reader(db, user, monkeypatch, veto)
-        rows = client.get(base + "/summary").json()["usage_by_session"]
-        assert [row["session_reference"] for row in rows] == expected
-        for query in ("", "?query=invoice"):
-            page = client.get(base + "/interactions" + query).json()
+        assert client.get(base + "/summary").json()["usage_by_session"] == []
+        summary = ModelGatewayUsageService(db).get_ai_model_summary(
+            ai_model=model,
+            can_view_cost=False,
+            session_scope=ai_models._model_session_scope(db, user),
+        )
+        assert [row.session_reference for row in summary.usage_by_session] == expected
+        for query in (None, "invoice"):
+            params = {"query": query} if query else {}
+            assert client.get(base + "/interactions", params=params).status_code == 403
+            page = _scoped_receipts(db, user, model, **params)
             assert page["total"] == len(expected) * 2
             assert all(hit["excerpt"] == "invoice mine" for hit in page["items"])
+
+
+def test_model_requires_current_membership(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old person claim cannot read usage through a still-active user id."""
+    model = _model(db_session, test_user)
+    stale = models.User(
+        id=test_user.id,
+        account_id=test_user.account_id,
+        person_id=uuid4(),
+        is_active=True,
+    )
+    client = _reader(db_session, stale, monkeypatch)
+    assert client.get("/ai-models/directory").status_code == 403
+    for route in ("summary", "runtime-sessions", "interactions"):
+        assert client.get(f"/ai-models/{model.id}/{route}").status_code == 403

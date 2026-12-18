@@ -591,9 +591,12 @@ describe('AgentsView', () => {
           expect(el['showingAgentSnapshot']).to.be.true;
           expect(rows()[0].requests).to.equal(2);
           expect(rows()[0].tokenUsage?.total_tokens).to.equal(68);
-          expect(rows().map((row) => row.spend)).to.eql([null, null]);
+          expect(rows().map((row) => row.spend)).to.eql([
+            { kind: 'unpriced', count: null },
+            { kind: 'unpriced', count: null },
+          ]);
           expect(rows().every((row) => !row.withoutSubscriptions)).to.be.true;
-          expect(el.shadowRoot!.textContent).to.contain('Unchecked');
+          expect(el.shadowRoot!.textContent).to.contain('coverage not checked');
           expect(el.shadowRoot!.textContent).not.to.contain('$');
           expect(JSON.stringify(saved)).not.to.match(/12\.34|6\.78/);
         } finally {
@@ -602,12 +605,17 @@ describe('AgentsView', () => {
         await waitUntil(() => !el['showingAgentSnapshot'] || !!el['error']);
         await el.updateComplete;
         if (result === 'granted') {
-          expect(rows().map((row) => row.spend)).to.eql([12.34, 0]);
+          expect(rows().map((row) => row.spend)).to.eql([
+            { kind: 'amount', value: 12.34, unpriced: 1 },
+            { kind: 'amount', value: 0, unpriced: 0 },
+          ]);
           expect(el.shadowRoot!.textContent).to.contain('$0.00');
         } else {
           expect(el.shadowRoot!.textContent).not.to.contain('$');
           expect(el.shadowRoot!.textContent).to.contain(
-            result === 'failed' ? 'Unchecked' : 'Withheld'
+            result === 'failed'
+              ? 'coverage not checked'
+              : 'Cost not shown to you'
           );
           expect(rows()[0].requests).to.equal(2);
         }

@@ -1,3 +1,4 @@
+import { memberToken } from '../test-helpers/member-token';
 import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -93,7 +94,7 @@ describe('New Tools · server preset', () => {
   };
 
   beforeEach(() => {
-    localStorage.setItem('accessToken', 'test-only');
+    localStorage.setItem('accessToken', memberToken(1));
     setNewConsoleForTest(true);
     session = {
       enabled: true,
@@ -275,6 +276,65 @@ describe('New Tools · server preset', () => {
       }
     );
   }
+
+  for (const change of ['expired', 'login', 'unbound', 'revision']) {
+    it(
+      'consumes an invalid callback once without offering review on reentry · ' +
+        change,
+      async () => {
+        server.auth_type = 'oauth';
+        rememberRuleSuggestions(server.id);
+        const key = 'preloop.pendingRuleSuggestions';
+        const saved = JSON.parse(sessionStorage.getItem(key)!);
+        if (change === 'expired') saved.createdAt -= 12 * 60_000;
+        if (change === 'unbound') saved.scope = null;
+        if (change === 'login')
+          localStorage.setItem(
+            'accessToken',
+            'x.' +
+              btoa(
+                JSON.stringify({
+                  sub: 'member',
+                  account_id: 'account',
+                  sid: 'another',
+                })
+              ) +
+              '.x'
+          );
+        if (change === 'revision')
+          setConsoleSession({
+            ...session,
+            cache: new ConsoleReadCache({
+              ...session.cache.scope,
+              accessRevision: 'next',
+            }),
+          });
+        sessionStorage.setItem(key, JSON.stringify(saved));
+        await open('#setup_mcp=success');
+        expect(!!root.querySelector('connect-server')).to.be.false;
+        expect(sessionStorage.getItem(key)).to.be.null;
+        localStorage.setItem('accessToken', memberToken(1));
+        setConsoleSession({
+          ...session,
+          cache: new ConsoleReadCache(session.cache.scope),
+        });
+        await open('#setup_mcp=success');
+        expect(!!root.querySelector('connect-server')).to.be.false;
+        expect(summaryReads).to.equal(0);
+        expect(posts).to.be.empty;
+      }
+    );
+  }
+
+  it('does not offer review when a discovery callback finds a shared connection', async () => {
+    server.auth_type = 'oauth';
+    rememberRuleSuggestions(server.id);
+    await open('#setup_mcp=discovery');
+    await waitUntil(() => receipt().textContent!.includes('Scanned'));
+    expect(!!button(receipt(), label)).to.be.false;
+    expect(summaryReads).to.equal(0);
+    expect(posts).to.be.empty;
+  });
 
   it('opens from filtered detail with existing rules and verifies the reviewed write', async () => {
     workflows = [{ id: 'approval', name: 'Review queue', is_default: true }];

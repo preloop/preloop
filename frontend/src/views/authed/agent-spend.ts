@@ -69,7 +69,8 @@ export async function readAgentAccess(): Promise<AgentAccess> {
 
 /** A permission revision can retire a mounted frame without a sign-out. */
 export function watchAgentAccess(
-  reset: (reason?: 'refresh' | 'cost') => void
+  reset: (reason?: 'refresh' | 'cost') => void,
+  retire?: () => void
 ): () => void {
   const stopAuth = onApiCachesInvalidated(reset);
   let stopped = false;
@@ -104,6 +105,9 @@ export function watchAgentAccess(
           frame.permissions.includes('view_cost');
       reset(costOnly ? 'cost' : undefined);
     });
+    // Cancel old reads immediately. Decide whether to retain the editor once
+    // the replacement frame has been published, before the next render.
+    retire?.();
   }
   function bindFrame(): void {
     const next = currentConsoleSession();

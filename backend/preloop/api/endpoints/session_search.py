@@ -69,6 +69,7 @@ from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
 from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
 from preloop.services.runtime_session_visibility import (
+    private_session_response,
     project_session_list,
     require_session_reader,
 )
@@ -261,6 +262,7 @@ def find_runtime_sessions(
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
+    session_reader.require_active_member(db, current_user)
     can_view_cost = require_session_reader(db, current_user, response)
     if payload.sort == "cost" and not can_view_cost:
         payload = payload.model_copy(update={"sort": "last_activity"})
@@ -305,6 +307,7 @@ def query_sessions(
     db: Session = Depends(get_db_session),
 ) -> SessionPage:
     """Page or count the current reader's sessions, keeping words out of URLs."""
+    private_session_response(response)
     if payload.find_scope is not None:
         from preloop.api.endpoints.console_navigation import operator_id
         from preloop.models.crud import console_preference
@@ -318,9 +321,11 @@ def query_sessions(
 @router.get("/sessions/resolve")
 @require_permission("view_runtime_sessions")
 def resolve_session(
+    response: Response,
     session_id: str = Query(..., max_length=64),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SessionRow:
     """Resolve an exact session or its permanent thread alias in viewer scope."""
+    private_session_response(response)
     return session_reader.resolve(db, current_user, session_id)

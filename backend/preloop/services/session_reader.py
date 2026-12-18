@@ -8,9 +8,15 @@ from uuid import UUID
 
 import jwt
 from fastapi import HTTPException
+from preloop.api.auth.permissions import has_permission
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_flow, crud_runtime_session, session_collection
+from preloop.models.crud import (
+    crud_flow,
+    crud_managed_agent,
+    crud_runtime_session,
+    session_collection,
+)
 from preloop.models.crud.session_collection import ReaderScope
 from preloop.models.crud.work_case import SessionUsageTotals
 from preloop.plugins.account_hooks import (
@@ -41,8 +47,19 @@ from preloop.utils.permissions import ensure_permission_in_oss, user_holds_permi
 from sqlalchemy.orm import Session
 
 
+def require_active_member(db: Session, user: models.User) -> None:
+    """Reject disabled or stale identities before resolving any session data."""
+    if (
+        not isinstance(user, models.User)
+        or not user.is_active
+        or not crud_managed_agent.active_reader(db, user=user)
+    ):
+        raise HTTPException(403, "Active membership required")
+
+
 def reader_scope(db: Session, user: models.User) -> ReaderScope:
     """Derive current visibility and permissions independently on every page."""
+    require_active_member(db, user)
     ensure_permission_in_oss(db, user, "view_runtime_sessions")
     account = user.account_id
     agents = flows = None
@@ -84,9 +101,15 @@ def reader_scope(db: Session, user: models.User) -> ReaderScope:
         configured=configured,
         control=user_holds_permission(db, user, "control_managed_agent"),
         execute=user_holds_permission(db, user, "execute_flows"),
+        search_content=(
+            has_permission(user, "search_session_content", db)
+            and authorize(
+                AuthorizationContext(account_id=account, db=db, user=user),
+                "search_session_content",
+            ).allowed
+        ),
         costs=(
-            user.is_active
-            and user_holds_permission(db, user, "view_cost")
+            user_holds_permission(db, user, "view_cost")
             and authorize(
                 AuthorizationContext(account_id=account, db=db, user=user),
                 "view_cost",
@@ -234,6 +257,8 @@ def _read_page(
             position = tuple(token["key"])
         except (jwt.PyJWTError, ValueError, TypeError) as exc:
             raise HTTPException(422, "Invalid or expired session cursor") from exc
+    names_only = request.find_scope is not None or not scope.search_content
+    denied = bool(request.query.strip()) and request.find_scope is None and names_only
     rows, total = session_collection.collection(
         db, scope, request, snapshot, now, position, subject
     )
@@ -252,11 +277,13 @@ def _read_page(
             algorithm="HS256",
         )
     facts = session_collection.page_facts(
-        db, scope, rows, include_opening=include_opening
+        db,
+        scope,
+        rows,
+        include_opening=include_opening
+        and request.include_snippet_text
+        and not names_only,
     )
-    if request.find_scope is not None:
-        for fact in facts.values():
-            fact.pop("prompt", None)
     page = SessionPage(
         cost_withheld=not scope.costs,
         items=[_project(row, facts[row.target], scope, now) for row in rows],
@@ -264,7 +291,7 @@ def _read_page(
         next_cursor=cursor,
         snapshot=snapshot,
         coverage="names_only"
-        if request.find_scope is not None
+        if request.find_scope is not None or denied
         else "indexed"
         if request.query.strip()
         else None,
@@ -276,9 +303,14 @@ def _read_page(
             actor=session_search_audit.user_actor(user),
             query=request.query,
             mode="keyword",
-            status=session_search_audit.STATUS_SUCCESS,
-            result_count=len(page.items),
-            total_matched=total,
+            status=(
+                session_search_audit.STATUS_DENIED
+                if denied
+                else session_search_audit.STATUS_SUCCESS
+            ),
+            reason="permission:search_session_content" if denied else None,
+            result_count=0 if denied else len(page.items),
+            total_matched=None if denied else total,
             limit=request.limit,
         )
     return page, facts

@@ -763,6 +763,7 @@ class ModelGatewayUsageService:
             and not any(
                 (
                     query,
+                    result,
                     runtime_session_id,
                     session_source_type,
                     provider_name,

@@ -2,8 +2,6 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import './agent-detail-view.ts';
-import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
 import type { UpstreamConnections } from '../../components/upstream-connections';
 import type { AgentDetailView } from './agent-detail-view';
 import {
@@ -2212,9 +2210,16 @@ describe('AgentDetailView', () => {
         expect(draft.isConnected && draft.value).to.equal('pending');
         expect(element['selectedSessionId']).to.equal('runtime-session-2');
         await publish(false);
-        await waitUntil(() =>
-          element.shadowRoot!.textContent!.includes('Withheld')
+        await waitUntil(
+          () => element['spendWithheld'] && !element['spendLoading']
         );
+        await element.updateComplete;
+        expect(
+          element.shadowRoot!.querySelector('.strip-value')!.textContent
+        ).to.contain('—');
+        expect(element['aggregate']).to.equal(null);
+        expect((observer as HTMLElement & { hideCost: boolean }).hideCost).to.be
+          .true;
         expect(element.shadowRoot!.textContent).not.to.contain('$0.57');
         expect(element['selectedSessionId']).to.equal('runtime-session-2');
         expect(draft.isConnected).to.be.true;
@@ -5011,6 +5016,7 @@ describe('AgentDetailView', () => {
 
     describe('in the new console', () => {
       function session(permissions: string[], revision = '1'): void {
+        profile = permissions;
         setConsoleSession({
           enabled: true,
           permissions,
