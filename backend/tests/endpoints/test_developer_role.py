@@ -1061,6 +1061,21 @@ def test_fallback_server_actions(
         assert client.post(f"{path}/{action}").status_code == 403
     assert client.delete(path).status_code == 403
     as_user(people.dev)
+    orphan_path = f"{API}/mcp-servers/{orphan.id}"
+    assert client.put(orphan_path, json={"name": "Claim"}).status_code == 403
+    assert client.post(f"{orphan_path}/scan").status_code == 403
+    assert client.delete(orphan_path).status_code == 403
+    assert (
+        client.put(
+            path,
+            json={
+                "connection_mode": "per_member",
+                "auth_type": "oauth",
+                "agent_key_header": "X-Service",
+            },
+        ).status_code
+        == 403
+    )
     assert client.put(path, json={"name": "Changed"}).is_success
     assert client.post(f"{path}/scan").is_success
     assert client.post(f"{path}/oauth/authorize-token").is_success

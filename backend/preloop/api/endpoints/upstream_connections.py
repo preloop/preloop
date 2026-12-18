@@ -63,6 +63,9 @@ class AssignmentInput(BaseModel):
     """Select the connection to use for a managed agent or API key."""
 
     mode: Literal["unassigned", "owner", "member", "service"]
+    # Omitted by older clients. Explicit null requires an unassigned caller.
+    expected_assignment_id: UUID | None = None
+    expected_grant_revision: UUID | None = None
     user_id: UUID | None = None
     token: SecretStr | None = None
 
@@ -87,6 +90,8 @@ def list_connections(
                     "name": server.name,
                     "auth_type": server.auth_type,
                     "can_administer": admin,
+                    "grant_revision": server.grant_revision if admin else None,
+                    "agent_key_header": server.agent_key_header if admin else None,
                     **connections.member_metadata(db, server, current_user.id),
                     "assignments": connections.assignments(
                         db, server, user_id=current_user.id
@@ -211,6 +216,16 @@ def preview_mode_change(
 @router.put(
     "/upstream-connections/{server_id}/assignments/{kind}/{principal_id}",
     status_code=204,
+    responses={
+        204: {
+            "headers": {
+                "X-Assignment-Id": {
+                    "description": "Fresh binding identifier when assigning a caller.",
+                    "schema": {"type": "string", "format": "uuid"},
+                }
+            }
+        }
+    },
 )
 def set_assignment(
     kind: Literal["agent", "key"],
@@ -226,6 +241,16 @@ def set_assignment(
         db, current_user, principal_id
     ):
         raise HTTPException(404, "Caller unavailable.")
+    if (
+        payload.expected_grant_revision is not None
+        and payload.expected_grant_revision != server.grant_revision
+    ):
+        raise HTTPException(409, "Server settings changed. Review them again.")
+    if "expected_assignment_id" in payload.model_fields_set:
+        # server_for_member holds the same server lock through the commit.
+        current = get_assignment(kind, principal_id, server, current_user, db)
+        if current["id"] != payload.expected_assignment_id:
+            raise HTTPException(409, "Assignment changed. Refresh before editing.")
     try:
         connections.assign(
             db,

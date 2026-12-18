@@ -11091,12 +11091,18 @@ paths:
       summary: List Mcp Server Catalog
       description: "List well-known remote MCP servers that can be added in one click.\n\
         \nArgs:\n    current_user: The signed-in user.\n    db: Database session for\
-        \ the permission check.\n\nReturns:\n    Catalog entries with URL, transport,\
+        \ the permission check.\n    response: Advertises support for dedicated key\
+        \ headers before creation.\n\nReturns:\n    Catalog entries with URL, transport,\
         \ auth type, suggested prefix and\n    starter rules."
       operationId: list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
       responses:
         '200':
           description: Successful Response
+          headers:
+            X-Preloop-Agent-Key-Header:
+              description: Set to 1 when the server accepts dedicated key headers.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -12098,6 +12104,12 @@ paths:
       responses:
         '204':
           description: Successful Response
+          headers:
+            X-Assignment-Id:
+              description: Fresh binding identifier when assigning a caller.
+              schema:
+                type: string
+                format: uuid
         '422':
           description: Validation Error
           content:
@@ -44131,6 +44143,18 @@ components:
           - member
           - service
           title: Mode
+        expected_assignment_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Assignment Id
+        expected_grant_revision:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Grant Revision
         user_id:
           anyOf:
           - type: string
@@ -66053,6 +66077,12 @@ components:
           type: string
           format: date-time
           title: Updated At
+        grant_revision:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Grant Revision
         owner_user_id:
           anyOf:
           - type: string
@@ -66177,6 +66207,18 @@ components:
             exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
             Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
             null or an empty string to clear.
+        expected_grant_revision:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Grant Revision
+        expected_connection_review:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Expected Connection Review
       type: object
       title: MCPServerUpdate
       description: Schema for updating an MCP server.

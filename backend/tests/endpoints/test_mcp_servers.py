@@ -1688,7 +1688,7 @@ def test_machine_oauth_callback_requires_account_confirmation(
             "name": "Worker",
             "account_id": test_user.account_id,
             "user_id": test_user.id,
-            "scopes": ["mcp:read"],
+            "scopes": ["mcp:read", "mcp:write"],
         },
     )
     path = f"/api/v1/upstream-connections/{server.id}/assignments/key/{key.id}"
@@ -1762,7 +1762,7 @@ def test_service_callback_retries_only_the_assigned_grant(
             "name": "Example service",
             "account_id": test_user.account_id,
             "user_id": test_user.id,
-            "scopes": ["mcp:read"],
+            "scopes": ["mcp:read", "mcp:write"],
         },
     )
     path = f"/api/v1/upstream-connections/{server.id}/assignments/key/{key.id}"
