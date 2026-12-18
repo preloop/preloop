@@ -13,7 +13,10 @@ import {
   renderReadPreset,
   saveReadPreset,
 } from '../../components/read-only-preset';
-import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
+import {
+  getConsoleAuthIdentity,
+  getConsoleReaderIdentity,
+} from '../../utils/console-auth-identity';
 import {
   builtinTools,
   useToolsDirectory,
@@ -345,6 +348,35 @@ function sameMember(a: UserProfile | null, b: UserProfile | null): boolean {
   );
 }
 
+function sameReviewer(
+  member: UserProfile | null,
+  profile: UserProfile
+): boolean {
+  return (
+    !!member &&
+    editorIdentity(member) === editorIdentity(profile) &&
+    canWriteToolRules(profile.permissions)
+  );
+}
+
+/** Match the original service once, including its owner and grant revision. */
+function reviewedServer(
+  profile: UserProfile,
+  target: MCPServer,
+  servers: MCPServer[]
+): MCPServer | undefined {
+  const matches = servers.filter((row) => row.id === target.id);
+  const current = matches[0];
+  if (
+    matches.length === 1 &&
+    !current.is_shared &&
+    !current.read_only &&
+    (!current.account_id || current.account_id === profile.account_id) &&
+    presetService(current) === presetService(target)
+  )
+    return current;
+}
+
 @customElement('tools-view')
 export class ToolsView extends LitElement {
   private readonly signInCurrent = watchPendingSignIns(
@@ -653,6 +685,7 @@ export class ToolsView extends LitElement {
   @state() private accessSaving = false;
   @state() private presetOnly = false;
   @state() private presetReady = false;
+  private unverifiedPresetServer?: string;
   @state() private checkingPreset = false;
   @state() private presetSaved: SavedSuggestedRule[] | null = null;
   @state() private showInspection = false;
@@ -1389,27 +1422,21 @@ export class ToolsView extends LitElement {
   }
 
   private review?: EditorSession;
+  private reviewGeneration = 0;
 
   private _watchReview(server: MCPServer): EditorSession {
     this.review?.dispose();
+    this.reviewGeneration = this.toolsLoadGeneration;
     const member = this.currentUser;
     this.review = new EditorSession(async (review) => {
       const [profile, servers] = await Promise.all([
         getUserProfile(),
         getMCPServers({ cache: 'no-store' }),
       ]);
-      const matches = servers.filter((row) => row.id === server.id);
-      const current: MCPServer = matches[0];
       return (
-        !!member &&
         review.matches(profile) &&
-        editorIdentity(member) === editorIdentity(profile) &&
-        canWriteToolRules(profile.permissions) &&
-        matches.length === 1 &&
-        !current.is_shared &&
-        !current.read_only &&
-        (!current.account_id || current.account_id === profile.account_id) &&
-        presetService(current) === presetService(server)
+        sameReviewer(member, profile) &&
+        !!reviewedServer(profile, server, servers)
       );
     }, this._clearPreset);
     return this.review;
@@ -1422,9 +1449,31 @@ export class ToolsView extends LitElement {
     this.suggestRulesFor = null;
   }
 
+  private _cancelReview(): void {
+    const server = this.accessServer ?? this.suggestRulesFor?.server;
+    if (!server) return;
+    if (!this.review?.current) return this._clearPreset();
+    const interrupted =
+      this.reviewGeneration === this.toolsLoadGeneration &&
+      (!this.presetReady ||
+        (!this.presetSaved &&
+          (this.checkingPreset || this.review.revision > 0)));
+    this._endReview();
+    if (!interrupted) return;
+
+    // Disposing the editor cancels its check. Give the menu its own read,
+    // without carrying over the dialog, Apply callback or a pending write.
+    this.presetReady = false;
+    const reader = this._watchReview(server);
+    void this._readInventory(reader, server).finally(() => {
+      if (this.review === reader) this._endReview();
+    });
+  }
+
   private _clearPreset = (): void => {
     this._endReview();
     this.presetReady = false;
+    this.unverifiedPresetServer = undefined;
     this.accessError = '';
   };
 
@@ -1440,7 +1489,8 @@ export class ToolsView extends LitElement {
   private async loadData(
     setRead?: Promise<ToolSet[]>,
     forPreset = false,
-    fresh: () => boolean = () => true
+    fresh: () => boolean = () => true,
+    cancelledServer?: MCPServer
   ): Promise<void> {
     if (this.directorySession) {
       this.renderRoot
@@ -1451,6 +1501,16 @@ export class ToolsView extends LitElement {
         ?.refresh();
       return;
     }
+    // A newer page load also supersedes any pending menu verification.
+    if (
+      !cancelledServer &&
+      this.review &&
+      !this.accessServer &&
+      !this.suggestRulesFor
+    )
+      this._endReview();
+    const member = this.currentUser;
+    const reader = getConsoleReaderIdentity();
     this.presetReady = false;
     const generation = ++this.toolsLoadGeneration;
     this.memberRead?.abort();
@@ -1504,6 +1564,7 @@ export class ToolsView extends LitElement {
         summary.then((tools) => {
           if (
             tools &&
+            fresh() &&
             generation === this.toolsLoadGeneration &&
             !this.hasLoadedTools &&
             !this.toolsDenied
@@ -1712,7 +1773,26 @@ export class ToolsView extends LitElement {
         void this._checkMcpSetup(agents, generation);
       else this.mcpSetupComplete = false;
       if (Array.isArray(policies)) this.approvalPolicies = policies;
-      this.presetReady = Array.isArray(servers) && Array.isArray(policies);
+      // A changed target invalidates only its own menu entry. The other
+      // servers still have fresh inventory from this same authorized read.
+      const restored =
+        cancelledServer &&
+        reviewedServer(currentUser, cancelledServer, this.mcpServers);
+      this.unverifiedPresetServer =
+        cancelledServer &&
+        (!restored || !completeInventory(restored, this.tools))
+          ? cancelledServer.id
+          : undefined;
+      this.presetReady =
+        Array.isArray(servers) &&
+        Array.isArray(policies) &&
+        !!reader &&
+        reader === getConsoleReaderIdentity() &&
+        canWriteToolRules(session?.permissions) &&
+        (session?.permissions == null ||
+          Array.isArray(currentUser.permissions)) &&
+        (!cancelledServer ||
+          (sameReviewer(member, currentUser) && (!previousAccess || !!access)));
       this._openWorkflowDeepLink();
       // AI-assisted rule authoring needs this flag. MCP setup can render
       // before model inventory resolves.
@@ -2035,6 +2115,7 @@ export class ToolsView extends LitElement {
     this.accessServer = server;
     this.codeModeServerId = null;
     if (this.presetOnly) {
+      this.presetReady = false;
       void this._readInventory(review);
       return;
     }
@@ -2106,7 +2187,9 @@ export class ToolsView extends LitElement {
       this.mcpServers
         .filter(
           (server) =>
-            canReviewPreset(server, this.currentUser) && hinted.has(server.id)
+            server.id !== this.unverifiedPresetServer &&
+            canReviewPreset(server, this.currentUser) &&
+            hinted.has(server.id)
         )
         .map((server) => server.id)
     );
@@ -2115,6 +2198,7 @@ export class ToolsView extends LitElement {
   private _presetTools(server: MCPServer): ToolWithRules[] {
     if (
       !this.presetReady ||
+      server.id === this.unverifiedPresetServer ||
       !canReviewPreset(server, this.currentUser) ||
       !this.mcpServers.includes(server)
     )
@@ -2184,7 +2268,7 @@ export class ToolsView extends LitElement {
 
   private async _closePreset(): Promise<void> {
     const id = this.presetOnly && this.accessServer?.id;
-    this._endReview();
+    this._cancelReview();
     if (!id) return;
     await this.updateComplete;
     this.shadowRoot
@@ -2222,10 +2306,16 @@ export class ToolsView extends LitElement {
     await this._closePreset();
   }
 
-  private _readInventory(review: EditorSession): Promise<number | undefined> {
+  private _readInventory(
+    review: EditorSession,
+    cancelledServer?: MCPServer
+  ): Promise<number | undefined> {
+    let load = this.toolsLoadGeneration;
     return review.read(async (fresh) => {
-      const check = this.loadData(undefined, true, fresh);
-      const load = this.toolsLoadGeneration;
+      if (load !== this.toolsLoadGeneration) return;
+      const check = this.loadData(undefined, true, fresh, cancelledServer);
+      load = this.toolsLoadGeneration;
+      this.reviewGeneration = load;
       await check;
       return load;
     });
@@ -2393,7 +2483,7 @@ export class ToolsView extends LitElement {
       @sl-request-close=${(event: CustomEvent) => {
         if (event.target !== event.currentTarget) return;
         if (this.accessSaving) event.preventDefault();
-        else this._endReview();
+        else this._cancelReview();
       }}
     >
       ${
@@ -2657,7 +2747,8 @@ export class ToolsView extends LitElement {
       (!review || !(await review.verified()) || review !== this.review)
     )
       return;
-    this._endReview();
+    if (results.length) this._endReview();
+    else this._cancelReview();
     if (this._reportSavedRules(results, server)) void this.loadData();
   }
 
