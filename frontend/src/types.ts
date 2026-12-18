@@ -1152,6 +1152,8 @@ export interface AccountManagedAgentListResponse {
 
 export interface ManagedAgentDetailResponse {
   agent: ManagedAgentSummary;
+  /** A runtime access refusal applies to previously loaded pages too. */
+  sessions_withheld?: boolean;
   aggregate: ManagedAgentUsageAggregate | null;
   usage_by_model: GatewayUsageByModel[];
   activity_by_server: ManagedAgentServerActivitySummary[];
