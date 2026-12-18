@@ -19,7 +19,12 @@ from preloop.models.crud import (
 from preloop.plugins import account_hooks
 from preloop.schemas.session_saved_search import SessionSavedSearchRead
 from preloop.schemas.session_search import SessionSearchFilters, SessionSearchResponse
-from preloop.services.session_search_audit import AUDIT_ACTION, AUDIT_RESOURCE_TYPE
+from preloop.services.session_search_audit import (
+    AUDIT_ACTION,
+    AUDIT_RESOURCE_TYPE,
+    STATUS_SUCCESS,
+    query_hash,
+)
 from tests.endpoints.test_session_saved_search_api import (
     SAVED_URL,
     VIEW_PARAMS,
@@ -279,18 +284,34 @@ def test_response_precedes_unlock(
     from preloop.services import session_saved_search as service
 
     events: list[str] = []
+    snapshots: list[dict[str, Any]] = []
     original = service.to_read
+    log_action = crud_audit_log.log_action
+    connection = db_session.get_bind()
 
     def snapshot(
         saved: models.SessionSavedSearch, *, caller_user_id: UUID
     ) -> SessionSavedSearchRead:
         result = original(saved, caller_user_id=caller_user_id)
+        snapshots.append(result.model_dump(mode="json"))
         events.append(f"{result.name}/{result.run_count}")
         return result
 
+    def audit(db: Session, **kwargs: Any) -> models.AuditLog:
+        """Only attribute a commit to the audit while its CRUD write runs."""
+        events.append("audit start")
+        row = log_action(db, **kwargs)
+        events.append("audit end")
+        return row
+
     def releasing(db: Session) -> None:
-        if not db.in_nested_transaction():
+        if db.bind is not connection or db.in_nested_transaction():
+            return
+        if db is db_session:
             events.append("commit")
+        else:
+            assert db.join_transaction_mode == "create_savepoint"
+            events.append("reader commit")
 
     def observe_lock(
         conn: Any, cursor: Any, sql: str, params: Any, context: Any, many: bool
@@ -299,36 +320,76 @@ def test_response_precedes_unlock(
             events.append("lock")
 
     monkeypatch.setattr(service, "to_read", snapshot)
-    connection = db_session.get_bind()
+    monkeypatch.setattr(crud_audit_log, "log_action", audit)
     event.listen(connection, "before_cursor_execute", observe_lock)
-    event.listen(db_session, "before_commit", releasing)
+    event.listen(Session, "before_commit", releasing)
     try:
         params = {} if version == 1 else VIEW_PARAMS
         saved = (
             _create(client).json() if version == 1 else _view(client, query="billing")
         )
-        assert events[-2:] == [saved["name"] + "/0", "commit"]
+        assert events == [saved["name"] + "/0", "commit"]
+        assert saved == snapshots[-1]
         path = f"{SAVED_URL}/{saved['id']}"
         events.clear()
-        assert (
-            client.patch(path, params=params, json={"name": "Updated"}).status_code
-            == 200
-        )
-        assert events[0] == "lock"
-        assert events[-2:] == ["Updated/0", "commit"]
+        edited = client.patch(path, params=params, json={"name": "Updated"})
+        assert edited.status_code == 200
+        assert events == ["lock", saved["name"] + "/0", "Updated/0", "commit"]
+        assert edited.json() == snapshots[-1]
         events.clear()
-        assert client.post(path + "/run", params=params).status_code == 200
-        assert events == ["lock", "Updated/1", "commit"]
+        run = client.post(path + "/run", params=params)
+        assert run.status_code == 200
+        # Classic audits after releasing the definition. Views audit inside
+        # the reader savepoint while the request still holds the row lock.
+        if version == 1:
+            assert events == [
+                "lock",
+                "Updated/1",
+                "commit",
+                "audit start",
+                "commit",
+                "audit end",
+            ]
+        else:
+            assert events == [
+                "lock",
+                "audit start",
+                "reader commit",
+                "audit end",
+                "Updated/1",
+                "commit",
+            ]
+        assert run.json()["saved_search"] == snapshots[-1]
     finally:
-        event.remove(db_session, "before_commit", releasing)
+        event.remove(Session, "before_commit", releasing)
         event.remove(connection, "before_cursor_execute", observe_lock)
-    if version == 2:
-        assert (
-            crud_audit_log.count_by_account(
-                db_session,
-                account_id=test_user.account_id,
-                action=AUDIT_ACTION,
-                resource_type=AUDIT_RESOURCE_TYPE,
-            )
-            == 1
+
+    stored = crud_session_saved_search.get_visible(
+        db_session,
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        saved_search_id=UUID(saved["id"]),
+        versions=(version,),
+    )
+    assert stored is not None and stored.run_count == 1 and stored.last_run_at
+    assert (
+        original(stored, caller_user_id=test_user.id).model_dump(mode="json")
+        == snapshots[-1]
+    )
+    assert (
+        crud_audit_log.count_by_account(
+            db_session,
+            account_id=test_user.account_id,
+            action=AUDIT_ACTION,
+            resource_type=AUDIT_RESOURCE_TYPE,
         )
+        == 1
+    )
+    (entry,) = crud_audit_log.get_by_account(
+        db_session,
+        account_id=test_user.account_id,
+        action=AUDIT_ACTION,
+        resource_type=AUDIT_RESOURCE_TYPE,
+    )
+    assert entry.user_id == test_user.id and entry.status == STATUS_SUCCESS
+    assert entry.resource_id == query_hash(saved["query"])
