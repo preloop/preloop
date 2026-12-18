@@ -195,7 +195,7 @@ def _plan_exact_scope(
 
     Raises:
         HTTPException: 422 for inconsistent choices, 403 without authority
-            to assign access, 404 for a set or workflow outside the account.
+            to assign access, 404 for unavailable scope references.
     """
     data = invitation_data
     if data.tool_set_id is None and not data.no_tools:
@@ -226,14 +226,18 @@ def _plan_exact_scope(
         )
         if workflow is None:
             raise HTTPException(status_code=404, detail="Approval workflow not found")
-    digest = crud_user_invitation.scope_digest(
-        db,
-        account_id=current_user.account_id,
-        role_ids=role_ids,
-        team_ids=team_ids,
-        tool_set_id=row.id,
-        workflow_id=data.workflow_id,
-    )
+    try:
+        digest = crud_user_invitation.scope_digest(
+            db,
+            account_id=current_user.account_id,
+            role_ids=role_ids,
+            team_ids=team_ids,
+            tool_set_id=row.id,
+            workflow_id=data.workflow_id,
+            lock=True,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Invitation access unavailable") from exc
     return {
         "tool_set_id": row.id,
         "workflow_id": data.workflow_id,
