@@ -4476,6 +4476,30 @@ describe('DashboardView', () => {
       ].find((b: HTMLElement) => b.textContent?.includes(text)) as HTMLElement;
     }
 
+    it('keeps the expanded Next steps card mounted across budget refreshes', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      const card = nextStepsOf(element);
+      card.expanded = true;
+      await card.updateComplete;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+
+      failNext.set('/api/v1/budget/policies', 1);
+      const refresh = element['fetchBudgetSummary']();
+      await element.updateComplete;
+      expect(element['fetchingBudget']).to.be.true;
+      expect(nextStepsOf(element) === card, 'during a budget event').to.be.true;
+      await refresh;
+      await element.updateComplete;
+      expect(nextStepsOf(element) === card, 'after a failed refresh').to.be
+        .true;
+
+      await element['fetchBudgetSummary']();
+      await settleNextSteps(element);
+      expect(nextStepsOf(element) === card, 'after recovery').to.be.true;
+      expect(card.expanded).to.be.true;
+    });
+
     // Protects AC 16: the card waits for its own read. Rejects a card drawn
     // from defaults while the server may still say it is hidden.
     it('draws no card while the guide read is in flight', async () => {
