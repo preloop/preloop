@@ -3,6 +3,8 @@ import './upstream-connections';
 import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { scanMCPServer } from '../api';
+import { currentConsoleSession } from '../console-session';
+import type { PresetDiscovery } from './plan-rule-review';
 import {
   watchPendingSignIns,
   verifySignInViewer,
@@ -38,6 +40,7 @@ interface Impact {
 
 interface Receipt {
   id: string;
+  account_id?: string;
   name: string;
   status: string;
   last_scan_at?: string;
@@ -60,6 +63,11 @@ export class ConnectServer extends MCPServerForm {
   @property({ type: Boolean }) canList = false;
   @property({ type: Boolean }) canScan = false;
   @property({ type: Boolean }) canWrite = false;
+  @property({ type: Boolean }) reviewing = false;
+  @property({ attribute: false }) reviewPreset?: (
+    target: PresetDiscovery,
+    opener: HTMLElement
+  ) => void;
   @property() resume = '';
   @state() private step = 0;
   @state() private impact?: Impact;
@@ -375,7 +383,7 @@ export class ConnectServer extends MCPServerForm {
     this.errorMessage = '';
     try {
       const id = this.saved.id;
-      if (rescan) await scanMCPServer(id);
+      const scan = rescan ? await scanMCPServer(id) : undefined;
       const opts = { signal: this.lifetime.signal, cache: 'no-store' as const };
       const [server] = await withMemberStates(
         [await request<Receipt>('/mcp-servers/' + id, opts)],
@@ -384,6 +392,8 @@ export class ConnectServer extends MCPServerForm {
       if (opts.signal.aborted) return;
       if (
         server.id !== id ||
+        (scan?.server_id != null && scan.server_id !== id) ||
+        (scan?.scanned_at != null && scan.scanned_at !== server.last_scan_at) ||
         server.is_shared ||
         server.read_only ||
         server.status === 'disabled'
@@ -405,6 +415,7 @@ export class ConnectServer extends MCPServerForm {
         request<Totals>(path + '&count=true', opts),
         request<{ items: ToolRoute[] }>(path + '&limit=5', opts),
       ]);
+      if (opts.signal.aborted) return;
       this.verification = {
         count,
         tools: first.items,
@@ -417,6 +428,53 @@ export class ConnectServer extends MCPServerForm {
     } finally {
       this.isLoading = false;
     }
+  }
+  /** Refresh coverage on the same receipt without scanning or leaving setup. */
+  refreshCoverage(): void {
+    if (this.verification) void this.verify(false);
+  }
+
+  private presetAction(): unknown {
+    const row = this.saved;
+    const verified = this.verification;
+    if (
+      !this.reviewPreset ||
+      !row ||
+      !verified ||
+      row.account_id !== currentConsoleSession()?.cache.scope.account ||
+      row.status !== 'active' ||
+      row.last_scan_at !== verified.time ||
+      !row.auth_type ||
+      !row.connection_mode ||
+      (this.resume && row.auth_type !== 'oauth') ||
+      (row.auth_type === 'oauth' && row.connection_state !== 'connected') ||
+      verified.count.rules_available === false ||
+      !verified.count.total ||
+      !verified.tools.length ||
+      verified.tools.some((tool) => tool.source_id !== row.id || tool.shared)
+    )
+      return nothing;
+    const target = {
+      id: row.id,
+      name: row.name,
+      auth_type: row.auth_type,
+      connection_mode: row.connection_mode,
+      last_scan_at: verified.time,
+      tools: verified.count.total,
+    };
+    return html`<sl-button
+      data-preset
+      size="small"
+      @click=${(event: Event) => {
+        if (
+          row === this.saved &&
+          verified === this.verification &&
+          !this.isLoading
+        )
+          this.reviewPreset?.(target, event.currentTarget as HTMLElement);
+      }}
+      >Review read-only preset</sl-button
+    >`;
   }
   private get scanAllowed(): boolean {
     return (
@@ -630,6 +688,8 @@ export class ConnectServer extends MCPServerForm {
   }
   private receipt(): unknown {
     const r = this.verification;
+    if (!r && this.isLoading)
+      return html`<p role="status">Checking discovery…</p>`;
     return html`${
         r
           ? html` <p>
@@ -643,7 +703,7 @@ export class ConnectServer extends MCPServerForm {
                 business call has run.</small
               >
               ${r.tools.map((t) => html`<div class="line">${t.name}<small>${t.read_hint ? 'Read hint' : 'No read hint'}</small></div>`)}
-              ${this.canWrite ? html`<a href=${'/console/rules/edit?server=' + this.saved!.id}>Write a rule</a>` : nothing}`
+              ${this.presetAction()}`
           : html`
               <p role="status">
                 ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : 'Server saved, discovery unverified.'}
@@ -651,11 +711,16 @@ export class ConnectServer extends MCPServerForm {
               ${!this.scanAllowed && this.saved?.status !== 'unknown' ? html`<p>Ask an account admin to check discovery.</p>` : nothing}
             `
       }
-      <a href=${'/console/tools?server=' + this.saved!.id}
-        >Open ${this.saved!.name}</a
-      >`;
+      <div class="links">
+        ${r && this.canWrite ? html`<a href=${'/console/rules/edit?server=' + this.saved!.id}>Write a rule</a>` : nothing}
+        <a href=${'/console/tools?server=' + this.saved!.id}
+          >Open ${this.saved!.name}</a
+        >
+      </div>`;
   }
   render(): TemplateResult<1> {
+    // Keep the verified state with only one focus trap and Escape handler.
+    if (this.reviewing) return html``;
     const choosing = this.step === 0 && !this.server && this._choosing;
     const consent =
       this.saved?.status !== 'disabled' &&
