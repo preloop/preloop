@@ -1,12 +1,19 @@
 import { readPinOptions, pinControl } from '../../components/pin-view';
+import { listPin, readPins, watchPins } from '../../console-pins';
+import type { ConsoleReadCache } from '../../console-read-cache';
 import { consoleHref } from '../../console-route-aliases';
-import { currentConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { hasPermission } from '../../permissions';
+import { getNavigation } from '../../utils/console-preferences';
 import { openSessionWindow, sessionHref } from '../../utils/session-window';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/view-header';
-import { fetchWithAuth } from '../../api';
+import { fetchWithAuth, onUserProfileRead } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 
 const labels = {
@@ -139,14 +146,19 @@ export class WorkerResultsView extends LitElement {
   @state() private search = '';
   /** Narrow to one parent session (`?parent=`). */
   @state() private parent = '';
-  /** Per-result counts with the page's scope, new console only. */
-  @state() private counts: Record<string, number> | null = null;
+  /** A failed count is optional. A refused count rules out a pin. */
+  @state() private counts:
+    Record<string, number> | 'pending' | 'denied' | null = null;
   @state() private offset = 0;
   @state() private rows: WorkerNode[] = [];
   @state() private more = false;
   @state() private loading = false;
-  @state() private error = false;
+  @state() private error: 'denied' | 'failed' | null = null;
   private sequence = 0;
+  private scope?: ConsoleReadCache;
+  private stopPins?: () => void;
+  private stopProfile?: () => void;
+  private classicWithdrawn = false;
 
   static styles = css`
     :host {
@@ -269,21 +281,61 @@ export class WorkerResultsView extends LitElement {
     if (this.enhanced) this.filter = readPinOptions('workers').result || '';
     const parent = params.get('parent') ?? '';
     if (/^[\da-f-]{36}$/i.test(parent)) this.parent = parent;
+    // Classic may have a verified reader without a preferences cache.
+    // Only an accepted profile change can withdraw or restore its list.
+    if (!this.sessionId) {
+      this.stopProfile = onUserProfileRead((profile) => {
+        if (this.sessionId || this.enhanced || !matchesConsoleReader(profile))
+          return;
+        const denied = !hasPermission(
+          profile.permissions,
+          'view_runtime_sessions'
+        );
+        if (denied === this.classicWithdrawn) return;
+        this.classicWithdrawn = denied;
+        void this.load();
+      });
+    }
+    if (this.hasUpdated) this.requestUpdate();
+  }
+
+  disconnectedCallback(): void {
+    clearTimeout(this.searchTimer);
+    if (this.scope) this.sequence++;
+    this.stopProfile?.();
+    this.stopPins?.();
+    this.scope = undefined;
+    super.disconnectedCallback();
   }
 
   private get enhanced(): boolean {
     return !this.sessionId && !!currentConsoleSession()?.enabled;
   }
 
+  private get canReadSessions(): boolean {
+    if (!this.enhanced) return !this.classicWithdrawn;
+    return hasPermission(
+      currentConsoleSession()?.permissions,
+      'view_runtime_sessions'
+    );
+  }
+
   private async loadCounts(sequence: number): Promise<void> {
     if (!this.enhanced) return;
+    this.counts = 'pending';
     const query = new URLSearchParams();
     if (this.search.trim()) query.set('q', this.search.trim());
     if (this.parent) query.set('parent', this.parent);
     try {
       const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/runtime-sessions/workers/results/counts?${query}`
+        `${REST_API_PREFIX}/runtime-sessions/workers/results/counts?${query}`,
+        { cache: 'no-store' }
       );
+      if (sequence !== this.sequence) return;
+      if (response.status === 403) {
+        this.counts = 'denied';
+        return;
+      }
       if (!response.ok) throw new Error();
       const data = (await response.json()) as {
         counts: Record<string, number>;
@@ -295,7 +347,31 @@ export class WorkerResultsView extends LitElement {
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    if (!this.isConnected) return;
+    const frame = currentConsoleSession();
+    const scope = !this.sessionId && frame?.enabled ? frame.cache : undefined;
+    const newScope = this.scope !== scope;
+    if (newScope) {
+      // The shell can replace the reader's grants without remounting this page.
+      clearTimeout(this.searchTimer);
+      this.stopPins?.();
+      this.scope = scope;
+      this.counts = null;
+      this.stopPins =
+        scope && this.canReadSessions
+          ? watchPins(() => this.requestUpdate())
+          : undefined;
+      if (!frame && !this.sessionId) {
+        this.sequence++;
+        this.rows = [];
+        this.more = false;
+        this.loading = true;
+        this.error = null;
+        return;
+      }
+    }
     if (
+      newScope ||
       changed.has('sessionId') ||
       changed.has('spawnId') ||
       changed.has('supervision')
@@ -307,9 +383,15 @@ export class WorkerResultsView extends LitElement {
     const sequence = ++this.sequence;
     this.offset = offset;
     this.loading = true;
-    this.error = false;
+    this.error = null;
     this.rows = [];
     this.more = false;
+    if (!this.sessionId && !this.canReadSessions) {
+      this.error = 'denied';
+      this.loading = false;
+      this.counts = null;
+      return;
+    }
     const query = new URLSearchParams({
       limit: String(pageSize),
       offset: String(offset),
@@ -318,7 +400,7 @@ export class WorkerResultsView extends LitElement {
     if (this.enhanced) {
       if (this.search.trim()) query.set('q', this.search.trim());
       if (this.parent) query.set('parent', this.parent);
-      if (!offset) void this.loadCounts(sequence);
+      if (!offset || this.counts === 'pending') void this.loadCounts(sequence);
     }
     // One worker by spawn id, without reading the parent's whole tree.
     const path =
@@ -329,10 +411,15 @@ export class WorkerResultsView extends LitElement {
           : `workers/results?${query}`;
     try {
       const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/runtime-sessions/${path}`
+        `${REST_API_PREFIX}/runtime-sessions/${path}`,
+        this.sessionId ? undefined : { cache: 'no-store' }
       );
+      if (sequence !== this.sequence) return;
+      if (this.enhanced && response.status === 403) {
+        this.error = 'denied';
+        return;
+      }
       if (this.sessionId && this.spawnId && response.status === 404) {
-        if (sequence === this.sequence) this.rows = [];
         return;
       }
       if (!response.ok) throw new Error();
@@ -353,7 +440,7 @@ export class WorkerResultsView extends LitElement {
         this.more = data.has_more;
       }
     } catch {
-      if (sequence === this.sequence) this.error = true;
+      if (sequence === this.sequence) this.error = 'failed';
     } finally {
       if (sequence === this.sequence) this.loading = false;
     }
@@ -401,12 +488,42 @@ export class WorkerResultsView extends LitElement {
   }
 
   private countFor(key: string): string {
-    if (!this.counts) return '';
+    if (
+      !this.counts ||
+      typeof this.counts === 'string' ||
+      this.error === 'denied'
+    )
+      return '';
     const total = this.counts[key || 'all'] ?? 0;
     return ' · ' + total.toLocaleString();
   }
 
   private searchTimer?: number;
+
+  private renderPin() {
+    if (
+      this.loading ||
+      !this.canReadSessions ||
+      this.error === 'denied' ||
+      this.counts === 'pending' ||
+      this.counts === 'denied' ||
+      !getNavigation()?.children.sessions?.includes('sessions')
+    )
+      return nothing;
+
+    const selection = { result: this.filter, parent: this.parent };
+    // A parent reference requires a visible result, independent of the
+    // selected outcome. A general view can be empty. A returned personal
+    // shortcut can still be removed during a transient list failure.
+    const visibleParent =
+      (this.counts?.all ?? 0) > 0 ||
+      this.rows.some((row) => row.parent_session_id === this.parent);
+    if (this.error || (this.parent && !visibleParent)) {
+      const id = listPin('workers', selection)?.id;
+      if (!readPins().some((pin) => pin.id === id)) return nothing;
+    }
+    return pinControl('workers', selection);
+  }
 
   private renderSearch() {
     return html`<div class="search" role="search">
@@ -436,7 +553,7 @@ export class WorkerResultsView extends LitElement {
             </option>`
         )}
       </select>
-      ${pinControl('workers', { result: this.filter, parent: this.parent })}
+      ${this.renderPin()}
       ${
         this.parent
           ? html`<span class="chip" data-testid="parent-chip"
@@ -461,6 +578,11 @@ export class WorkerResultsView extends LitElement {
   }
 
   private renderResults() {
+    if (this.error === 'denied') {
+      const message =
+        'You cannot read these sessions. Ask an admin for access.';
+      return html`<p role="alert">${message}</p>`;
+    }
     if (this.error) {
       return html`<p role="alert">
         Worker results unavailable.

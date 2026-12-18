@@ -110,7 +110,7 @@ export class PinView extends LitElement {
   }
   private lastView?: string;
   private async toggle(pin: PinnedView | null, remove: boolean): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.isConnected || this.hidden) return;
     if (!pin) {
       this.error =
         'This view can’t be pinned. Clear private filters or choose a relative date range.';
