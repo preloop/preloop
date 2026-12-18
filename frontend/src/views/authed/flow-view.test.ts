@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import {
+  getFlow,
   getUserProfile,
   invalidateApiCaches,
   invalidateUserProfileCache,
@@ -7,6 +9,7 @@ import {
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import type { FlowVerificationProfile } from '../../components/flow-verification-profile';
+import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { loadConsolePreferences } from '../../utils/console-preferences';
 import { resetTalkWindowsForTests } from '../../utils/talk-window';
@@ -511,6 +514,7 @@ describe('FlowView summary strip (F-02)', () => {
           running_execs: 1,
           estimated_cost: cost,
         };
+        const hidden = privateHistory;
         await flowDelay;
         return Response.json({
           id: 'flow-1',
@@ -546,8 +550,8 @@ describe('FlowView summary strip (F-02)', () => {
               blockers: [],
             },
           }),
-          execution_stats: privateHistory ? null : stats,
-          recent_commit_trigger_skips: privateHistory
+          execution_stats: hidden ? null : stats,
+          recent_commit_trigger_skips: hidden
             ? [
                 {
                   commit_sha: 'abc123',
@@ -826,6 +830,77 @@ describe('FlowView summary strip (F-02)', () => {
     await getUserProfile();
     await view.updateComplete;
     expectCountsOnly(view);
+  });
+
+  it('shares pending detail only within the same profile across mounts', async () => {
+    await getUserProfile();
+    let release!: () => void;
+    flowDelay = new Promise((resolve) => (release = resolve));
+    const original = await mount();
+    const shared = getFlow('flow-1');
+    original.remove();
+
+    permissions = ['view_flows'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    privateHistory = true;
+    flowDelay = undefined;
+    const replacement = await fixture<FlowView>(
+      html`<flow-view flowId="flow-1"></flow-view>`
+    );
+    release();
+    expect((await shared).execution_stats.total_execs).to.equal(17);
+    await waitUntil(
+      () => !!replacement.shadowRoot!.querySelector('[data-flow-details]')
+    );
+    const reads = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .filter(({ args }) => String(args[0]).endsWith('/flows/flow-1'));
+    expect(reads).to.have.length(2);
+    expect(replacement.shadowRoot!.textContent).to.include(
+      'Execution history unavailable'
+    );
+    expect(strip(replacement)).to.equal('');
+  });
+
+  it('keeps an unsaved name and unload guard through Cost loss and cache reset', async () => {
+    const original = location.href;
+    history.replaceState(null, '', '?edit=true');
+    try {
+      permissions = [...granted, 'edit_flows'];
+      const view = await fixture<FlowView>(
+        html`<flow-view flowId="flow-1"></flow-view>`
+      );
+      const editor = () =>
+        view.shadowRoot!.querySelector<PreloopFlowForm>('preloop-flow-form');
+      const field = () =>
+        editor()?.shadowRoot!.querySelector<SlInput>(
+          'sl-input[data-field="name"]'
+        );
+      await waitUntil(() => field()?.value === 'Example');
+      const form = editor()!;
+      field()!.value = 'Pending edit';
+      field()!.dispatchEvent(new Event('sl-input'));
+      await form.updateComplete;
+      expect(form.isDirty).to.be.true;
+      permissions = ['view_flows', 'edit_flows'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await view.updateComplete;
+      await form.updateComplete;
+      expect(field()!.value).to.equal('Pending edit');
+      invalidateApiCaches();
+      await view.updateComplete;
+      await form.updateComplete;
+      expect(editor() === form).to.be.true;
+      expect(field()!.value).to.equal('Pending edit');
+      expect(form.isDirty).to.be.true;
+      const unload = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(unload);
+      expect(unload.defaultPrevented).to.be.true;
+    } finally {
+      history.replaceState(null, '', original);
+    }
   });
 
   it('does not revive a delayed amount after loss and restoration of access', async () => {
