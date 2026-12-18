@@ -83,13 +83,11 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     directory()?.querySelector('grant-access-wizard')?.shadowRoot;
   const choices = (): number =>
     wizard()?.querySelectorAll('input[name=path]').length ?? 0;
-  const connect = (): void => {
-    inner('server-inventory')!
-      .querySelector('sl-menu')!
-      .dispatchEvent(
-        new CustomEvent('sl-select', { detail: { item: { value: 'agent' } } })
-      );
-  };
+  const agentButton = (): HTMLElement | null =>
+    inner('server-inventory')!.querySelector(
+      'header sl-button[data-connect-agent]'
+    );
+  const connect = (): void => agentButton()!.click();
   const root = (): ShadowRoot => view.shadowRoot!;
   const inner = (tag: string): ShadowRoot | null | undefined =>
     root().querySelector(tag)?.shadowRoot;
@@ -945,9 +943,65 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(writes).empty;
   });
 
+  it('opens agent setup directly from Tools and returns focus on Escape', async () => {
+    session.permissions!.push('manage_policies');
+    await start('');
+    const inventory = inner('server-inventory')!;
+    const header = inventory.querySelector('header')!;
+    const button = agentButton()!;
+    expect(button?.textContent?.trim()).to.equal('Connect an agent');
+    expect(button.closest('sl-dropdown')).to.be.null;
+    const primary = header.querySelectorAll('[variant="primary"]');
+    expect(primary).to.have.length(1);
+    expect(primary[0].textContent?.trim()).to.equal('Connect a server');
+    expect(
+      Array.from(header.querySelectorAll('sl-menu-item'), (item) => item.value)
+    ).to.deep.equal(['setup', 'advanced', 'import', 'export']);
+    expect(inventory.querySelector('a[href="/console/tools?setup=mcp"]')).to
+      .exist;
+    expect(reads).not.to.include('/tool-sets/mine');
+
+    button.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => inner('mcp-setup-dialog')?.activeElement);
+    await sendKeys({ press: 'Tab' });
+    expect(inner('mcp-setup-dialog')?.activeElement).to.exist;
+    await sendKeys({ press: 'Escape' });
+    await waitUntil(() => !inner('mcp-setup-dialog'));
+    expect(inventory.activeElement).to.equal(button);
+    expect(location.pathname + location.search + location.hash).to.equal(
+      '/console/tools'
+    );
+    expect(writes).to.deep.equal([]);
+  });
+
+  for (const permission of ['view_tools', 'view_mcp_servers']) {
+    it(`withholds the agent entry with only ${permission}`, async () => {
+      session.permissions = [permission];
+      await start('');
+      expect(agentButton()).to.be.null;
+      expect(inner('server-inventory')!.querySelector('[value=agent]')).to.be
+        .null;
+      expect(reads).not.to.include('/tool-sets/mine');
+    });
+  }
+
+  it('keeps agent setup under More on All tools', async () => {
+    await start('?scope=all');
+    expect(agentButton()).to.be.null;
+    expect(
+      inner('server-inventory')!.querySelector(
+        'header sl-menu-item[value=agent]'
+      )
+    ).to.exist;
+  });
+
   it('opens the general setup with verified direct and inherited limits for non-managers', async () => {
+    session.permissions = ['view_tools', 'view_mcp_servers'];
     mine = { can_manage: false, assignments: [direct, inherited] };
     await start('');
+    expect(inner('server-inventory')!.querySelector('[data-primary]')).to.be
+      .null;
     expect(inner('server-inventory')?.textContent).to.include(
       'What you can call'
     );
