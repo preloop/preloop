@@ -71,7 +71,7 @@ def visible_reference(
         from preloop.models.crud.session_supervision import _worker_query
 
         query, _ = _worker_query(
-            str(user.account_id), owner_id=owner, parent_id=UUID(value)
+            db, str(user.account_id), owner_id=owner, parent_id=UUID(value)
         )
         return bool(db.scalar(select(query.exists())))
     if kind == "project" or kind.startswith("project:"):

@@ -1,10 +1,11 @@
 """Home choices keep account and membership boundaries across revisions."""
 
+from datetime import datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -12,6 +13,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import console_preferences
 from preloop.models import models
 from preloop.models.crud import console_preference
+from preloop.models.crud.base import CRUDBase
 from tests.api.test_console_preferences import ME, _member, _save
 
 PIN: dict[str, Any] = {"list": "inbox", "filters": {"kind": "limits", "range": "7d"}}
@@ -421,6 +423,101 @@ def test_denied_reference_rejects_whole_pin(client: TestClient) -> None:
         == 403
     )
     assert client.get(ME).json()["pins"] == saved["pins"]
+
+
+def test_worker_parent_pin_scope(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep the exact parent and result together on both read and submission."""
+    from preloop.api.endpoints.console_views import PinnedView
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    account = CRUDBase(models.Account).create(db_session, obj_in={}, commit=False)
+    user = models.User(id=uuid4(), account_id=account.id)
+    children = {"sessions": ["sessions"]}
+    monkeypatch.setattr(
+        console_preferences, "inbox_access", lambda *_: InboxAccess(view_sessions=True)
+    )
+    monkeypatch.setattr(console_preferences, "own_work_user_id", lambda *_: None)
+    ended = datetime(2025, 1, 1)
+
+    def worker_pin(parent_id: UUID) -> PinnedView:
+        """Select a specific parent's failed results."""
+        options = {"parent": str(parent_id), "result": "failed"}
+        return PinnedView.model_validate(
+            {"list": "workers", "filters": {"options": options}}
+        )
+
+    def finished_worker(execution_id: UUID | None = None) -> PinnedView:
+        """Insert historical metadata without issuing a claim ticket."""
+        parent = CRUDBase(models.RuntimeSession).create(
+            db_session,
+            obj_in={
+                "account_id": account.id,
+                "session_source_type": "flow_execution" if execution_id else "local",
+                "session_source_id": str(execution_id or uuid4()),
+                "started_at": ended,
+                "ended_at": ended,
+            },
+            commit=False,
+        )
+        CRUDBase(models.SessionSpawn).create(
+            db_session,
+            obj_in={
+                "account_id": account.id,
+                "parent_session_id": parent.id,
+                "alias": "worker",
+                "ticket_hash": f"expired-{parent.id}",
+                "ticket_expires_at": ended,
+                "finalized_at": ended,
+                "exit_code": 1,
+            },
+            commit=False,
+        )
+        return worker_pin(parent.id)
+
+    visible = finished_worker()
+    flow = CRUDBase(models.Flow).create(
+        db_session,
+        obj_in={
+            "account_id": account.id,
+            "name": "Private",
+            "builtin_agent": True,
+            "is_enabled": False,
+            "prompt_template": "",
+            "agent_config": {},
+        },
+        commit=False,
+    )
+    run = CRUDBase(models.FlowExecution).create(
+        db_session,
+        obj_in={
+            "flow_id": flow.id,
+            "status": "FAILED",
+            "start_time": ended,
+            "end_time": ended,
+        },
+        commit=False,
+    )
+    private = finished_worker(run.id)
+    missing = worker_pin(uuid4())
+    partition = console_preferences._partition
+    saved = [visible, private, missing]
+    assert partition(db_session, user, children, saved, [visible]) == (
+        [visible],
+        [private, missing],
+    )
+    for denied in (private, missing):
+        with pytest.raises(HTTPException) as exc:
+            partition(db_session, user, children, saved, [visible, denied])
+        assert exc.value.status_code == 403
+        assert denied.filters.options["parent"] not in exc.value.detail
+
+    other = models.User(id=uuid4(), account_id=uuid4())
+    assert partition(db_session, other, children, [visible]) == ([], [visible])
+    assert partition(db_session, user, {}, [visible]) == ([], [visible])
+    monkeypatch.setattr(console_preferences, "own_work_user_id", lambda *_: user.id)
+    assert partition(db_session, user, children, [visible]) == ([], [visible])
 
 
 def test_exact_resources_and_restricted_sort(
