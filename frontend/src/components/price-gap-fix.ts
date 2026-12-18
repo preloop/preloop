@@ -1,6 +1,7 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { isTokenRefresh, tokenSubject } from '../api';
+import { isTokenRefresh } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { consoleHref } from '../console-route-aliases';
 import { INBOX_CHANGED_EVENT } from '../console-inbox-item';
 import { currentConsoleSession } from '../console-session';
@@ -10,6 +11,7 @@ import {
   readPriceGaps,
   type PriceGap,
 } from '../price-gap-api';
+import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
 import consoleStyles from '../styles/console-styles.css?inline';
 
 /**
@@ -91,9 +93,8 @@ export function priceGapTarget(
 }
 
 /**
- * Who is asking: the token's person and the shell's scoped read cache. The
- * shell replaces that cache when the account, scope, impersonation or the
- * person's permissions change, and disposes the old one.
+ * The login, membership and delegation identify the reader. The shell
+ * replaces its cache when scope or permissions change.
  */
 const scopeIds = new WeakMap<object, number>();
 let nextScopeId = 1;
@@ -115,7 +116,7 @@ function scopeKey(): string {
     }
     scopeId = known;
   }
-  return `${tokenSubject(localStorage.getItem('accessToken')) ?? ''}|${scopeId}`;
+  return `${getConsoleReaderIdentity() ?? ''}|${scopeId}`;
 }
 
 /** Answers are kept this long for one person and scope, never longer. */
@@ -125,22 +126,42 @@ const FRESH_MS = 30_000;
  * Answers per alias for one person, scope and epoch. Any change of either
  * starts an empty store: no answer, link or name crosses it.
  */
-let store: {
+interface AnswerStore {
   key: string;
-  epoch: number;
+  controller: AbortController;
   answers: Map<string, { at: number; promise: Promise<PriceGapAnswer> }>;
-  waiting: Map<string, (answer: PriceGapAnswer) => void>;
+  waiting: Map<
+    string,
+    { bytes: number; settle: (answer: PriceGapAnswer) => void }
+  >;
   flushing: boolean;
-} | null = null;
+}
+let store: AnswerStore | null = null;
 let epoch = 0;
 
 /** Every Fix price on the page asks again, through one shared read. */
 const RETRY_EVENT = 'price-gap-fix-retry';
+const ACCESS_LOST_EVENT = 'price-gap-fix-access-lost';
+
+function settleWaiting(
+  target: AnswerStore,
+  answer: 'unknown' | 'no_access'
+): void {
+  for (const [alias, { settle }] of target.waiting) {
+    target.answers.delete(alias);
+    settle(answer);
+  }
+  target.waiting.clear();
+}
 
 /** Forget every answer: a gap was dismissed, restored or priced. */
 export function forgetPriceGapTargets(): void {
   epoch++;
+  const previous = store;
   store = null;
+  if (!previous) return;
+  previous.controller.abort();
+  settleWaiting(previous, 'unknown');
 }
 
 if (typeof window !== 'undefined') {
@@ -159,38 +180,73 @@ function currentTicket(): string {
   return `${scopeKey()}#${epoch}`;
 }
 
-/** Send every alias asked in this task, 50 per read. */
-async function flush(target: NonNullable<typeof store>): Promise<void> {
+/**
+ * URLSearchParams serializes to ASCII, so each encoded character is one
+ * byte. Reserve the entire fixed part of the HTTP/1.1 origin-form line.
+ */
+const MAX_ALIAS_CHARS = 255;
+const ALIAS_BUDGET =
+  4096 -
+  `GET ${REST_API_PREFIX}/console/price-gaps?include_dismissed=true HTTP/1.1\r\n`
+    .length;
+
+/** Keep the active read in the queue so disposal can settle it immediately. */
+function nextAliases(target: AnswerStore): string[] {
+  const aliases: string[] = [];
+  let remaining = ALIAS_BUDGET;
+  for (const [alias, { bytes }] of target.waiting) {
+    if (bytes > remaining) break;
+    remaining -= bytes;
+    aliases.push(alias);
+    if (aliases.length === PRICE_GAP_PAGE) break;
+  }
+  return aliases;
+}
+
+/** Storage can change before the corresponding auth event arrives. */
+function isCurrent(target: AnswerStore): boolean {
+  if (target !== store) return false;
+  if (target.key === scopeKey()) return true;
+  forgetPriceGapTargets();
+  return false;
+}
+
+/** One read at a time, including asks that arrive while a read is pending. */
+async function flush(target: AnswerStore): Promise<void> {
   // Let every Fix price of this render ask before the read leaves.
   await Promise.resolve();
-  target.flushing = false;
-  const batch = [...target.waiting];
-  target.waiting.clear();
-  for (let i = 0; i < batch.length; i += PRICE_GAP_PAGE) {
-    const part = batch.slice(i, i + PRICE_GAP_PAGE);
-    let answers: (alias: string) => PriceGapAnswer;
+  while (target.waiting.size && isCurrent(target)) {
+    const aliases = nextAliases(target);
     try {
       const page = await readPriceGaps({
-        aliases: part.map(([alias]) => alias),
+        aliases,
         includeDismissed: true,
+        // A new scope must never join an identical in-flight GET.
+        signal: target.controller.signal,
       });
+      if (!isCurrent(target)) return;
       const byId = new Map(page.items.map((gap) => [gap.id, gap]));
-      // Absent from a complete reply: no open gap. From an older server's
-      // bounded reply, absence proves nothing.
-      answers = (alias) =>
-        byId.get(`price:${alias}`) ?? (page.complete ? null : 'unknown');
+      for (const alias of aliases) {
+        // Only a complete reply can establish that a gap is closed.
+        const answer =
+          byId.get(`price:${alias}`) ?? (page.complete ? null : 'unknown');
+        if (answer === 'unknown') target.answers.delete(alias);
+        target.waiting.get(alias)!.settle(answer);
+        target.waiting.delete(alias);
+      }
     } catch (error) {
+      if (!isCurrent(target)) return;
+      // Stop the queue on failure, including rate limits and older servers.
       const denied = error instanceof PriceGapError && error.status === 403;
-      answers = () => (denied ? 'no_access' : 'unknown');
-    }
-    for (const [alias, settle] of part) {
-      const answer = answers(alias);
-      // Refusals and unknown replies are not kept: the next ask reads again.
-      if ((answer === 'unknown' || answer === 'no_access') && store === target)
-        target.answers.delete(alias);
-      settle(answer);
+      settleWaiting(target, denied ? 'no_access' : 'unknown');
+      if (denied) {
+        // A refusal also withdraws links from earlier successful chunks.
+        forgetPriceGapTargets();
+        window.dispatchEvent(new Event(ACCESS_LOST_EVENT));
+      }
     }
   }
+  target.flushing = false;
 }
 
 /**
@@ -198,20 +254,37 @@ async function flush(target: NonNullable<typeof store>): Promise<void> {
  * it within {@link FRESH_MS} for the same person, scope and epoch.
  */
 export function readPriceGapAnswer(alias: string): Promise<PriceGapAnswer> {
+  // An unsupported alias must neither spoil a valid batch nor be sent as
+  // a different spelling. Even 255 four-byte scalars fit alone.
+  if (
+    !alias ||
+    alias.length > 2 * MAX_ALIAS_CHARS ||
+    [...alias].length > MAX_ALIAS_CHARS ||
+    alias.includes('\0')
+  )
+    return Promise.resolve('unknown');
+  const field = new URLSearchParams({ alias });
+  // Each field adds one separator, including the one before include_dismissed.
+  const bytes = field.toString().length + 1;
+  if (bytes > ALIAS_BUDGET || field.get('alias') !== alias)
+    return Promise.resolve('unknown');
+
   const key = scopeKey();
-  if (!store || store.key !== key || store.epoch !== epoch)
+  if (store && store.key !== key) forgetPriceGapTargets();
+  if (!store)
     store = {
       key,
-      epoch,
+      controller: new AbortController(),
       answers: new Map(),
       waiting: new Map(),
       flushing: false,
     };
   const known = store.answers.get(alias);
-  if (known && Date.now() - known.at < FRESH_MS) return known.promise;
+  if (known && (store.waiting.has(alias) || Date.now() - known.at < FRESH_MS))
+    return known.promise;
   const target = store;
   const promise = new Promise<PriceGapAnswer>((resolve) =>
-    target.waiting.set(alias, resolve)
+    target.waiting.set(alias, { bytes, settle: resolve })
   );
   target.answers.set(alias, { at: Date.now(), promise });
   if (!target.flushing) {
@@ -241,6 +314,7 @@ export class PriceGapFix extends LitElement {
   @state() private target: PriceGapTarget | null = null;
   /** The person, scope and epoch `target` was answered for. */
   private ticket = '';
+  private scoped = false;
   private generation = 0;
 
   static styles = [
@@ -280,12 +354,17 @@ export class PriceGapFix extends LitElement {
   ];
 
   private readonly reload = (): void => void this.resolve();
+  private readonly accessLost = (): void => {
+    this.generation++;
+    this.target = { kind: 'no_access' };
+  };
 
   connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener('auth-change', this.reload);
     window.addEventListener(RETRY_EVENT, this.reload);
+    window.addEventListener(ACCESS_LOST_EVENT, this.accessLost);
     // Shown again (a reopened dialog or list): never keep an answer, or a
     // pending ask, from before; reuse a fresh one only for the same scope.
     if (this.hasUpdated && (!this.target || this.ticket !== currentTicket()))
@@ -296,6 +375,7 @@ export class PriceGapFix extends LitElement {
     window.removeEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.removeEventListener('auth-change', this.reload);
     window.removeEventListener(RETRY_EVENT, this.reload);
+    window.removeEventListener(ACCESS_LOST_EVENT, this.accessLost);
     this.generation++;
     super.disconnectedCallback();
   }
@@ -316,13 +396,19 @@ export class PriceGapFix extends LitElement {
     // Nothing of an earlier answer stays on screen while asking again.
     this.target = null;
     if (!this.alias) return;
+    // A withdrawn scope is not permission to fall back to an unscoped read.
+    if (this.scoped && !currentConsoleSession()) {
+      this.target = { kind: 'unknown' };
+      return;
+    }
+    this.scoped = !!currentConsoleSession();
+    const pending = readPriceGapAnswer(this.alias);
     const ticket = currentTicket();
-    const answer = await readPriceGapAnswer(this.alias);
+    const answer = await pending;
     if (generation !== this.generation || !this.isConnected) return;
-    // The person, scope or epoch moved while the reply was out: that reply
-    // belongs to someone or something else. Ask again for the current one.
+    // Only an explicit reload can ask on behalf of the next reader.
     if (ticket !== currentTicket()) {
-      void this.resolve();
+      this.target = { kind: 'unknown' };
       return;
     }
     this.ticket = ticket;
