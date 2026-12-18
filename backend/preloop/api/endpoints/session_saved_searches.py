@@ -27,7 +27,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.api.auth.permissions import has_permission
 from preloop.api.common import get_account_for_user
 from preloop.models.crud import crud_session_saved_search
 from preloop.models.crud.session_saved_search import SessionSavedSearchNameConflictError
@@ -40,7 +39,6 @@ from preloop.models.models.session_saved_search import (
     SessionSavedSearch,
 )
 from preloop.models.models.user import User
-from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.schemas.session_saved_search import (
     SessionSavedSearchCreate,
     SessionSavedSearchList,
@@ -55,7 +53,10 @@ from preloop.services.member_scope import (
     own_session_principals,
     restrict_search_results,
 )
-from preloop.services.runtime_session_visibility import require_session_reader
+from preloop.services.runtime_session_visibility import (
+    can_search_session_content,
+    require_session_reader,
+)
 from preloop.services.session_search_fusion import ranking_identity
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
@@ -238,18 +239,6 @@ def _delete(
     crud_session_saved_search.delete_owned(db, saved=saved, commit=True)
 
 
-def _can_search_session_content(db: Session, user: User) -> bool:
-    """Check the active reader's grant and the account's independent decision."""
-    permission = "search_session_content"
-    return (
-        has_permission(user, permission, db)
-        and authorize(
-            AuthorizationContext(account_id=user.account_id, db=db, user=user),
-            permission,
-        ).allowed
-    )
-
-
 def _run(
     db: Session,
     *,
@@ -264,7 +253,7 @@ def _run(
     saved = _load_visible(
         db, account=account, user=user, saved_search_id=saved_search_id, for_update=True
     )
-    if not _can_search_session_content(db, user):
+    if not can_search_session_content(db, user):
         session_search_audit.record_search(
             db,
             account_id=account.id,
