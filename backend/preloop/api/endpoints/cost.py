@@ -29,6 +29,7 @@ from preloop.api.endpoints import console_rules
 from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_api_usage
+from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.report_visibility import report_scope
 from preloop.models.db.session import get_db_session
 from preloop.schemas.cost_analytics import (
@@ -56,6 +57,7 @@ from preloop.schemas.gateway_usage import UsageBreakdown, GatewayTokenUsage
 from preloop.services import key_reveal
 from preloop.services.analytics_history import restrict_history_window
 from preloop.services.gateway_accounting_check import run_accounting_checks
+from preloop.services.gateway_usage_access import gateway_usage_scope
 from preloop.services.ledger_backfill import (
     apply_ledger_backfill,
     load_unpriced_rows,
@@ -261,6 +263,26 @@ CostProjection = Literal[
 CostResult = CostAnalyticsSummaryResponse | CostComparison | CostSections
 
 
+def _cost_breakdowns(
+    projection: CostProjection,
+    include_breakdown: bool,
+    breakdown: list[UsageBreakdown] | None,
+) -> set[str]:
+    """Resolve the default and explicit sections for both authorization and reads."""
+    if projection == "full" and include_breakdown:
+        if breakdown is None:
+            return {"models", "flows", "sessions", "days", "tools", "imported"}
+        return set(breakdown)
+    if projection == "sections":
+        selected: set[str] = set(breakdown or ())
+        # The sections projection explicitly requests gateway groups. Imported
+        # details additionally require include_breakdown, as on the full read.
+        if not include_breakdown:
+            selected.discard("imported")
+        return selected
+    return set()
+
+
 @router.get("/summary", response_model=CostResult)
 @heavy_route
 @require_permission("view_cost")
@@ -324,8 +346,17 @@ def get_cost_summary(
         )
     if projection == "sections" and not breakdown:
         raise HTTPException(status_code=422, detail="Select at least one breakdown.")
+    selected = _cost_breakdowns(projection, include_breakdown, breakdown)
+    session_scope = gateway_usage_scope(
+        db,
+        account,
+        current_user,
+        include_sessions=projection == "attribution"
+        or bool(selected & {"sessions", "imported", "tools"}),
+    )
     summary = _cached_cost_summary(
         db,
+        session_scope=session_scope,
         projection=projection,
         account=account,
         start_date=start_date,
@@ -398,6 +429,7 @@ def _cached_cost_summary(
     session_limit: Optional[int] = None,
     session_offset: int = 0,
     projection: CostProjection = "full",
+    session_scope: ModelSessionScope | None = None,
 ) -> CostResult:
     """Share exact-window aggregates, including concurrent reads.
 
@@ -415,9 +447,65 @@ def _cached_cost_summary(
     # Normalization supplies a lower bound even for an omitted start date.
     assert restricted_start is not None and restricted_end is not None
     start, end = restricted_start, restricted_end
-    named = projection in ("sections", "attribution") or (
-        projection == "full" and include_breakdown
-    )
+    # Attribution has no reader-independent portion. Resolve names against
+    # current ownership and ordinary work before grouping the ledger.
+    if projection == "attribution":
+        rows = crud_api_usage.get_cost_attribution(
+            db,
+            account_id=str(account.id),
+            start_date=start,
+            end_date=end,
+            runtime_principal_id=runtime_principal_id,
+            exclude_retries=exclude_retries,
+            session_scope=session_scope,
+        )
+        return CostSections(
+            period_start=start,
+            period_end=end,
+            total_sessions=None,
+            attribution=[
+                CostAttribution(**row, token_usage=GatewayTokenUsage.from_row(row))
+                for row in rows
+            ],
+        )
+
+    def for_reader(aggregate: CostResult) -> CostResult:
+        """Attach current links only to this reader's copy of the aggregate."""
+        result = aggregate.model_copy(deep=True)
+        if not isinstance(result, CostSections):
+            return result
+        selected = _cost_breakdowns(projection, include_breakdown, breakdown)
+        linked = selected & {"sessions", "tools"}
+        if linked:
+            page = ModelGatewayUsageService(db).get_account_breakdowns(
+                account=account,
+                start_date=result.period_start,
+                end_date=result.period_end,
+                runtime_principal_id=runtime_principal_id,
+                include_breakdown=True,
+                breakdowns=linked,
+                session_limit=session_limit,
+                session_offset=session_offset,
+                session_scope=session_scope,
+            )
+            result.usage_by_session = page["usage_by_session"]
+            result.total_sessions = page["total_sessions"]
+            result.usage_by_tool = page["usage_by_tool"]
+        if "imported" in selected and result.imported_usage:
+            result.imported_usage.usage_by_conversation = [
+                ImportedUsageByConversation(**row)
+                for row in crud_api_usage.get_imported_usage_by_conversation(
+                    db,
+                    account_id=str(account.id),
+                    start_date=result.period_start,
+                    end_date=result.period_end,
+                    runtime_principal_id=runtime_principal_id,
+                    session_scope=session_scope,
+                )
+            ]
+        return result
+
+    named = projection == "sections" or (projection == "full" and include_breakdown)
     key = (
         str(account.id),
         json.dumps(account.meta_data or {}, sort_keys=True),
@@ -430,7 +518,7 @@ def _cached_cost_summary(
         session_limit,
         session_offset,
         projection,
-        "ordinary-links-v1",
+        "session-links-v2",
         report_scope(db, account.id) if named else (),
     )
     ttl = summary_cache_ttl(end)
@@ -453,7 +541,7 @@ def _cached_cost_summary(
             if len(_SUMMARY_CACHE) < _SUMMARY_CACHE_MAX_ENTRIES:
                 _SUMMARY_CACHE[key] = (now + ttl, future)
     if not owner:
-        return future.result().model_copy(deep=True)
+        return for_reader(future.result())
     try:
         result = _build_cost_summary(
             db,
@@ -478,7 +566,7 @@ def _cached_cost_summary(
         if _SUMMARY_CACHE.get(key, (0, None))[1] is future:
             _SUMMARY_CACHE[key] = (time.monotonic() + ttl, future)
     future.set_result(result)
-    return result.model_copy(deep=True)
+    return for_reader(result)
 
 
 def _build_cost_summary(
@@ -495,11 +583,12 @@ def _build_cost_summary(
     session_offset: int = 0,
     projection: CostProjection = "full",
 ) -> CostResult:
-    """One window of the cost overview (totals, and breakdowns if asked)."""
-    selected = set(breakdown) if breakdown is not None else None
-    include_imported = include_breakdown and (
-        selected is None or "imported" in selected
-    )
+    """Build only the shareable part of one history-restricted window."""
+    # Ownership and late import links can change without a cost revision.
+    # Keep session data out of both completed entries and pending futures.
+    selected = _cost_breakdowns(projection, include_breakdown, breakdown)
+    include_imported = "imported" in selected
+    aggregates = selected & {"models", "flows", "days"}
     # The cache wrapper has already applied the account's history policy.
     assert start_date is not None and end_date is not None
     window = dict(period_start=start_date, period_end=end_date)
@@ -515,14 +604,6 @@ def _build_cost_summary(
         return CostComparison(
             **window, estimated_cost=crud_api_usage.get_cost_comparison(db, **filters)
         )
-    if projection == "attribution":
-        return CostSections(
-            **window,
-            attribution=[
-                CostAttribution(**row, token_usage=GatewayTokenUsage.from_row(row))
-                for row in crud_api_usage.get_cost_attribution(db, **filters)
-            ],
-        )
     result: CostSections
     if projection in ("full", "headline"):
         summary = service.get_account_summary(
@@ -531,7 +612,7 @@ def _build_cost_summary(
             end_date=end_date,
             runtime_principal_id=runtime_principal_id,
             include_breakdown=include_breakdown and projection == "full",
-            breakdowns=selected,
+            breakdowns=aggregates,
             exclude_retries=exclude_retries,
             session_limit=session_limit,
             session_offset=session_offset,
@@ -556,7 +637,7 @@ def _build_cost_summary(
                 end_date=end_date,
                 runtime_principal_id=runtime_principal_id,
                 include_breakdown=True,
-                breakdowns=selected,
+                breakdowns=aggregates,
                 session_limit=session_limit,
                 session_offset=session_offset,
             )
@@ -582,22 +663,6 @@ def _build_cost_summary(
                 usage_by_model=[
                     ImportedUsageByModel(**row)
                     for row in crud_api_usage.get_imported_usage_by_model(
-                        db,
-                        account_id=str(account.id),
-                        start_date=start_date,
-                        end_date=end_date,
-                        runtime_principal_id=runtime_principal_id,
-                    )
-                ]
-                if include_imported
-                else [],
-                # Per-conversation rollup for the console: subagent workers
-                # (parent_conversation_id) nest under their parent thread, and
-                # estimated vs reconciled amounts stay separate fields — the UI
-                # must never add them together (design-partner honesty rail).
-                usage_by_conversation=[
-                    ImportedUsageByConversation(**row)
-                    for row in crud_api_usage.get_imported_usage_by_conversation(
                         db,
                         account_id=str(account.id),
                         start_date=start_date,
@@ -752,6 +817,9 @@ def get_spend_groups(
     window = _spend_window(db, account, range_, month)
     return work_cost.list_groups(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=dimension == "agent"
+        ),
         account_id=str(account.id),
         dimension=dimension,
         window=window,
@@ -780,6 +848,9 @@ def count_spend_groups(
     window = _spend_window(db, account, range_, month)
     return work_cost.count_groups(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=dimension == "agent"
+        ),
         account_id=str(account.id),
         dimension=dimension,
         window=window,
@@ -809,6 +880,9 @@ def get_spend_work(
     window = _spend_window(db, account, range_, month)
     return work_cost.list_work(
         db,
+        session_scope=gateway_usage_scope(
+            db, account, current_user, include_sessions=True
+        ),
         account_id=str(account.id),
         dimension=dimension,
         key=key,

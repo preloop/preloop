@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import flow_visibility
+from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.schemas.browser_step import BrowserStepIn
 from preloop.utils.redaction import redact_dict
 from ...utils.jsonb_sanitize import sanitize_for_jsonb
@@ -2848,6 +2849,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         limit: int = 500,
+        owner_user_id: UUID | None = None,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call counts by tool and runtime principal for one account."""
         query = (
@@ -2867,6 +2869,10 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 self.model.tool_name.isnot(None),
             )
         )
+        if owner_user_id is not None:
+            query = query.filter(
+                RuntimeSession.id.in_(_owned_sessions(account_id, owner_user_id))
+            )
         if start_date is not None:
             query = query.filter(self.model.timestamp >= start_date)
         if end_date is not None:

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.api_usage import (
+    ModelSessionScope,
     exclude_customer_overhead_condition,
     gateway_action_condition,
     unpriced_execution_condition,
@@ -37,7 +38,10 @@ def _naive(value: datetime) -> datetime:
 
 
 def _key_and_label(
-    dimension: SpendDimension, account_id: str, selection: Any
+    dimension: SpendDimension,
+    account_id: str,
+    selection: Any,
+    session_scope: ModelSessionScope | None,
 ) -> tuple[Any, Any, list[Any]]:
     """Return the group key, its label expression and outer joins."""
     usage = models.ApiUsage
@@ -58,6 +62,16 @@ def _key_and_label(
             usage.runtime_principal_id.is_not(None),
             ordinary_usage(account_id, selection),
         )
+        if session_scope is not None:
+            # A legacy execution principal identifies a particular run. Keep
+            # denied spend in the unassigned group and normal agents intact.
+            visible = and_(
+                visible,
+                or_(
+                    usage.runtime_principal_type.is_distinct_from("flow_execution"),
+                    session_scope.condition(account_id),
+                ),
+            )
         return (
             case((visible, usage.runtime_principal_id)),
             func.max(case((visible, usage.runtime_principal_name))),
@@ -88,6 +102,7 @@ def spend_groups(
     start: datetime,
     end: datetime,
     prior_start: datetime,
+    session_scope: ModelSessionScope | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregate gateway spend per group for a window and its prior window.
 
@@ -99,6 +114,7 @@ def spend_groups(
         end: Exclusive end of the selected window.
         prior_start: Inclusive start of the prior window, which ends at
             ``start``.
+        session_scope: Current access to legacy run identities.
 
     Returns:
         One dict per group with usage in the selected window: ``key`` (None
@@ -115,7 +131,7 @@ def spend_groups(
         usage.timestamp >= prior_start,
         usage.timestamp < end,
     )
-    key, label, joins = _key_and_label(dimension, account_id, selection)
+    key, label, joins = _key_and_label(dimension, account_id, selection, session_scope)
     current = and_(usage.timestamp >= start, usage.timestamp < end)
     prior = and_(usage.timestamp >= prior_start, usage.timestamp < start)
     unpriced = unpriced_execution_condition()
@@ -193,6 +209,7 @@ def group_work(
     end: datetime,
     limit: int,
     offset: int,
+    session_scope: ModelSessionScope | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """List the runs and sessions behind one group, largest estimate first.
 
@@ -208,6 +225,7 @@ def group_work(
         end: Exclusive window end.
         limit: Units returned.
         offset: Units skipped.
+        session_scope: Current access to linked sessions and runs.
 
     Returns:
         The page of units and the number of units in the group.
@@ -263,6 +281,8 @@ def group_work(
         .filter(selection, ordinary_usage(account_id, selection))
         .group_by(unit)
     )
+    if session_scope is not None:
+        base = base.filter(session_scope.condition(account_id))
     total = base.order_by(None).count()
     rows = (
         base.order_by(
@@ -528,6 +548,7 @@ def _traffic_query(
     provider_name: Optional[str],
     api_key_id: Optional[str],
     columns: list[Any],
+    session_scope: ModelSessionScope | None,
 ) -> Any:
     """Build the filtered request query shared by the page and its count."""
     usage = models.ApiUsage
@@ -551,6 +572,8 @@ def _traffic_query(
         )
         .filter(selection)
     )
+    if session_scope is not None:
+        query = query.filter(session_scope.condition(account_id))
     if result == "rate_limited":
         query = query.filter(usage.status_code == 429)
     elif result == "failed":
@@ -600,6 +623,7 @@ def list_traffic(
     model_alias: Optional[str] = None,
     provider_name: Optional[str] = None,
     api_key_id: Optional[str] = None,
+    session_scope: ModelSessionScope | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], bool]:
@@ -619,6 +643,7 @@ def list_traffic(
         model_alias: Only this model.
         provider_name: Only this provider.
         api_key_id: Only this key.
+        session_scope: Current access to linked sessions and runs.
         limit: Page size.
         offset: Rows skipped.
 
@@ -637,6 +662,7 @@ def list_traffic(
             model_alias=model_alias,
             provider_name=provider_name,
             api_key_id=api_key_id,
+            session_scope=session_scope,
             columns=[
                 usage.id,
                 usage.ai_model_id,
@@ -707,6 +733,7 @@ def count_traffic(
     model_alias: Optional[str] = None,
     provider_name: Optional[str] = None,
     api_key_id: Optional[str] = None,
+    session_scope: ModelSessionScope | None = None,
 ) -> int:
     """Count the requests of the same selection as :func:`list_traffic`."""
     return int(
@@ -720,6 +747,7 @@ def count_traffic(
             model_alias=model_alias,
             provider_name=provider_name,
             api_key_id=api_key_id,
+            session_scope=session_scope,
             columns=[func.count(models.ApiUsage.id)],
         ).scalar()
         or 0

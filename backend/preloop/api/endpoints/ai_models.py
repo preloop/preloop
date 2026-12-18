@@ -107,6 +107,7 @@ from preloop.services.model_gateway_usage import (
 )
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.services.runtime_session_visibility import (
+    include_opening_prompts,
     project_session_list,
     require_session_reader,
 )
@@ -1318,6 +1319,7 @@ def list_ai_model_runtime_sessions(
         account=account,
         owner_user_id=str(own_only) if own_only else None,
         query=query,
+        include_opening_prompts=include_opening_prompts(db, current_user, query),
         ai_model_id=str(db_model.id),
         session_source_type=session_source_type,
         status=status,
