@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
@@ -43,6 +44,7 @@ class DirectoryRow(BaseModel):
     requests: int | None = None
     tokens: int | None = None
     cost: float | None = None
+    cost_withheld: bool = False
     last_request: datetime | None = None
     last_failure: datetime | None = None
     verified: datetime | None = None
@@ -57,6 +59,7 @@ class DirectoryPage(BaseModel):
     items: list[DirectoryRow]
     next_cursor: str | None
     usage_available: bool
+    cost_withheld: bool
 
 
 class DirectoryCount(BaseModel):
@@ -71,6 +74,21 @@ class DirectoryCount(BaseModel):
     tokens: int | None
     cost: float | None
     prior_cost: float | None
+    cost_withheld: bool
+
+
+def can_view_directory_cost(db: Session, user: models.User) -> bool:
+    """Check both grants for spend aggregated across the whole account."""
+    from preloop.plugins.account_hooks import AuthorizationContext, authorize
+    from preloop.services.member_scope import own_work_user_id
+    from preloop.utils.permissions import user_holds_permission
+
+    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    return (
+        user_holds_permission(db, user, "view_cost")
+        and authorize(context, "view_cost").allowed
+        and own_work_user_id(db, user) is None
+    )
 
 
 def _digest(*parts: Any) -> str:
@@ -202,6 +220,7 @@ def _groups(rows: list[DirectoryRow]) -> list[DirectoryRow]:
                 name=first.provider,
                 models=len(members),
                 ownership=first.ownership,
+                cost_withheld=any(m.cost_withheld for m in members),
                 health=next(
                     s
                     for s in ("Failing", "Pending", "Unknown", "Healthy")
@@ -243,8 +262,13 @@ def directory(
     limit: int,
     usage_available: bool,
     prior_cost: float | None,
+    can_view_cost: bool,
 ) -> DirectoryPage | DirectoryCount:
     """Apply the same scoped predicate to counts, groups and stable continuations."""
+    if not can_view_cost:
+        for row in rows:
+            row.cost = None
+            row.cost_withheld = True
     query = q.casefold().strip()
     selected = [
         row
@@ -279,10 +303,14 @@ def directory(
             else None,
             tokens=sum(r.tokens or 0 for r in measured) if usage_available else None,
             cost=sum(r.cost or 0 for r in measured)
-            if usage_available
+            if can_view_cost
+            and usage_available
             and all(r.cost is not None or not r.requests for r in measured)
             else None,
-            prior_cost=prior_cost if len(rows) == len(selected) else None,
+            prior_cost=prior_cost
+            if can_view_cost and len(rows) == len(selected)
+            else None,
+            cost_withheld=not can_view_cost,
         )
     field = sort.removeprefix("-")
     if field not in {
@@ -338,6 +366,7 @@ def directory(
     return DirectoryPage(
         items=items,
         usage_available=usage_available,
+        cost_withheld=not can_view_cost,
         next_cursor=_digest(predicate, items[-1].id)
         if start + limit < len(visible)
         else None,
