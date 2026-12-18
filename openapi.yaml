@@ -21692,7 +21692,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountGatewayUsageSearchResponse'
+                $ref: '#/components/schemas/AIModelGatewayUsageSearchResponse'
         '422':
           description: Validation Error
           content:
@@ -37978,6 +37978,57 @@ components:
       - name
       title: AIModelFlowLink
       description: A flow whose saved model selection names this model.
+    AIModelGatewayUsageSearchResponse:
+      properties:
+        period_start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period Start
+        period_end:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period End
+        query:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Query
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Matching interactions; null when include_total=false.
+          default: 0
+        has_more:
+          type: boolean
+          title: Has More
+          description: Whether a later page has more rows.
+          default: false
+        limit:
+          type: integer
+          title: Limit
+          default: 20
+        offset:
+          type: integer
+          title: Offset
+          default: 0
+        items:
+          items:
+            $ref: '#/components/schemas/AIModelInteraction'
+          type: array
+          title: Items
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      title: AIModelGatewayUsageSearchResponse
+      description: Model interactions, including the decision on an empty page.
     AIModelGatewayUsageSummaryResponse:
       properties:
         ai_model_id:
@@ -38045,17 +38096,26 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          default: 0
         requests_by_day:
           items:
-            $ref: '#/components/schemas/GatewayUsageByDay'
+            $ref: '#/components/schemas/AIModelUsageDay'
           type: array
           title: Requests By Day
         usage_by_session:
           items:
-            $ref: '#/components/schemas/GatewayUsageBySession'
+            $ref: '#/components/schemas/AIModelUsageSession'
           type: array
           title: Usage By Session
       type: object
@@ -38111,6 +38171,169 @@ components:
       - detail
       title: AIModelInUseResponse
       description: 'The 409 body as sent: FastAPI wraps the refusal in ``detail``.'
+    AIModelInteraction:
+      properties:
+        api_usage_id:
+          type: string
+          title: Api Usage Id
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        status_code:
+          type: integer
+          title: Status Code
+        outcome:
+          type: string
+          title: Outcome
+        error_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Class
+        endpoint:
+          type: string
+          title: Endpoint
+        method:
+          type: string
+          title: Method
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        flow_execution_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Execution Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Session Id
+        session_source_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Type
+        session_source_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Id
+        session_reference:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Reference
+        runtime_principal_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Type
+        runtime_principal_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Id
+        runtime_principal_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Name
+        auth_subject_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Subject Type
+        api_key_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Id
+        api_key_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Name
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        cache_detail_source:
+          anyOf:
+          - type: string
+            enum:
+            - upstream
+            - absent
+          - type: 'null'
+          title: Cache Detail Source
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+        ws_mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ws Mode
+        ws_override_source:
+          anyOf:
+          - type: string
+            enum:
+            - model
+            - account
+            - global
+          - type: 'null'
+          title: Ws Override Source
+        excerpt:
+          type: string
+          title: Excerpt
+        meta_data:
+          additionalProperties: true
+          type: object
+          title: Meta Data
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      required:
+      - api_usage_id
+      - timestamp
+      - status_code
+      - outcome
+      - endpoint
+      - method
+      - token_usage
+      - excerpt
+      title: AIModelInteraction
+      description: A model interaction with independently projected spend.
     AIModelOverviewItem:
       properties:
         ai_model_id:
@@ -38150,9 +38373,14 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         unpriced_request_count:
           type: integer
           title: Unpriced Request Count
@@ -38812,6 +39040,49 @@ components:
       type: object
       title: AIModelUpdate
       description: Schema for updating an existing AIModel entry. All fields are optional.
+    AIModelUsageDay:
+      properties:
+        date:
+          type: string
+          title: Date
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        input_tokens:
+          type: integer
+          title: Input Tokens
+          default: 0
+        output_tokens:
+          type: integer
+          title: Output Tokens
+          default: 0
+        cache_read_tokens:
+          type: integer
+          title: Cache Read Tokens
+          default: 0
+        cache_write_tokens:
+          type: integer
+          title: Cache Write Tokens
+          default: 0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      required:
+      - date
+      title: AIModelUsageDay
+      description: Daily model traffic, even when spend is unavailable.
     AIModelUsageOverviewItem:
       properties:
         ai_model_id:
@@ -38823,8 +39094,14 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       required:
       - ai_model_id
@@ -38833,6 +39110,130 @@ components:
       - estimated_cost
       title: AIModelUsageOverviewItem
       description: Recorded gateway usage for one visible model.
+    AIModelUsageSession:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Session Id
+        session_source_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Type
+        session_source_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Id
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        session_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Summary
+        session_summary_updated_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Session Summary Updated At
+        runtime_principal_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Type
+        runtime_principal_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Id
+        runtime_principal_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Name
+        agent_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Id
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
+        flow_execution_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Execution Id
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        session_reference:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Reference
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+        claude_seat_email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Claude Seat Email
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      required:
+      - token_usage
+      title: AIModelUsageSession
+      description: A session slice of the model usage summary.
     AIModelUsedByResponse:
       properties:
         agents:
@@ -38884,6 +39285,10 @@ components:
           type: string
           format: date-time
           title: Period End
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         models:
           items:
             $ref: '#/components/schemas/AIModelOverviewItem'
@@ -38896,7 +39301,7 @@ components:
           title: Prior Period Estimated Cost
           description: Estimated cost of the same models over the window of equal
             length that ends where this one starts. Only set when the request asked
-            for it with include_prior_period.
+            for it with include_prior_period and complete spend is visible.
       type: object
       required:
       - period_start
@@ -38920,6 +39325,10 @@ components:
           type: string
           format: date-time
           title: Period End
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         models:
           items:
             $ref: '#/components/schemas/AIModelUsageOverviewItem'
