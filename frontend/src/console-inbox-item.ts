@@ -11,6 +11,11 @@ import {
 import type { ConsoleReadCache } from './console-read-cache';
 import type { ConsoleScope } from './console-read-cache';
 import { sameScope } from './console-read-cache';
+import {
+  canPreviewPolicies,
+  policyPreview,
+  readPolicyPreview,
+} from './console-inbox-policy';
 import type { CursorSource } from './console-paging';
 
 export type InboxKind =
@@ -377,6 +382,37 @@ export const INBOX_COUNT_EVENT = 'preloop-pending-approvals';
 /** Fired after any decision so every view of the queue re-reads together. */
 export const INBOX_CHANGED_EVENT = 'preloop-inbox-changed';
 
+export const INBOX_POLICIES_EVENT = 'preloop-inbox-policies';
+let policyExpiry: number | undefined;
+
+/** Optional work has no bearing on the routed page, count or cursor. */
+export async function refreshInboxPolicies(
+  cache?: ConsoleReadCache,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!canPreviewPolicies(cache)) return;
+  const scope = bindCount();
+  await readPolicyPreview(cache, signal);
+  if (signal?.aborted || scope !== generation || !canPreviewPolicies(cache))
+    return;
+  clearTimeout(policyExpiry);
+  policyExpiry = undefined;
+  const expires = policyPreview(cache)?.expires;
+  if (expires) {
+    policyExpiry = window.setTimeout(
+      () => {
+        if (scope !== generation || !canPreviewPolicies(cache)) return;
+        window.dispatchEvent(new Event(INBOX_POLICIES_EVENT));
+        if (published) publish(published);
+        void refreshInboxPolicies(cache);
+      },
+      Math.min(Math.max(1, expires - Date.now()), 2147483647)
+    );
+  }
+  window.dispatchEvent(new Event(INBOX_POLICIES_EVENT));
+  if (published) publish(published);
+}
+
 let boundCache:
   NonNullable<ReturnType<typeof currentConsoleSession>>['cache'] | undefined;
 let release: (() => void) | undefined;
@@ -402,6 +438,8 @@ let pendingDelta = 0;
 /** Drop counts, unfinished reads and optimistic deltas with the old membership. */
 function resetInboxCount(): void {
   generation++;
+  clearTimeout(policyExpiry);
+  policyExpiry = undefined;
   release?.();
   boundCache = undefined;
   release = undefined;
@@ -425,31 +463,76 @@ function publish(snapshot: BadgeSnapshot): void {
   const { waiting, count, scope, partial, next_expiry } = snapshot;
   if (!Number.isSafeInteger(waiting) || waiting < 0) return;
   published = { waiting, count, scope, partial, next_expiry };
+  const badge = inboxBadge(boundCache);
   window.dispatchEvent(
-    new InboxCountEvent(Math.max(0, waiting + pendingDelta), !!partial)
+    new InboxCountEvent(
+      badge?.waiting ?? Math.max(0, waiting + pendingDelta),
+      !!(badge?.partial ?? partial)
+    )
   );
 }
 
 /** The last waiting count published to the badge, if any. */
 export function inboxWaiting(): number | undefined {
-  return published === undefined
-    ? undefined
-    : Math.max(0, published.waiting + pendingDelta);
+  if (!published) return;
+  return (
+    inboxBadge(boundCache)?.waiting ??
+    Math.max(0, published.waiting + pendingDelta)
+  );
 }
 
-/** Keep late Home rows aligned with the latest scoped badge, including pending decisions. */
+/** Navigation includes pending policy reviews, never in the tool subtotal. */
 export function inboxBadge(
   cache: typeof boundCache
 ): BadgeSnapshot | undefined {
-  const waiting = inboxWaiting();
-  if (!cache || cache !== boundCache || !published || waiting === undefined)
-    return;
+  const routed = routedInboxBadge(cache);
+  if (!routed) return;
+  const preview = policyPreview(cache);
+  return preview
+    ? {
+        ...routed,
+        waiting: routed.waiting + preview.count,
+        partial: !!routed.partial || preview.partial,
+      }
+    : routed;
+}
+
+/** Routed counts alone drive Home backfill, personal hides and tool previews. */
+export function routedInboxBadge(
+  cache: typeof boundCache
+): BadgeSnapshot | undefined {
+  if (!cache || cache !== boundCache || !published) return;
+  const waiting = Math.max(0, published.waiting + pendingDelta);
   // A local optimistic change has no trustworthy decision subtotal.
   return {
     ...published,
     waiting,
     count: pendingDelta ? undefined : published.count,
   };
+}
+
+/** Only split a complete badge from the same unfiltered, scoped read. */
+export function inboxBreakdown(
+  cache: typeof boundCache,
+  standalone?: BadgeSnapshot
+): { decisions: number; others: number } | undefined {
+  const badge = cache ? routedInboxBadge(cache) : standalone;
+  if (
+    (cache && !currentConsoleSession()?.enabled) ||
+    !badge?.scope ||
+    badge.partial ||
+    (badge.next_expiry && !(Date.parse(badge.next_expiry) > Date.now()))
+  )
+    return;
+  const decisions = badge.count;
+  if (
+    decisions === undefined ||
+    !Number.isSafeInteger(decisions) ||
+    decisions < 0 ||
+    decisions > badge.waiting
+  )
+    return;
+  return { decisions, others: badge.waiting - decisions };
 }
 
 /** Re-read the routed waiting count and publish it to the badge. */

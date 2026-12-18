@@ -17,7 +17,7 @@ import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
   InboxCountEvent,
-  inboxBadge,
+  routedInboxBadge,
   inboxCountKey,
   readInboxCounts,
   readInboxPage,
@@ -31,6 +31,7 @@ import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import { InboxPolicyReview, policyReviewStyles } from './inbox-policy-review';
 import './inbox-access';
 import { timeLeft } from './inbox-decision';
 import './inbox-discovery';
@@ -248,11 +249,13 @@ export class InboxNeedsYou extends LitElement {
   private sizes?: SavedSizes;
   private fit = false;
   private announcedSize = false;
+  private reportedHidden?: HTMLElement['hidden'];
   private observer?: ResizeObserver;
   private abort?: AbortController;
   /** The shapes came from the ordered page, not a guess. */
   private pageShapes = false;
   private cache?: ConsoleReadCache;
+  private policies = new InboxPolicyReview(this, () => this.cache);
   private unbind?: () => void;
   private clear = (): void => {
     this.abort?.abort();
@@ -276,13 +279,18 @@ export class InboxNeedsYou extends LitElement {
   private readonly onCount = (event: Event) => {
     const count = (event as CustomEvent<number>).detail;
     if (typeof count === 'number' && this.loaded) {
-      this.total = count;
-      this.partial = event instanceof InboxCountEvent && event.partial;
+      const routed =
+        event instanceof InboxCountEvent && routedInboxBadge(this.cache);
+      this.total = routed ? routed.waiting : count;
+      this.partial = routed
+        ? !!routed.partial
+        : event instanceof InboxCountEvent && event.partial;
     }
   };
 
   static styles = [
     unsafeCSS(consoleStyles),
+    policyReviewStyles,
     css`
       :host {
         display: block;
@@ -726,7 +734,7 @@ export class InboxNeedsYou extends LitElement {
         const [page, counts] = await Promise.all([
           this.readPool(signal).then((page) => {
             if (!controller.signal.aborted && !this.loaded) {
-              const badge = inboxBadge(cache);
+              const badge = routedInboxBadge(cache);
               // With nothing known, a shape guessed from the rows alone is a
               // stop the rows then correct: keep the placeholder until the
               // rows can show. Known shapes still follow the page.
@@ -763,7 +771,7 @@ export class InboxNeedsYou extends LitElement {
       };
       const show = (value: Awaited<ReturnType<typeof read>>) => {
         if (controller.signal.aborted || cache?.disposed) return;
-        this.show(value.rows, inboxBadge(cache) ?? value, value.more);
+        this.show(value.rows, routedInboxBadge(cache) ?? value, value.more);
       };
       const result = cache?.read(
         { resource: 'console.home.inbox' },
@@ -870,13 +878,16 @@ export class InboxNeedsYou extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (
-      (changed.has('loaded') ||
+      (this.reportedHidden !== this.hidden ||
+        changed.has('loaded') ||
         changed.has('failed') ||
         changed.has('total') ||
         changed.has('rows')) &&
       (this.loaded || this.failed)
-    )
+    ) {
+      this.reportedHidden = this.hidden;
       this.dispatchEvent(new Event('inbox-ready'));
+    }
     if (changed.has('rows') && this.loaded) this.measure();
     if (this.sized && !this.announcedSize) {
       this.announcedSize = true;
@@ -1329,25 +1340,29 @@ export class InboxNeedsYou extends LitElement {
     );
     // Nothing waiting and nothing to say: leave no gap on Home.
     this.hidden =
-      (!this.failed && !this.loaded && this.shapes?.length === 0) ||
-      (this.loaded &&
-        !this.failed &&
-        (this.total === 0 || (!this.rows.length && !this.hiddenSeen)) &&
-        !this.partial);
+      !this.policies.visible &&
+      ((!this.failed && !this.loaded && this.shapes?.length === 0) ||
+        (this.loaded &&
+          !this.failed &&
+          (this.total === 0 || (!this.rows.length && !this.hiddenSeen)) &&
+          !this.partial));
   }
 
   render(): unknown {
-    if (this.failed)
-      return html`<p role="status">
-        Could not refresh the Inbox.
-        <button @click=${this.reload}>Retry</button>
-      </p>`;
-    if (!this.loaded)
+    const error = this.failed
+      ? html`<p role="status">
+          Could not refresh the Inbox.
+          <button @click=${this.reload}>Retry</button>
+        </p>`
+      : nothing;
+    if (this.failed && !this.policies.visible) return error;
+    if (!this.failed && !this.loaded)
       return html`<section class="reserved" aria-busy="true">
         <header>
           <span class="dot" aria-hidden="true"></span>
           <h2 data-skeleton-facts>Needs you</h2>
         </header>
+        ${this.policies.render()}
         <div class="rows">
           ${
             // Before the count arrives, three compact rows: the smallest
@@ -1370,19 +1385,33 @@ export class InboxNeedsYou extends LitElement {
           }
         </div>
       </section>`;
-    if (this.total === 0 || (!this.rows.length && !this.hiddenSeen))
-      return this.partial
+    const routed =
+      !this.failed && this.total > 0 && !!(this.rows.length || this.hiddenSeen);
+    const incomplete =
+      !routed && !this.failed && this.partial
         ? html`<p>
             Some sources reached their limit.
             <a href="/console/inbox">Check Inbox</a>
           </p>`
         : nothing;
+    if (!routed && !this.policies.visible) return incomplete;
+    const reviews = this.policies.preview;
+    const waiting = (this.failed ? 0 : this.total) + (reviews?.count ?? 0);
+    const shown = this.rows.length + (reviews?.first ? 1 : 0);
+    const label = !waiting
+      ? nothing
+      : this.partial ||
+          reviews?.partial ||
+          this.failed ||
+          (this.policies.visible && !reviews)
+        ? `At least ${waiting} waiting`
+        : needsYouLabel(shown || waiting, waiting);
     return html`<section aria-labelledby="needs-you">
       <header>
         <span class="dot" aria-hidden="true"></span>
         <h2 id="needs-you">Needs you</h2>
         <span class="count"
-          >${this.partial ? 'At least ' + this.total + ' waiting' : this.rows.length ? needsYouLabel(this.rows.length, this.total) : `${this.total} waiting`}${this.hiddenSeen ? html` · ${this.allHidden() ? 'all' : this.hiddenSeen} hidden<span class="where"> from Home</span>` : nothing}</span
+          >${label}${this.hiddenSeen ? html` · ${this.allHidden() && !this.policies.visible ? 'all' : this.hiddenSeen} hidden<span class="where"> from Home</span>` : nothing}</span
         >
         ${
           this.hiddenSeen
@@ -1397,9 +1426,10 @@ export class InboxNeedsYou extends LitElement {
         }
         <a href="/console/inbox">View all</a>
       </header>
+      ${this.policies.render()} ${error} ${incomplete}
       <div class="rows">
         ${repeat(
-          this.rows,
+          routed ? this.rows : [],
           (row) => row.id,
           (row) => {
             const title = html`<p class="title" slot="title">
@@ -1428,7 +1458,7 @@ export class InboxNeedsYou extends LitElement {
         )}
       </div>
       ${
-        !this.rows.length && !this.allHidden()
+        routed && !this.rows.length && !this.allHidden()
           ? html`<p class="rest">
               The others waiting are further down the Inbox.
               <a href="/console/inbox">Open Inbox</a>
