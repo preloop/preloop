@@ -39,6 +39,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import {
   getFlowExecution,
+  getUserProfile,
   ApiError,
   currentUserProfile,
   onApiCachesInvalidated,
@@ -1480,8 +1481,21 @@ export class FlowExecutionView extends LitElement {
 
   /** Native review recovery: asking, then posting. Blocks a second click. */
   @state()
-  private recovery: 'idle' | 'confirming' | 'sending' = 'idle';
-  private recoveryPrompt?: AbortController;
+  private pendingAction?: {
+    controller: AbortController;
+    current: () => boolean;
+  };
+
+  private dismissRunAction(): void {
+    const action = this.pendingAction;
+    this.pendingAction = undefined;
+    action?.controller.abort();
+  }
+
+  private recheckRunAction(): void {
+    if (this.pendingAction && !this.pendingAction.current())
+      this.dismissRunAction();
+  }
 
   /**
    * Clock used to render the elapsed time of a still-running execution.
@@ -1648,6 +1662,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private invalidateExecutionRequests(): void {
+    this.dismissRunAction();
     this.detailRead?.abort();
     this.initialGatewayRead = undefined;
     if (
@@ -1807,6 +1822,7 @@ export class FlowExecutionView extends LitElement {
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
   @state() private retryAllowed = () => false;
+  private recoveryAllowed = () => false;
 
   private canViewCost = false;
   private accessReady?: Promise<void>;
@@ -2163,6 +2179,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private async resolveAccess(signal: AbortSignal): Promise<void> {
+    const login = getConsoleReaderIdentity();
     const session = await consoleSessionReady();
     if (signal.aborted) return;
     let permissions = await executionPermissions();
@@ -2188,16 +2205,38 @@ export class FlowExecutionView extends LitElement {
     const member = scope?.effectivePerson ?? initial?.id;
     const account = scope?.account ?? initial?.account_id;
     const person = scope?.person ?? initial?.person_id ?? member;
+    const readable = (profile: UserProfile): boolean =>
+      matchesConsoleReader(profile) &&
+      !!account &&
+      profile.id === member &&
+      profile.account_id === account &&
+      (profile.person_id ?? profile.id) === person &&
+      (!Array.isArray(permissions) || profile.permissions != null) &&
+      hasPermission(profile.permissions, 'view_flows');
+    let cache = session?.cache;
+    // Login storage can change before its event, and a profile can narrow
+    // access before the frame publishes its replacement cache.
+    this.recoveryAllowed = () => {
+      const frame = currentConsoleSession();
+      const profile = currentUserProfile();
+      return (
+        !signal.aborted &&
+        !!login &&
+        login === getConsoleReaderIdentity() &&
+        !!member &&
+        !!account &&
+        frame?.cache === cache &&
+        frame?.enabled === session?.enabled &&
+        (!frame ||
+          (hasPermission(frame.permissions, 'view_flows') &&
+            hasPermission(frame.permissions, 'edit_flows'))) &&
+        (!profile ||
+          (readable(profile) &&
+            hasPermission(profile.permissions, 'edit_flows')))
+      );
+    };
     const reconcile = (profile: UserProfile): void => {
-      if (
-        !matchesConsoleReader(profile) ||
-        !account ||
-        profile.id !== member ||
-        profile.account_id !== account ||
-        (profile.person_id ?? profile.id) !== person ||
-        (Array.isArray(permissions) && profile.permissions == null) ||
-        !hasPermission(profile.permissions, 'view_flows')
-      ) {
+      if (!readable(profile)) {
         this.withdrawAccess();
         return;
       }
@@ -2208,10 +2247,14 @@ export class FlowExecutionView extends LitElement {
     };
     // A scoped frame reconciles profile reads itself. Wait for the shell to
     // adopt the new permissions before granting access to that reader.
-    const stopProfile = session ? undefined : onUserProfileRead(reconcile);
+    const stopProfile = onUserProfileRead((profile) => {
+      if (!session) reconcile(profile);
+      this.recheckRunAction();
+    });
     // The shell disposes the old cache just before publishing its successor.
     // Only follow an access revision verified for the same reader and scope.
     const replaced = (): void => {
+      this.dismissRunAction();
       const profile = currentUserProfile();
       if (!profile?.id || !profile.account_id) {
         this.withdrawAccess();
@@ -2231,6 +2274,7 @@ export class FlowExecutionView extends LitElement {
           this.withdrawAccess();
           return;
         }
+        cache = next.cache;
         reconcile(profile);
         if (!signal.aborted) unbind = next.cache.onDispose(replaced);
       });
@@ -2239,7 +2283,7 @@ export class FlowExecutionView extends LitElement {
     signal.addEventListener(
       'abort',
       () => {
-        stopProfile?.();
+        stopProfile();
         unbind?.();
       },
       { once: true }
@@ -5818,8 +5862,7 @@ ${execution.resolved_input_prompt}</pre>
           )}
         ></resource-actions>
         ${
-          // The run case renders recovery itself, with its own guard.
-          !runCase && execution.native_review_recoverable && this.canEditFlows
+          this.canRecoverReview(execution)
             ? html`<sl-button
                 size="small"
                 ?loading=${!!this.pendingAction}
@@ -7034,50 +7077,49 @@ ${log.payload.content}</pre>
     );
   }
 
-  /**
-   * Native App review recovery: a fresh review of the original pull request
-   * candidate, not a retry. The server computes eligibility (server pool, a
-   * failed, ERROR or TIMEOUT App review that is not itself a recovery) and
-   * refuses anything else; the page only offers it to people who may edit
-   * flows.
-   */
-  private canRecoverReview(execution: FlowExecution): boolean {
+  private canRecoverReview(row: FlowExecution): boolean {
     return (
-      execution.native_review_recoverable === true &&
       this.canEditFlows &&
-      ['FAILED', 'ERROR', 'TIMEOUT'].includes(execution.status)
+      row.native_review_recoverable === true &&
+      ['FAILED', 'ERROR', 'TIMEOUT', 'TIMED_OUT'].includes(row.status)
     );
   }
 
-  /** Seam for tests: leaves the page for the recovered run. */
   protected openRecoveredRun(id: string): void {
-    const path = isNewConsole()
-      ? `/console/runs/${encodeURIComponent(id)}`
-      : `/console/flows/executions/${encodeURIComponent(id)}`;
-    window.location.href = consoleHref(path);
+    window.location.href = consoleHref(
+      `/console/flows/executions/${encodeURIComponent(id)}`
+    );
   }
 
-  private async recoverAppReview(trigger?: HTMLElement) {
-    const id = this.executionId;
-    const execution = this.execution;
-    if (
-      !id ||
-      !execution ||
-      this.recovery !== 'idle' ||
-      this.isRetrying ||
-      !this.canRecoverReview(execution)
-    )
+  private async recoverAppReview(row: FlowExecution): Promise<void> {
+    if (this.pendingAction || this.execution !== row || !row.id || !row.flow_id)
       return;
-    this.recovery = 'confirming';
+    const { id, flow_id, status } = row;
     const generation = this.executionGeneration;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // A detail refresh can replace the object without changing the run.
+    // A different visit to the same run must never inherit the question.
     const current = () =>
-      generation === this.executionGeneration &&
-      this.matchesRun({ execution_id: id, flow_id: execution.flow_id }) &&
-      this.isConnected;
-    const prompt = (this.recoveryPrompt = new AbortController());
-    const signal = this.detailRead
-      ? AbortSignal.any([this.detailRead.signal, prompt.signal])
-      : prompt.signal;
+      !signal.aborted &&
+      this.isConnected &&
+      !this.loadingError &&
+      this.executionGeneration === generation &&
+      this.executionId?.toLowerCase() === id.toLowerCase() &&
+      this.execution?.id === id &&
+      this.execution.flow_id === flow_id &&
+      this.execution.status === status &&
+      this.canRecoverReview(this.execution) &&
+      this.recoveryAllowed();
+    if (!current()) return;
+    // Without a frame, Classic's profile can expire on either side of the
+    // request. Recheck the live grant after each asynchronous boundary.
+    const needsProfile = () =>
+      !currentConsoleSession() && !currentUserProfile();
+    const renew = () =>
+      current() && needsProfile() ? getUserProfile().catch(() => null) : null;
+    const ready = () => current() && !this.isLoading && !needsProfile();
+    this.pendingAction = { controller, current };
     try {
       const confirmed = await confirmDialog({
         signal,
@@ -7092,63 +7134,61 @@ ${log.payload.content}</pre>
         returnFocusOnCancel: trigger,
         signal: abort.signal,
       });
-      // The page may have moved to another run, or lost access, meanwhile.
+      if (!confirmed) return;
+      await renew();
+      if (!ready()) return;
+      const result = await recoverNativeReview(id, signal, ready);
+      await renew();
+      if (!ready()) return;
       if (
-        !confirmed ||
-        signal.aborted ||
-        !current() ||
-        this.executionId !== id ||
-        this.execution?.id !== id ||
-        !this.canRecoverReview(this.execution)
+        typeof result?.id !== 'string' ||
+        !/^[\w-]+$/.test(result.id) ||
+        result.id.toLowerCase() === id.toLowerCase() ||
+        result.flow_id !== flow_id
       ) {
-        if (confirmed && this.executionId === id) {
-          showToast('This run can no longer be recovered.', 'warning');
-        }
+        showToast(
+          'The review did not return a new run. Check the executions list.',
+          'danger'
+        );
         return;
       }
-      this.recovery = 'sending';
-      const result = await recoverNativeReview(id);
-      if (this.executionId !== id || scope?.disposed) return;
       this.openRecoveredRun(result.id);
     } catch (error) {
-      if (this.executionId !== id) return;
-      const message =
-        error instanceof Error && error.message
-          ? error.message
-          : 'The review could not be recovered.';
-      if ((error as { status?: number }).status === 403) {
-        this.canEditFlows = false;
-      }
-      showToast(message, 'danger');
-      // Eligibility may have changed on the server; show what holds now.
-      void this.fetchExecution();
-      trigger?.focus();
+      await renew();
+      if (!ready()) return;
+      showToast(
+        error instanceof Error ? error.message : 'Failed to recover the review',
+        'danger'
+      );
     } finally {
-      if (this.recoveryPrompt === prompt) this.recoveryPrompt = undefined;
-      if (generation === this.executionGeneration) this.recovery = 'idle';
+      if (this.pendingAction?.controller === controller)
+        this.pendingAction = undefined;
     }
   }
 
   async retryExecution(execution = this.execution): Promise<void> {
-    if (!execution || !this.access || this.isRetrying) return;
+    if (!execution || !this.access || this.pendingAction) return;
     const { signal } = this.access;
     const generation = this.executionGeneration;
     const flow = this.flow;
     const allowed = this.retryAllowed;
-    this.isRetrying = true;
+    const controller = new AbortController();
+    const current = () =>
+      !signal.aborted &&
+      this.isConnected &&
+      this.executionGeneration === generation &&
+      this.executionId === execution.id &&
+      this.execution === execution &&
+      this.flow === flow &&
+      this.retryAllowed === allowed &&
+      allowed();
+    this.pendingAction = { controller, current };
     try {
       await retryDisplayedRun(
         execution,
         flow ?? undefined,
-        signal,
-        () =>
-          this.isConnected &&
-          this.executionGeneration === generation &&
-          this.executionId === execution.id &&
-          this.execution === execution &&
-          this.flow === flow &&
-          this.retryAllowed === allowed &&
-          allowed(),
+        controller.signal,
+        current,
         () => flow?.git_clone_config?.publication_mode === 'read_only',
         (id) => {
           window.location.href = consoleHref(`/console/flows/executions/${id}`);
