@@ -1,4 +1,9 @@
-import { builtinTools, useToolsDirectory } from '../../components/tools-route';
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
+import {
+  builtinTools,
+  useToolsDirectory,
+  serviceQuery,
+} from '../../components/tools-route';
 import { resumeSetupAddress } from '../../components/connection-setup-page';
 import '../../components/builtin-tools';
 import '../../components/rule-directory';
@@ -1199,6 +1204,8 @@ export class ToolsView extends LitElement {
     super.disconnectedCallback();
     this._unsubscribeFrame?.();
     this._unsubscribeFrame = undefined;
+    window.removeEventListener('auth-change', this._clearPreset);
+    this._clearPreset();
     window.removeEventListener('popstate', this._onFilterPopState);
     window.removeEventListener('keydown', this._onSlashKey);
     this._cancelFilterSearch();
@@ -1340,6 +1347,7 @@ export class ToolsView extends LitElement {
   }
 
   private clearTools(): void {
+    this._clearPreset();
     this.lostToolSet ||= !!this.selectedToolSet || !!this.assignments.length;
     this.selectedToolSet = null;
     this.showSetupDialog = false;
@@ -1369,10 +1377,22 @@ export class ToolsView extends LitElement {
     this.editingPolicy = null;
   }
 
-  private async loadData(setRead?: Promise<ToolSet[]>): Promise<void> {
+  private _clearPreset = (): void => {
+    this.presetReady = false;
+    this.accessServer = null;
+    this.suggestRulesFor = null;
+    this.accessError = '';
+  };
+
+  private async loadData(
+    setRead?: Promise<ToolSet[]>,
+    forPreset = false
+  ): Promise<void> {
+    if (forPreset) invalidateUserProfileCache();
+    this.presetReady = false;
     const generation = ++this.toolsLoadGeneration;
     // A refresh must not join reads started before this one.
-    const cache = generation > 1 ? 'no-store' : undefined;
+    const cache = forPreset || generation > 1 ? 'no-store' : undefined;
     const choices = (
       setRead ??
       (this.selectedToolSet
@@ -1447,7 +1467,7 @@ export class ToolsView extends LitElement {
             return tools;
           }),
           getMCPServers({ cache }).catch(() => null),
-          getApprovalWorkflows().catch(() => this.approvalPolicies),
+          getApprovalWorkflows(cache).catch(() => null),
           getFeatures().catch(() => ({ features: this.features })),
           getUserProfile().catch(() => null),
           toolSetRequest<MemberAccess>('/mine', 'GET', undefined, cache).catch(
@@ -1506,6 +1526,14 @@ export class ToolsView extends LitElement {
         }
       }
       const previousSlug = this.assignments[0]?.slug;
+      if (
+        this.currentUser &&
+        (!sameMember(this.currentUser, currentUser) ||
+          currentUser?.enroll_only ||
+          !canWriteToolRules(currentUser?.permissions))
+      ) {
+        this._clearPreset();
+      }
       this.currentUser = currentUser;
       this.memberAccess = member ? access : null;
       if (
@@ -1553,8 +1581,8 @@ export class ToolsView extends LitElement {
         ...tool,
         schema: {},
       })) as ToolWithRules[];
-      this.mcpSetupInventoryReady = servers !== null;
-      this.mcpServers = (servers ?? []).filter(
+      this.mcpSetupInventoryReady = Array.isArray(servers);
+      this.mcpServers = (Array.isArray(servers) ? servers : []).filter(
         (server: MCPServer) => member || server.connection_mode !== 'per_member'
       );
       for (const server of this.mcpServers) {
@@ -1926,7 +1954,7 @@ export class ToolsView extends LitElement {
     this._watchReview(server);
     this.accessServer = server;
     this.codeModeServerId = null;
-    if (this.presetOnly) {
+    if (presetOnly) {
       void this.loadData(undefined, true);
       return;
     }
@@ -2211,9 +2239,7 @@ export class ToolsView extends LitElement {
   /** After a successful write, retry only the read until the rules are visible. */
   private async _reloadPreset(server: MCPServer): Promise<void> {
     const saved = this.presetSaved;
-    const review = this.review;
-    if (!review) return;
-    const generation = await this._readInventory(review);
+    await this.loadData(undefined, true);
     if (
       review !== this.review ||
       generation !== this.toolsLoadGeneration ||
@@ -2272,15 +2298,10 @@ export class ToolsView extends LitElement {
     const stillOpen = (): boolean => {
       if (
         !this.isConnected ||
-        review !== this.review ||
         target !== (this.accessServer ?? this.suggestRulesFor?.server)
       )
         return false;
-      if (
-        !review.current ||
-        !reviewer ||
-        reviewer !== getConsoleAuthIdentity()
-      ) {
+      if (!reviewer || reviewer !== getConsoleAuthIdentity()) {
         this._clearPreset();
         return false;
       }
@@ -2290,7 +2311,9 @@ export class ToolsView extends LitElement {
     this.checkingPreset = true;
     this.accessError = '';
     try {
-      const generation = await this._readInventory(review);
+      const check = this.loadData(undefined, true);
+      const generation = this.toolsLoadGeneration;
+      await check;
       if (!stillOpen() || generation !== this.toolsLoadGeneration) return;
       const current = this.mcpServers.find((row) => row.id === server.id);
       const tools = current ? this._presetTools(current) : [];

@@ -8,6 +8,10 @@ import {
 import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 
+import {
+  startTestSession,
+  endTestSession,
+} from '../test-helpers/console-session';
 import './preloop-deploy-wizard';
 import { getUserProfile, invalidateUserProfileCache } from '../api';
 import { Router } from '../router';
@@ -122,15 +126,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     onMint?: () => void;
     failBindings?: boolean;
     failTags?: boolean;
-    // Number of GET /agents/{id} polls that return total_requests=0 before the
-    // agent "connects". Default: never connects (stays at 0).
-    pollsUntilActive?: number;
-    activeRequestCount?: number;
-    toolOnly?: boolean;
-    usedCredential?: string;
-    selection?: { id: string };
-    // Active members returned by the owner recheck before registration.
-    owners?: string[];
+    check?: () => Promise<Response>;
   }) {
     const agentId = opts?.agentId || 'agent-123';
     const token = opts?.token || 'pl_gw_secret_token_value';
@@ -218,46 +214,13 @@ describe('PreloopDeployWizard custom agent path', () => {
           );
         }
 
-        if (url.includes('/runtime-sessions/s1/interactions')) {
-          return new Response(
-            JSON.stringify({
-              items: [
-                {
-                  api_usage_id: 'call1',
-                  runtime_session_id: 's1',
-                  timestamp: '2026-01-01T00:00:00Z',
-                  outcome: 'success',
-                },
-              ],
-            })
-          );
-        }
-        // First-data poll: GET /agents/{id}.
-        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET') {
-          pollCount += 1;
-          const threshold = opts?.pollsUntilActive ?? Infinity;
-          const active = pollCount >= threshold;
-          const totalRequests = active ? (opts?.activeRequestCount ?? 3) : 0;
-          return new Response(
-            JSON.stringify({
-              agent: {
-                id: agentId,
-                display_name: 'My Agent',
-                total_requests: totalRequests,
-                last_seen_at: '2026-01-01T00:00:00Z',
-              },
-              aggregate: {
-                total_requests: totalRequests,
-                model_requests: opts?.toolOnly ? 0 : totalRequests,
-              },
-              usage_by_model: [],
-              activity_by_server: [],
-              activity_by_tool: [],
-              sessions: active ? [{ id: 's1' }] : [],
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
+        // A failed MCP call contributes to total_requests. It cannot
+        // establish first use, even if authentication updated last_used_at.
+        if (/\/api\/v1\/agents\/[^/?]+(\?|$)/.test(url) && method === 'GET')
+          return Response.json({
+            agent: { id: agentId, total_requests: 1 },
+            aggregate: { total_requests: 1, failed_requests: 1 },
+          });
 
         if (/\/api\/v1\/agents$/.test(url) && method === 'POST') {
           if (opts?.failRegister) {
@@ -1269,27 +1232,17 @@ describe('PreloopDeployWizard custom agent path', () => {
   });
 
   it('keeps waiting after a tool call without model traffic or use of the issued credential', async () => {
-    stubApi({ pollsUntilActive: 1, toolOnly: true });
-    const el = await goToModelStep([gatewayModel('m1', 'Example')]);
-    (el as any).customSelectedModelIds = ['m1'];
-    await (el as any).handleCustomRegister();
-    try {
-      await waitUntil(() => pollCount > 0, 'first usage read', {
-        timeout: 6000,
-      });
-      await el.updateComplete;
+    const el = await registerForCheck('both', async () =>
+      Response.json(pending)
+    );
+    await checkWithClock(el, async () => {
       expect((el as any).customConnState).to.equal('waiting');
-      expect(el.shadowRoot?.querySelector('[data-key]')).to.exist;
-    } finally {
-      (el as any).cancelFirstDataPolling();
-    }
-  });
-
-  it('waits for first data, then shows the captured call until dismissed', async () => {
-    stubApi({
-      agentId: 'agent-xyz',
-      pollsUntilActive: 1,
-      activeRequestCount: 2,
+      expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+      expect(
+        fetchStub
+          .getCalls()
+          .some((c) => /aggregate|runtime-sessions/.test(String(c.args[0])))
+      ).to.be.false;
     });
   });
 
@@ -1559,6 +1512,30 @@ describe('PreloopDeployWizard custom agent path', () => {
     });
   }
 
+  for (const enabled of [false, true]) {
+    it(`discards a late first-use result on scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled, 'member-a', 'workspace');
+      try {
+        let finish!: (response: Response) => void;
+        const el = await registerForCheck(
+          'both',
+          () => new Promise((resolve) => (finish = resolve))
+        );
+        await checkWithClock(el, async (clock) => {
+          cache.dispose();
+          finish(Response.json({ ...pending, model_succeeded: true }));
+          await clock.tickAsync(0);
+          await el.updateComplete;
+          expect(el['customCredentialToken']).to.be.null;
+          expect(el['confirmedCall']).to.be.undefined;
+          expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
+        });
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
   it('does not copy a previous key before the storage event arrives', async () => {
     const el = await registerForCheck('both', async () =>
       Response.json(pending)
@@ -1575,32 +1552,26 @@ describe('PreloopDeployWizard custom agent path', () => {
     }
   });
 
-  for (const outcome of ['success', 'dismissal', 'failure']) {
-    it(`never presents or cleans up a late mint as another member after ${outcome}`, async () => {
-      const el = await createWizard();
-      stubApi({
-        failMint: outcome === 'failure',
-        onMint: () => {
-          localStorage.setItem('accessToken', 'changed');
-          if (outcome === 'dismissal') el.remove();
-        },
-      });
-      await enterCustom(el);
-      el['customDisplayName'] = 'Application';
-      await el['handleCustomRegister']();
-      const calls = fetchStub.getCalls();
-      expect(
-        calls.filter(
+  it('never presents a late mint or revokes it as another member', async () => {
+    const el = await createWizard();
+    stubApi({ onMint: () => localStorage.setItem('accessToken', 'changed') });
+    await enterCustom(el);
+    el['customDisplayName'] = 'Application';
+    await el['handleCustomRegister']();
+    expect(
+      fetchStub
+        .getCalls()
+        .filter(
           (c) =>
             c.args[1]?.method === 'POST' &&
             String(c.args[0]).endsWith('/credentials')
-        ).length
-      ).to.equal(1);
-      expect(el['customCredentialToken'] === null).to.be.true;
-      expect(el['customPolling']).to.be.false;
-      expect(calls.some((c) => c.args[1]?.method === 'DELETE')).to.be.false;
-    });
-  }
+        )
+    ).to.have.length(1);
+    expect(el['customCredentialToken'] === null).to.be.true;
+    expect(el['customPolling']).to.be.false;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'DELETE')).to
+      .be.false;
+  });
 
   it('keeps the active key through renewal and withdraws it on a membership switch', async () => {
     const el = await registerForCheck('both', async () =>

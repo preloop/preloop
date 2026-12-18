@@ -1,6 +1,7 @@
 import { memberToken, renewMember } from '../../../test-helpers/member-token';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from '../../../test-helpers/member-token';
 import { invalidateApiCaches } from '../../../api';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import './roles-view';
@@ -11,7 +12,7 @@ describe('Role definitions', () => {
   let manager = true;
   beforeEach(() => {
     invalidateApiCaches();
-    localStorage.setItem('accessToken', 'test');
+    localStorage.setItem('accessToken', memberToken(1));
     entitled = manager = true;
     fetch = sinon
       .stub(window, 'fetch')
@@ -105,6 +106,79 @@ describe('Role definitions', () => {
     invalidateApiCaches('refresh');
     await waitUntil(() => root.textContent!.includes('unavailable'));
     form.dispatchEvent(new SubmitEvent('submit'));
+    expect(fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
+      .false;
+  });
+
+  for (const outcome of ['same', 'switched', 'refused', 'changed'] as const) {
+    it(
+      'checks the exact membership and grants after step-up: ' + outcome,
+      async () => {
+        const root = await mount();
+        root.querySelector<HTMLElement>('[data-edit]')!.click();
+        await waitUntil(() => !!root.querySelector('form'));
+        const writes: string[] = [];
+        fetch.withArgs('/api/v1/roles/two').callsFake(async (_, options) => {
+          writes.push(options.body);
+          return writes.length === 1
+            ? Response.json(
+                { detail: { code: 'step_up_required', methods: ['totp'] } },
+                { status: 401 }
+              )
+            : Response.json({});
+        });
+        const prompt = sinon
+          .stub(StepUpDialog.prototype, 'ask')
+          .callsFake(async () => {
+            localStorage.setItem('accessToken', memberToken(2));
+            if (outcome !== 'same') {
+              fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+                outcome === 'refused'
+                  ? Response.json({}, { status: 403 })
+                  : Response.json({
+                      id: 'member',
+                      account_id: 'account',
+                      person_id: outcome === 'switched' ? 'other' : 'person',
+                      permissions:
+                        outcome === 'changed'
+                          ? ['view_users', 'view_policies']
+                          : [
+                              'view_users',
+                              'view_policies',
+                              'view_tools',
+                              'manage_tools',
+                            ],
+                    })
+              );
+            }
+            return true;
+          });
+        try {
+          root.querySelector('form')!.requestSubmit();
+          await waitUntil(
+            () => prompt.calledOnce && !root.querySelector('form')
+          );
+          expect(writes).to.have.length(outcome === 'same' ? 2 : 1);
+          if (outcome === 'same') expect(writes[1]).to.equal(writes[0]);
+          else expect(root.querySelector('[data-edit]')).to.be.null;
+        } finally {
+          prompt.restore();
+          document.querySelector('step-up-dialog')?.remove();
+        }
+      }
+    );
+  }
+
+  it('withdraws the editor when the fresh profile is refused before a save', async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    fetch
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => root.textContent!.includes('Access changed'));
+    expect(root.querySelector('form, [data-edit]')).to.be.null;
     expect(fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
       .false;
   });

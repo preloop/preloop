@@ -3011,9 +3011,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             ),
         )
 
-        # The setup wizard needs model traffic before tool calls are counted.
         return _with_mcp_usage(
-            {**aggregate, "model_requests": aggregate["total_requests"]},
+            aggregate,
             _mcp_usage(db, account_id, [agent_id], start_date, end_date).get(agent_id),
         )
 

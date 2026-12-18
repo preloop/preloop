@@ -1,7 +1,4 @@
-import {
-  getConsoleAuthIdentity,
-  getConsoleReaderIdentity,
-} from './utils/console-auth-identity';
+import { getConsoleAuthIdentity } from './utils/console-auth-identity';
 import { measureSession } from './utils/session-timing';
 import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
@@ -194,11 +191,7 @@ export function currentUserProfile(): UserProfile | null {
  */
 const inFlightGets = new Map<
   string,
-  {
-    token: string | null;
-    profileScope?: UserProfile | number;
-    request: Promise<Response>;
-  }
+  { token: string | null; request: Promise<Response> }
 >();
 
 /**
@@ -369,20 +362,34 @@ export function isTokenRefresh(event: Event): boolean {
   );
 }
 
+/** A renewal can retain a UI session only for the same recognized membership. */
+export function sameTokenMembership(
+  previous: string | null,
+  next: string | null
+): boolean {
+  return (
+    tokenSubject(previous) !== null &&
+    tokenSubject(next) !== null &&
+    getConsoleAuthIdentity(previous) === getConsoleAuthIdentity(next)
+  );
+}
+
+function notifyTokenChange(previous: string | null, next: string | null): void {
+  const refresh = sameTokenMembership(previous, next);
+  window.dispatchEvent(
+    new CustomEvent('auth-change', {
+      bubbles: true,
+      composed: true,
+      detail: refresh ? { reason: 'refresh' } : undefined,
+    })
+  );
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
-    // Notify the app when the accessToken is changed by another tab. Another
-    // tab's refresh keeps the same subject; anything else is a new identity.
-    if (event.key === 'accessToken') {
-      const old = tokenSubject(event.oldValue);
-      const refresh = old !== null && old === tokenSubject(event.newValue);
-      window.dispatchEvent(
-        new CustomEvent('auth-change', {
-          bubbles: true,
-          composed: true,
-          detail: refresh ? { reason: 'refresh' } : undefined,
-        })
-      );
+    // Notify the app when the accessToken is changed by another tab
+    if (event.key === 'accessToken' || event.key === null) {
+      notifyTokenChange(event.oldValue, event.newValue);
     }
   });
   window.addEventListener('auth-change', (event) => {
@@ -489,10 +496,13 @@ async function refreshToken(
   const accessToken = localStorage.getItem('accessToken');
   refreshPromise = (async (): Promise<RefreshResult> => {
     try {
-      const current = (): boolean =>
-        session === sessionEpoch &&
-        localStorage.getItem('accessToken') === accessToken &&
-        localStorage.getItem('refreshToken') === refreshTokenValue;
+      const previous = localStorage.getItem('accessToken');
+      const refreshTokenValue = localStorage.getItem('refreshToken');
+      if (!refreshTokenValue) {
+        console.error('No refresh token available');
+        endSessionAndRedirect();
+        return { token: null, terminal: true };
+      }
 
       let response: Response | null = null;
       try {
@@ -533,20 +543,18 @@ async function refreshToken(
       }
 
       const data = await response.json();
-      if (!current()) return { token: null, terminal: false };
+      // A newer sign-in or logout can win while reading the response body.
+      if (
+        localStorage.getItem('accessToken') !== previous ||
+        localStorage.getItem('refreshToken') !== refreshTokenValue
+      ) {
+        return { token: null, terminal: false };
+      }
       localStorage.setItem('accessToken', data.access_token);
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        // Dispatch to current window. A refresh keeps the same person, so
-        // listeners may keep what they show (see isTokenRefresh).
-        window.dispatchEvent(
-          new CustomEvent('auth-change', {
-            bubbles: true,
-            composed: true,
-            detail: { reason: 'refresh' },
-          })
-        );
+        notifyTokenChange(previous, data.access_token);
       }
 
       return { token: data.access_token, terminal: false };
@@ -608,6 +616,8 @@ export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
   /** A superseded operation must not be replayed after authentication. */
   isCurrent?: () => boolean;
+  /** A reviewed write must not be replayed under a refreshed session. */
+  retryAuth?: boolean;
 }
 
 /**
@@ -772,6 +782,8 @@ export async function fetchWithAuth(
     !options.body &&
     !options.signal &&
     !options.isCurrent &&
+    !options.verifySession &&
+    options.retryAuth !== false &&
     !options.headers &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store';
@@ -785,20 +797,15 @@ export async function fetchWithAuth(
     const pending = inFlightGets.get(key);
     // A cross-tab storage event can arrive after this request starts.
     const token = localStorage.getItem('accessToken');
-    // A profile can renew without token rotation. Distinguish invalidations
-    // even while the next profile is still being fetched.
-    const profileScope = options.profileScoped
-      ? (currentUserProfile() ?? userProfileEpoch)
-      : undefined;
-    if (pending?.token === token && pending.profileScope === profileScope) {
+    if (pending?.token === token) {
       return (await pending.request).clone();
     }
-    const request = performFetchWithAuth(url, options, token).finally(() => {
+    const request = performFetchWithAuth(url, options).finally(() => {
       if (inFlightGets.get(key)?.request === request) {
         inFlightGets.delete(key);
       }
     });
-    inFlightGets.set(key, { token, profileScope, request });
+    inFlightGets.set(key, { token, request });
     // The first caller gets a clone too, so every caller reads its own body.
     return (await request).clone();
   }
@@ -848,12 +855,19 @@ async function performFetchWithAuth(
   accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
-  const { passive: isPassive, isCurrent, ...options } = requested;
+  const {
+    passive: isPassive,
+    isCurrent,
+    retryAuth = true,
+    ...options
+  } = requested;
   const passive = isPassive === true;
   // A response can arrive before abort while its body is still being parsed.
   const current = (): boolean =>
-    !options.signal?.aborted && (!isCurrent || isCurrent());
-  let accessToken = localStorage.getItem('accessToken');
+    session === sessionEpoch &&
+    !options.signal?.aborted &&
+    (!isCurrent || isCurrent());
+  const accessToken = localStorage.getItem('accessToken');
 
   if (!accessToken) {
     // This case should ideally not be hit if the app is correctly protecting routes
@@ -890,63 +904,33 @@ async function performFetchWithAuth(
   let response = overviewResponse ?? (await fetch(url, options));
 
   if (!current()) return response;
-  if (response.status === 401) {
-    if (session !== sessionEpoch) return response;
+  if (response.status === 401 && retryAuth) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
-    let isUpstreamGatewayError = false;
-    try {
-      const errorData = await response.clone().json();
-      if (session !== sessionEpoch) return response;
-      if (errorData?.detail?.code === 'step_up_required') {
-        if (passive) return response;
-        const { requestStepUp } = await import('./components/step-up-dialog');
-        if (!current()) return response;
-        if (await requestStepUp(errorData.detail.methods || ['enroll'])) {
-          if (!current()) return response;
-          headers.set(
-            'Authorization',
-            `Bearer ${localStorage.getItem('accessToken')}`
-          );
-          // A second refusal is returned to the original caller, never retried.
-          return fetch(url, { ...options, headers });
-        }
-        return response;
-      }
-      if (
-        !token ||
-        !current() ||
-        !sameTokenMembership(accessToken, token) ||
-        localStorage.getItem('accessToken') !== token
-      )
-        return response;
-      if (errorData && typeof errorData === 'object' && 'error' in errorData) {
-        isUpstreamGatewayError = true;
-      }
-    } catch (e) {
-      // Ignore parse errors, assume it's a normal access token expiration
-    }
+    const errorData = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (!current()) return response;
 
-    if (isUpstreamGatewayError || !current()) {
-      return response;
-    }
-
-    // If another tab or process already refreshed the token, use the new one directly
-    const currentToken = localStorage.getItem('accessToken');
-    // Cross-tab storage events can arrive after this response.
-    if (isCurrent && currentToken !== accessToken) return response;
-    if (currentToken && currentToken !== accessToken) {
-      headers.set('Authorization', `Bearer ${currentToken}`);
-      options.headers = headers;
+    // Storage can change before the corresponding event. Pin the renewed
+    // membership through any asynchronous role or principal check.
+    const retryWith = async (token: string | null): Promise<Response> => {
+      if (!token || !current() || !sameTokenMembership(accessToken, token))
+        return response;
+      if (verifySession && !(await verifySession())) return response;
+      if (!current() || localStorage.getItem('accessToken') !== token)
+        return response;
+      headers.set('Authorization', `Bearer ${token}`);
+      // A second refusal goes to the caller without another retry.
       return fetch(url, options);
     };
     if (errorData?.detail?.code === 'step_up_required') {
-      const unchanged = (): boolean =>
-        localStorage.getItem('accessToken') === accessToken &&
-        localStorage.getItem('refreshToken') === originalRefresh;
-      if (passive || !unchanged()) return response;
+      if (passive || localStorage.getItem('accessToken') !== accessToken)
+        return response;
       const { requestStepUp } = await import('./components/step-up-dialog');
-      if (!current() || !unchanged()) return response;
+      if (!current() || localStorage.getItem('accessToken') !== accessToken)
+        return response;
       if (!(await requestStepUp(errorData.detail.methods || ['enroll'])))
         return response;
       return retryWith(localStorage.getItem('accessToken'));
@@ -959,13 +943,14 @@ async function performFetchWithAuth(
     )
       return response;
 
+    const currentToken = localStorage.getItem('accessToken');
+    if (!currentToken || (isCurrent && currentToken !== accessToken))
+      return response;
+    if (currentToken !== accessToken) return retryWith(currentToken);
+
     const refreshResult = await refreshToken();
-    if (!current()) return response;
-    if (refreshResult.token) {
-      headers.set('Authorization', `Bearer ${refreshResult.token}`);
-      options.headers = headers;
-      // Retry the request with the new token
-      response = await fetch(url, options);
+    if (refreshResult.token && current()) {
+      response = await retryWith(refreshResult.token);
     } else if (refreshResult.terminal) {
       // Refresh token definitively rejected; refreshToken() already cleared
       // storage and redirected to /login.

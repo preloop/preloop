@@ -21,10 +21,6 @@ export class StepUpDialog extends LitElement {
   private generation = 0;
   private activeSession?: () => boolean;
 
-  get sessionCurrent(): boolean {
-    return !!this.activeSession?.();
-  }
-
   static styles = [
     consoleDialogStyles,
     css`
@@ -90,7 +86,7 @@ export class StepUpDialog extends LitElement {
 
   private async verify(method: 'totp' | 'passkey'): Promise<void> {
     if (this.busy) return;
-    if (!this.sessionCurrent) return this.finish(false);
+    if (!this.activeSession?.()) return this.finish(false);
     this.busy = true;
     this.error = '';
     const generation = this.generation;
@@ -106,17 +102,13 @@ export class StepUpDialog extends LitElement {
           throw new Error('Could not read the current account.');
         const user = await response.json();
         if (generation !== this.generation) return;
-        if (!this.sessionCurrent) return this.finish(false);
-        data = await signInWithPasskey(
-          user.account_id,
-          true,
-          () => generation === this.generation && this.sessionCurrent
-        );
+        if (!this.activeSession?.()) return this.finish(false);
+        data = await signInWithPasskey(user.account_id, true);
       }
       if (generation !== this.generation) return;
       // A late proof must never restore a signed-out or superseded session.
       if (
-        !this.sessionCurrent ||
+        !this.activeSession?.() ||
         !sameTokenMembership(
           localStorage.getItem('accessToken'),
           data.access_token

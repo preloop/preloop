@@ -1,6 +1,10 @@
 import { memberToken, renewMember } from '../../test-helpers/member-token';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  startTestSession,
+  endTestSession,
+} from '../../test-helpers/console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -114,6 +118,7 @@ describe('Shared rule page', () => {
   }
   afterEach(() => {
     resetConsolePreferencesForTest();
+    resetConfirmDialogForTests();
     fetch.restore();
     go.restore();
     localStorage.clear();
@@ -262,6 +267,7 @@ describe('Shared rule page', () => {
         setNewConsoleForTest(modern);
         overrides['auth/users/me'] = {
           id: 'member',
+          account_id: 'account',
           permissions: [
             'manage_tools',
             'view_tools',
@@ -798,6 +804,64 @@ describe('Shared rule page', () => {
       expect(go.called).to.be.false;
     });
   }
+  for (const enabled of [false, true]) {
+    it(`retires a proposal after scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled);
+      try {
+        reader(['view_approvals']);
+        const page = await mount(url + '&editor=advanced&step=check');
+        const submit =
+          page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+        expect(submit.textContent).to.contain('Propose change');
+        cache.dispose();
+        submit.click();
+        await settled(page);
+        expect(writes()).to.deep.equal([]);
+        expect(page.shadowRoot!.textContent).not.to.contain('proposal-one');
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('retires the advanced proposal when the same host opens the native editor', async () => {
+    startTestSession(true);
+    try {
+      reader(['view_approvals']);
+      const page = await mount(url + '&editor=advanced&step=check');
+      const submit =
+        page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+      expect(submit.textContent).to.contain('Propose change');
+      enter(page, url);
+      submit.click();
+      await page.updateComplete;
+      expect(page.shadowRoot!.querySelector('write-rule')).to.exist;
+      expect(page['ready']).to.be.false;
+      expect(writes()).to.deep.equal([]);
+    } finally {
+      endTestSession();
+    }
+  });
+
+  it('keeps a different account out of a shared editor on first load', async () => {
+    startTestSession(true, 'reader', 'other');
+    try {
+      reader(['view_approvals']);
+      const page = await fixture<ToolRulePage>(
+        html`<tool-rule-page></tool-rule-page>`
+      );
+      enter(page, url + '&editor=advanced&step=check');
+      await waitUntil(() =>
+        page.shadowRoot!.textContent!.includes('session changed')
+      );
+      expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+      expect(fetch.getCalls().some((c) => String(c.args[0]).endsWith('/tools')))
+        .to.be.false;
+    } finally {
+      endTestSession();
+    }
+  });
+
   it('rejects a renewed write instead of replaying the old edit as another user', async () => {
     reader(['view_approvals']);
     const page = await mount(url + '&step=check');
@@ -1387,7 +1451,10 @@ describe('Shared rule page', () => {
       overrides['policies/model-io-rules'] = { rules: [] };
       overrides['policies/proposals'] = refused
         ? Response.json({ detail: 'Review unavailable' }, { status: 403 })
-        : { id: 'pending', status: 'pending' };
+        : Response.json(
+            { id: 'proposal-one', status: 'pending' },
+            { status: 201 }
+          );
       const page = await mount('draft=model&step=when');
       const root = page.shadowRoot!;
       await waitUntil(() => !!root.querySelector('[data-detector]'));
@@ -1404,7 +1471,12 @@ describe('Shared rule page', () => {
         await waitUntil(() => root.textContent!.includes('Review unavailable'));
         expect(go.called).to.be.false;
       } else {
-        expect(await saved('/policies/proposals')).to.include({
+        await settled(page);
+        expect(root.textContent).to.include('Pending review');
+        expect(root.textContent).to.include('proposal-one');
+        expect(root.textContent).to.include('The live policy is unchanged');
+        expect(go.called).to.be.false;
+        expect(proposalBody()).to.include({
           op: 'add',
           model_id: 'flag-injection',
         });

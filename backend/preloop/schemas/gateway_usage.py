@@ -832,7 +832,6 @@ class GatewayUsageByAgent(BaseModel):
 class ManagedAgentUsageAggregate(BaseModel):
     """Historical usage aggregate across all sessions for one managed agent."""
 
-    model_requests: int = 0
     session_count: int = 0
     total_requests: int = 0
     successful_requests: int = 0

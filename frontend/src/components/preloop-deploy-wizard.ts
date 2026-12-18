@@ -1,3 +1,4 @@
+import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import {
@@ -82,6 +83,15 @@ function assignmentScope(set: ToolSet): string {
       )
       .sort(),
   ]);
+}
+
+interface SetupReceipt {
+  agentId: string;
+  ownerId?: string | null;
+  credentialId: string;
+  keyId?: string;
+  issuedAt?: string;
+  usage: AgentUsage;
 }
 
 // A durable MCP credential may have no runtime session or metered requests.
@@ -408,6 +418,16 @@ export class PreloopDeployWizard extends LitElement {
   private cliGeneration = 0;
   private registrationGeneration = 0;
   private readonly setupSession = currentConsoleSession();
+  private readonly setupIdentity = getConsoleAuthIdentity();
+
+  private get sameIssuer(): boolean {
+    return (
+      !!this.setupIdentity &&
+      this.setupIdentity === getConsoleAuthIdentity() &&
+      !this.setupSession?.cache.disposed
+    );
+  }
+
   private releaseSetup?: () => void;
   @state() private setupAllowed?: boolean;
   private choicesReady = false;
@@ -823,7 +843,6 @@ export class PreloopDeployWizard extends LitElement {
     this.customProfile = undefined;
     this.customOwners = [];
     this.resetCustomAssignment();
-    this.customCredentialId = '';
     this.customUsage = this.initialUsage;
     this.customDescription = '';
     this.customTagsInput = '';
@@ -1004,10 +1023,20 @@ export class PreloopDeployWizard extends LitElement {
     try {
       const owner = this.selectedOwner;
       const set = this.assignedSet;
-      const usage = this.customUsage;
       const description = this.customDescription.trim();
-      await this.loadCustomChoices(true);
-      if (generation !== this.registrationGeneration) return;
+      const [current, activeOwner] = await Promise.all([
+        set ? this.selectionCurrent(set).catch(() => false) : true,
+        owner ? this.ownerCurrent(owner).catch(() => false) : true,
+      ]);
+      if (!registrationCurrent()) return;
+      // Do not share a profile request that began before the assignment checks.
+      invalidateUserProfileCache();
+      const user = await getUserProfile().catch((error: unknown) => {
+        if (error instanceof ApiError && [401, 403].includes(error.status))
+          return null;
+        throw new Error('Could not verify your account. Try again.');
+      });
+      if (!registrationCurrent()) return;
       if (
         !this.assignmentReady ||
         owner?.id !== this.selectedOwner?.id ||
@@ -1035,7 +1064,7 @@ export class PreloopDeployWizard extends LitElement {
         ...(set ? { tool_set_id: set.id } : {}),
         ...(description ? { description } : {}),
       });
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       createdAgentId = agent.id;
       if (generation !== this.registrationGeneration) return;
       this.customAgentId = agent.id;
@@ -1143,7 +1172,7 @@ export class PreloopDeployWizard extends LitElement {
         if (!registrationCurrent()) return;
         this.customAgentId = null;
       }
-      if (generation !== this.registrationGeneration) return;
+      if (!registrationCurrent()) return;
       this.customError =
         error?.message || 'Failed to connect custom agent. Please try again.';
     } finally {
@@ -1180,15 +1209,15 @@ export class PreloopDeployWizard extends LitElement {
         return;
       }
       try {
-        let count = 0;
-        if (this.customUsage !== 'mcp') {
-          const detail = await getAccountAgent(agentId, {
-            lightweight: true,
-            include: ['aggregate'],
-          });
-          if (generation !== this.customGeneration) return;
-          // Completed MCP calls can include failures or another credential.
-          count = Number(detail.aggregate?.model_requests) || 0;
+        const data = await getManagedAgentCredentialFirstUse(
+          agentId,
+          receipt.credentialId,
+          controller.signal
+        );
+        if (!current()) return;
+        if (data === 'denied') {
+          this.retireSetup();
+          return;
         }
         if (Date.now() >= this.customPollDeadline) {
           this.cancelFirstDataPolling();
@@ -1721,6 +1750,7 @@ export class PreloopDeployWizard extends LitElement {
   private get setupBlocked(): boolean {
     if (
       !this.setupAllowed ||
+      !this.sameIssuer ||
       !hasPermission(this.setupSession?.permissions, 'manage_own_agents') ||
       this.initialSetId !== this.incomingId ||
       (!!this.initialSetId && !this.initialSetSlug) ||

@@ -4,18 +4,7 @@ import sinon from 'sinon';
 import './agent-detail-view.ts';
 import type { UpstreamConnections } from '../../components/upstream-connections';
 import type { AgentDetailView } from './agent-detail-view';
-import {
-  getUserProfile,
-  invalidateApiCaches,
-  invalidateUserProfileCache,
-} from '../../api';
-import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
-import {
-  getConsoleSnapshotScope,
-  readConsoleSnapshot,
-  writeConsoleSnapshot,
-} from '../../utils/console-snapshot';
+import { invalidateApiCaches } from '../../api';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
