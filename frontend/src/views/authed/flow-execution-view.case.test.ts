@@ -3,7 +3,11 @@ import sinon from 'sinon';
 
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './flow-execution-view';
 import type { FlowExecutionView } from './flow-execution-view';
@@ -180,6 +184,7 @@ describe('executionCaseSentence', () => {
 describe('FlowExecutionView in the new console', () => {
   const originalTitle = document.title;
   let fetchStub: sinon.SinonStub;
+  let profile: { id: string; account_id: string; permissions: string[] | null };
   let stubs: sinon.SinonStub[] = [];
   let retries = 0;
 
@@ -191,6 +196,7 @@ describe('FlowExecutionView in the new console', () => {
     extra?: (url: string, method: string) => Promise<Response> | null
   ): void {
     retries = 0;
+    profile = { id: 'reader', account_id: 'one', permissions };
     fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -218,9 +224,31 @@ describe('FlowExecutionView in the new console', () => {
             token_usage: {},
             estimated_cost: 0.04,
           });
-        if (url.includes('/auth/users/me')) return json({ permissions });
+        if (url.endsWith('/api/v1/flows/flow-1'))
+          return json({ id: 'flow-1', name: 'PR reviewer', is_enabled: true });
+        if (url.endsWith('/auth/users/me')) return json(profile);
         return json({ detail: 'not stubbed' }, 404);
       });
+  }
+
+  /** Publish the session only after the shell's matching profile read. */
+  async function activate(
+    id: string,
+    permissions: string[]
+  ): Promise<ConsoleReadCache> {
+    profile = { id, account_id: 'one', permissions };
+    invalidateUserProfileCache();
+    const member = await getUserProfile();
+    expect(member).to.deep.equal(profile);
+    const cache = new ConsoleReadCache({
+      person: member.id,
+      effectivePerson: member.id,
+      scope: 'account',
+      account: member.account_id,
+      accessRevision: [...permissions].sort().join(','),
+    });
+    setConsoleSession({ enabled: true, cache, permissions });
+    return cache;
   }
 
   async function mount(): Promise<{
@@ -230,14 +258,23 @@ describe('FlowExecutionView in the new console', () => {
     const view = await fixture<FlowExecutionView>(
       html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
     );
-    await waitUntil(() => view.shadowRoot!.querySelector('work-case')?.heading);
+    await waitUntil(() => {
+      const current = view.shadowRoot!.querySelector('work-case');
+      expect(current?.noAccess, 'run access was withdrawn during mount').not.to
+        .be.ok;
+      return current?.heading && (!current.loading || current.error);
+    }, 'run case did not load');
     const frame = view.shadowRoot!.querySelector('work-case')!;
-    await waitUntil(
-      () => !frame.loading || frame.error,
-      'run case did not load'
-    );
     await frame.updateComplete;
     return { view, frame };
+  }
+
+  async function dialog(): Promise<HTMLElement> {
+    await waitUntil(() => {
+      const host = document.body.querySelector('confirm-dialog');
+      return host?.shadowRoot?.querySelector('sl-dialog[open]');
+    }, 'confirmation did not open');
+    return document.body.querySelector('confirm-dialog')!;
   }
 
   beforeEach(() => {
@@ -251,6 +288,7 @@ describe('FlowExecutionView in the new console', () => {
   });
 
   afterEach(() => {
+    resetConfirmDialogForTests();
     document.title = originalTitle;
     setConsoleSession(null);
     fetchStub?.restore();
@@ -378,22 +416,6 @@ describe('FlowExecutionView in the new console', () => {
     it(
       'removes an old decision without taking focus when refresh is ' + refresh,
       async () => {
-        const cache = new ConsoleReadCache({
-          person: 'reader',
-          effectivePerson: 'reader',
-          scope: 'account',
-          account: 'one',
-          accessRevision: '1',
-        });
-        setConsoleSession({
-          enabled: true,
-          cache,
-          permissions: ['view_flows', 'view_approvals'],
-        });
-        await cache.read(
-          { resource: 'run-case', filters: { id: 'exec-1' } },
-          async () => linkedCase()
-        ).refresh;
         let finish!: (response: Response) => void;
         const pending = new Promise<Response>((resolve) => {
           finish = resolve;
@@ -401,6 +423,14 @@ describe('FlowExecutionView in the new console', () => {
         stubFetch(execution(), runCase(), undefined, null, (url) =>
           url.endsWith('/cases/run/exec-1') ? pending : null
         );
+        const cache = await activate('reader', [
+          'view_flows',
+          'view_approvals',
+        ]);
+        await cache.read(
+          { resource: 'run-case', filters: { id: 'exec-1' } },
+          async () => linkedCase()
+        ).refresh;
         const { frame } = await mount();
         expect(text(frame.shadowRoot)).to.include('Approved once');
         const flow = frame.shadowRoot!.querySelector<HTMLElement>(
@@ -491,37 +521,30 @@ describe('FlowExecutionView in the new console', () => {
   });
 
   it('drops the old cost and reloads a still-visible run after revocation', async () => {
-    const activate = (accessRevision: string, permissions: string[]) => {
-      const cache = new ConsoleReadCache({
-        person: 'viewer',
-        effectivePerson: 'viewer',
-        scope: 'account',
-        account: 'one',
-        accessRevision,
-      });
-      setConsoleSession({ enabled: true, cache, permissions });
-    };
-    activate('1', ['view_flows', 'view_cost']);
     stubFetch(execution(), runCase());
+    await activate('viewer', ['view_flows', 'view_cost']);
     const { view, frame } = await mount();
     await waitUntil(() => text(frame.shadowRoot).includes('Open Spend'));
     fetchStub.resetHistory();
-    activate('2', ['view_flows']);
-    await waitUntil(() =>
-      fetchStub
-        .getCalls()
-        .some((c) => String(c.args[0]).endsWith('/cases/run/exec-1'))
+    await activate('viewer', ['view_flows']);
+    const reads = (suffix: string) =>
+      fetchStub.getCalls().filter((c) => String(c.args[0]).endsWith(suffix));
+    await waitUntil(
+      () =>
+        reads('/cases/run/exec-1').length === 1 &&
+        reads('/executions/exec-1').length === 1 &&
+        !view['metadataRefreshRunning'],
+      'the restricted case and detail were not reloaded'
     );
-    await waitUntil(() => view.shadowRoot!.querySelector('work-case')?.heading);
-    const fresh = view.shadowRoot!.querySelector('work-case')!;
-    await fresh.updateComplete;
-    expect(text(fresh.shadowRoot)).to.contain('Calls');
-    expect(text(fresh.shadowRoot) + text(view.shadowRoot)).not.to.match(
+    await view.updateComplete;
+    await frame.updateComplete;
+    expect(view.shadowRoot!.querySelector('work-case')).to.equal(frame);
+    expect(frame.heading).to.be.ok;
+    expect(text(frame.shadowRoot)).to.contain('Calls');
+    expect(text(frame.shadowRoot) + text(view.shadowRoot)).not.to.match(
       /not metered|Open Spend|\$0\.04/i
     );
-    expect(
-      fetchStub.getCalls().some((c) => String(c.args[0]).endsWith('/metrics'))
-    ).to.equal(false);
+    expect(reads('/metrics')).to.be.empty;
   });
 
   it('keeps visible activity in place while the gateway read is pending', async () => {
@@ -745,6 +768,43 @@ describe('FlowExecutionView in the new console', () => {
     );
   });
 
+  it('keeps Stop out of the menu when the selected case denies it', async () => {
+    stubFetch(
+      execution({ status: 'RUNNING', end_time: null }),
+      runCase({ status: 'RUNNING', can_stop: false, can_retry: false })
+    );
+    const { view } = await mount();
+    const menu = view.shadowRoot!.querySelector(
+      '.case-more resource-actions'
+    ) as HTMLElement & { actions: { id: string }[] };
+    expect(menu.actions.map((a) => a.id)).not.to.include('cancel');
+    expect(
+      text(view.shadowRoot!.querySelector('[slot=actions]'))
+    ).not.to.include('Stop');
+  });
+
+  it('discards a held retry when live status changes before confirmation', async () => {
+    stubFetch(execution(), runCase());
+    const { view } = await mount();
+    await waitUntil(() => view.canRetry(), 'retry needs the matching flow');
+    const settled = sinon.spy();
+    const pending = view.retryExecution().finally(settled);
+    const host = await dialog();
+    const confirm = host.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=confirm-dialog-confirm]'
+    )!;
+    view['handleWebSocketMessage']({
+      type: 'status_update',
+      execution_id: 'exec-1',
+      payload: { status: 'RUNNING' },
+    });
+    await view.updateComplete;
+    confirm.click();
+    await waitUntil(() => settled.called, 'retry did not settle');
+    await pending;
+    expect(retries).to.equal(0);
+  });
+
   it('offers Stop while running and says when nothing has reported yet', async () => {
     stubFetch(
       execution({ status: 'RUNNING', end_time: null, error_message: null }),
@@ -840,14 +900,6 @@ describe('FlowExecutionView in the new console', () => {
       return view.shadowRoot!.querySelector('[data-testid="recover-review"]')!;
     }
 
-    async function dialog(): Promise<HTMLElement> {
-      await waitUntil(() => {
-        const host = document.body.querySelector('confirm-dialog');
-        return host?.shadowRoot?.querySelector('sl-dialog[open]');
-      }, 'confirmation did not open');
-      return document.body.querySelector('confirm-dialog')! as HTMLElement;
-    }
-
     async function answer(confirm: boolean): Promise<void> {
       const host = await dialog();
       host
@@ -858,8 +910,6 @@ describe('FlowExecutionView in the new console', () => {
         )!
         .click();
     }
-
-    afterEach(() => resetConfirmDialogForTests());
 
     it('offers Recover review as the primary on a read-only review that cannot retry', async () => {
       stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
@@ -1041,30 +1091,25 @@ describe('FlowExecutionView in the new console', () => {
     });
 
     it('does not post when access is lost while asking', async () => {
-      const activate = (accessRevision: string, permissions: string[]) => {
-        const cache = new ConsoleReadCache({
-          person: 'editor',
-          effectivePerson: 'editor',
-          scope: 'account',
-          account: 'one',
-          accessRevision,
-        });
-        setConsoleSession({ enabled: true, cache, permissions });
-      };
-      activate('1', ['view_flows', 'edit_flows', 'execute_flows']);
       stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
+      await activate('editor', ['view_flows', 'edit_flows', 'execute_flows']);
       const { view } = await mountRecovery();
       recoverButton(view).click();
-      await dialog();
-      activate('2', ['view_flows']);
+      const host = await dialog();
+      const oldConfirm = host.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="confirm-dialog-confirm"]'
+      )!;
+      await activate('editor', ['view_flows']);
       await waitUntil(
         () =>
-          !document.body
-            .querySelector('confirm-dialog')
-            ?.shadowRoot?.querySelector('sl-dialog[open]'),
+          !host.shadowRoot!.querySelector('sl-dialog[open]') &&
+          view['recovery'] === 'idle',
         'the question outlived the access'
       );
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(view.shadowRoot!.querySelector('work-case')?.heading).to.be.ok;
+      expect(recoverButton(view)).not.to.exist;
+      oldConfirm.click();
+      await view.updateComplete;
       expect(recoveries).to.equal(0);
       expect(opened).to.deep.equal([]);
     });
