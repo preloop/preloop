@@ -1955,17 +1955,17 @@ describe('FlowsView', () => {
               headers: { 'Content-Type': 'application/json' },
             });
 
-          if (url.includes('/auth/users/me'))
+          if (url.endsWith('/api/v1/auth/users/me'))
             return json({
               id: 'member',
               account_id: 'account',
-              permissions: null,
+              permissions: ['view_flows'],
             });
           if (url.includes('/api/v1/flows/presets')) return json([]);
           if (url.includes('/api/v1/flows/executions')) {
             return json(url.includes('status=') ? [] : options.executions);
           }
-          if (url.includes('/api/v1/flows') && method === 'GET') {
+          if (url.includes('/api/v1/flows/summary') && method === 'GET') {
             const status = options.flowsStatus ?? 200;
             return status === 200
               ? json(FLOWS)
@@ -2107,29 +2107,44 @@ describe('FlowsView', () => {
     });
 
     it('reloads the flows when the failure card is retried', async () => {
-      const element = await renderFlows({
-        executions: [],
-        flowsStatus: 500,
-      });
-      fetchStub.restore();
-      fetchStub = stubApi({ executions: [] });
-      invalidateApiCaches();
+      const options = { executions: [], flowsStatus: 500 };
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+      try {
+        const element = await renderFlows(options);
+        const root = element.shadowRoot!;
+        const windows = () =>
+          fetchStub
+            .getCalls()
+            .map((call) => new URL(String(call.args[0]), location.origin))
+            .filter((url) => url.pathname === '/api/v1/flows/summary')
+            .map((url) => url.searchParams.get('stats_since'));
+        const since = new Date(Date.now() - 30 * 86400000).toISOString();
+        const address = location.href;
+        expect(windows()).to.deep.equal([since]);
+        expect(root.textContent).to.contain('Could not load your flows');
+        const retry = root.querySelector<HTMLElement>(
+          '.empty-card .empty-cta-btn'
+        );
+        expect(retry, 'the failure card offers a retry').to.exist;
+        expect(retry!.textContent).to.contain('Try again');
 
-      const retry = element.shadowRoot?.querySelector(
-        '.empty-card .empty-cta-btn'
-      ) as HTMLElement;
-      expect(retry, 'the failure card offers a retry').to.exist;
-      retry.click();
-      await waitUntil(
-        () => !(element as any).isLoading,
-        'Flows view did not finish reloading'
-      );
-      await element.updateComplete;
+        // The server recovers while the same authenticated reader stays put.
+        options.flowsStatus = 200;
+        retry!.click();
+        await waitUntil(
+          () => !element['isLoading'] && element.rows.length === 1
+        );
+        await element.updateComplete;
 
-      expect(element.shadowRoot?.textContent).to.not.contain(
-        'Could not load your flows'
-      );
-      expect(element.shadowRoot?.querySelector('table.flows-table')).to.exist;
+        expect(windows()).to.deep.equal([since, since]);
+        expect(location.href).to.equal(address);
+        expect(root.textContent).not.to.contain('Could not load your flows');
+        expect(root.querySelector('table.flows-table')?.textContent).to.contain(
+          FLOWS[0].name
+        );
+      } finally {
+        clock.restore();
+      }
     });
   });
 

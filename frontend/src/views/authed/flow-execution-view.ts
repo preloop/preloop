@@ -1481,6 +1481,7 @@ export class FlowExecutionView extends LitElement {
   /** Native review recovery: asking, then posting. Blocks a second click. */
   @state()
   private recovery: 'idle' | 'confirming' | 'sending' = 'idle';
+  private recoveryPrompt?: AbortController;
 
   /**
    * Clock used to render the elapsed time of a still-running execution.
@@ -1814,7 +1815,214 @@ export class FlowExecutionView extends LitElement {
   private initialGatewayRead?: AbortSignal;
   private usageRevision = 0;
   private awaitingUsage = false;
-  private treeRevision = 0;
+
+  private readonly withdrawAccess = (): void => {
+    this.accessWithdrawn = true;
+    this.access?.abort();
+    this.removeScopeListener?.();
+    this.invalidateExecutionRequests();
+    this.hasPricing = this.canViewCost = this.canViewApprovals = false;
+    this.retryAllowed = () => false;
+    this.canCheckSavedAnswer = false;
+    this.canViewSessions =
+      this.canEditFlows =
+      this.canEditTrackers =
+      this.canEditRules =
+        false;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.unsubscribeState?.();
+    this.unsubscribeState = undefined;
+    this.wsConnected = this.isLoading = false;
+    this.loadingError = 'Your access changed.';
+    this.requestUpdate();
+  };
+
+  /** A rejected execution read retires all copies of that run. */
+  private readRefused(error: unknown): boolean {
+    if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+      return false;
+    this.withdrawAccess();
+    return true;
+  }
+
+  private resolveAccess(): void {
+    this.access?.abort();
+    this.access = new AbortController();
+    const { signal } = this.access;
+    const session = currentConsoleSession();
+    const scope = (this.scope = session?.cache);
+    const membership = scope?.scope;
+    const frame = preparedConsoleFrame();
+    const member = currentUserProfile() ?? frame?.profile;
+    const login = getConsoleReaderIdentity();
+    this.accessWithdrawn = false;
+    this.removeScopeListener?.();
+    let unbindScope: (() => void) | undefined;
+    let stopProfile: (() => void) | undefined;
+    // The shell disposes the cache just before publishing its successor.
+    // Without a verified profile, keep the full reload on scope change.
+    const replaced = (): void => {
+      const profile = currentUserProfile();
+      if (!profile?.id || !profile.account_id) {
+        this.withdrawAccess();
+        return;
+      }
+      // Do not let updated() restart the run while we verify the new cache.
+      this.scope = undefined;
+      queueMicrotask(() => {
+        if (signal.aborted) return;
+        const next = currentConsoleSession();
+        if (
+          !next ||
+          !hasConsoleIdentity(profile) ||
+          next.enabled !== session?.enabled ||
+          next.cache.scope.scope !== membership?.scope ||
+          JSON.stringify(next.permissions?.slice().sort()) !==
+            JSON.stringify(profile.permissions?.slice().sort())
+        ) {
+          this.withdrawAccess();
+          return;
+        }
+        this.scope = next.cache;
+        reconcile(profile);
+        if (!signal.aborted) unbindScope = next.cache.onDispose(replaced);
+      });
+    };
+    let identity:
+      Pick<ConsoleScope, 'account' | 'person' | 'effectivePerson'> | undefined =
+      membership;
+    let rbac = Array.isArray(session?.permissions);
+    const reconcile = (user: UserProfile): void => {
+      if (
+        !identity ||
+        !hasConsoleIdentity(user) ||
+        user.permissions === undefined ||
+        !matchesConsoleReader(user) ||
+        login !== getConsoleReaderIdentity() ||
+        user.id !== identity.effectivePerson ||
+        user.account_id !== identity.account ||
+        (user.person_id ?? user.id) !== identity.person ||
+        (rbac && user.permissions === null) ||
+        !hasPermission(user.permissions, 'view_flows')
+      ) {
+        this.withdrawAccess();
+        return;
+      }
+      rbac = Array.isArray(user.permissions);
+      const allowed = this.canViewCost;
+      this.applyPermissions(user.permissions, user.is_account_owner);
+      if (allowed !== this.canViewCost) this.renewUsage();
+      else if (session?.enabled) this.loadRunCase(true);
+    };
+    unbindScope = scope?.onDispose(replaced);
+    const unbindFrame = subscribeConsolePreferences((change) => {
+      if (change === 'reset') this.withdrawAccess();
+    });
+    const unbindApi = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh' || login !== getConsoleReaderIdentity())
+        this.withdrawAccess();
+    });
+    this.removeScopeListener = () => {
+      unbindScope?.();
+      stopProfile?.();
+      unbindFrame();
+      unbindApi();
+    };
+    const access = session ?? member;
+    if (
+      (frame && !access) ||
+      member?.enroll_only ||
+      (access && !hasPermission(access.permissions, 'view_flows'))
+    ) {
+      this.withdrawAccess();
+      this.loadingError = 'You cannot see runs in this scope.';
+      return;
+    }
+    const profile = access ? Promise.resolve(access) : getUserProfile();
+    this.accessReady = profile
+      .then((user) => {
+        if (
+          signal.aborted ||
+          !this.isConnected ||
+          this.accessWithdrawn ||
+          scope?.disposed ||
+          this.scope !== scope ||
+          !user ||
+          (user.permissions !== null && !Array.isArray(user.permissions))
+        )
+          return;
+        if (
+          (!access && currentUserProfile() !== user) ||
+          ('enroll_only' in user && user.enroll_only) ||
+          !hasPermission(user.permissions, 'view_flows') ||
+          currentConsoleSession()?.cache !== scope
+        ) {
+          this.withdrawAccess();
+          return;
+        }
+        // The session has permissions but no role. Only use an owner flag
+        // from the same membership. The server verifies the actual role.
+        const owner = membership
+          ? member?.id === membership.effectivePerson &&
+            member.account_id === membership.account &&
+            member.is_account_owner
+          : 'is_account_owner' in user && user.is_account_owner;
+        this.applyPermissions(user.permissions, owner);
+        if (scope) {
+          // A malformed profile may never cause a cache replacement. Never
+          // promote a known allow-list to unrestricted OSS on such a reply.
+          stopProfile = onUserProfileRead((next) => {
+            if (
+              next.permissions === undefined ||
+              (next.id && rbac && next.permissions === null)
+            )
+              this.withdrawAccess();
+          });
+        } else if ('id' in user) {
+          identity = {
+            effectivePerson: user.id,
+            person: user.person_id ?? user.id,
+            account: user.account_id,
+          };
+          rbac = Array.isArray(user.permissions);
+          stopProfile = onUserProfileRead(reconcile);
+        }
+      })
+      .catch((error: unknown) => {
+        if (signal.aborted) return;
+        if (error instanceof ApiError && [401, 403].includes(error.status)) {
+          this.withdrawAccess();
+          return;
+        }
+        this.retryAllowed = () => false;
+        this.canCheckSavedAnswer = false;
+        this.canEditFlows =
+          this.canViewCost =
+          this.canViewApprovals =
+          this.canEditRules =
+          this.canEditTrackers =
+          this.canViewSessions =
+            false;
+      });
+  }
+
+  private applyPermissions(
+    permissions: string[] | null,
+    owner?: boolean
+  ): void {
+    this.canViewSessions = hasPermission(permissions, 'view_runtime_sessions');
+    this.retryAllowed = bindRetryAccess(permissions);
+    this.canEditFlows = hasPermission(permissions, 'edit_flows');
+    // A verified edit revocation can leave the same run and detail read live.
+    if (!this.canEditFlows) this.recoveryPrompt?.abort();
+    this.canCheckSavedAnswer =
+      owner === true || hasPermission(permissions, 'manage_account');
+    this.canEditRules = hasPermission(permissions, 'manage_policies');
+    this.canEditTrackers = hasPermission(permissions, 'edit_trackers');
+    this.canViewCost = hasPermission(permissions, 'view_cost');
+    this.canViewApprovals = hasPermission(permissions, 'view_approvals');
+  }
 
   private get showCost(): boolean {
     return (
@@ -6861,9 +7069,15 @@ ${log.payload.content}</pre>
     )
       return;
     this.recovery = 'confirming';
-    const scope = this.scope;
-    const abort = new AbortController();
-    const removeAbort = scope?.onDispose(() => abort.abort());
+    const generation = this.executionGeneration;
+    const current = () =>
+      generation === this.executionGeneration &&
+      this.matchesRun({ execution_id: id, flow_id: execution.flow_id }) &&
+      this.isConnected;
+    const prompt = (this.recoveryPrompt = new AbortController());
+    const signal = this.detailRead
+      ? AbortSignal.any([this.detailRead.signal, prompt.signal])
+      : prompt.signal;
     try {
       const confirmed = await confirmDialog({
         signal,
@@ -6881,7 +7095,8 @@ ${log.payload.content}</pre>
       // The page may have moved to another run, or lost access, meanwhile.
       if (
         !confirmed ||
-        abort.signal.aborted ||
+        signal.aborted ||
+        !current() ||
         this.executionId !== id ||
         this.execution?.id !== id ||
         !this.canRecoverReview(this.execution)
@@ -6909,8 +7124,8 @@ ${log.payload.content}</pre>
       void this.fetchExecution();
       trigger?.focus();
     } finally {
-      removeAbort?.();
-      this.recovery = 'idle';
+      if (this.recoveryPrompt === prompt) this.recoveryPrompt = undefined;
+      if (generation === this.executionGeneration) this.recovery = 'idle';
     }
   }
 
