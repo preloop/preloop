@@ -1668,6 +1668,31 @@ describe('Preloop agent panel: Ask from Find and Start', () => {
   const q = <T extends Element>(el: Element, selector: string) =>
     el.shadowRoot!.querySelector<T>(selector);
 
+  it('passes only the stored onboarding hint after an explicit proposal launch', async () => {
+    const revision = 'e'.repeat(64);
+    const snapshot = events({
+      can_propose: true,
+      onboarding_revision: revision,
+    });
+    snapshot.messages[0].text = 'Send weekly reports to Teams';
+    const activity = await fixture<PreloopAgentActivity>(
+      html`<preloop-agent-activity
+        .events=${snapshot}
+        conversation-id=${THREAD}
+      ></preloop-agent-activity>`
+    );
+    expect(q(activity, 'contribution-confirm')).to.be.null;
+    q<HTMLElement>(activity, '[data-testid=agent-propose]')!.click();
+    await activity.updateComplete;
+    const dialog = q<HTMLElement>(activity, 'contribution-confirm')!;
+    expect(Reflect.get(dialog, 'onboardingRevision')).to.equal(revision);
+    expect(Reflect.get(dialog, 'teams')).to.equal(false);
+    expect(dialog.shadowRoot!.textContent).not.to.contain(
+      snapshot.messages[0].text
+    );
+    expect(writes()).to.be.empty;
+  });
+
   async function mount(): Promise<PreloopAgentPanel> {
     return fixture<PreloopAgentPanel>(
       html`<preloop-agent-panel

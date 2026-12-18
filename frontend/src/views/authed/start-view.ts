@@ -11,21 +11,29 @@ import {
   type ConsoleOutcomes,
   type OutcomeChoice,
 } from '../../console-plan-api';
-import { loadNavigation } from '../../utils/console-preferences';
+import {
+  loadNavigation,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
 import { pageTitle } from '../../utils/page-title';
-import { currentConsoleSession } from '../../console-session';
+import { currentConsoleSession, onboardingScope } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
-import { findWords } from '../../components/agent-ask';
+import {
+  askPreloopAgent,
+  findWords,
+  ONBOARDING_UNAVAILABLE,
+  type OnboardingTarget,
+} from '../../components/agent-ask';
 import { AgentDictation } from '../../components/agent-dictation';
 import { DOCS_SITE } from '../../console-docs-search';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
+import { OUTCOME_CARDS } from '../../utils/plan-catalogue';
 import {
-  matchOutcomes,
-  OUTCOME_CARDS,
-  outcomeTitle,
-} from '../../utils/plan-catalogue';
+  canAskFromStart,
+  readOnboardingAccess,
+} from '../../utils/onboarding-conversation';
 import {
   FAILURE_COPY,
   joinDraft,
@@ -58,6 +66,11 @@ export class StartView extends LitElement {
   @state() private saving = false;
   @state() private saveError = '';
   @state() private words = '';
+  @state() private helper?: OnboardingTarget;
+  @state() private helperError = false;
+  private helperScope = '';
+  private helperCheck = 0;
+  private dictated = false;
   @state() private listening = false;
   @state() private voice: CaptureSnapshot | null = null;
   /** Dictation ended because the person left the page; shown on return. */
@@ -182,6 +195,17 @@ export class StartView extends LitElement {
         align-items: center;
         margin-top: var(--sl-spacing-x-small);
       }
+      .ask {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+        margin-top: var(--sl-spacing-small);
+      }
+      .ask .say {
+        flex: 1 1 16rem;
+        margin-top: 0;
+      }
       .say input {
         flex: 1;
         min-width: 0;
@@ -282,6 +306,7 @@ export class StartView extends LitElement {
         cache.onDispose(() => {
           this.abort.abort();
           this.scopeLost = true;
+          this.helper = undefined;
           this.ownerEmail = '';
           this.stopListening();
           this.words = '';
@@ -295,6 +320,22 @@ export class StartView extends LitElement {
         if (this.listening && this.capture.interrupt())
           this.leftDuringVoice = true;
       })
+    );
+    this.cleanup.push(
+      subscribeConsolePreferences(() => {
+        if (this.helperScope !== onboardingScope()) void this.checkHelper();
+      })
+    );
+    const withdraw = (event: Event): void => {
+      if ((event as CustomEvent<string>).detail !== this.helperScope) return;
+      this.helperCheck++;
+      this.stopListening();
+      this.helper = undefined;
+      this.helperError = true;
+    };
+    window.addEventListener(ONBOARDING_UNAVAILABLE, withdraw);
+    this.cleanup.push(() =>
+      window.removeEventListener(ONBOARDING_UNAVAILABLE, withdraw)
     );
     void this.read();
   }
@@ -323,7 +364,7 @@ export class StartView extends LitElement {
       const outcomes = await fetchOutcomes(signal);
       if (signal.aborted) return;
       this.outcomes = outcomes;
-      if (!outcomes.can_edit) this.stopListening();
+      void this.checkHelper();
       if (outcomes.landing === 'start' && outcomes.can_edit) {
         const profile = await getUserProfile().catch(() => null);
         if (
@@ -389,15 +430,73 @@ export class StartView extends LitElement {
     if (!this.abort.signal.aborted) Router.go('/console');
   }
 
+  /** Navigation may resolve after the leaf. An unavailable helper leaves the cards alone. */
+  private async checkHelper(): Promise<void> {
+    const check = ++this.helperCheck;
+    const scope = onboardingScope();
+    const { signal } = this.abort;
+    const current = () =>
+      check === this.helperCheck &&
+      !signal.aborted &&
+      scope === onboardingScope();
+    this.helper = undefined;
+    this.helperError = false;
+    this.stopListening();
+    if (this.helperScope !== scope) {
+      this.words = '';
+      this.dictated = false;
+    }
+    this.helperScope = scope;
+    if (
+      signal.aborted ||
+      this.outcomes?.can_edit !== true ||
+      !canAskFromStart(scope)
+    )
+      return;
+    try {
+      const access = await readOnboardingAccess(scope, signal);
+      if (access && current())
+        this.helper = {
+          flowId: access.flow_id,
+          modelId: access.model_id,
+          revision: access.onboarding_revision,
+        };
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (current())
+        this.helperError =
+          !status || status === 408 || status === 429 || status >= 500;
+    }
+  }
+
+  private get canAsk(): boolean {
+    return (
+      !!this.helper &&
+      this.outcomes?.can_edit === true &&
+      !this.abort.signal.aborted &&
+      canAskFromStart(this.helperScope)
+    );
+  }
+
   private onWords(value: string): void {
     if (this.voice?.phase === 'starting') this.stopListening();
     this.words = value;
+    if (!value) this.dictated = false;
   }
 
-  private applyMatches(): void {
-    const matches = matchOutcomes(this.words);
-    if (!matches.length) return;
-    this.selected = new Set([...this.selected, ...matches]);
+  private ask(): void {
+    if (!this.canAsk || this.listening) return;
+    const target = this.helper;
+    const page = location.href;
+    askPreloopAgent({
+      scope: this.helperScope,
+      fresh: true,
+      text: this.words,
+      source: this.dictated ? 'voice' : 'typed',
+      onboarding: target,
+      isCurrent: () =>
+        this.canAsk && this.helper === target && location.href === page,
+    });
   }
 
   /** Abort dictation: late words are ignored, the typed words stay. */
@@ -420,6 +519,7 @@ export class StartView extends LitElement {
       snapshot.phase === 'failed'
         ? ''
         : joinDraft(snapshot.final, snapshot.interim);
+    if (spoken && !this.listening) this.dictated = true;
     this.words = spoken
       ? joinDraft(this.draftBeforeVoice, spoken)
       : this.draftBeforeVoice;
@@ -432,7 +532,7 @@ export class StartView extends LitElement {
       return;
     }
     if (
-      this.abort.signal.aborted ||
+      !this.canAsk ||
       !window.confirm(
         'Allow dictation? Your browser may send audio to its speech service. Review the transcript before continuing.'
       )
@@ -442,7 +542,7 @@ export class StartView extends LitElement {
   }
 
   private startCapture(): void {
-    if (this.abort.signal.aborted || this.listening || this.scopeLost) return;
+    if (!this.canAsk || this.listening) return;
     this.draftBeforeVoice = this.words;
     this.leftDuringVoice = false;
     this.capture.start();
@@ -459,8 +559,7 @@ export class StartView extends LitElement {
 
   private get offerRecording(): boolean {
     return Boolean(
-      this.outcomes?.can_edit &&
-      currentConsoleSession()?.enabled &&
+      this.canAsk &&
       !this.listening &&
       this.voice?.failure !== 'denied' &&
       (!speechRecognition() || this.voice?.phase === 'failed') &&
@@ -480,6 +579,7 @@ export class StartView extends LitElement {
       this.abort.signal.aborted
     )
       return;
+    this.dictated = true;
     this.words = joinDraft(this.words, words);
     this.voice = null;
     await this.updateComplete;
@@ -550,7 +650,7 @@ export class StartView extends LitElement {
             ? 'Finishing the last words…'
             : this.leftDuringVoice
               ? 'Dictation stopped when you left the page. Review the words, or press the microphone to dictate again.'
-              : 'Review the words, edit them if needed, then select an outcome.';
+              : 'Review the words and edit them before opening the chat.';
     return html`<div
       class="hint voice"
       role="status"
@@ -561,13 +661,9 @@ export class StartView extends LitElement {
     </div>`;
   }
 
-  /**
-   * The same Find as everywhere else: local docs matches and, when the
-   * Preloop agent is available, Ask with these words as a new draft.
-   */
+  /** Docs remain usable independently, without copying a private draft into Find. */
   private searchHelp = (): void => {
-    if (!findWords(this.words.trim()))
-      window.open(DOCS_SITE, '_blank', 'noopener,noreferrer');
+    if (!findWords('')) window.open(DOCS_SITE, '_blank', 'noopener,noreferrer');
   };
 
   private renderCard(card: (typeof OUTCOME_CARDS)[number]): unknown {
@@ -592,64 +688,63 @@ export class StartView extends LitElement {
   }
 
   private renderSay(): unknown {
-    const matches = matchOutcomes(this.words);
+    if (!this.canAsk)
+      return this.helperError
+        ? html`<div class="hint" role="status">
+            Could not check chat availability.
+            <button class="look" type="button" @click=${this.checkHelper}>
+              Retry
+            </button>
+          </div>`
+        : nothing;
     const canSpeak = Boolean(speechRecognition());
     const live = this.voice?.phase === 'listening';
-    let hint: unknown =
-      'Your browser matches words to the five outcomes without a model.';
-    if (this.words.trim() && !matches.length)
-      hint = 'No matching outcome. Choose a card.';
-    else if (matches.length)
-      hint = html`Matches ${matches.map(outcomeTitle).join(', ')}.
-        <button class="look" style="margin:0" @click=${this.applyMatches}>
-          Select ${matches.length === 1 ? 'it' : 'them'}
-        </button>
-        then Continue.`;
-    return html`<label for="say">Or say what you want</label>
-      <div class="say">
-        <input
-          id="say"
-          type="text"
-          maxlength="500"
-          placeholder="Hold refunds over £100"
-          .value=${this.words}
-          ?readonly=${this.listening && this.voice?.phase !== 'starting'}
-          @input=${(e: Event) =>
-            this.onWords((e.target as HTMLInputElement).value)}
-          @keydown=${(e: KeyboardEvent) => {
-            if (e.key === 'Enter') this.applyMatches();
-          }}
-        />
-        ${
-          canSpeak
-            ? html`<button
-                class="mic"
-                type="button"
-                aria-label=${this.listening ? 'Stop dictation' : 'Dictate'}
-                aria-pressed=${live ? 'true' : 'false'}
-                @click=${this.listen}
-              >
-                <sl-icon
-                  name=${this.voice?.phase === 'starting' ? 'stop-fill' : 'mic'}
-                  aria-hidden="true"
-                ></sl-icon>
-              </button>`
-            : nothing
-        }
+    return html`<label for="say">Or ask the Preloop agent</label>
+      <div class="ask">
+        <div class="say">
+          <input
+            id="say"
+            type="text"
+            maxlength="500"
+            placeholder="How do I set up code review?"
+            aria-describedby="chat-hint"
+            .value=${this.words}
+            ?readonly=${this.listening && this.voice?.phase !== 'starting'}
+            @input=${(e: Event) =>
+              this.onWords((e.target as HTMLInputElement).value)}
+            @keydown=${(e: KeyboardEvent) => {
+              if (e.key === 'Enter' && !e.isComposing && !e.repeat) this.ask();
+            }}
+          />
+          ${
+            canSpeak
+              ? html`<button
+                  class="mic"
+                  type="button"
+                  aria-label=${this.listening ? 'Stop dictation' : 'Dictate'}
+                  aria-pressed=${live ? 'true' : 'false'}
+                  @click=${this.listen}
+                >
+                  <sl-icon
+                    name=${this.voice?.phase === 'starting' ? 'stop-fill' : 'mic'}
+                    aria-hidden="true"
+                  ></sl-icon>
+                </button>`
+              : nothing
+          }
+        </div>
+        <sl-button
+          data-testid="start-ask"
+          ?disabled=${this.listening}
+          @click=${this.ask}
+        >
+          Open chat
+        </sl-button>
       </div>
       ${this.renderVoice()}
-      <div class="hint" role="status">${hint}</div>
-      <div class="hint">
-        Not sure how?
-        <button
-          class="look"
-          style="margin:0"
-          type="button"
-          data-testid="start-find-help"
-          @click=${this.searchHelp}
-        >
-          ${this.words.trim() ? 'Search help or ask about this' : 'Search help or ask'}
-        </button>
+      <div class="hint" id="chat-hint">
+        Chat uses your account’s built-in model allowance. Review your message
+        before you choose Send.
       </div>`;
   }
 
@@ -721,6 +816,16 @@ export class StartView extends LitElement {
               </button>
               <div class="dictation">${this.renderSay()}</div>`
       }
+      <div class="hint">
+        <button
+          type="button"
+          class="look"
+          data-testid="start-find-help"
+          @click=${this.searchHelp}
+        >
+          Search help
+        </button>
+      </div>
     </div>`;
   }
 }

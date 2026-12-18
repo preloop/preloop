@@ -5,6 +5,7 @@ import { invalidateApiCaches } from '../../api';
 import { consoleRouteLoadingRenderer } from '../../console-loading';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
+import { clearPendingAsk, takePendingAsk } from '../../components/agent-ask';
 import { Router, router } from '../../router';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import type { SessionRow } from '../../session-reader-api';
@@ -1569,10 +1570,11 @@ describe('session-case-view', () => {
   });
   const mountAt = async (
     id: string,
-    permissions: string[] | null
+    permissions: string[] | null,
+    onboardingScope?: () => string
   ): Promise<SessionCaseView> => {
     history.replaceState(null, '', `/console/sessions/${id}?mode=live`);
-    setConsoleSession({ enabled: true, permissions, cache });
+    setConsoleSession({ enabled: true, permissions, cache, onboardingScope });
     const el = await fixture<SessionCaseView>(
       html`<session-case-view></session-case-view>`
     );
@@ -1582,6 +1584,87 @@ describe('session-case-view', () => {
     );
     return el;
   };
+
+  it('resumes scoped history only in the verified panel and never offers plain Talk on a downgrade', async () => {
+    summary = () => json(hostedRow());
+    const revision = 'a'.repeat(64);
+    let stored: string | null = revision;
+    extra = (url) => {
+      if (url.pathname.endsWith('/features'))
+        return json({ features: { preloop_agent: true, hosted_models: true } });
+      if (url.pathname.endsWith('/events'))
+        return json({
+          conversation_id: CONV,
+          revision: 'one',
+          messages: [],
+          holds: [],
+          changes: [],
+        });
+      return url.pathname === '/api/v1/flow-conversations/' + CONV
+        ? json({
+            ...thread(),
+            owner_user_id: 'operator',
+            builtin_agent: true,
+            onboarding_revision: stored,
+          })
+        : null;
+    };
+    const el = await mountAt(THREAD, null, () => 'verified');
+    try {
+      await waitUntil(() => shadow(el, '[data-testid=resume-onboarding]'));
+      expect(shadow(el, 'talk-composer,agent-dictation')).to.equal(null);
+      const resume = shadow(el, '[data-testid=resume-onboarding]')!;
+      resume.click();
+      const ask = takePendingAsk('verified')!;
+      expect(ask.onboarding).to.deep.equal({
+        revision,
+        conversationId: CONV,
+        flowId: thread().flow_id,
+      });
+      expect(ask.isCurrent?.()).to.be.true;
+      stored = null;
+      window.dispatchEvent(new Event('online'));
+      await waitUntil(() => !!frame(el)?.noAccess);
+      expect(ask.isCurrent?.()).to.be.false;
+      expect(
+        shadow(el, 'talk-composer,[data-testid=resume-onboarding]')
+      ).to.equal(null);
+      resume.click();
+      expect(takePendingAsk('verified')).to.equal(null);
+    } finally {
+      clearPendingAsk();
+    }
+  });
+
+  it('refuses a first onboarding header without a binding', async () => {
+    summary = () => json(hostedRow());
+    extra = (url) =>
+      url.pathname === '/api/v1/flow-conversations/' + CONV
+        ? json({ ...thread(), builtin_agent: true, origin: 'onboarding' })
+        : null;
+    const el = await mountAt(THREAD, null, () => 'verified');
+    await waitUntil(() => !!frame(el)?.noAccess);
+    expect(shadow(el, 'talk-composer,agent-dictation')).to.equal(null);
+  });
+
+  it('keeps an unknown thread read-only during a transient failure and retries', async () => {
+    summary = () => json(hostedRow());
+    let failed = true;
+    extra = (url) =>
+      url.pathname === '/api/v1/flow-conversations/' + CONV
+        ? failed
+          ? json({}, 503)
+          : json(thread())
+        : null;
+    const el = await mountAt(THREAD, null);
+    const retry = '[data-testid=retry-thread]';
+    await waitUntil(() => shadow(el, retry));
+    expect(shadow(el, 'talk-composer')).to.equal(null);
+    failed = false;
+    shadow(el, retry)!.click();
+    await waitUntil(() => shadow(el, 'talk-composer'));
+    expect(shadow(el, retry)).to.equal(null);
+  });
 
   it('opens a hosted thread in Live without leaving for the old reader', async () => {
     const render = sinon.spy(router, 'render');

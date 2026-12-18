@@ -1277,6 +1277,14 @@ export class ConsoleShell extends LitElement {
     setConsoleSession({
       enabled: this._newFrame,
       permissions: this._permissions ?? null,
+      onboardingScope: () =>
+        this.isConnected &&
+        this._agentOffered() &&
+        this.features.hosted_models === true &&
+        getConsolePreferences().impersonating === false &&
+        this._actionCache === cache
+          ? this._scope
+          : '',
       waiting:
         this._newFrame && session?.cache === cache
           ? session.waiting

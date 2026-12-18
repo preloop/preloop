@@ -7,6 +7,8 @@
 
 /** Open the panel from anywhere, with an editable draft. Never sends. */
 export const ASK_EVENT = 'preloop-agent-ask';
+/** A mounted Start page must withdraw its entry when the panel loses access. */
+export const ONBOARDING_UNAVAILABLE = 'preloop-onboarding-unavailable';
 
 /** How long an Ask waits for the panel to mount before it is dropped. */
 export const PENDING_ASK_MS = 15_000;
@@ -21,6 +23,17 @@ export interface AskDetail {
   fresh?: boolean;
   /** Account and identity the words were typed in. */
   scope?: string;
+  /** The reviewed built-in definition. Only an explicit history entry supplies a thread. */
+  onboarding?: OnboardingTarget;
+  /** A lazy mount cannot replay an onboarding launch after leaving its page. */
+  isCurrent?: () => boolean;
+}
+
+export interface OnboardingTarget {
+  revision: string;
+  flowId: string;
+  modelId?: string;
+  conversationId?: string;
 }
 
 /**

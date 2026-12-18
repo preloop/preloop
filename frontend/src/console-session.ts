@@ -16,6 +16,8 @@ export interface ConsoleSession {
   enabled: boolean;
   permissions: string[] | null;
   cache: ConsoleReadCache;
+  /** Current Ask scope, only while the shell offers built-in onboarding. */
+  onboardingScope?: () => string;
   /** Decision subtotal for the approval preview. Missing until the scoped read succeeds. */
   waiting?: number;
 }
@@ -105,6 +107,16 @@ export function matchesConsoleReader(profile: UserProfile): boolean {
 /** The live session, or null before identity resolves or after sign-out. */
 export function currentConsoleSession(): ConsoleSession | null {
   return current && !current.cache.disposed ? current : null;
+}
+
+/** Never hand a draft to a different login while a storage event is pending. */
+export function onboardingScope(): string {
+  const session = currentConsoleSession();
+  return session?.enabled &&
+    readerLogin &&
+    readerLogin === getConsoleReaderIdentity()
+    ? (session.onboardingScope?.() ?? '')
+    : '';
 }
 
 /** Called by the shell only. Disposes the previous cache when it changes. */

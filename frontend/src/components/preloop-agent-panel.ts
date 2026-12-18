@@ -15,9 +15,11 @@
  */
 import {
   ASK_EVENT,
+  ONBOARDING_UNAVAILABLE,
   takePendingAsk,
   takePendingAsks,
   type AskDetail,
+  type OnboardingTarget,
 } from './agent-ask';
 import {
   LitElement,
@@ -35,6 +37,15 @@ import { getFeatures, getHostedModels, getUserProfile } from '../api';
 import { consolePanelMotion } from '../console-transition';
 import { serverTranscriptionAllowed } from '../utils/speech-capture';
 import { recordRead } from '../views/authed/record-list';
+import {
+  canAskFromStart,
+  matchesTarget,
+  readOnboardingThread,
+  readOnboardingAccess,
+  sendOnboardingTurn,
+  validRevision,
+} from '../utils/onboarding-conversation';
+import { currentConsoleSession } from '../console-session';
 import { formatUsd } from '../utils/money';
 import {
   SESSION_NARROW_QUERY,
@@ -80,6 +91,9 @@ export interface AgentAccess {
   model?: string;
   /** Which model pays for a turn: the built-in one or the account's own. */
   model_source?: 'built_in' | 'own' | null;
+  hosted?: boolean;
+  model_status?: string;
+  onboarding_revision?: string | null;
   daily_usd: number | string | null;
   remaining_usd: number | string | null;
 }
@@ -104,6 +118,7 @@ export interface AgentHold {
 
 export interface AgentEvents {
   conversation_id: string;
+  onboarding_revision?: string | null;
   session_id: string;
   state: string;
   notice: string;
@@ -131,6 +146,7 @@ export interface SetAside {
   text: string;
   source: InputSource;
   conversationId: string;
+  onboarding?: OnboardingTarget;
 }
 
 /** Said when the account allowance is used up or held, beside the limit. */
@@ -142,7 +158,9 @@ export const SET_ASIDE_LIMIT = 5;
 
 function sameAside(a: SetAside, b: SetAside): boolean {
   return (
-    a.text.trim() === b.text.trim() && a.conversationId === b.conversationId
+    a.text.trim() === b.text.trim() &&
+    a.conversationId === b.conversationId &&
+    a.onboarding?.revision === b.onboarding?.revision
   );
 }
 
@@ -412,6 +430,7 @@ export class PreloopAgentActivity extends LitElement {
     // The starter has a known product alternative. No model content is
     // parsed for controls, destinations or words to publish.
     const teams =
+      events.onboarding_revision == null &&
       /\bteams\b/i.test(turn.text) &&
       /\b(weekly|scheduled)\b/i.test(turn.text) &&
       /\breports?\b/i.test(turn.text);
@@ -433,8 +452,11 @@ export class PreloopAgentActivity extends LitElement {
     return html`<details class="offer">
       <summary>Missing a feature?</summary>
       <p class="meta">
-        Check your settings and access first. Only propose a feature if Preloop
-        does not support the outcome.
+        ${
+          events.onboarding_revision
+            ? 'Check setup and access first. If a feature is missing, review a separate public issue. A pull request requires your own eligible model.'
+            : 'Check your settings and access first. Only propose a feature if Preloop does not support the outcome.'
+        }
       </p>
       ${launch}
     </details>`;
@@ -598,9 +620,13 @@ export class PreloopAgentActivity extends LitElement {
       }
       ${this.offer(events)}
       ${
-        events.can_propose && this.proposing
+        events.can_propose &&
+        this.proposing &&
+        (events.onboarding_revision == null ||
+          validRevision(events.onboarding_revision))
           ? html`<contribution-confirm
               conversation=${events.conversation_id}
+              .onboardingRevision=${events.onboarding_revision ?? undefined}
               ?teams=${this.proposing.teams}
               .issue=${this.proposing.issue}
               resume=${this.proposing.resume || ''}
@@ -682,6 +708,8 @@ export class PreloopAgentPanel extends LitElement {
   @property() account = '';
 
   @state() open = false;
+  @state() private onboarding?: OnboardingTarget;
+  private forgetScope?: () => void;
   @state() private requestingAccess = false;
   @state() access: AgentAccess | null = null;
   @state() private allowance: AllowanceHint = 'unknown';
@@ -985,6 +1013,8 @@ export class PreloopAgentPanel extends LitElement {
     for (const media of this.media)
       media.removeEventListener('change', this.onLayout);
     window.removeEventListener('resize', this.onLayout);
+    if (this.onboarding) this.reset();
+    this.forgetScope?.();
     this.stopFollowing();
     this.setPush(false);
     super.disconnectedCallback();
@@ -1016,9 +1046,30 @@ export class PreloopAgentPanel extends LitElement {
   };
 
   private handleAsk(detail: AskDetail): void {
-    if (detail.fresh) this.startFresh(detail.text ?? '', detail.source);
-    // A draft replaces an empty draft, never a different one.
-    else if (detail.text && (!this.draft.trim() || this.draft === detail.text))
+    if (
+      detail.onboarding &&
+      (!detail.fresh ||
+        detail.scope !== this.scope ||
+        !canAskFromStart(this.scope) ||
+        (detail.isCurrent && !detail.isCurrent()))
+    )
+      return;
+    if (detail.fresh) {
+      if (
+        !this.startFresh(detail.text ?? '', detail.source, detail.onboarding) &&
+        detail.onboarding
+      ) {
+        window.dispatchEvent(
+          new CustomEvent('show-toast', {
+            detail: { message: this.notice, variant: 'warning' },
+          })
+        );
+        return;
+      }
+    } else if (
+      detail.text &&
+      (!this.draft.trim() || this.draft === detail.text)
+    )
       this.setDraft(detail.text, detail.source ?? 'typed');
     void this.show();
   }
@@ -1029,15 +1080,36 @@ export class PreloopAgentPanel extends LitElement {
    * it, so they can be put back. When the set-aside list is full nothing is
    * replaced: the new words are refused with a notice instead.
    */
-  private startFresh(text: string, source: InputSource = 'typed'): void {
-    if (!this.keepAside(text)) return;
+  private startFresh(
+    text: string,
+    source: InputSource = 'typed',
+    target?: OnboardingTarget
+  ): boolean {
+    if (!this.keepAside(text, target)) return false;
+    this.switchTarget(target);
     this.dictation?.cancel();
     this.generation++;
     this.sending = false;
     this.revising = '';
     this.requestId = this.requestText = '';
     this.newConversation();
+    this.conversationId = target?.conversationId ?? '';
     this.setDraft(text, source);
+    return true;
+  }
+
+  /** An ordinary Ask and a reviewed Start draft must never inherit each other's transport. */
+  private switchTarget(target?: OnboardingTarget): void {
+    if (!this.onboarding && !target) return;
+    this.access = null;
+    this.loadError = '';
+    this.requestingAccess = false;
+    this.allowance = 'unknown';
+    this.onboarding = target;
+    if (target && !this.forgetScope)
+      this.forgetScope = currentConsoleSession()?.cache.onDispose(() =>
+        this.reset()
+      );
   }
 
   /**
@@ -1046,13 +1118,15 @@ export class PreloopAgentPanel extends LitElement {
    * @param incoming The words about to take the field.
    * @returns False when the list is full and the field must stay as it is.
    */
-  private keepAside(incoming: string): boolean {
+  private keepAside(incoming: string, target?: OnboardingTarget): boolean {
     const text = this.draft.trim();
-    if (!text || text === incoming.trim()) return true;
+    if (!text || (text === incoming.trim() && !this.onboarding && !target))
+      return true;
     const entry: SetAside = {
       text: this.draft,
       source: this.source,
       conversationId: this.conversationId,
+      ...(this.onboarding && { onboarding: this.onboarding }),
     };
     if (this.setAside.some((e) => sameAside(e, entry))) return true;
     if (this.setAside.length >= SET_ASIDE_LIMIT) {
@@ -1073,13 +1147,19 @@ export class PreloopAgentPanel extends LitElement {
       text: this.draft,
       source: this.source,
       conversationId: this.conversationId,
+      ...(this.onboarding && { onboarding: this.onboarding }),
     };
     this.setAside =
       current.text.trim() && !rest.some((e) => sameAside(e, current))
         ? [current, ...rest]
         : rest;
     this.notice = '';
-    if (entry.conversationId !== this.conversationId) {
+    if (
+      entry.conversationId !== this.conversationId ||
+      entry.onboarding !== this.onboarding
+    ) {
+      const reload = !!(this.onboarding || entry.onboarding);
+      this.switchTarget(entry.onboarding);
       this.dictation?.cancel();
       this.generation++;
       this.sending = false;
@@ -1088,7 +1168,8 @@ export class PreloopAgentPanel extends LitElement {
       this.stopFollowing();
       this.events = null;
       this.conversationId = entry.conversationId;
-      this.follow();
+      if (reload) void this.loadAccess();
+      if (!this.onboarding) this.follow();
     }
     this.setDraft(entry.text, entry.source);
     void this.updateComplete.then(() => this.input?.focus());
@@ -1110,11 +1191,15 @@ export class PreloopAgentPanel extends LitElement {
   /** Open the panel, read access (cached first) and focus the field. */
   async show(): Promise<void> {
     if (!this.open) {
-      this.returnFocus = (document.activeElement as HTMLElement) ?? null;
+      this.returnFocus = document.activeElement as HTMLElement | null;
+      if (this.onboarding)
+        while (this.returnFocus?.shadowRoot?.activeElement)
+          this.returnFocus = this.returnFocus.shadowRoot
+            .activeElement as HTMLElement;
       this.open = true;
     }
     void this.loadAccess();
-    if (this.conversationId) this.follow();
+    if (this.conversationId && !this.onboarding) this.follow();
     await this.updateComplete;
     (
       this.input ?? this.renderRoot.querySelector<HTMLElement>('.icon')
@@ -1123,6 +1208,11 @@ export class PreloopAgentPanel extends LitElement {
 
   /** Close keeps the thread and the draft. */
   close(): void {
+    if (this.onboarding) {
+      this.generation++;
+      this.sending = false;
+      this.dictation?.cancel();
+    }
     this.open = this.requestingAccess = false;
     this.stopFollowing();
     this.returnFocus?.focus?.();
@@ -1130,6 +1220,11 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   private reset(): void {
+    this.forgetScope?.();
+    this.forgetScope = undefined;
+    this.onboarding = undefined;
+    this.sending = false;
+    this.dictation?.cancel();
     this.revising = '';
     this.stopFollowing();
     this.generation++;
@@ -1155,13 +1250,29 @@ export class PreloopAgentPanel extends LitElement {
   private async loadAccess(): Promise<void> {
     const generation = this.generation;
     try {
+      const target = this.onboarding;
       const [access, profile] = await Promise.all([
-        recordRead<AgentAccess>('/agent/eligibility'),
+        target
+          ? readOnboardingAccess(this.scope)
+          : recordRead<AgentAccess>('/agent/eligibility'),
         this.person
           ? Promise.resolve(null)
           : getUserProfile().catch(() => null),
       ]);
       if (generation !== this.generation) return;
+      if (target?.conversationId && matchesTarget(access, target)) {
+        await readOnboardingThread(
+          target,
+          () => generation === this.generation && canAskFromStart(this.scope)
+        );
+        if (generation !== this.generation) return;
+      }
+      if (
+        !access ||
+        (target &&
+          (!canAskFromStart(this.scope) || !matchesTarget(access, target)))
+      )
+        throw new Error();
       if (
         ['instance_off', 'no_access', 'rollout', 'old_console'].includes(
           access.reason
@@ -1173,6 +1284,7 @@ export class PreloopAgentPanel extends LitElement {
       }
       this.access = access;
       this.loadError = '';
+      if (target && this.conversationId) this.follow();
       void this.loadAllowance(access, generation);
       if (profile)
         this.person =
@@ -1180,7 +1292,10 @@ export class PreloopAgentPanel extends LitElement {
           (profile as { username?: string }).username ||
           '';
       await this.updateComplete;
-      if (this.shadowRoot?.activeElement?.matches('.icon')) {
+      if (
+        this.shadowRoot?.activeElement?.matches('.icon') ||
+        (target && this.open && !this.shadowRoot?.activeElement)
+      ) {
         (
           this.input ??
           this.renderRoot.querySelector<HTMLElement>(
@@ -1191,6 +1306,10 @@ export class PreloopAgentPanel extends LitElement {
     } catch (error) {
       if (generation !== this.generation) return;
       const status = (error as { status?: number }).status;
+      if (this.onboarding) {
+        this.withdrawOnboarding();
+        return;
+      }
       if ([401, 403, 404].includes(status ?? 0)) {
         this.access = this.events = null;
         this.conversationId = '';
@@ -1204,6 +1323,20 @@ export class PreloopAgentPanel extends LitElement {
           ? 'Your role cannot start this conversation.'
           : 'Could not load Preloop agent.';
     }
+  }
+
+  private withdrawOnboarding(): void {
+    this.generation++;
+    this.sending = false;
+    this.stopFollowing();
+    this.dictation?.cancel();
+    this.access = this.events = null;
+    this.retryAccess = true;
+    this.loadError =
+      'Could not verify this built-in chat. Your draft is kept. Retry or return to Start.';
+    window.dispatchEvent(
+      new CustomEvent(ONBOARDING_UNAVAILABLE, { detail: this.scope })
+    );
   }
 
   /**
@@ -1240,7 +1373,7 @@ export class PreloopAgentPanel extends LitElement {
 
   // --- following one conversation -----------------------------------------
 
-  private follow(): void {
+  private follow(refresh = true): void {
     if (!this.conversationId) return;
     if (!this.sync && this.account)
       this.sync = new SessionSync(
@@ -1251,7 +1384,7 @@ export class PreloopAgentPanel extends LitElement {
         },
         () => void this.refresh()
       );
-    void this.refresh();
+    if (refresh) void this.refresh();
   }
 
   private stopFollowing(): void {
@@ -1264,25 +1397,57 @@ export class PreloopAgentPanel extends LitElement {
   /** Read the snapshot; on a gap or reconnect this is the whole catch-up. */
   async refresh(): Promise<void> {
     const id = this.conversationId;
-    if (!id) return;
+    if (
+      !id ||
+      (this.onboarding &&
+        (!this.open || !this.access || !canAskFromStart(this.scope)))
+    )
+      return;
     const generation = this.generation;
     if (this.timer !== null) window.clearTimeout(this.timer);
     this.timer = null;
     try {
       const next = await recordRead<AgentEvents>(eventsPath(id));
       if (generation !== this.generation || id !== this.conversationId) return;
+      if (
+        this.onboarding &&
+        (next.conversation_id !== id ||
+          next.onboarding_revision !== this.onboarding.revision ||
+          !canAskFromStart(this.scope))
+      ) {
+        this.withdrawOnboarding();
+        return;
+      }
+      const answered =
+        this.onboarding &&
+        !next.pending_turn &&
+        // History already has a fresh entry read. Its first snapshot is
+        // not a new answer and must not invalidate that allowance lookup.
+        (this.events
+          ? this.events.pending_turn || this.events.turns !== next.turns
+          : this.sending);
       const grew =
         next.contribution?.id !== this.events?.contribution?.id ||
         (next.messages.length ?? 0) !== (this.events?.messages.length ?? 0) ||
         last(next.messages)?.answer !== last(this.events?.messages)?.answer;
       this.events = mergeEvents(this.events, next);
       if (grew && this.following) void this.scrollToEnd();
+      if (answered) {
+        // The last turn may have reduced the amount shown for the next one.
+        const access = await readOnboardingAccess(this.scope);
+        if (generation !== this.generation || !this.onboarding) return;
+        if (!matchesTarget(access, this.onboarding))
+          return this.withdrawOnboarding();
+        this.access = access;
+        void this.loadAllowance(access, generation);
+      }
     } catch (error) {
       if (generation !== this.generation) return;
       const status = (error as { status?: number }).status;
       if (status === 404 || status === 403 || status === 401) {
         // Access lost or thread gone: clear it, keep the draft.
         this.events = null;
+        if (this.onboarding) return this.withdrawOnboarding();
         this.conversationId = '';
         this.stopFollowing();
         this.notice = 'This conversation is no longer available.';
@@ -1322,10 +1487,19 @@ export class PreloopAgentPanel extends LitElement {
     const generation = this.generation;
     const scope = this.scope;
     if (this.suggestions[id] || !conversation) return;
+    const target = this.onboarding;
+    const origin = location.href;
     this.suggestions = { ...this.suggestions, [id]: 'checking' };
     this.notice = '';
     let outcome: OpenOutcome | 'changed' = 'failed';
     try {
+      if (
+        target &&
+        (!matchesTarget(await readOnboardingAccess(scope), target) ||
+          generation !== this.generation ||
+          origin !== location.href)
+      )
+        throw new Error();
       const fresh = await recordRead<AgentEvents>(eventsPath(conversation));
       if (
         generation !== this.generation ||
@@ -1333,6 +1507,14 @@ export class PreloopAgentPanel extends LitElement {
         scope !== this.scope
       )
         return;
+      if (
+        target &&
+        (!canAskFromStart(scope) ||
+          fresh.conversation_id !== conversation ||
+          fresh.onboarding_revision !== target.revision ||
+          origin !== location.href)
+      )
+        throw new Error();
       this.events = mergeEvents(this.events, fresh);
       const current = checkSuggestion(last(fresh.messages)?.suggestion);
       if (
@@ -1376,6 +1558,8 @@ export class PreloopAgentPanel extends LitElement {
     const events = this.events;
     if (this.offline) return 'You are offline. Your draft stays here.';
     if (events?.pending_turn || this.sending) return 'Wait for this reply.';
+    if (this.onboarding && this.conversationId && !events)
+      return 'Checking this conversation…';
     if (events && events.turns >= events.max_turns)
       return 'This conversation reached its limit. Start a new conversation.';
     if (events && (events.state === 'ended' || events.state === 'failed'))
@@ -1391,6 +1575,16 @@ export class PreloopAgentPanel extends LitElement {
         : draft;
     const access = this.access;
     if (!text || !access?.available || this.blocked) return;
+    const target = this.onboarding;
+    if (
+      target &&
+      (dryRun ||
+        !this.open ||
+        !canAskFromStart(this.scope) ||
+        !matchesTarget(access, target) ||
+        (target.conversationId ?? '') !== this.conversationId)
+    )
+      return;
     if (text !== this.requestText || !this.requestId) {
       this.requestId = crypto.randomUUID();
       this.requestText = text;
@@ -1404,7 +1598,31 @@ export class PreloopAgentPanel extends LitElement {
       input_source: this.source,
     };
     try {
-      if (!this.conversationId) {
+      if (target) {
+        const scope = this.scope;
+        const origin = location.href;
+        const current = () =>
+          generation === this.generation &&
+          this.open &&
+          this.isConnected &&
+          this.scope === scope &&
+          canAskFromStart(scope) &&
+          this.onboarding === target &&
+          this.access === access &&
+          location.href === origin &&
+          this.draft.trim() === draft &&
+          this.source === body.input_source;
+        const thread = await sendOnboardingTurn(
+          scope,
+          target,
+          access,
+          body,
+          current
+        );
+        if (!current()) return;
+        this.conversationId = thread.id;
+        this.onboarding = { ...target, conversationId: thread.id };
+      } else if (!this.conversationId) {
         if (!access.flow_id) throw Object.assign(Error(), { status: 409 });
         const started = await recordRead<{ id: string }>(
           '/flows/' + encodeURIComponent(access.flow_id) + '/conversations',
@@ -1426,7 +1644,7 @@ export class PreloopAgentPanel extends LitElement {
       this.draft = this.requestId = this.requestText = '';
       this.source = 'typed';
       this.following = true;
-      this.follow();
+      this.follow(!target);
       await this.refresh();
       this.sync?.post('send', this.events?.revision ?? '');
     } catch (error) {
@@ -1448,10 +1666,17 @@ export class PreloopAgentPanel extends LitElement {
                   : status === 410
                     ? message || 'This conversation can no longer continue.'
                     : 'Could not verify yet. Check again.';
-      if (status === 403) void this.loadAccess();
+      if (target && status !== 402 && status !== 429) {
+        this.notice =
+          'Could not verify this turn. Your words are kept. Check the conversation before retrying.';
+        if (status && [401, 403, 404, 409, 422].includes(status)) {
+          this.access = null;
+          void this.loadAccess();
+        }
+      } else if (status === 403) void this.loadAccess();
       if (status === 409) void this.refresh();
     } finally {
-      this.sending = false;
+      if (generation === this.generation) this.sending = false;
     }
   }
 
@@ -1492,7 +1717,12 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   private onKeydown = (event: KeyboardEvent): void => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (
+      !this.onboarding &&
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.isComposing
+    ) {
       event.preventDefault();
       void this.send();
     } else if (event.key === 'Escape') {
@@ -1510,12 +1740,17 @@ export class PreloopAgentPanel extends LitElement {
   }
 
   private async dictate(): Promise<void> {
+    if (
+      this.onboarding &&
+      (!this.open || !canAskFromStart(this.scope) || this.sending)
+    )
+      return;
     const generation = this.generation;
     const words = await this.dictation?.open();
     // A new conversation from Find or Start began meanwhile: late words
     // belong to the earlier draft, never to the new one.
     if (generation !== this.generation) return;
-    if (words) {
+    if (words && (!this.onboarding || canAskFromStart(this.scope))) {
       const draft = this.draft.trim();
       this.setDraft(draft ? `${draft} ${words}` : words, 'voice');
     }
@@ -1615,15 +1850,28 @@ export class PreloopAgentPanel extends LitElement {
     if (!events)
       return html`<div class="transcript" data-testid="agent-empty">
         <p class="meta">
-          Describe the change you want. Review held calls here before anything
-          changes.
+          ${
+            this.onboarding
+              ? 'Ask about setup, then follow up here. You choose which steps to take.'
+              : 'Describe the change you want. Review held calls here before anything changes.'
+          }
         </p>
-        ${STARTERS.map(
+        ${(this.onboarding
+          ? this.draft.trim()
+            ? []
+            : [
+                'How do I set up code review?',
+                'Where should I start with approvals?',
+              ]
+          : STARTERS
+        ).map(
           (text) =>
             html`<button
               class="starter"
               type="button"
               @click=${() => {
+                if (this.onboarding && (this.sending || this.draft.trim()))
+                  return;
                 this.setDraft(text, 'typed');
                 this.input?.focus();
               }}
@@ -1733,7 +1981,12 @@ export class PreloopAgentPanel extends LitElement {
         events.state === 'failed');
     const remaining =
       access.remaining_usd === null ? null : Number(access.remaining_usd);
-    const payer = access.available ? payerCopy(access, this.allowance) : null;
+    const payer =
+      this.onboarding && this.allowance === 'unknown'
+        ? 'Uses the built-in model. Account allowance could not be verified.'
+        : access.available
+          ? payerCopy(access, this.allowance)
+          : null;
     const review =
       !ended &&
       !this.draft &&
@@ -1746,7 +1999,7 @@ export class PreloopAgentPanel extends LitElement {
         aria-label="Ask the Preloop agent"
         placeholder="Ask the Preloop agent"
         .value=${this.draft}
-        ?disabled=${ended}
+        ?disabled=${ended || (!!this.onboarding && this.sending)}
         @input=${(e: Event) => {
           this.draft = (e.target as HTMLTextAreaElement).value;
           if (!this.draft) this.source = 'typed';
@@ -1754,12 +2007,14 @@ export class PreloopAgentPanel extends LitElement {
         @keydown=${this.onKeydown}
       ></textarea>
       ${
-        !this.conversationId && !blocked && payer
+        (!this.conversationId || this.onboarding) && !blocked && payer
           ? html`<p class="meta" data-testid="agent-payer">${payer}</p>`
           : nothing
       }
       ${
-        !this.conversationId && this.draft.trim() && !blocked
+        (!this.conversationId || this.onboarding) &&
+        this.draft.trim() &&
+        !blocked
           ? html`<p class="meta" data-testid="agent-allowance">
               Nothing is sent until you choose Send. Send starts one turn as
               you${
@@ -1847,7 +2102,7 @@ export class PreloopAgentPanel extends LitElement {
             : nothing
         }
         ${
-          ended
+          ended && !this.onboarding
             ? html`<sl-button
                 size="small"
                 @click=${() => this.newConversation()}
@@ -1875,14 +2130,14 @@ export class PreloopAgentPanel extends LitElement {
                 type="button"
                 aria-label="Dictate a request"
                 data-testid="agent-mic"
-                ?disabled=${ended}
+                ?disabled=${ended || (!!this.onboarding && this.sending)}
                 @click=${() => void this.dictate()}
               >
                 <sl-icon name="mic" aria-hidden="true"></sl-icon>
               </button>`
             : nothing
         }
-        ${!ended && access.effective_tools?.includes('preloop_code_mode') && access.effective_tools.includes('preloop_call') ? html`<sl-button size="small" data-testid="agent-dry-run" ?disabled=${!this.draft.trim() || !!blocked} @click=${() => void this.send(true)}>Dry run</sl-button>` : nothing}
+        ${!this.onboarding && !ended && access.effective_tools?.includes('preloop_code_mode') && access.effective_tools.includes('preloop_call') ? html`<sl-button size="small" data-testid="agent-dry-run" ?disabled=${!this.draft.trim() || !!blocked} @click=${() => void this.send(true)}>Dry run</sl-button>` : nothing}
         <sl-button
           variant=${this.events?.holds.some((h) => h.status === 'held') || ['preview', 'awaiting', 'applying'].includes(events?.plan?.status ?? '') ? 'default' : 'primary'}
           size="small"

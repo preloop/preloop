@@ -44,7 +44,17 @@ import type { ChipTone, CaseTab } from '../../components/work-case';
 import {
   consoleSessionReady,
   currentConsoleSession,
+  onboardingScope,
 } from '../../console-session';
+import {
+  askPreloopAgent,
+  type OnboardingTarget,
+} from '../../components/agent-ask';
+import {
+  canAskFromStart,
+  matchesThread,
+} from '../../utils/onboarding-conversation';
+import { subscribeConsolePreferences } from '../../utils/console-preferences';
 import {
   readSessionCase,
   resolveSession,
@@ -390,6 +400,8 @@ export class SessionCaseView extends LitElement {
   @state() private caseFailed = false;
   /** The hosted thread's state, for its composer and facts. */
   @state() private thread: FlowConversation | null = null;
+  private onboarding?: OnboardingTarget;
+  private forgetNavigation?: () => void;
   @state() private threadError = '';
   @state() private ending = false;
   private threadRequestId: string | null = null;
@@ -623,6 +635,7 @@ export class SessionCaseView extends LitElement {
     this.caseData = null;
     this.caseFailed = false;
     this.thread = null;
+    this.onboarding = undefined;
     this.agentEnabled = false;
     this.threadError = '';
     this.ending = false;
@@ -631,6 +644,8 @@ export class SessionCaseView extends LitElement {
   }
 
   private stopReads(): void {
+    this.forgetNavigation?.();
+    this.forgetNavigation = undefined;
     this.forgetScope?.();
     this.forgetScope = undefined;
     this.analysis.reset();
@@ -856,6 +871,31 @@ export class SessionCaseView extends LitElement {
     try {
       const thread = await readThreadState(conversation);
       if (generation !== this.generation) return;
+      if (
+        thread.origin === 'onboarding' &&
+        thread.onboarding_revision == null
+      ) {
+        this.loseAccess();
+        return;
+      }
+      if (thread.onboarding_revision != null && !this.onboarding) {
+        this.forgetNavigation = subscribeConsolePreferences(() =>
+          this.requestUpdate()
+        );
+        this.onboarding = {
+          flowId: thread.flow_id,
+          revision: thread.onboarding_revision,
+          conversationId: conversation,
+        };
+      }
+      if (
+        this.onboarding &&
+        (!matchesThread(thread, this.onboarding) ||
+          (row.flow_id && thread.flow_id !== row.flow_id))
+      ) {
+        this.loseAccess();
+        return;
+      }
       this.thread = thread;
       this.threadError = '';
       if (
@@ -868,7 +908,9 @@ export class SessionCaseView extends LitElement {
     } catch (error) {
       if (generation !== this.generation) return;
       const status = (error as { status?: number } | null)?.status;
-      if (status === 403 || status === 404) this.loseAccess();
+      if (status === 401 || status === 403 || status === 404) this.loseAccess();
+      else if (!this.thread)
+        this.threadError = 'Could not check this conversation.';
     }
   }
 
@@ -878,7 +920,13 @@ export class SessionCaseView extends LitElement {
     source?: string
   ): Promise<void> => {
     const row = this.row;
-    if (!row?.conversation_id) return;
+    if (
+      !row?.conversation_id ||
+      !this.thread ||
+      this.onboarding ||
+      this.thread.id !== row.conversation_id
+    )
+      throw new Error('Check this conversation before sending.');
     if (message !== this.threadRequestText || !this.threadRequestId) {
       this.threadRequestId = crypto.randomUUID();
       this.threadRequestText = message;
@@ -1276,6 +1324,48 @@ export class SessionCaseView extends LitElement {
     return generation === this.generation && !this.reason ? words : null;
   };
 
+  /** Resume only in the shared panel, where every turn reviews the built-in allowance. */
+  private resumeOnboarding(
+    thread: FlowConversation,
+    target: OnboardingTarget
+  ): unknown {
+    const scope = onboardingScope();
+    const page = location.href;
+    const current = () =>
+      this.isConnected &&
+      this.thread === thread &&
+      this.agentEnabled &&
+      this.onboarding === target &&
+      location.href === page &&
+      !this.reason &&
+      canAskFromStart(scope) &&
+      matchesThread(thread, target) &&
+      thread.can_write === true &&
+      conversationCanSend(thread) &&
+      thread.turns < thread.max_turns;
+    if (this.query.window)
+      return html`<a class="window-link" href=${sessionCaseHref(this.sessionId)}
+        >Open in console</a
+      >`;
+    return current()
+      ? html`<sl-button
+          data-testid="resume-onboarding"
+          @click=${() => {
+            if (current())
+              askPreloopAgent({
+                scope,
+                fresh: true,
+                onboarding: target,
+                isCurrent: current,
+              });
+          }}
+          >Continue in chat</sl-button
+        >`
+      : html`<p class="reason" role="status">
+          This chat is read-only right now.
+        </p>`;
+  }
+
   /** Hosted Live: the thread's turns, its composer and the agent's activity. */
   private renderHosted(row: SessionRow): unknown {
     const reason = this.reason;
@@ -1305,7 +1395,7 @@ export class SessionCaseView extends LitElement {
                 person=${scope.effectivePerson}
                 ?can-audit=${hasPermission(session.permissions, 'view_audit_logs')}
               ></preloop-agent-activity>
-              ${!reason ? html`<agent-dictation scope=${JSON.stringify([scope, thread.id])} ?serverTranscription=${serverTranscriptionAllowed()}></agent-dictation>` : nothing}`
+              ${!reason && !this.onboarding ? html`<agent-dictation scope=${JSON.stringify([scope, thread.id])} ?serverTranscription=${serverTranscriptionAllowed()}></agent-dictation>` : nothing}`
           : nothing
       }
       ${
@@ -1318,26 +1408,43 @@ export class SessionCaseView extends LitElement {
             >
               ${reason}
             </p>`
-          : html`<div class="dock" data-testid="case-dock">
-              <talk-composer
-                docked
-                .sendMessage=${this.sendToThread}
-                .dictate=${builtin ? this.dictateThread : null}
-                .transportDisabled=${!!thread && !conversationCanSend(thread)}
-                .transportPlaceholder=${thread ? conversationPlaceholder(thread) : ''}
-                .transportLabel=${thread?.flow_name || row.agent_name || 'the agent'}
-                .transportNotice=${''}
-                .sessionSubject=${sessionTitle(row)}
-                sourceContext=${new URLSearchParams(location.search).get('source') || 'session-case'}
-              ></talk-composer>
-              ${
-                this.threadError
-                  ? html`<p class="control-error" role="alert">
-                      ${this.threadError}
-                    </p>`
-                  : nothing
-              }
-            </div>`
+          : !thread
+            ? this.threadError
+              ? html`<p class="control-error" role="alert">
+                  ${this.threadError}
+                  <sl-button
+                    size="small"
+                    data-testid="retry-thread"
+                    @click=${() => {
+                      if (this.row === row && this.isConnected)
+                        void this.loadThread(row);
+                    }}
+                    >Retry</sl-button
+                  >
+                </p>`
+              : nothing
+            : this.onboarding
+              ? this.resumeOnboarding(thread, this.onboarding)
+              : html`<div class="dock" data-testid="case-dock">
+                  <talk-composer
+                    docked
+                    .sendMessage=${this.sendToThread}
+                    .dictate=${builtin ? this.dictateThread : null}
+                    .transportDisabled=${!!thread && !conversationCanSend(thread)}
+                    .transportPlaceholder=${thread ? conversationPlaceholder(thread) : ''}
+                    .transportLabel=${thread?.flow_name || row.agent_name || 'the agent'}
+                    .transportNotice=${''}
+                    .sessionSubject=${sessionTitle(row)}
+                    sourceContext=${new URLSearchParams(location.search).get('source') || 'session-case'}
+                  ></talk-composer>
+                  ${
+                    this.threadError
+                      ? html`<p class="control-error" role="alert">
+                          ${this.threadError}
+                        </p>`
+                      : nothing
+                  }
+                </div>`
       }`;
   }
 

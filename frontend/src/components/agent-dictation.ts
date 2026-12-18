@@ -498,7 +498,7 @@ export class AgentDictation extends LitElement {
           <p class="meta">
             ${
               this.outcome
-                ? 'Use these words to add them to your draft. You choose the outcome.'
+                ? 'Use these words to add them to your draft. Review it in chat before sending.'
                 : 'Nothing reaches the agent until you press Send.'
             }
           </p>`;
@@ -634,7 +634,7 @@ export class AgentDictation extends LitElement {
     >
       <header>
         <h2 id="dictation-title">
-          ${this.outcome ? 'Dictate an outcome' : 'Dictate a request'}
+          ${this.outcome ? 'Dictate a question' : 'Dictate a request'}
         </h2>
         <sl-button size="small" aria-label="Close" @click=${() => this.cancel()}
           >×</sl-button

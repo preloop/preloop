@@ -1509,7 +1509,58 @@ describe('launchers in the console shell', () => {
     };
     await waitUntil(() => find.ask, 'Ask offered');
     expect(find.askUnavailable).to.equal('');
+    const { onboardingScope } = await import('../console-session');
+    expect(onboardingScope()).to.equal('');
   });
+
+  for (const impersonating of [false, true]) {
+    it(`only offers Start the live panel scope with both capabilities (impersonating=${impersonating})`, async () => {
+      const scope = impersonating ? 'delegated' : 'test';
+      fetchStub.withArgs(sinon.match(/console\/me$/)).callsFake(
+        async () =>
+          new Response(
+            JSON.stringify({
+              scope,
+              revision: 'v1',
+              new_console: true,
+              impersonating,
+              sections: {},
+              revealed: [],
+              show_everything: false,
+              home_tab: null,
+            })
+          )
+      );
+      window.history.replaceState({}, '', '/console/start');
+      features = {
+        policies_console: true,
+        preloop_agent: true,
+        hosted_models: true,
+      };
+      fetchStub.withArgs(sinon.match(/console\/navigation$/)).callsFake(
+        async () =>
+          new Response(
+            JSON.stringify({
+              scope,
+              permission_revision: 'one',
+              children: {},
+              exists: {},
+              sections: [],
+            })
+          )
+      );
+      const el = await mount(true);
+      const { onboardingScope } = await import('../console-session');
+      const panelScope = () =>
+        el
+          .shadowRoot!.querySelector('preloop-agent-panel')
+          ?.getAttribute('scope');
+      await waitUntil(() => !!panelScope());
+      expect(onboardingScope()).to.equal(impersonating ? '' : panelScope());
+      el.remove();
+      expect(onboardingScope()).to.equal('');
+    });
+  }
 
   it('keeps the old frame without Ask or a reason', async () => {
     features = { policies_console: true, preloop_agent: true };

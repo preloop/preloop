@@ -4,8 +4,10 @@ import { setViewport } from '@web/test-runner-commands';
 import { invalidateApiCaches } from '../../api';
 import { setConsoleSession } from '../../console-session';
 import { ConsoleReadCache } from '../../console-read-cache';
+import { clearPendingAsk, askPreloopAgent } from '../../components/agent-ask';
+import '../../components/preloop-agent-panel';
 import { Router } from '../../router';
-import { matchOutcomes, OUTCOME_CARDS } from '../../utils/plan-catalogue';
+
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { continueTarget, type StartView } from './start-view';
 import './start-view';
@@ -42,9 +44,56 @@ describe('Start: What should Preloop do first?', () => {
   let save: (body: { choices: string[] }) => Response;
   const sent: { method: string; path: string; body?: unknown }[] = [];
 
+  const grants = [
+    'manage_account',
+    'view_runtime_sessions',
+    'execute_flows',
+    'view_flows',
+    'view_ai_models',
+  ];
+  const flow = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const revision = 'a'.repeat(64);
+  const model = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const admission = {
+    available: true,
+    reason: 'available',
+    enabled: true,
+    can_models: true,
+    can_sessions: true,
+    flow_id: flow,
+    model_id: model,
+    model: 'Built-in',
+    hosted: true,
+    model_source: 'built_in',
+    model_status: 'ready',
+    onboarding_revision: revision,
+    daily_usd: 4,
+    remaining_usd: 3,
+  };
+  let access: () => Response | Promise<Response>;
+  let person: Record<string, unknown>;
+  let scope: string;
+  const signIn = (permissions = grants, enabled = true): ConsoleReadCache => {
+    const cache = new ConsoleReadCache({
+      scope: 'own',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    person = { id: 'p', account_id: 'a', permissions };
+    setConsoleSession({
+      enabled,
+      permissions,
+      cache,
+      onboardingScope: () => scope,
+    });
+    return cache;
+  };
   const mount = async (): Promise<StartView> => {
     const view = await fixture<StartView>(html`<start-view></start-view>`);
     await waitUntil(() => Boolean(Reflect.get(view, 'outcomes')));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await view.updateComplete;
     return view;
   };
@@ -61,6 +110,8 @@ describe('Start: What should Preloop do first?', () => {
     await loadShoelaceTokens();
     localStorage.setItem('accessToken', 'test-only');
     sent.length = 0;
+    scope = 'verified';
+    access = () => json(admission);
     read = outcomes();
     save = (body) =>
       json(
@@ -84,6 +135,10 @@ describe('Start: What should Preloop do first?', () => {
             ? JSON.parse(String(init.body))
             : undefined;
       sent.push({ method, path: url.pathname, body });
+      if (url.pathname.endsWith('/agent/eligibility')) return access();
+      if (url.pathname.endsWith('/auth/users/me')) return json(person ?? {});
+      if (url.pathname.endsWith('/features'))
+        return json({ features: { hosted_models: true, preloop_agent: true } });
       if (url.pathname.endsWith('/audio/transcriptions'))
         return json({ text: 'review pull requests' });
       if (url.pathname.endsWith('/console/outcomes/dismiss'))
@@ -95,6 +150,8 @@ describe('Start: What should Preloop do first?', () => {
   });
 
   afterEach(() => {
+    clearPendingAsk();
+    setConsoleSession(null);
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
@@ -219,14 +276,7 @@ describe('Start: What should Preloop do first?', () => {
   });
 
   it('requires consent before dictation and discards the transcript on scope loss', async () => {
-    const cache = new ConsoleReadCache({
-      scope: 'one',
-      person: 'p',
-      effectivePerson: 'p',
-      account: 'a',
-      accessRevision: '1',
-    });
-    setConsoleSession({ enabled: true, permissions: null, cache });
+    const cache = signIn();
     const restore = installFakeRecognition();
     try {
       const consent = sinon.stub(window, 'confirm').returns(false);
@@ -311,48 +361,383 @@ describe('Start: What should Preloop do first?', () => {
     expect(go.firstCall.args[0]).to.equal('/console');
   });
 
-  it('matches plain words locally, without a model or a request', async () => {
+  it('keeps the cards and docs without a verified built-in conversation', async () => {
     const view = await mount();
-    const input = root(view).querySelector<HTMLInputElement>('#say')!;
-    input.value = 'Hold refunds over £100';
-    input.dispatchEvent(new Event('input'));
-    await view.updateComplete;
-    expect(root(view).querySelector('.hint')!.textContent).to.contain(
-      'Approve risky tool calls'
-    );
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-    await view.updateComplete;
-    expect(cards(view)[0].getAttribute('aria-pressed')).to.equal('true');
-    input.value = 'bake a cake';
-    input.dispatchEvent(new Event('input'));
-    await view.updateComplete;
-    expect(root(view).querySelector('.hint')!.textContent).to.contain(
-      'No matching outcome. Choose a card.'
-    );
-    expect(root(view).textContent).not.to.contain('Add a model');
-    expect(sent.filter((r) => r.method !== 'GET')).to.have.length(0);
+    expect(!!root(view).querySelector('#say, .mic, agent-dictation')).to.be
+      .false;
+    expect(root(view).querySelector('[data-testid=start-find-help]')).to.exist;
+    expect(cards(view)).to.have.length(5);
+    expect(sent.some((r) => r.path.includes('/agent/'))).to.be.false;
   });
 
-  it('maps phrases to every outcome', () => {
-    expect(matchOutcomes('review our pull requests')).to.deep.equal(['review']);
-    expect(matchOutcomes('which skills and plugins load')).to.deep.equal([
-      'govern',
-    ]);
-    expect(matchOutcomes('triage CI failures')).to.deep.equal(['automate']);
-    expect(matchOutcomes('invite the team')).to.deep.equal(['team']);
-    expect(matchOutcomes('')).to.deep.equal([]);
-    expect(OUTCOME_CARDS.map((card) => card.choice)).to.deep.equal([
-      'approve',
-      'review',
-      'govern',
-      'automate',
-      'team',
-    ]);
+  for (const [label, change] of Object.entries({
+    unknown: { onboarding_revision: undefined },
+    malformed: { onboarding_revision: 'A'.repeat(64) },
+    disabled: { enabled: false },
+    own: { model_source: 'own' },
+    unsupported: { model_source: null },
+    unhosted: { hosted: false },
+    unavailable: { available: false },
+    unpriced: { model_status: 'unpriced' },
+    missing: { model_id: null },
+    invalid: { flow_id: '../other' },
+    capped: { remaining_usd: 0 },
+    denied: { reason: 'no_access' },
+    hidden: { can_models: false },
+    history: { can_sessions: false },
+  })) {
+    it('keeps Start manual for ' + label + ' admission', async () => {
+      signIn();
+      access = () => json({ ...admission, ...change });
+      const view = await mount();
+      expect(!!root(view).querySelector('#say,.mic,[data-testid=start-ask]')).to
+        .be.false;
+      cards(view)[0].click();
+      await view.updateComplete;
+      expect(continueButton(view)!.disabled).to.be.false;
+      expect(sent.filter((r) => r.method !== 'GET')).to.be.empty;
+    });
+  }
+
+  it('does not ask for admission with a missing scope or mismatched profile', async () => {
+    signIn();
+    person.id = 'other';
+    const view = await mount();
+    expect(root(view).querySelector('#say')).to.be.null;
+    expect(sent.some((r) => r.path.endsWith('/eligibility'))).to.be.false;
   });
+
+  it('offers retry for a failed check without disturbing selected cards', async () => {
+    signIn();
+    access = () => json({}, 503);
+    const view = await mount();
+    cards(view)[1].click();
+    expect(root(view).querySelector('#say')).to.be.null;
+    access = () => json(admission);
+    root(view).querySelector<HTMLButtonElement>('.dictation button')!.click();
+    await waitUntil(() => root(view).querySelector('#say'));
+    expect(cards(view)[1].getAttribute('aria-pressed')).to.equal('true');
+  });
+
+  it('drops a pending answer for a disposed scope', async () => {
+    const cache = signIn();
+    let finish!: (response: Response) => void;
+    access = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const view = await mount();
+    cache.dispose();
+    finish(json(admission));
+    await view.updateComplete;
+    expect(root(view).querySelector('#say,.mic')).to.be.null;
+    expect(root(view).textContent).to.contain('Your access changed');
+  });
+
+  it('ignores stale launch controls', async () => {
+    const cache = signIn();
+    const view = await mount();
+    const button = root(view).querySelector<HTMLElement>(
+      '[data-testid=start-ask]'
+    )!;
+    const ask = sinon.spy();
+    window.addEventListener('preloop-agent-ask', ask);
+    try {
+      scope = 'changed';
+      button.click();
+      cache.dispose();
+      button.click();
+      expect(ask.called).to.be.false;
+    } finally {
+      window.removeEventListener('preloop-agent-ask', ask);
+    }
+  });
+
+  describe('shared onboarding conversation', () => {
+    let thread: Record<string, unknown>;
+    let turn: number;
+    let refuse: number;
+    let eventRevision: string | null;
+    const mountChat = async (spoken = false) => {
+      signIn();
+      turn = refuse = 0;
+      eventRevision = revision;
+      thread = {
+        builtin_agent: true,
+        can_write: true,
+        flow_id: flow,
+        owner_user_id: 'p',
+        onboarding_revision: revision,
+        state: 'waiting',
+        notice: '',
+        max_turns: 30,
+        turns: 1,
+      };
+      fetchStub
+        .withArgs(
+          sinon.match(
+            /\/(?:flows\/[^/]+\/conversations|flow-conversations\/|agent\/conversations\/)/
+          )
+        )
+        .callsFake(async (url, init) => {
+          const path = new URL(String(url), location.origin).pathname;
+          if (init?.method === 'POST') {
+            const body = JSON.parse(String(init.body));
+            sent.push({ method: 'POST', path, body });
+            if (refuse) return json({}, refuse);
+            thread.id ??= body.request_id;
+            thread.turns = ++turn;
+          }
+          if (path.endsWith('/events'))
+            return json({
+              conversation_id: thread.id,
+              onboarding_revision: eventRevision,
+              session_id: 'thread-' + thread.id,
+              state: 'waiting',
+              notice: '',
+              turns: turn,
+              max_turns: 30,
+              pending_turn: false,
+              holds: [],
+              changes: [],
+              revision: 'reply-' + turn,
+              messages: Array.from({ length: turn }, (_, i) => ({
+                id: String(i),
+                turn: i + 1,
+                text: 'Question',
+                answer: 'Answer ' + (i + 1),
+                status: 'completed',
+                input_source: 'typed',
+              })),
+            });
+          return json(thread);
+        });
+      const panel = await fixture<HTMLElementTagNameMap['preloop-agent-panel']>(
+        html`<preloop-agent-panel
+          scope="verified"
+          account="a"
+        ></preloop-agent-panel>`
+      );
+      const view = await mount();
+      const input = root(view).querySelector<HTMLInputElement>('#say')!;
+      input.value = 'How do I setup code review?';
+      input.dispatchEvent(new Event('input'));
+      if (spoken) {
+        const restore = installFakeRecognition();
+        sinon.stub(window, 'confirm').returns(true);
+        view.requestUpdate();
+        await view.updateComplete;
+        root(view).querySelector<HTMLButtonElement>('.mic')!.click();
+        FakeRecognition.last!.allow();
+        FakeRecognition.last!.say('For this repository');
+        FakeRecognition.last!.end();
+        restore();
+      }
+      await view.updateComplete;
+      expect(continueButton(view)!.disabled).to.be.true;
+      const find = sinon.spy();
+      window.addEventListener('preloop-find', find);
+      root(view).querySelector<HTMLElement>('[data-testid=start-ask]')!.click();
+      window.removeEventListener('preloop-find', find);
+      expect(find.called).to.be.false;
+      await waitUntil(() => panel.shadowRoot!.querySelector('textarea'));
+      const field = panel.shadowRoot!.querySelector('textarea')!;
+      expect(field.value).to.equal(input.value);
+      expect(panel.shadowRoot!.activeElement === field).to.be.true;
+      return { panel, field, view };
+    };
+    const writes = () => sent.filter((r) => r.method !== 'GET');
+    it('reviews costs, requires Send, and uses the same scoped host for typed and spoken turns', async () => {
+      const { panel, field, view } = await mountChat(true);
+      expect(field.value).to.contain('For this repository');
+      expect(panel.shadowRoot!.textContent).to.contain('personal daily limit');
+      expect(panel.shadowRoot!.textContent).to.contain('built-in model');
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(writes()).to.be.empty;
+      await panel.send();
+      expect(writes()[0].path).to.equal(
+        '/api/v1/flows/' + flow + '/conversations'
+      );
+      expect(writes()[0].body).to.deep.equal({
+        message: 'How do I setup code review? For this repository',
+        input_source: 'onboarding_voice',
+        onboarding_revision: revision,
+        request_id: thread.id,
+        origin: 'console',
+      });
+      expect(panel.shadowRoot!.textContent).to.contain('Answer 1');
+      panel.draft = 'And the next step?';
+      await panel.updateComplete;
+      await panel.send();
+      expect(writes()[1].path).to.equal(
+        '/api/v1/flow-conversations/' + thread.id + '/messages'
+      );
+      expect(writes()[1].body).to.include({
+        message: 'And the next step?',
+        input_source: 'onboarding_typed',
+        onboarding_revision: revision,
+      });
+      expect(writes()[1].body).not.to.have.property('origin');
+      expect(panel.shadowRoot!.textContent).to.contain('Answer 2');
+      expect(continueButton(view)!.disabled).to.be.true;
+    });
+    it('keeps the reviewed request and source on an explicit retry', async () => {
+      const { panel } = await mountChat();
+      refuse = 429;
+      await panel.send();
+      expect(panel.notice).to.contain('held');
+      expect(panel.draft).to.contain('code review');
+      refuse = 0;
+      await panel.send();
+      expect(writes()[0].body).to.deep.equal(writes()[1].body);
+    });
+    it('never sends through a changed default even if the flow id is unchanged', async () => {
+      const { panel, view } = await mountChat();
+      access = () => json({ ...admission, model_source: 'own' });
+      await panel.send();
+      await waitUntil(() => !!panel.loadError);
+      expect(writes()).to.be.empty;
+      expect(panel.draft).to.contain('code review');
+      expect(panel.shadowRoot!.querySelector('textarea')).to.be.null;
+      expect(root(view).querySelector('#say,.mic')).to.be.null;
+    });
+    it('never converts a thread with an unverified event snapshot into ordinary chat', async () => {
+      const { panel } = await mountChat();
+      eventRevision = null;
+      await panel.send();
+      expect(panel.events).to.be.null;
+      expect(panel.loadError).to.contain('verify');
+      panel.draft = 'Another question';
+      await panel.send();
+      expect(writes()).to.have.length(1);
+    });
+    it('keeps the thread and the reviewed mode on an explicit history return', async () => {
+      fetchStub
+        .withArgs(sinon.match(/\/account\/hosted-models$/))
+        .callsFake(async () =>
+          json({
+            models: [{ id: model, available: true }],
+            allowance: { coverage: 'known', remaining_usd: 2, held_usd: 0 },
+          })
+        );
+      const { panel } = await mountChat();
+      await panel.send();
+      panel.close();
+      askPreloopAgent({
+        fresh: true,
+        scope: 'verified',
+        onboarding: {
+          revision,
+          flowId: flow,
+          conversationId: String(thread.id),
+        },
+      });
+      await waitUntil(() => !!panel.access && panel.events?.turns === 1);
+      await waitUntil(() =>
+        panel.shadowRoot!.textContent?.includes(
+          'paid from the account allowance'
+        )
+      );
+      panel.draft = 'From history';
+      await panel.send();
+      expect(writes()[1].path).to.equal(
+        '/api/v1/flow-conversations/' + thread.id + '/messages'
+      );
+      expect(writes()[1].body).to.include({
+        onboarding_revision: revision,
+        input_source: 'onboarding_typed',
+      });
+      await waitUntil(() =>
+        panel.shadowRoot!.textContent?.includes(
+          'paid from the account allowance'
+        )
+      );
+    });
+    it('does not send a reviewed draft from a different page or login', async () => {
+      const { panel } = await mountChat();
+      const url = location.href;
+      let finish!: (response: Response) => void;
+      access = () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        });
+      const sending = panel.send();
+      await waitUntil(() => !!finish);
+      try {
+        history.replaceState(null, '', '/console/inbox');
+        localStorage.setItem('accessToken', 'changed-test-login');
+        finish(json(admission));
+        await sending;
+        expect(writes()).to.be.empty;
+      } finally {
+        history.replaceState(null, '', url);
+      }
+    });
+    it('cancels the pending check on close without sending', async () => {
+      const { panel } = await mountChat();
+      let done!: (response: Response) => void;
+      access = () =>
+        new Promise((resolve) => {
+          done = resolve;
+        });
+      const sending = panel.send();
+      await waitUntil(() => !!done);
+      panel.close();
+      done(json(admission));
+      await sending;
+      expect(writes()).to.be.empty;
+      expect(panel.draft).to.contain('code review');
+    });
+    for (const [label, change] of Object.entries({
+      owner: { owner_user_id: 'other' },
+      revision: { onboarding_revision: null },
+      flow: { flow_id: model },
+      ordinary: { builtin_agent: false },
+      refused: { can_write: false },
+      busy: { state: 'working' },
+      limit: { turns: 30 },
+    })) {
+      it('refuses a stale history follow-up for ' + label, async () => {
+        const { panel } = await mountChat();
+        await panel.send();
+        Object.assign(thread, change);
+        panel.draft = 'Follow up';
+        await panel.send();
+        expect(writes()).to.have.length(1);
+        expect(panel.draft).to.equal('Follow up');
+      });
+    }
+    it('restores a set-aside onboarding draft without downgrading it to a Find turn', async () => {
+      const { panel } = await mountChat();
+      askPreloopAgent({
+        fresh: true,
+        scope: 'verified',
+        text: 'Ordinary question',
+      });
+      await waitUntil(
+        () => panel.draft === 'Ordinary question' && !!panel.access
+      );
+      panel
+        .shadowRoot!.querySelector<HTMLButtonElement>(
+          '[data-testid=agent-set-aside] button'
+        )!
+        .click();
+      await waitUntil(
+        () => panel.draft.includes('code review') && !!panel.access
+      );
+      await panel.send();
+      expect(writes()[0].body).to.include({
+        input_source: 'onboarding_typed',
+        onboarding_revision: revision,
+      });
+    });
+  });
+
   describe('dictation', () => {
     let restore: () => void;
     let recorder: ReturnType<typeof installFakeRecorder>;
     beforeEach(() => {
+      signIn();
       restore = installFakeRecognition();
       recorder = installFakeRecorder();
       sinon.stub(window, 'confirm').returns(true);
@@ -371,20 +756,6 @@ describe('Start: What should Preloop do first?', () => {
     const type = (view: StartView, draft: string): void => {
       input(view).value = draft;
       input(view).dispatchEvent(new Event('input'));
-    };
-    const signIn = (
-      permissions = ['view_ai_models'],
-      enabled = true
-    ): ConsoleReadCache => {
-      const cache = new ConsoleReadCache({
-        scope: 'own',
-        person: 'p',
-        effectivePerson: 'p',
-        account: 'a',
-        accessRevision: '1',
-      });
-      setConsoleSession({ enabled, permissions, cache });
-      return cache;
     };
     const offer = (view: StartView) =>
       root(view).querySelector<HTMLButtonElement>('[data-testid="say-server"]');
@@ -534,13 +905,18 @@ describe('Start: What should Preloop do first?', () => {
     for (const [label, enabled, permissions, error] of [
       ['old frame', false, ['view_ai_models'], 'network'],
       ['no access', true, ['view_agents'], 'network'],
-      ['refusal', true, ['view_ai_models'], 'not-allowed'],
+      ['refusal', true, grants, 'not-allowed'],
     ] as const) {
       it(`does not offer server recovery for ${label}`, async () => {
         signIn([...permissions], enabled);
         const view = await mount();
-        mic(view).click();
-        FakeRecognition.last!.fail(error);
+        if (label === 'refusal') {
+          mic(view).click();
+          FakeRecognition.last!.fail(error);
+        } else {
+          expect(mic(view)).to.be.null;
+          expect(input(view)).to.be.null;
+        }
         await view.updateComplete;
         expect(offer(view)).to.be.null;
         expect(recorder.requests()).to.equal(0);
@@ -757,14 +1133,15 @@ describe('Start: What should Preloop do first?', () => {
     });
   });
 
-  it('hands the words to Find for docs and Ask, and saves nothing', async () => {
+  it('opens docs search independently without copying a private chat draft', async () => {
+    signIn();
     const view = await mount();
     const before = sent.length;
     const say = root(view).querySelector<HTMLInputElement>('#say')!;
     say.value = 'How do I setup code review?';
     say.dispatchEvent(new Event('input'));
     await view.updateComplete;
-    let asked = '';
+    let asked = 'unhandled';
     const find = (e: Event) => {
       asked = (e as CustomEvent<{ query: string }>).detail.query;
       e.preventDefault();
@@ -773,10 +1150,10 @@ describe('Start: What should Preloop do first?', () => {
     const button = root(view).querySelector<HTMLButtonElement>(
       '[data-testid="start-find-help"]'
     )!;
-    expect(button.textContent).to.contain('Search help or ask about this');
+    expect(button.textContent).to.contain('Search help');
     button.click();
     window.removeEventListener('preloop-find', find);
-    expect(asked).to.equal('How do I setup code review?');
+    expect(asked).to.equal('');
     expect(sent.length).to.equal(before);
   });
 

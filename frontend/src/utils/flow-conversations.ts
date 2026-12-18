@@ -12,6 +12,7 @@ export interface FlowConversation {
   notice: string;
   can_write: boolean;
   builtin_agent?: boolean;
+  onboarding_revision?: string | null;
   flow_name?: string;
   origin?: string;
   turns: number;
