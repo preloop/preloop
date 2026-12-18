@@ -76,7 +76,44 @@ other `git diff --check` errors. Every required check still runs on the repaired
 commit; any remaining failure refuses publication. Isolated publication exports
 the repaired bundle and verifies it independently before publishing.
 
-Customize the profile per repository:
+### Edit verification commands
+
+Open a saved implementation flow and expand **Verification commands** under
+**Publication policy** to see each command, reason, scope and timeout.
+With permission to edit flows, choose **Edit commands**.
+
+1. Keep common checks under **Always run**.
+2. Under **Path rules**, choose **Add rule**, enter an ID and description,
+   then enter one repository-relative pattern per line. Use **Add check**
+   to enter the commands for those paths. A rule with no commands explicitly
+   covers its matches with only the common checks and any overlapping rules.
+3. Under **Unmatched paths**, keep the preset's blocking
+   `repository-profile-required` check until you have a runnable fallback.
+   Even one uncovered file in a mixed change selects the fallback.
+4. Choose **Save commands**. If the flow has changed, reload the current
+   settings and reapply the edits.
+
+You can also edit the checks from a terminal.
+
+```bash
+preloop flow verification show my-implementation
+preloop flow verification show my-implementation --json > checks.json
+# Edit the command lists and rules in checks.json.
+preloop flow verification apply my-implementation --file checks.json --dry-run
+preloop flow verification apply my-implementation --file checks.json
+```
+
+The export contains the three lists, flow ID, profile ID and revision. Keep
+the IDs and revision intact. Use `--file -` to read JSON from standard input.
+The dry run checks the file and current revision without executing commands.
+Only apply trusted edits. The commands will run in the verification environment.
+The editors preserve gate mode, image, time budget and unrelated flow settings.
+Saving has no effect on a disabled gate until it is enabled. Neither editor
+starts a flow. Both require an existing verification profile.
+
+### Profile example
+
+Customize the profile per repository.
 
 ```yaml
 git_clone_config:
