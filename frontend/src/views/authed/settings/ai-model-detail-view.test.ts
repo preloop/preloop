@@ -1834,7 +1834,13 @@ describe('AIModelDetailView', () => {
     }
 
     async function openByKeyboard(element: AIModelDetailView): Promise<void> {
+      // Pricing can render before the profile confirms edit permission.
+      await waitUntil(() => {
+        const edit = q(element, 'edit-price');
+        return !!edit && !edit.disabled;
+      }, 'Edit price did not become available');
       const edit = q(element, 'edit-price');
+      await edit.updateComplete;
       edit.focus();
       edit.click();
       await waitUntil(() => element['pricingEditOpen']);
@@ -1953,6 +1959,25 @@ describe('AIModelDetailView', () => {
         });
       }
     }
+
+    it('keeps Edit price hidden until the old frame receives edit permission', async () => {
+      const profile = deferred();
+      fetchStub.withArgs(sinon.match('/auth/users/me')).returns(profile.reply);
+      const element = await mountIn(false);
+      expect(q(element, 'edit-price')).to.not.exist;
+
+      const opening = openByKeyboard(element);
+      profile.release(
+        json({
+          id: 'member',
+          account_id: 'account',
+          permissions: ['view_ai_models', 'edit_ai_models'],
+        })
+      );
+      await opening;
+      expect(q(element, 'price-form')).to.exist;
+      expect(overrideWrites).to.be.empty;
+    });
 
     for (const redesigned of [false, true]) {
       const frame = redesigned ? 'new' : 'old';
