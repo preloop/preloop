@@ -696,7 +696,7 @@ describe('spend-console', () => {
       '/console/spend?group=model&q=sample&reprice=2026-11-03&reprice_model=example-model#work'
     );
     const bodies: Record<string, unknown>[] = [];
-    routes['/cost/reprice'] = (_url, init) => {
+    routes['/cost/reprice/reviewed'] = (_url, init) => {
       const body = JSON.parse(String(init!.body));
       bodies.push(body);
       return json({
@@ -751,12 +751,15 @@ describe('spend-console', () => {
     setConsoleSession({ enabled: true, permissions: null, cache });
     try {
       history.replaceState({}, '', '/console/spend?reprice=2026-11-03');
-      routes['/cost/reprice'] = () => {
+      routes['/cost/reprice/reviewed'] = () => {
         setConsoleSession({ enabled: true, permissions: null, cache });
         return json({
           dry_run: true,
           preview_token: 't',
           rows_examined: 1,
+          rows_updated: 1,
+          cost_before: 0,
+          cost_after: 1,
           rows_skipped: 0,
         });
       };
@@ -775,10 +778,11 @@ describe('spend-console', () => {
 
   it('asks for a new review when the preview went stale', async () => {
     history.replaceState({}, '', '/console/spend?reprice=2026-11-03');
-    routes['/cost/reprice'] = (_url, init) =>
+    routes['/cost/reprice/reviewed'] = (_url, init) =>
       JSON.parse(String(init!.body)).dry_run
         ? json({
             rows_examined: 1,
+            rows_updated: 1,
             rows_skipped: 0,
             cost_before: 0,
             cost_after: 1,
@@ -806,7 +810,7 @@ describe('spend-console', () => {
     history.replaceState({}, '', '/console/spend?reprice=2026-01-01');
     const days: number[] = [];
     let called = false;
-    routes['/cost/reprice'] = (_url, init) => {
+    routes['/cost/reprice/reviewed'] = (_url, init) => {
       const body = JSON.parse(String(init!.body));
       days.push(
         (Date.parse(body.end_date) - Date.parse(body.start_date)) / 86_400_000
@@ -835,11 +839,14 @@ describe('spend-console', () => {
 
   it('shows no totals or apply action for an entirely excluded account window', async () => {
     history.replaceState({}, '', '/console/spend?reprice=2026-11-03');
-    routes['/cost/reprice'] = () =>
+    routes['/cost/reprice/reviewed'] = () =>
       json({
         dry_run: true,
         preview_token: 't',
         rows_examined: 5,
+        rows_updated: 0,
+        cost_before: 0,
+        cost_after: 0,
         rows_skipped: 5,
       });
     const element = await mount();

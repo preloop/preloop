@@ -220,12 +220,13 @@ describe('Scoped model directory and budgets', () => {
       if (path.endsWith('/interactions')) return json({ total: 0, items: [] });
       if (path.endsWith('/pricing-overrides'))
         return json({ id: 'override', ...data });
-      if (path.endsWith('/reprice'))
+      if (path === '/api/v1/cost/reprice/reviewed')
         return data.dry_run
           ? json({
               dry_run: true,
               rows_examined: 7,
               rows_updated: 4,
+              rows_skipped: 3,
               cost_before: 2,
               cost_after: 3,
               preview_token: 'preview',

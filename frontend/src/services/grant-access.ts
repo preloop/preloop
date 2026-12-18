@@ -10,6 +10,7 @@
  * shown.
  */
 import {
+  ApiError,
   assignUserRole,
   cancelInvitation,
   getUserRoles,
@@ -377,6 +378,8 @@ export interface GrantProgress {
   agentId?: string;
   memberId?: string;
   invitationId?: string;
+  invitationUnconfirmed?: boolean;
+  invitationEmailSent?: boolean;
   invitationExpiresAt?: string;
   credentialId?: string;
   credentialAgentId?: string;
@@ -467,14 +470,29 @@ export async function applyGrant(
         });
       } else {
         await step('invite', async () => {
-          const invite = await createInvitation({
-            email: draft.inviteEmail,
-            role_ids: [draft.roleId],
-            team_ids: draft.teamId ? [draft.teamId] : [],
-            ...(review ? { tool_set_id: setId } : {}),
-          });
-          progress.invitationId = invite.id;
-          progress.invitationExpiresAt = invite.expires_at;
+          const uncertain =
+            'Could not confirm the invitation. Check People before sending another.';
+          if (progress.invitationUnconfirmed) throw new Error(uncertain);
+          try {
+            const invite = await createInvitation(
+              {
+                email: draft.inviteEmail,
+                role_ids: [draft.roleId],
+                team_ids: draft.teamId ? [draft.teamId] : [],
+                ...(review ? { tool_set_id: setId } : {}),
+              },
+              { isCurrent: review?.current }
+            );
+            checkScope();
+            progress.invitationId = invite.id;
+            progress.invitationExpiresAt = invite.expires_at;
+            if (review) progress.invitationEmailSent = invite.email_sent;
+          } catch (error) {
+            if (!review || (error instanceof ApiError && error.status < 500))
+              throw error;
+            progress.invitationUnconfirmed = true;
+            throw new Error(uncertain);
+          }
         });
       }
     } else {

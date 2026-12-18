@@ -137,10 +137,19 @@ function stubApi(fail: Record<string, number> = {}): Call[] {
     if (path === '/users/u-1/roles') return new Response(null, { status: 201 });
     if (path.startsWith('/users/u-1/roles/'))
       return new Response(null, { status: 204 });
-    if (path === '/invitations')
+    if (path === '/invitations' || path === '/invitations/reviewed/create')
       return json(
         {
           id: 'inv-1',
+          account_id: 'account',
+          invited_by: 'operator',
+          scope_digest: 'digest',
+          no_tools: false,
+          tool_set_id: body?.tool_set_id,
+          workflow_id: null,
+          role_ids: 'r-dev',
+          team_ids: null,
+          email_sent: true,
           email: body?.email,
           status: 'pending',
           expires_at: '2026-12-21T00:00:00Z',
@@ -182,6 +191,28 @@ describe('Grant access adapter', () => {
     sinon.restore();
     localStorage.removeItem('accessToken');
   });
+
+  for (const status of [200, 401, 403, 404, 405, 429, 503]) {
+    it(`keeps reviewed invitations on their own path after HTTP ${status}`, async () => {
+      const path = 'POST /invitations/reviewed/create';
+      const calls = stubApi({ [path]: status });
+      const draft = {
+        ...emptyDraft('person', 'set-1'),
+        inviteEmail: 'invite@example.com',
+        roleId: 'r-dev',
+      };
+      const result = await applyGrant(draft, SET, undefined, {});
+      expect(result.error).to.be.a('string');
+      expect(result.progress.invitationId).to.be.undefined;
+      expect(mutations(calls)).to.deep.equal([path]);
+      if (status === 200 || status >= 500) {
+        expect(result.progress.invitationUnconfirmed).to.be.true;
+        const retry = await applyGrant(draft, SET, result.progress, {});
+        expect(retry.error).to.contain('Check People');
+        expect(mutations(calls)).to.deep.equal([path]);
+      }
+    });
+  }
 
   it('binds a new agent at creation and limits its credential before showing it', async () => {
     const calls = stubApi();
@@ -599,7 +630,7 @@ describe('Grant access wizard', () => {
       await go(el, 'Apply');
       await waitUntil(() => root.textContent!.includes('apply on acceptance'));
       expect(
-        calls.find((c) => c.path === '/invitations')!.body
+        calls.find((c) => c.path === '/invitations/reviewed/create')!.body
       ).to.deep.include({
         tool_set_id: 'set-new',
         role_ids: ['r-dev'],
@@ -729,6 +760,51 @@ describe('Grant access wizard', () => {
     expect(calls.filter((c) => c.method === 'PUT')).to.have.length(1);
   });
 
+  it('retires Apply on an unconfirmed invitation and never offers Undo', async () => {
+    setNewConsoleForTest(true);
+    const calls = stubApi({ 'POST /invitations/reviewed/create': 502 });
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await go(el, 'Next');
+    await choose(el, 'Invite email', 'invite@example.com');
+    await choose(el, 'Role', 'r-dev');
+    await go(el, 'Next');
+    await waitUntil(
+      () => !(button(el, 'Apply') as HTMLButtonElement)?.disabled
+    );
+    await go(el, 'Apply');
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('Check People'));
+    for (const label of ['Apply', 'Retry', 'Undo completed steps', 'Back'])
+      expect(button(el, label)).not.to.exist;
+    expect(calls.filter((c) => c.path.includes('invitations'))).to.have.length(
+      1
+    );
+    const closed = sinon.spy();
+    el.addEventListener('grant-access-closed', closed);
+    await go(el, 'Cancel');
+    expect(closed.firstCall.args[0].detail.applied).to.equal(false);
+  });
+
+  it('cannot switch a pending review to an ordinary invitation', async () => {
+    setNewConsoleForTest(true);
+    const calls = stubApi();
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await go(el, 'Next');
+    await choose(el, 'Invite email', 'invite@example.com');
+    await choose(el, 'Role', 'r-dev');
+    await go(el, 'Next');
+    await waitUntil(
+      () => !(button(el, 'Apply') as HTMLButtonElement)?.disabled
+    );
+    setNewConsoleForTest(false);
+    await go(el, 'Apply');
+    expect(el.shadowRoot!.textContent).to.include('Access changed');
+    expect(calls.some((c) => c.path.includes('invitations'))).to.be.false;
+  });
+
   it('sends the exact invitation scope shown in the shared preview', async () => {
     setNewConsoleForTest(true);
     const calls = stubApi();
@@ -751,7 +827,9 @@ describe('Grant access wizard', () => {
     await waitUntil(() =>
       el.shadowRoot!.textContent!.includes('apply on acceptance')
     );
-    expect(calls.find((c) => c.path === '/invitations')?.body).to.deep.include({
+    expect(
+      calls.find((c) => c.path === '/invitations/reviewed/create')?.body
+    ).to.deep.include({
       tool_set_id: 'set-1',
     });
     expect(calls.some((c) => c.method === 'PUT')).to.be.false;

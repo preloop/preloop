@@ -321,6 +321,23 @@ def test_real_routes_deny_valid_requests_without_side_effects(
             },
         ),
         ("POST", "/api/v1/invitations", {"email": "forbidden@example.com"}),
+        (
+            "POST",
+            "/api/v1/invitations/reviewed/create",
+            {"email": "forbidden@example.com", "no_tools": True},
+        ),
+        (
+            "POST",
+            "/api/v1/cost/reprice/reviewed",
+            {
+                "start_date": "2026-01-01T00:00:00Z",
+                "end_date": "2026-01-02T00:00:00Z",
+                "only_unpriced": True,
+                "reviewed": True,
+                "dry_run": False,
+                "preview_token": "unverified",
+            },
+        ),
         ("POST", "/api/v1/teams", {"name": "Forbidden team"}),
         ("POST", "/api/v1/auth/api-keys", {"name": "Forbidden issuance", "scopes": []}),
         ("DELETE", f"/api/v1/auth/api-keys/{key.id}", None),
