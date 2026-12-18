@@ -2604,8 +2604,13 @@ describe('FlowsView', () => {
     let active: unknown[];
     let stopped: string[];
 
-    function stubWith(rows: () => unknown[]) {
-      return sinon
+    async function view(): Promise<FlowsView> {
+      // Give the run actions their real width even when this suite runs alone.
+      await loadShoelaceTokens();
+      // The summary can finish before the independent runs request. Exercise
+      // that order even when both stubbed responses would resolve immediately.
+      const summaryReady = sinon.promise<void>();
+      fetchStub = sinon
         .stub(window, 'fetch')
         .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = typeof input === 'string' ? input : input.toString();
@@ -2620,7 +2625,9 @@ describe('FlowsView', () => {
             return json({ status: 'stopped' });
           }
           if (url.includes('/api/v1/flows/executions') && method === 'GET') {
-            return json(url.includes('status=') ? rows() : []);
+            if (!url.includes('status=')) return json([]);
+            await summaryReady;
+            return json(active);
           }
           if (url.includes('/api/v1/flows/presets')) return json([]);
           if (url.includes('/api/v1/flows') && method === 'GET') {
@@ -2629,15 +2636,19 @@ describe('FlowsView', () => {
           if (url.includes('/api/v1/trackers')) return json([]);
           return json({ detail: `Unhandled: ${method} ${url}` });
         });
-    }
 
-    async function view(): Promise<FlowsView> {
-      const element = (await fixture(
-        html`<flows-view></flows-view>`
-      )) as FlowsView;
+      const element = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+      try {
+        await waitUntil(
+          () => !element['isLoading'],
+          'Flows view did not finish loading'
+        );
+      } finally {
+        summaryReady.resolve(undefined);
+      }
       await waitUntil(
-        () => !(element as any).isLoading,
-        'Flows view did not finish loading'
+        () => element['activeExecutions'].length === active.length,
+        'Runs in flight did not load'
       );
       await element.updateComplete;
       return element;
@@ -2675,7 +2686,6 @@ describe('FlowsView', () => {
 
     it('lists a queued run, not just the ones already started', async () => {
       active = [run('exec-pending', 'PENDING'), run('exec-running', 'RUNNING')];
-      fetchStub = stubWith(() => active);
       const element = await view();
 
       expect(items(element).length, 'a queued run is a run in flight').to.equal(
@@ -2686,7 +2696,6 @@ describe('FlowsView', () => {
 
     it('offers Stop on a run that has not started yet', async () => {
       active = [run('exec-pending', 'PENDING')];
-      fetchStub = stubWith(() => active);
       const element = await view();
 
       const ids = (
@@ -2701,7 +2710,6 @@ describe('FlowsView', () => {
 
     it('reads STOPPED straight after the stop, without a reload', async () => {
       active = [run('exec-pending', 'PENDING')];
-      fetchStub = stubWith(() => active);
       const element = await view();
 
       // The server now answers with nothing in flight, as the database does.
@@ -2727,7 +2735,6 @@ describe('FlowsView', () => {
 
     it('drops a finished run from the in-flight list on a status update', async () => {
       active = [run('exec-pending', 'PENDING')];
-      fetchStub = stubWith(() => active);
       const element = await view();
       expect(items(element).length).to.equal(1);
 
@@ -2752,7 +2759,6 @@ describe('FlowsView', () => {
 
     it('opens a run in flight through a real link and a labelled arrow', async () => {
       active = [run('exec-running', 'RUNNING')];
-      fetchStub = stubWith(() => active);
       const element = await view();
 
       const item = items(element)[0];
@@ -2773,7 +2779,6 @@ describe('FlowsView', () => {
 
     it('colours run status the way the executions pages do', async () => {
       active = [run('exec-running', 'RUNNING'), run('exec-pending', 'PENDING')];
-      fetchStub = stubWith(() => active);
       const element = await view();
 
       const chips = items(element).map((item) =>
@@ -2794,7 +2799,6 @@ describe('FlowsView', () => {
 
     it('recounts the runs in flight when the tab becomes visible again', async () => {
       active = [run('exec-pending', 'PENDING')];
-      fetchStub = stubWith(() => active);
       const element = await view();
       expect(items(element).length).to.equal(1);
 
@@ -2809,6 +2813,8 @@ describe('FlowsView', () => {
             .activeExecutions.length === 0,
         'the Flows page kept counting stopped runs'
       );
+      await element.updateComplete;
+      expect(items(element).length).to.equal(0);
     });
   });
 });
