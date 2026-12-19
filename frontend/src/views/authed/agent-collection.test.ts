@@ -588,7 +588,9 @@ describe('Agents and connections directories', () => {
       const said = plain
         .shadowRoot!.querySelector('view-header')!
         .getAttribute('description')!;
-      expect(said).to.contain('Requests and tokens');
+      expect(said).to.contain(
+        'All-time agent requests, flow executions and tokens.'
+      );
       expect(said).not.to.contain('cost');
       expect(
         plain.shadowRoot!.querySelector('[data-mode="metrics"]')!.textContent
