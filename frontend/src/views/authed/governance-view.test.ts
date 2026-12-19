@@ -438,8 +438,11 @@ describe('Governance findings', () => {
     const el = await fixture<GovernanceView>(
       html`<governance-view></governance-view>`
     );
-    await waitUntil(() => api.callsTo('/api/v1/features').length > 0);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await waitUntil(
+      () =>
+        api.callsTo('/api/v1/features').length > 0 && el['loading'] === false,
+      'the governance view to finish loading without the plugin'
+    );
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('view-header')).to.equal(null);
     expect(api.callsTo(`${BASE}/findings`)).to.have.length(0);
