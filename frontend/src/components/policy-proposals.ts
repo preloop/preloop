@@ -23,7 +23,11 @@ import {
   readAttentionSummary,
   updatePolicyReviewCount,
 } from '../utils/attention-summary';
-import { formatFutureRelativeTime, formatRelativeTime } from '../utils/date';
+import {
+  formatFutureRelativeTime,
+  formatRelativeTime,
+  parseUtc,
+} from '../utils/date';
 import { confirmDialog, showToast } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
@@ -91,12 +95,18 @@ export class PolicyProposals extends LitElement {
     location.search
   ).get('proposal');
   @state() private rows: Proposal[] = [];
-  @state() private busy = false;
+  @state() private busy?: Proposal;
   @state() private loading = false;
   @state() private retry = false;
   @state() private error = '';
   @state() private more = false;
-  private confirming = false;
+  private confirming?: {
+    row: Proposal;
+    trigger: HTMLElement;
+    controller: AbortController;
+  };
+  private expiryTimer?: number;
+  private now = 0;
   private lifetime!: AbortController;
   private identity: string | null = null;
   private bellRefresh = 0;
@@ -188,6 +198,50 @@ export class PolicyProposals extends LitElement {
     `,
   ];
 
+  private recheck = (): void => {
+    this.requestUpdate();
+  };
+
+  protected willUpdate(): void {
+    window.clearTimeout(this.expiryTimer);
+    if (!this.current(this.lifetime.signal)) return;
+
+    // Use one instant for the rendered choices and the next wake-up. Timers
+    // can be delayed in background tabs or capped for distant deadlines.
+    this.now = Date.now();
+    const rows = this.proposal ? [this.proposal] : this.rows;
+    let next = Infinity;
+    for (const row of rows) {
+      const deadline = this.activeDeadline(row, this.now);
+      if (deadline !== undefined) next = Math.min(next, deadline);
+    }
+    if (next !== Infinity)
+      this.expiryTimer = window.setTimeout(
+        this.recheck,
+        Math.min(next - this.now, 0x7fffffff)
+      );
+
+    const question = this.confirming;
+    let trigger = this.shadowRoot?.activeElement;
+    if (
+      question &&
+      (!rows.includes(question.row) ||
+        this.activeDeadline(question.row, this.now) === undefined)
+    ) {
+      trigger = question.trigger;
+      question.controller.abort();
+    }
+    const details = trigger?.closest('.actions')?.closest('details');
+    if (details) this.restoreSummaryFocus(details);
+  }
+
+  private restoreSummaryFocus(details: HTMLDetailsElement): void {
+    void this.updateComplete.then(() => {
+      if (details.isConnected && !details.querySelector('.actions'))
+        details.querySelector('summary')?.focus({ preventScroll: true });
+    });
+  }
+
   protected updated(): void {
     this.toggleAttribute(
       'visible',
@@ -206,6 +260,10 @@ export class PolicyProposals extends LitElement {
     this.identity = getConsoleReaderIdentity();
     const scope = this.cache ?? currentConsoleSession()?.cache;
     this.unsubscribe = scope?.onDispose(() => this.reset());
+    const { signal } = this.lifetime;
+    document.addEventListener('visibilitychange', this.recheck, { signal });
+    window.addEventListener('focus', this.recheck, { signal });
+    window.addEventListener('pageshow', this.recheck, { signal });
     if (!this.proposal) void this.load();
   }
 
@@ -217,10 +275,13 @@ export class PolicyProposals extends LitElement {
 
   private reset(): void {
     this.lifetime.abort();
-    this.confirming = false;
+    window.clearTimeout(this.expiryTimer);
+    this.confirming?.controller.abort();
+    this.confirming = undefined;
+    this.busy = undefined;
     this.rows = [];
     this.error = '';
-    this.loading = this.retry = this.more = this.busy = false;
+    this.loading = this.retry = this.more = false;
     this.requestUpdate();
   }
 
@@ -317,7 +378,24 @@ export class PolicyProposals extends LitElement {
   }
 
   private get disabled(): boolean {
-    return this.busy || this.loading || this.retry;
+    return !!this.busy || this.loading || this.retry;
+  }
+
+  private activeDeadline(row: Proposal, now: number): number | undefined {
+    if (this.finalStatus || row.status !== 'pending') return;
+    const deadline = parseUtc(row.expires_at);
+    if (deadline !== null && deadline > now) return deadline;
+  }
+
+  private canDecide(row: Proposal, signal: AbortSignal): boolean {
+    if (
+      !this.current(signal) ||
+      (this.proposal ? this.proposal !== row : !this.rows.includes(row))
+    )
+      return false;
+    if (this.activeDeadline(row, Date.now()) !== undefined) return true;
+    this.requestUpdate();
+    return false;
   }
 
   private async refreshClassicBell(signal: AbortSignal): Promise<void> {
@@ -339,36 +417,37 @@ export class PolicyProposals extends LitElement {
     trigger: HTMLElement
   ): Promise<void> {
     const { signal } = this.lifetime;
-    if (this.confirming || this.disabled || !this.current(signal)) return;
+    if (this.confirming || this.disabled || !this.canDecide(row, signal))
+      return;
     // Keep the trigger focusable until the dialog has returned focus on Escape.
-    this.confirming = true;
+    const controller = new AbortController();
+    this.confirming = { row, trigger, controller };
     const label = apply ? 'Apply' : 'Decline';
     try {
-      if (
-        !(await confirmDialog({
-          signal: this.cache ? signal : undefined,
-          consoleForm: !!this.cache,
-          returnFocusOnCancel: trigger,
-          title: label + ' this policy change?',
-          message: apply
-            ? 'This will update the live policy.'
-            : 'The live policy will stay unchanged.',
-          detail:
-            apply && row.summary.loosens
-              ? 'This change may loosen access.'
-              : undefined,
-          confirmLabel: label,
-          variant: apply ? 'primary' : 'danger',
-        }))
-      )
+      const confirmed = await confirmDialog({
+        signal: controller.signal,
+        consoleForm: !!this.cache,
+        returnFocusOnCancel: trigger,
+        title: label + ' this policy change?',
+        message: apply
+          ? 'This will update the live policy.'
+          : 'The live policy will stay unchanged.',
+        detail:
+          apply && row.summary.loosens
+            ? 'This change may loosen access.'
+            : undefined,
+        confirmLabel: label,
+        variant: apply ? 'primary' : 'danger',
+      });
+      // Recheck even on cancel: the timer may not have run while away.
+      if (controller.signal.aborted) return;
+      if (!this.canDecide(row, signal)) {
+        await this.updateComplete;
         return;
-      // A confirmation can outlive the account or the review surface.
-      if (
-        !this.current(signal) ||
-        (this.proposal ? this.proposal !== row : !this.rows.includes(row))
-      )
-        return;
-      this.busy = true;
+      }
+      if (!confirmed) return;
+      this.confirming = undefined;
+      this.busy = row;
       this.cache?.invalidate(endpoint);
       const response = await fetchWithAuth(
         endpoint +
@@ -438,14 +517,23 @@ export class PolicyProposals extends LitElement {
       this.error =
         'Could not verify the decision. Refresh before trying again.';
     } finally {
-      if (!signal.aborted) this.confirming = this.busy = false;
+      if (!signal.aborted) {
+        this.confirming = undefined;
+        this.busy = undefined;
+      }
     }
   }
 
   private review(row: Proposal): unknown {
     const { summary, simulation, checks } = row;
     const status = this.finalStatus || row.status;
-    const pending = status === 'pending';
+    const pending = this.activeDeadline(row, this.now) !== undefined;
+    const timing = pending
+      ? 'Expires ' +
+        formatFutureRelativeTime(row.expires_at, new Date(this.now))
+      : this.busy?.id === row.id
+        ? 'Recording decision…'
+        : 'Review expired';
     const principal = row.proposer.managed_agent_id
       ? 'Managed agent'
       : row.proposer.oauth_client_id
@@ -468,7 +556,7 @@ export class PolicyProposals extends LitElement {
         >
         <div class="meta">
           ${principal} ${identity?.slice(0, 8)} ·
-          ${pending ? html`<span title=${row.expires_at}>Expires ${formatFutureRelativeTime(row.expires_at)}</span>` : status}
+          ${status === 'pending' ? html`<span role="status" title=${row.expires_at}>${timing}</span>` : status}
         </div>
       </summary>
       ${row.diff.changes.map(
@@ -541,16 +629,18 @@ export class PolicyProposals extends LitElement {
         : nothing
     }
     ${
-      this.rows.length
-        ? html`<sl-card
-            >${repeat(
-              this.rows,
-              (row) => row.id,
-              (row) => this.review(row)
-            )}
-            ${this.more && !this.retry ? html`<sl-button ?disabled=${this.loading || this.busy} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card
-          >`
-        : nothing
+      this.proposal
+        ? this.review(this.proposal)
+        : this.rows.length
+          ? html`<sl-card
+              >${repeat(
+                this.rows,
+                (row) => row.id,
+                (row) => this.review(row)
+              )}
+              ${this.more && !this.retry ? html`<sl-button ?disabled=${this.disabled} @click=${() => this.load(true)}>Load more proposals</sl-button>` : nothing}</sl-card
+            >`
+          : nothing
     }`;
   }
 }
