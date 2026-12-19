@@ -1,4 +1,8 @@
 import '../../components/pin-view';
+import {
+  InboxPriceReview,
+  priceReviewStyles,
+} from '../../components/inbox-price-review';
 import { inboxPin } from '../../console-pins';
 import {
   InboxPolicyReview,
@@ -202,6 +206,18 @@ export class InboxView extends LitElement {
   @state() private reviewAt?: string;
   @state() private reviewEnd = false;
   private reviewedPolicy?: string;
+  private prices = new InboxPriceReview(this, () =>
+    this.filters.state === 'waiting' &&
+    (!this.filters.kind || this.filters.kind === 'limits') &&
+    !this.filters.q &&
+    this.filters.range === '30d' &&
+    !this.lastLinked &&
+    !this.proposalId &&
+    this.permissions !== undefined &&
+    hasPermission(this.permissions, 'view_cost')
+      ? this.cache
+      : undefined
+  );
   private policies = new InboxPolicyReview(this, () =>
     this.showPolicyReviews &&
     !this.filters.kind &&
@@ -403,6 +419,7 @@ export class InboxView extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     policyReviewStyles,
+    priceReviewStyles,
     reducedMotionStyles,
     css`
       :host {
@@ -2662,7 +2679,7 @@ export class InboxView extends LitElement {
           ? policyReviews(this.cache!, this.proposalId, this.canReviewPolicies)
           : this.policies.render()
       }
-      ${this.renderFinding()} ${this.renderFilters()}
+      ${this.renderFinding()} ${this.prices.render()} ${this.renderFilters()}
       ${
         this.countFailed
           ? html`<div role="alert">
