@@ -8,6 +8,7 @@ import { pinControl } from '../../components/pin-view';
  * runs are announced, never inserted between the rows someone is reading.
  */
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { statusBadge, type StatusTone } from '../../utils/status-badge';
@@ -397,6 +398,20 @@ export class ConsoleRunsPage extends LitElement {
       if (groups || members) this.requestUpdate();
     });
   };
+
+  protected override update(changed: PropertyValues): void {
+    const focused = this.shadowRoot?.activeElement;
+    super.update(changed);
+    // Lit can reinsert a pinned tbody when the window moves past it.
+    // Restore only the same surviving control if the move dropped focus.
+    if (
+      focused instanceof HTMLElement &&
+      this.ownerDocument.activeElement === this.ownerDocument.body &&
+      this.shadowRoot?.contains(focused) &&
+      focused.closest('table.run-rows > tbody[data-window]')
+    )
+      focused.focus({ preventScroll: true });
+  }
 
   protected updated(): void {
     this.measure();
