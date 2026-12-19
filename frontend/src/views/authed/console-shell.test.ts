@@ -17,6 +17,8 @@ import './console-shell';
 import type { ConsoleShell } from './console-shell';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 import {
+  getNavigation,
+  loadNavigation,
   prepareConsoleFrame,
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
@@ -774,6 +776,56 @@ describe('ConsoleShell', () => {
       .exist;
     expect(el.shadowRoot?.querySelector('permission-denied')).to.exist;
   });
+
+  for (const [status, title] of [
+    [403, 'Permission required'],
+    [500, 'Navigation could not load'],
+  ] as const) {
+    it(`shows Checking access on Start until the profile returns ${status}`, async () => {
+      const previous = location.href;
+      history.replaceState(history.state, '', '/console/start');
+      try {
+        fetchStub.withArgs('/api/v1/console/me').resolves(
+          Response.json({
+            scope: 'test',
+            revision: '1',
+            new_console: true,
+            revealed: [],
+            sections: {},
+          })
+        );
+        const mask = { scope: 'test', children: {}, exists: {}, sections: [] };
+        const nav = fetchStub.withArgs('/api/v1/console/navigation');
+        nav.resolves(Response.json({ ...mask, permission_revision: 'p1' }));
+        const shell = await fixture<ConsoleShell>(
+          html`<console-shell></console-shell>`
+        );
+        await waitUntil(() => getNavigation()?.permission_revision === 'p1');
+        const root = shell.shadowRoot!;
+        let release!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => (release = resolve));
+        fetchStub.withArgs('/api/v1/auth/users/me').returns(pending);
+        nav.resolves(Response.json({ ...mask, permission_revision: 'p2' }));
+        await loadNavigation();
+        await shell.updateComplete;
+        expect(shell.canRenderChildren()).to.be.false;
+        expect(root.querySelector('slot, console-header, permission-denied')).to
+          .be.null;
+        expect(
+          root.querySelector('[role="status"]')?.textContent?.trim()
+        ).to.equal('Checking access…');
+
+        release(Response.json({}, { status }));
+        await waitUntil(() => root.querySelector('permission-denied'));
+        const notice = root.querySelector('permission-denied')!;
+        expect(notice.title).to.equal(title);
+        expect(notice.shadowRoot?.textContent).to.contain('Retry');
+        expect(shell.canRenderChildren()).to.be.false;
+      } finally {
+        history.replaceState(history.state, '', previous);
+      }
+    });
+  }
 
   it('has sidebar menu with Overview and Tools links', async () => {
     const el = (await fixture(

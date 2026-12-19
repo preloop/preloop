@@ -368,7 +368,9 @@ export class ConsoleShell extends LitElement {
   private _memberships?: Membership[] | null;
   private _identityVersion = 0;
   private _permissionCheck = 0;
-  private _finishRevision?: (cache: ConsoleReadCache | undefined) => void;
+  @state() private _finishRevision?: (
+    cache: ConsoleReadCache | undefined
+  ) => void;
   private _permissionRetry?: number;
   private _accessRevision = '';
   private _membership = '';
@@ -2465,6 +2467,14 @@ export class ConsoleShell extends LitElement {
     if (!this._permissionsLoaded && !this._featuresLoaded)
       return html`<route-loading standalone aria-busy="true"></route-loading>`;
     if (this._profileUnavailable && !this._profile) {
+      if (
+        this._newFrame &&
+        this._finishRevision &&
+        /^\/console\/start\/?$/.test(this._currentPath)
+      )
+        return html`<p class="console-page meta" role="status">
+          Checking access…
+        </p>`;
       return html`<permission-denied
         standalone
         focus-heading
