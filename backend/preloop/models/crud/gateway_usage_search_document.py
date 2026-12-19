@@ -277,10 +277,12 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             if withhold_cost
             else indexed_text
         )
-        columns = (
+        document_columns = (
             GatewayUsageSearchDocument.id.label("document_id"),
             func.substring(text, 1, 1000).label("text_preview"),
             GatewayUsageSearchDocument.meta_data.label("document_meta_data"),
+        )
+        columns = (
             ApiUsage,
             Flow.name.label("flow_name"),
             ApiKey.name.label("api_key_name"),
@@ -411,19 +413,21 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                 candidates = select(prefix.c.runtime_session_id).where(
                     prefix.c.runtime_session_id.is_not(None)
                 )
-                eligible = (
-                    db.query(prefix.c.id)
-                    .join(ApiUsage, ApiUsage.id == prefix.c.id)
-                    .filter(ordinary_usage(account_id, candidates=candidates))
+                # Keep the eligibility and document probes keyed. Without
+                # OFFSET 0, PostgreSQL can flatten the subqueries into merge
+                # joins that walk the entire receipt or document table.
+                permitted = select(ApiUsage.id).where(
+                    ApiUsage.id == prefix.c.id,
+                    ordinary_usage(account_id, candidates=candidates),
                 )
                 if session_scope is not None:
-                    eligible = eligible.filter(
+                    permitted = permitted.where(
                         session_scope.condition(account_id, session_ids=candidates)
                     )
                 page = (
-                    eligible.order_by(
-                        prefix.c.timestamp.desc(), prefix.c.document_id.desc()
-                    )
+                    select(prefix.c.id)
+                    .where(permitted.correlate(prefix).offset(0).exists())
+                    .order_by(prefix.c.timestamp.desc(), prefix.c.document_id.desc())
                     .offset(offset)
                     .limit(limit + 1)
                     .subquery()
@@ -432,16 +436,21 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                 extent = (
                     select(func.count().label("size")).select_from(prefix).subquery()
                 )
+                document = (
+                    select(*document_columns)
+                    .where(GatewayUsageSearchDocument.api_usage_id == page.c.id)
+                    .correlate(page)
+                    .offset(0)
+                    .lateral()
+                )
                 query_rows = (
-                    db.query(*columns, extent.c.size)
+                    db.query(*document.c, *columns, extent.c.size)
                     .select_from(extent)
                     .outerjoin(page, true())
                     .outerjoin(ApiUsage, ApiUsage.id == page.c.id)
-                    .outerjoin(
-                        GatewayUsageSearchDocument,
-                        GatewayUsageSearchDocument.api_usage_id == ApiUsage.id,
-                    )
+                    .outerjoin(document, true())
                 )
+                page_order = (ApiUsage.timestamp.desc(), document.c.document_id.desc())
             else:
                 page = (
                     base_query.order_by(*order)
@@ -450,7 +459,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                     .subquery()
                 )
                 query_rows = (
-                    db.query(*columns)
+                    db.query(*document_columns, *columns)
                     .select_from(page)
                     .join(ApiUsage, ApiUsage.id == page.c.id)
                     .join(
@@ -458,6 +467,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                         GatewayUsageSearchDocument.api_usage_id == ApiUsage.id,
                     )
                 )
+                page_order = order
             query_rows = (
                 query_rows.outerjoin(Flow, ApiUsage.flow_id == Flow.id)
                 .outerjoin(ApiKey, ApiUsage.api_key_id == ApiKey.id)
@@ -470,7 +480,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             )
             if slim_usage_meta is not None:
                 query_rows = query_rows.options(defer(ApiUsage.meta_data))
-            rows = query_rows.order_by(*order).all()
+            rows = query_rows.order_by(*page_order).all()
             if not bounded:
                 break
             scanned = rows[0].size

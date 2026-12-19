@@ -675,6 +675,12 @@ def test_cost_visibility_keeps_older_ancestor_evidence(
 
     def check(visible: bool) -> None:
         """Page, count and named attribution must all follow the current links."""
+        hits = crud.crud_gateway_usage_search_document.search_account_documents(
+            db, **window, limit=12, include_total=False, withhold_cost=True
+        )
+        assert [row["runtime_session_id"] for row in hits["items"]] == (
+            [str(child.id)] if visible else []
+        )
         assert usage.count_gateway_sessions(db, **window) == int(visible)
         page = usage.get_gateway_usage_by_session(db, **window, session_offset=0)
         assert [row["runtime_session_id"] for row in page] == (
@@ -1188,6 +1194,9 @@ def test_search_lookahead_limits_history_to_ordered_candidates(
     assert page["has_more"] and page["total"] is None
     assert [row["api_usage_id"] for row in page["items"]] == [str(history["first"].id)]
     assert "gateway_candidates" in statements[0].split("LIMIT")[0]
+    assert "JOIN LATERAL" in statements[0]
+    assert "api_usage.id = gateway_candidates.id" in statements[0]
+
     last = search(
         db_session, account_id=account_id, include_total=False, limit=1, offset=1
     )

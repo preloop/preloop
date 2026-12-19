@@ -278,7 +278,14 @@ def ordinary_sessions(
             .correlate(None)
         )
         if not report:
-            return origins.having(func.bool_and(tree.c.id.in_(visible)))
+            # Probe each distinct candidate ancestor before checking its
+            # all-age receipts. A flattened semijoin can check the history
+            # of every session in the account first.
+            authorized = (
+                visible.where(session.id == nodes.c.id).correlate(nodes).offset(0)
+            )
+            approved = select(nodes.c.id).where(authorized.exists())
+            return origins.having(func.bool_and(tree.c.id.in_(approved)))
 
         # Require positive evidence and no veto for each non-null node.
         # Neither lookup depends on the number of paths reaching the node.
