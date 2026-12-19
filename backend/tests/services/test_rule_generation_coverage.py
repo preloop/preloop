@@ -10,7 +10,7 @@ import yaml
 from preloop.services.mcp_catalog import CatalogServer
 from preloop.services.mcp_tool_collisions import exposed_tool_name
 from preloop.services.policy.schema import PolicyDocument
-from preloop.services.policy_generation import PolicyGenerationService
+from preloop.services.policy_generation import PolicyGenerationService, PromptPlan
 from preloop.services.policy_references import (
     InventoryServer,
     InventoryTool,
@@ -489,3 +489,44 @@ def test_rejected_revision_does_not_hide_valid_preview() -> None:
     assert result["tool_matches"][0]["action"] == "require_approval"
     assert result["deviations"]
     assert not result.get("requested_draft")
+
+
+def test_scoped_allow_risk_stays_on_the_exact_tool_in_both_drafts() -> None:
+    """Keep the editor's potential Allow risk separate from an actual Allow."""
+    server = server_fixture("Demo", {"pay": False, "send_money": False})
+    other = server_fixture("Other", {"pay": False})
+    inventory = ToolInventory({s.name: s for s in (server, other)})
+    plan = PromptPlan(
+        model=MagicMock(),
+        prompt="Allow pay and send_money",
+        system_prompt="",
+        user_message="",
+        inventory=inventory,
+        current=None,
+        scope_mcp_server_name=server.name,
+        scope_tool_name="pay",
+    )
+    text = """
+metadata: {name: draft}
+tools:
+  - name: pay
+    source: Demo
+    enabled: false
+    conditions: [{expression: "true", action: deny}]
+  - name: pay
+    source: Other
+    conditions: [{expression: "true", action: deny}]
+"""
+    result = PolicyGenerationService(MagicMock(), "example").finish_prompt(
+        plan, {"yaml": text, "changes": []}
+    )
+    for draft, action in [(result, "deny"), (result["requested_draft"], "allow")]:
+        rows = {(m["server"], m["tool"]): m for m in draft["tool_matches"]}
+        selected = rows.pop(("Demo", "pay"))
+        assert selected["action"] == action and not selected["enabled"]
+        assert selected["allow_warning"] == server.tools["pay"].access.warning
+        assert selected["allow_warning"]
+        assert bool(selected["write_warning"]) == (action == "allow")
+        assert rows["Demo", "send_money"]["action"] == "unmatched"
+        assert rows["Other", "pay"]["action"] == "deny"
+        assert not any(row.get("allow_warning") for row in rows.values())

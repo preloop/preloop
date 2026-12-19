@@ -129,6 +129,7 @@ from preloop.models.crud import (
     crud_runtime_session,
     crud_runtime_session_activity,
     crud_user_role,
+    key_governance,
 )
 from preloop.models.db.session import get_db_session
 from preloop.models import models
@@ -148,10 +149,10 @@ from preloop.services.account_setup_service import (
     notify_admins_user_login_after_inactivity,
     should_notify_on_login,
 )
+from preloop.services import key_reveal
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_API_KEYS,
     get_subject_governance,
-    set_subject_governance,
 )
 
 
@@ -441,7 +442,8 @@ def _build_api_key_summary(
         name=key.name,
         created_at=key.created_at,
         expires_at=key.expires_at,
-        scopes=key.scopes,
+        # Legacy phone pairings store delivery credentials alongside scope names.
+        scopes=[scope for scope in (key.scopes or []) if isinstance(scope, str)],
         last_used_at=key.last_used_at,
         managed_agent_id=UUID(str(managed_agent_id)) if managed_agent_id else None,
         runtime_principal_type=runtime_principal.get("type"),
@@ -2276,6 +2278,95 @@ async def create_runtime_session_token(
     )
 
 
+def _resolve_key_scope(
+    db: Session, current_user: UserModel, draft: key_reveal.KeyDraft
+) -> key_governance.ResolvedScope:
+    """Apply the same ownership gate at review and final redemption."""
+    if draft.agent_id is not None:
+        from preloop.services.member_scope import ensure_can_manage_agent
+        from preloop.utils.permissions import ensure_permission_in_oss
+
+        allowed = _resolve_user_permissions(current_user, db)
+        if allowed is not None and "manage_own_agents" not in allowed:
+            raise HTTPException(403, "Choose an allowed scope.")
+        ensure_permission_in_oss(db, current_user, "manage_own_agents")
+        ensure_can_manage_agent(db, current_user, draft.agent_id)
+    try:
+        return key_governance.resolve_scope(
+            db,
+            user=current_user,
+            name=draft.name,
+            scopes=draft.scopes,
+            agent_id=draft.agent_id,
+            tool_set_id=draft.tool_set_id,
+        )
+    except (PermissionError, LookupError) as exc:
+        raise HTTPException(403, "Choose an allowed scope.") from exc
+    except ValueError as exc:
+        raise HTTPException(409, "Choose a unique key name.") from exc
+
+
+@router.post("/api-keys/review")
+def review_key(
+    draft: key_reveal.KeyDraft,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_session),
+    current_user: UserModel = Depends(get_current_active_user),
+) -> key_reveal.Review:
+    """Freeze the final access choice without creating any credentials."""
+    session = key_reveal.require_person(request, current_user)
+    response.headers["Cache-Control"] = "no-store"
+    scope = _resolve_key_scope(db, current_user, draft)
+    return key_reveal.Review(
+        handle=key_reveal.review("issue:" + scope.version, current_user, session, draft)
+    )
+
+
+@router.post(
+    "/api-keys/reveal",
+    dependencies=[Depends(require_account_step_up("api_key.create"))],
+)
+def reveal_key(
+    grant: key_reveal.KeyGrant,
+    request: Request,
+    response: Response,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ApiKeyResponse:
+    """Issue and disclose a reviewed credential in exactly one response."""
+    session = key_reveal.require_person(request, current_user)
+    scope = _resolve_key_scope(db, current_user, grant)
+    key_id = key_reveal.verify(
+        "issue:" + scope.version, current_user, session, grant, grant.handle
+    )
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        key, secret = key_governance.issue_reviewed(
+            db,
+            user=current_user,
+            key_id=key_id,
+            name=grant.name,
+            days=grant.days,
+            scopes=grant.scopes,
+            tool_set_id=grant.tool_set_id,
+            resolved=scope,
+        )
+    except (PermissionError, LookupError) as exc:
+        raise HTTPException(403, "Choose an allowed scope.") from exc
+    except (ValueError, IntegrityError) as exc:
+        raise HTTPException(409, "Check the name and review the change again.") from exc
+    return ApiKeyResponse(
+        id=key.id,
+        name=key.name,
+        key=secret,
+        created_at=key.created_at,
+        expires_at=key.expires_at,
+        scopes=key.scopes,
+        user_id=current_user.id,
+    )
+
+
 @router.get("/api-keys", response_model=List[ApiKeySummary])
 def list_api_keys(
     response: Response,
@@ -2334,6 +2425,15 @@ def list_api_keys(
         )
         response.headers["X-Total-Count"] = str(total)
         response.headers["X-Retired-Count"] = str(retired)
+    return _key_summaries(session, current_user, keys)
+
+
+def _key_summaries(
+    session: Session,
+    current_user: AuthUserResponse | UserModel,
+    keys: list[models.ApiKey],
+) -> list[ApiKeySummary]:
+    """Project only non-secret fields and batch the activity reads."""
     if not keys:
         return []
     key_ids = [key.id for key in keys]
@@ -2361,6 +2461,53 @@ def list_api_keys(
         )
         for key in keys
     ]
+
+
+@router.get("/api-keys/inventory/count")
+def inventory_counts(
+    q: str = Query("", max_length=200),
+    state: str = Query("active", pattern="^(active|retired|all)$"),
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, int]:
+    """Count the authorized key collection independently of row reads."""
+    return crud_api_key.inventory_counts(
+        db,
+        username=current_user.username,
+        account_id=str(current_user.account_id),
+        search=q.strip(),
+        state=state,
+    )
+
+
+@router.get("/api-keys/inventory")
+def inventory(
+    response: Response,
+    q: str = Query("", max_length=200),
+    state: str = Query("active", pattern="^(active|retired|all)$"),
+    sort: str = Query("-created", pattern="^-?(name|created|expires)$"),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=50),
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> list[ApiKeySummary]:
+    """Read one bounded window, with a lookahead for the continuation."""
+    rows, _, _ = crud_api_key.page_by_user(
+        db,
+        username=current_user.username,
+        account_id=str(current_user.account_id),
+        search=q.strip(),
+        include_retired=state == "all",
+        only_retired=state == "retired",
+        sort=sort.lstrip("-"),
+        descending=sort.startswith("-"),
+        offset=offset,
+        limit=limit + 1,
+        count=False,
+    )
+    if len(rows) > limit:
+        response.headers["X-Next-Cursor"] = str(offset + limit)
+    return _key_summaries(db, current_user, rows[:limit])
 
 
 @router.get("/api-keys/count", response_model=ApiKeyCount)
@@ -2499,26 +2646,17 @@ def get_api_key_governance(
 def update_api_key_governance(
     key_id: UUID,
     payload: SubjectGovernanceConfig,
-    current_user: AuthUserResponse = Depends(get_current_active_user),
+    current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> SubjectGovernanceResponse:
-    key = crud_api_key.get_by_id_and_user(
-        db, key_id=key_id, username=current_user.username
-    )
-    if key is None:
-        raise HTTPException(status_code=404, detail="API key not found")
-    account = crud_account.get(db, id=current_user.account_id)
-    if account is None:
-        raise HTTPException(status_code=404, detail="Account not found")
-    account.meta_data = set_subject_governance(
-        account.meta_data or {},
-        subject_type=SUBJECT_TYPE_API_KEYS,
-        subject_id=str(key_id),
-        config=payload.model_dump(),
-    )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
+    try:
+        account = key_governance.update_limits(
+            db, user=current_user, key_id=key_id, config=payload.model_dump()
+        )
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_API_KEYS,
         subject_id=str(key_id),
@@ -2669,8 +2807,8 @@ def _record_successful_login(
     session: Session, user: UserModel, source_ip: Optional[str] = None
 ) -> None:
     """Record activity and notifications only after authentication completes."""
-    from datetime import datetime, timezone
     import threading
+    from datetime import datetime, timezone
 
     # Capture old last_login before updating (for inactivity notification)
     old_last_login = user.last_login

@@ -292,11 +292,12 @@ export function revealInStrip(
   item: HTMLElement,
   padding: number
 ): void {
-  const left =
-    item.getBoundingClientRect().left -
-    strip.getBoundingClientRect().left +
-    strip.scrollLeft;
-  const right = left + item.getBoundingClientRect().width;
+  // Client rects include CSS zoom, scrollLeft and clientWidth do not.
+  const bounds = strip.getBoundingClientRect();
+  const scale = bounds.width / strip.offsetWidth || 1;
+  const rect = item.getBoundingClientRect();
+  const left = (rect.left - bounds.left) / scale + strip.scrollLeft;
+  const right = left + rect.width / scale;
   if (left - padding < strip.scrollLeft) {
     strip.scrollLeft = Math.max(0, left - padding);
   } else if (right + padding > strip.scrollLeft + strip.clientWidth) {
@@ -578,6 +579,12 @@ export class InventoryCard extends LitElement {
           .agent-table th:last-child {
             min-width: 8rem;
           }
+        }
+
+        /* Scroll offsets round to device pixels. Leave room for the last
+           fractional glyph so the entire last tab can clear the clip. */
+        sl-tab:last-of-type {
+          margin-inline-end: 2px;
         }
 
         sl-tab::part(base) {
@@ -922,6 +929,7 @@ export class InventoryCard extends LitElement {
   }
 
   private tabStripTouched = false;
+  private revealRevision = 0;
 
   /**
    * Scrolls the tab strip so the active tab sits clear of both edges. The
@@ -929,6 +937,7 @@ export class InventoryCard extends LitElement {
    * left the remembered tab beside a clipped fragment of its neighbour.
    */
   private async revealActiveTab(): Promise<void> {
+    const revision = ++this.revealRevision;
     const group = this.renderRoot.querySelector('sl-tab-group') as
       (HTMLElement & { updateComplete?: Promise<unknown> }) | null;
     if (!group) return;
@@ -936,6 +945,9 @@ export class InventoryCard extends LitElement {
     // After the tab group's own scroll, which runs once its tabs are defined.
     await new Promise((resolve) => requestAnimationFrame(resolve));
     await new Promise((resolve) => requestAnimationFrame(resolve));
+    // A scroll button (including keyboard activation) or a gesture may
+    // have moved the strip while the group was laying out its tabs.
+    if (!this.isConnected || revision !== this.revealRevision) return;
     const nav = group.shadowRoot?.querySelector(
       '.tab-group__nav'
     ) as HTMLElement | null;
@@ -1239,11 +1251,13 @@ export class InventoryCard extends LitElement {
   private renderTabs() {
     const touched = () => {
       this.tabStripTouched = true;
+      this.revealRevision++;
     };
     return html`
       <div
         class="tabs"
         @pointerdown=${touched}
+        @click=${touched}
         @wheel=${touched}
         @touchstart=${touched}
       >

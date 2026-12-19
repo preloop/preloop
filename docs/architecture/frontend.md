@@ -57,6 +57,29 @@ The `Preloop Console` application is structured around a component-based archite
 *   **`vite.config.ts`**: Configuration for the Vite build tool.
 *   **`package.json`**: Defines project metadata, dependencies, and scripts for development, building, and testing.
 
+### Find and Add
+
+The console shell waits for the personal frame choice, membership and navigation
+permissions before loading `GET /api/v1/actions`. Add and Find intersect this
+catalogue with the forms available in the current navigation. The server supplies
+titles, phrases and permitted aliases. The console owns the links. Selecting a
+form opens its page and the domain handler checks permission again on save.
+
+A member without directory access can open personal sign-in from Home, Add
+or Find. The form reads the member's own connections and available tool sets.
+Opening it creates no credential. When the management form is available, the
+catalogue shows a single Connect action.
+
+Find sends name searches in the body of `POST /api/v1/console/search`.
+The invitation form keeps any draft address in memory until the form closes.
+Find sends session searches in the body of `POST /api/v1/sessions/query` and
+requests up to eight matches without transcript excerpts. A hosted result opens
+its conversation. A runtime result opens its exact session. Switching back,
+signing out or changing scope clears the launcher data and cancels pending reads.
+
+The [management bridge](mcp.md#management-bridge) reviews API operations
+independently of these menu entries.
+
 ### Route loading and refreshes
 
 The console uses the in-house router in `src/router` rather than
@@ -201,6 +224,52 @@ The Sessions page opts into the observer's `serverOrdered` and
 `mobileListDetail` properties. Other hosts retain activity ordering and stacked
 phone panes. Toolbar actions use a separate slot from the live result count.
 
+In the opt-in frame, the session case keeps Live, Replay and Optimize in one
+view. Opening Optimize reads the retained turns, prior results and applied
+changes. Only Generate starts an analysis. The server scopes each job to the
+reader, frozen turn selection and model. Apply rebuilds the proposed settings
+and tool access samples under current permissions before accepting the review.
+Verification separately requires one-use consent to send the selected recorded
+request again. Playback of recorded events makes no model calls.
+
+A hosted conversation opens in Live. The server identifies built-in agent
+threads after checking the member and account. Only these threads can mount
+the enabled agent panel's activity and dictation controls. Session windows
+exchange revision hints and reread the authorized thread. Held calls, reviewed
+examples and Undo receipts come from the server. Dictation fills a draft
+that the person can edit before sending.
+
+The panel can suggest one page or one prefilled draft under the latest
+answered turn (`src/components/agent-suggestion.ts`,
+`backend/preloop/services/agent_suggestions.py`). The server derives it from
+the person's own words, never from the reply, and only when the person holds
+the destination's permissions. A suggestion names a destination from a fixed
+list and only that form's non-sensitive fields; it carries no address,
+identifier, role or credential, and the console resolves the route itself.
+Supported today: Home, Inbox, Approvals, Sessions, Audit log, Agents, Flows,
+Rules, Models, Tools and People; an invitation with the email filled in (role
+left for the person); and Set up review with the repository search and the
+trigger filled in (no repository, tracker or model is selected). Opening needs
+a press. The panel rereads the conversation and requires the same suggestion
+for the same access revision, the shell rereads navigation and the Add
+catalogue, an open dialog or form page is never replaced, and the draft is
+handed over once, in the same session scope. Navigation adds a history entry,
+so Back returns. Opening writes nothing; the form's own Save, Send or Enable
+and every approval gate stay as they were. Other Add forms, model and server
+drafts, and suggestions from the reply itself are not supported. Set up
+review is offered for the imperative ("Set up code review for example-org/web
+on every update") and for the plain question ("How do I set up code
+review?"); any extra word, role, URL or path makes the request unsupported.
+
+An Ask from Find or Start starts a new conversation. Unsent words already in
+the field are set aside in memory, newest first, with the conversation they
+belong to (at most five; at the limit a new Ask is refused with a notice
+instead of replacing anything). Put them back restores the words and their
+conversation and sets the current words aside, so it can be undone; Discard
+drops one set on request. Asks made before the panel mounts wait in a small
+queue, so Asks in the same tick all arrive. Nothing is stored or sent, and a
+change of account or person clears the list.
+
 ### Console surfaces (`src/styles/console-surfaces.css`, `console-styles.css`)
 
 Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
@@ -211,47 +280,81 @@ Each person can switch to the new console frame from the person menu
 (`console-frame-switch`). The choice is stored per person, never per browser,
 and the old frame stays the default. The router and shell share one in-memory
 read of the choice, profile and features. Only a verified member who opted
-in starts the new navigation and account label reads. The opening page can
-reuse a matching account response once. Classic pages still request their
-own account data when needed.
-
-The neutral loading header stays up while the frame resolves. If the optional
-choice takes longer than 500 ms, startup continues in Classic with the usual
-identity and permission checks. A late reply cannot switch the open page.
-The next full load checks again.
-
-A bare `/console/sessions` opens conversations in Classic and runtime sessions
-in the new frame. On that path `view=continue` selects conversations and
-`view=all` selects runtime sessions in either frame. An explicit `sessionId`
-takes precedence over the view so a shared link keeps its selection.
-`/console/runtime-sessions` remains the runtime reader in both frames.
+in starts the navigation and account label reads. The opening page can reuse
+a matching account response once. A missing or late choice falls back to
+Classic after one second. While the frame is being selected,
+the console shows a neutral loading header. This matters on a direct link to
+`/console/sessions`, which opens runtime sessions in the new frame and
+conversations in the previous one. Explicit `view=continue`, `view=all` and
+session links keep their meaning in either frame.
+Switching back from Start or Rollout plan returns to the classic dashboard.
 
 - **Review Inbox** in the person menu (Alt+I) opens pending requests, notices
   and active runs over the current page. Help is in the same menu.
-  `GET /api/v1/console/inbox/count` counts unexpired pending decisions routed
-  to the current member who has yet to vote. The approval preview uses the
-  same filter with `inbox=true`. Home and Inbox add the distinct advisory
-  groups they display to the navigation total for the current scope.
-  The Approvals count always refers to decisions alone.
+  `GET /api/v1/console/inbox/count` returns a scoped waiting total, the
+  decision preview subtotal and the next deadline. The server counts each
+  routed source once. The preview uses `inbox=true` to exclude expired
+  requests and prior votes. A member can still decline a desktop request
+  in Inbox when only another administrator can approve it.
 - **Find** (Cmd/Ctrl+K) searches permitted pages, tabs, previous names and Add
-  actions locally. It also looks up agent and flow names and session titles
-  when permitted. Selecting a session focuses its title.
+  actions locally. It looks up permitted agent, flow, server, model and member
+  names and session titles. Selecting a session focuses its title.
   Selecting an action opens its destination for review.
 - `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
   entries and Show everything. `PATCH /api/v1/console/me` saves sparse
   changes. Writes made while impersonating are refused, and those changes
   last only for the session.
-- `GET /api/v1/console/navigation` returns a scoped mask of which permitted
-  sidebar entries have anything in them. The sidebar grows from it, and empty
-  places wait under More.
-- New paths (`/console/inbox`, `/console/runs`, ...) are aliases of today's
-  routes (`src/console-route-aliases.ts`). Old URLs keep working in both
-  frames.
+- `GET /api/v1/console/navigation` returns the permitted destinations,
+  content indicators and saved account outcomes. The sidebar can reveal a
+  destination for a saved outcome only when the membership can open it.
+- Start saves choices through `PUT /api/v1/console/outcomes`. Home and
+  Rollout plan share `GET /api/v1/console/plan`. A handoff to a new person
+  requires a separate invitation and a revision-checked assignment to the
+  returned invitation ID. A tab can resume the confirmation using that ID
+  and step revision within its original membership and permission scope.
+  Acceptance checks the recipient again before changing ownership.
+- On Home, each setup rail can select an existing resource from
+  `GET /api/v1/console/plan/targets/{choice}`. The server filters and pages
+  choices, then rechecks the resource on save and on every read. Outcome
+  selections merge, while changing a target requires the current revision.
+  Personal Home uses the signed-in membership for its provider connections,
+  assigned tool sets and effective-access examples.
+- The Inbox, Home and navigation badge share the routed waiting count.
+  `GET /api/v1/console/inbox/count` reports a partial result when a bounded
+  source has more rows. Direct links to server findings also work on
+  installations that expose them through the optional findings API.
+- Old addresses keep working. The route table selects the Inbox, Home and
+  Sessions views for the active frame before applying aliases.
+
 - In the new frame the shell publishes a `ConsoleSession`
   (`src/console-session.ts`) with a `ConsoleReadCache` scoped to the person,
   account, scope, impersonation and permissions. Changing any of these
   replaces the cache. A token refresh only drops its saved reads. Sign-out or
   a new identity disposes it.
+- On Flows the new frame keeps the full table (search, type, status, range,
+  sorting, columns, density, cards, selection) and adds a grouping choice
+  (`src/views/authed/grouped-flows.ts`). Grouped by preset, tracker, runner
+  pool or state, groups start closed with counts from `/flows/groups` and
+  `/flows/count`, and open in place with their own cursor. Retired flows are
+  listed only when the Retired status is chosen. Pausing, resuming, retiring
+  or restoring many flows goes through a work selection
+  (`src/components/work-selection.ts`). The server freezes the exact list
+  and reports one receipt per flow. Group counts, member pages and selection
+  previews share the search, type, status and statistics window. Apply
+  rechecks the original group and filters for each batch of frozen IDs.
+  Saved presets and shared flows count in the catalogue. The review explains
+  why they cannot be paused, resumed or retired.
+  The grouped view leaves the flat list idle.
+- Flow detail reads the first run, lifetime totals and one page of recent
+  cases independently. An individual case can retain a saved estimate even
+  when there is no metered flow total. The review cost view only reports a
+  per-review average for complete pricing and a nonzero posted count.
+- A flow edit previews the proposed configuration against the execution
+  owner and tool limits. Review refreshes before the conditional save. The
+  server checks the current editor and revision again under the write lock.
+- Home keeps outcome targets and personal views within the current membership.
+  The six Briefing reads under `/api/v1/console/briefing` return only permitted
+  data with explicit units. Inventory pages use the same scope as their counts.
 
 ### Tools Page (`src/views/authed/tools-view.ts`)
 

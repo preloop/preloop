@@ -143,8 +143,10 @@ describe('Shared step-up', () => {
           401
         );
       });
+      const verifySession = sinon.spy(async () => true);
       const request = fetchWithAuth('/api/v1/sensitive', {
         method: 'DELETE',
+        verifySession,
       });
       await waitUntil(() => !!document.querySelector('step-up-dialog'));
       const dialog = document.querySelector<StepUpDialog>('step-up-dialog')!;
@@ -155,6 +157,7 @@ describe('Shared step-up', () => {
       expect((await request).status).to.equal(401);
       expect(proofs).to.equal(1);
       expect(actions).to.equal(1);
+      expect(verifySession.called).to.be.false;
       expect(localStorage.getItem('accessToken')).to.equal(
         change === 'logout' ? null : memberToken(1)
       );

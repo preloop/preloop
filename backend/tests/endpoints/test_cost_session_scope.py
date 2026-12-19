@@ -644,3 +644,78 @@ def test_tool_attribution(
     assert counter["invocation_count"] == 2
     assert not counter["usage_by_agent"]
     assert SESSIONS not in decisions
+
+
+def test_spend_detail_obeys_session_visibility_before_paging(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gateway requests and work links share the summary's session boundary."""
+    db = db_session
+    user, peer = _members(db, "view_cost", SESSIONS)
+    client = _client(db, user, monkeypatch)
+    model = _model(db, user)
+    mine, hidden = _session(db, user, "Mine"), _session(db, peer, "Hidden")
+    denied = _usage(db, model, 1, 7, runtime_session_id=hidden.id)
+    owned = _usage(db, model, 2, 0, runtime_session_id=mine.id)
+    plain = _usage(db, model, 3, None)
+    traffic = "/account/gateway-usage/requests"
+    work = "/cost/spend/work"
+    for veto in (False, True):
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource, veto=veto: account_hooks.Decision(
+                "deny" if veto and action == SESSIONS else "allow"
+            ),
+        )
+        expected = [plain] if veto else [owned, plain]
+        assert _read(client, traffic + "/count")["count"] == len(expected)
+        assert _read(client, traffic + "/count", search=str(denied.id))["count"] == 0
+        for offset, row in enumerate(expected):
+            page = _read(client, traffic, limit=1, offset=offset)
+            assert page["has_more"] is (offset + 1 < len(expected))
+            assert [item["api_usage_id"] for item in page["items"]] == [str(row.id)]
+        unpriced = _read(client, traffic, result="unpriced")
+        assert [r["api_usage_id"] for r in unpriced["items"]] == [str(plain.id)]
+        detail = _read(client, work, dimension="model", key="sample", range="7d")
+        assert detail["total"] == len(expected)
+        assert {unit["id"] for unit in detail["units"]} == {
+            str(row.runtime_session_id or row.id) for row in expected
+        }
+        summary = _read(client, session_limit=1)
+        assert summary["total_sessions"] == int(not veto)
+        assert summary["estimated_cost"] == 7
+        assert summary["total_requests"] == 3 and summary["unpriced_requests"] == 1
+
+
+def test_spend_group_does_not_name_a_private_execution(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preserve agent spend but withhold legacy run identities before search."""
+    db = db_session
+    user, peer = _members(db, "view_cost", SESSIONS)
+    client = _client(db, user, monkeypatch)
+    model = _model(db, user)
+    for label, owner in (("visible", user), ("hidden", peer)):
+        run = _run(db, user.account_id, label, 1)
+        CRUDBase(models.Flow).update(
+            db, db_obj=run.flow, obj_in={"created_by_user_id": owner.id}
+        )
+        _usage(
+            db,
+            model,
+            estimated_cost=1,
+            runtime_principal_type="flow_execution",
+            runtime_principal_id=f"{run.id}:client",
+            runtime_principal_name=label,
+        )
+    groups = "/cost/spend/groups"
+    page = _read(client, groups, dimension="agent", range="7d")
+    assert page["total_usd"] == 2
+    assert {g["label"] for g in page["groups"] if g["key"]} == {"visible"}
+    assert (
+        _read(
+            client, groups + "/count", dimension="agent", range="7d", search="hidden"
+        )["count"]
+        == 0
+    )

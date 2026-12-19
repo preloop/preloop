@@ -1,0 +1,447 @@
+"""Inventory tab totals and keyset pages built from the same authorized rows."""
+
+from typing import Any
+
+from sqlalchemy import String, and_, case, column, func, or_, select, union_all, values
+from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.exc import SQLAlchemyError
+
+from preloop.models import models
+from preloop.models.crud.briefing_traffic import (
+    ERRORS,
+    model_scope,
+    priced,
+    tokens,
+    tool_status,
+)
+from preloop.models.crud.console_briefing import Read, Result, StalePageError
+from preloop.models.crud.spend_visibility import ordinary_usage
+from preloop.plugins import account_hooks
+
+SORTS = {
+    "agents": ("last-active", "requests", "spend"),
+    "flows": ("last-run", "runs", "spend", "failures"),
+    "models": ("spend", "requests"),
+    "tools": ("calls", "failures"),
+    "people": ("last-login", "spend"),
+    "devices": ("last-seen", "agents"),
+}
+U = models.ApiUsage
+A = models.ManagedAgent
+F = models.Flow
+
+
+def _tools(read: Read) -> Any:
+    server, tool, cfg = models.MCPServer, models.MCPTool, models.ToolConfiguration
+    name = case(
+        (
+            func.coalesce(server.tool_prefix, "") != "",
+            server.tool_prefix + "_" + tool.name,
+        ),
+        else_=tool.name,
+    )
+    external = (
+        select(
+            tool.id.cast(String).label("id"),
+            name.label("name"),
+            server.name.label("server"),
+        )
+        .join(server, server.id == tool.mcp_server_id)
+        .where(
+            read.resource(server, account_hooks.VISIBLE_MCP_SERVER),
+            server.status == "active",
+            tool.shadowed.is_(False),
+            ~select(cfg.id)
+            .where(
+                cfg.account_id == read.account,
+                cfg.mcp_server_id == server.id,
+                cfg.tool_name == name,
+                cfg.managed_agent_id.is_(None),
+                cfg.is_enabled.is_(False),
+            )
+            .exists(),
+        )
+    )
+    configured = select(
+        cfg.id.cast(String).label("id"),
+        cfg.tool_name.label("name"),
+        cfg.tool_source.label("server"),
+    ).where(
+        cfg.account_id == read.account,
+        cfg.mcp_server_id.is_(None),
+        cfg.managed_agent_id.is_(None),
+        cfg.is_enabled.is_(True),
+    )
+    if not read.tools:
+        return union_all(external, configured)
+    # Match the default catalogue only where the account has no explicit override.
+    defaults = values(
+        column("source", String), column("name", String), name="defaults"
+    ).data(list(read.tools))
+    enabled = select(
+        (defaults.c.source + ":" + defaults.c.name).label("id"),
+        defaults.c.name,
+        defaults.c.source.label("server"),
+    ).where(
+        ~select(cfg.id)
+        .where(
+            cfg.account_id == read.account,
+            cfg.mcp_server_id.is_(None),
+            cfg.tool_source == defaults.c.source,
+            cfg.tool_name == defaults.c.name,
+            cfg.managed_agent_id.is_(None),
+        )
+        .exists()
+    )
+    return union_all(external, configured, enabled)
+
+
+def _models(read: Read) -> Any:
+    model = models.AIModel
+    known = select(
+        model.id.cast(String).label("id"),
+        model.name,
+        model.provider_name.label("provider"),
+    ).where(read.resource(model, account_hooks.VISIBLE_AI_MODEL))
+    if "cost" not in read.rights or account_hooks.get_authorizer() is not None:
+        return known
+    aliases = (
+        select(
+            ("alias-" + func.md5(U.model_alias)).label("id"),
+            U.model_alias.label("name"),
+            func.max(U.provider_name).label("provider"),
+        )
+        .where(
+            model_scope(read, read.window),
+            U.ai_model_id.is_(None),
+            U.model_alias.is_not(None),
+            U.model_alias != "",
+        )
+        .group_by(U.model_alias)
+    )
+    return union_all(known, aliases)
+
+
+def _base(read: Read, tab: str) -> Any:
+    """Identity queries also serve independent counts without fetching rows."""
+    if tab == "agents":
+        return select(
+            A.id.cast(String).label("id"),
+            A.display_name.label("name"),
+            A.lifecycle_state.label("state"),
+            A.last_seen_at.label("last_active"),
+        ).where(read.agents())
+    if tab == "flows":
+        return select(F.id.cast(String).label("id"), F.name).where(
+            read.flows(), F.is_preset.is_(False), F.retired_at.is_(None)
+        )
+    if tab == "models":
+        return _models(read)
+    if tab == "tools":
+        return _tools(read)
+    if tab == "people":
+        user = models.User
+        return select(
+            user.id.cast(String).label("id"),
+            func.coalesce(func.nullif(user.full_name, ""), user.username).label("name"),
+            user.last_login,
+        ).where(
+            user.account_id == read.account,
+            user.is_active.is_(True),
+            user.membership_kind == "direct",
+        )
+    device = models.DiscoveryDevice
+    return select(
+        device.id.cast(String).label("id"),
+        func.coalesce(func.nullif(device.label, ""), device.hostname, "Device").label(
+            "name"
+        ),
+        device.reported_at.label("last_seen"),
+        device.workstation_fingerprint.label("_device"),
+        device.reported_by_user_id.label("_reporter"),
+    ).where(device.account_id == read.account)
+
+
+def allowed_sorts(rights: set[str], tab: str) -> list[str]:
+    """Apply identical column permissions to live and saved inventory views."""
+    return [
+        s
+        for s in (*SORTS[tab], "name")
+        if (s not in ("spend", "requests") or "cost" in rights)
+        and (tab != "people" or s != "spend" or "agents" in rights)
+        and (tab != "tools" or s == "name" or "audit" in rights)
+        and (s != "agents" or "agents" in rights)
+    ]
+
+
+def counts(read: Read) -> Result:
+    """Return all permitted totals, independent of the current list page."""
+    result = Result("objects")
+    totals: dict[str, int | None] = {}
+    for tab in SORTS:
+        if tab not in read.rights:
+            continue
+        try:
+            with read.db.begin_nested():
+                totals[tab] = int(
+                    read.db.scalar(
+                        select(func.count()).select_from(_base(read, tab).subquery())
+                    )
+                    or 0
+                )
+        except SQLAlchemyError:
+            totals[tab] = None
+            result.coverage[tab] = "unavailable"
+    first = next((tab for tab, count in totals.items() if count), None)
+    result.details = {
+        "counts": totals,
+        "first": first,
+        "sorts": {t: allowed_sorts(read.rights, t) for t in totals},
+    }
+    if first:
+        result.visible = True
+        result.headline = totals[first]
+        read.history(
+            result,
+            {"inventory." + k: v for k, v in totals.items() if v is not None},
+            "inventory." + first,
+            coverage="shared-work-v2",
+        )
+    return result
+
+
+def _usage(read: Read, tab: str) -> Any:
+    """Attribute to a stable id, with one row per owner, never a display name."""
+    scope = model_scope(read, read.window)
+    query = select().select_from(U).where(scope)
+    if tab in ("flows", "agents"):
+        query = query.where(ordinary_usage(read.account, scope))
+    identity: Any = U.flow_id.cast(String)
+    if tab == "models":
+        identity = func.coalesce(
+            U.ai_model_id.cast(String), "alias-" + func.md5(U.model_alias)
+        )
+    if tab in ("people", "agents"):
+        # A session can have more than one historical agent association.
+        # Resolve one account-local id before applying the visibility predicate.
+        session_agent = (
+            select(A.id)
+            .where(
+                A.account_id == read.account,
+                A.runtime_session_id == U.runtime_session_id,
+            )
+            .order_by(A.id)
+            .limit(1)
+            .correlate(U)
+            .scalar_subquery()
+        )
+        query = query.join(
+            A,
+            and_(
+                read.agents(),
+                or_(
+                    and_(
+                        U.runtime_principal_type == "managed_agent",
+                        U.runtime_principal_id == A.id.cast(String),
+                    ),
+                    and_(
+                        U.runtime_principal_type != "managed_agent",
+                        U.runtime_principal_type == A.session_source_type,
+                        U.runtime_principal_id == A.session_source_id,
+                    ),
+                    and_(
+                        U.runtime_principal_id.is_(None),
+                        U.runtime_session_id.is_not(None),
+                        A.id == session_agent,
+                    ),
+                ),
+            ),
+        )
+        identity = (A.id if tab == "agents" else A.owner_user_id).cast(String)
+    query = query.add_columns(
+        identity.label("key"),
+        func.count().label("requests"),
+        func.sum(tokens()).label("tokens"),
+        case((func.bool_and(priced()), func.sum(U.estimated_cost))).label("spend"),
+        func.count().filter(~priced()).label("unpriced"),
+    )
+    if tab == "agents" and "models" in read.rights:
+        query = query.add_columns(
+            func.array_agg(
+                aggregate_order_by(U.model_alias, U.timestamp.desc(), U.id.desc())
+            )[1].label("model")
+        )
+    return query.group_by(identity).subquery()
+
+
+def _rows(read: Read, tab: str) -> Any:
+    obj = _base(read, tab).subquery()
+    query = select(obj)
+    if (
+        tab in ("agents", "models", "flows", "people")
+        and "cost" in read.rights
+        and (tab != "people" or "agents" in read.rights)
+    ):
+        usage = _usage(read, tab)
+        query = query.outerjoin(usage, obj.c.id == usage.c.key).add_columns(
+            *(col for col in usage.c if col.key != "key")
+        )
+    if tab == "flows":
+        run: Any = models.FlowExecution
+        recent = (
+            select(
+                run.flow_id,
+                run.id,
+                run.start_time,
+                run.status,
+                run.trigger_event_details["_subject"]["text"].astext.label("subject"),
+                func.count().over(partition_by=run.flow_id).label("runs"),
+                func.count()
+                .filter(run.status.in_(("FAILED", "TIMEOUT", "TIMED_OUT")))
+                .over(partition_by=run.flow_id)
+                .label("failures"),
+            )
+            .where(
+                run.flow_id.in_(select(F.id).where(read.flows())),
+                run.start_time >= read.window.since,
+                run.start_time < read.window.until,
+            )
+            .distinct(run.flow_id)
+            .order_by(run.flow_id, run.start_time.desc(), run.id.desc())
+            .subquery()
+        )
+        query = query.outerjoin(
+            recent, recent.c.flow_id.cast(String) == obj.c.id
+        ).add_columns(
+            recent.c.start_time.label("last_run"),
+            recent.c.id.label("execution_id"),
+            recent.c.status,
+            recent.c.subject,
+            func.coalesce(recent.c.runs, 0).label("runs"),
+            func.coalesce(recent.c.failures, 0).label("failures"),
+        )
+    if tab == "people":
+        role, link = models.Role, models.UserRole
+        query = query.add_columns(
+            select(func.min(role.name))
+            .join(link, role.id == link.role_id)
+            .where(
+                link.user_id.cast(String) == obj.c.id,
+                or_(role.account_id == read.account, role.account_id.is_(None)),
+            )
+            .scalar_subquery()
+            .label("role")
+        )
+        if "agents" in read.rights:
+            query = query.add_columns(
+                select(func.count(A.id))
+                .where(read.agents(), A.owner_user_id.cast(String) == obj.c.id)
+                .scalar_subquery()
+                .label("agents")
+            )
+    if tab == "tools" and "audit" in read.rights:
+        log = models.AuditLog
+        stats = (
+            select(
+                log.resource_id,
+                func.count().label("calls"),
+                func.count()
+                .filter(tool_status(read.window).in_(ERRORS))
+                .label("failures"),
+            )
+            .where(
+                log.account_id == read.account,
+                log.action == "tool_call",
+                log.timestamp >= read.window.since,
+                log.timestamp < read.window.until,
+            )
+            .group_by(log.resource_id)
+            .subquery()
+        )
+        query = query.outerjoin(stats, obj.c.name == stats.c.resource_id).add_columns(
+            func.coalesce(stats.c.calls, 0).label("calls"),
+            func.coalesce(stats.c.failures, 0).label("failures"),
+        )
+    if tab == "devices":
+        c, r = models.DiscoveredAgentCandidate, models.FlowRunner
+        if "agents" in read.rights:
+            query = query.add_columns(
+                select(func.count(c.id))
+                .where(
+                    c.account_id == read.account,
+                    c.workstation_fingerprint == obj.c._device,
+                    c.status != "ignored",
+                )
+                .scalar_subquery()
+                .label("agents")
+            )
+        if "people" in read.rights:
+            query = query.add_columns(
+                select(func.count(models.User.id))
+                .where(
+                    models.User.account_id == read.account,
+                    models.User.id == obj.c._reporter,
+                )
+                .scalar_subquery()
+                .label("people")
+            )
+        if "flows" in read.rights:
+            query = query.add_columns(
+                select(r.status)
+                .where(
+                    read.resource(r, account_hooks.VISIBLE_RUNNER),
+                    r.workstation_fingerprint == obj.c._device,
+                    r.retired_at.is_(None),
+                )
+                .order_by(r.last_heartbeat.desc().nulls_last(), r.id)
+                .limit(1)
+                .scalar_subquery()
+                .label("runner")
+            )
+    return query.subquery()
+
+
+def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Result:
+    """Page by metric and immutable id, with missing measurements last."""
+    if tab not in read.rights:
+        raise PermissionError
+    allowed = allowed_sorts(read.rights, tab)
+    sort = sort or allowed[0]
+    if sort not in allowed:
+        raise ValueError("Unavailable sort.")
+    direction = direction or ("asc" if sort == "name" else "desc")
+    data = _rows(read, tab)
+    col = data.c[sort.replace("-", "_")]
+    asc = direction == "asc"
+    query = select(data).order_by(
+        (col.asc() if asc else col.desc()).nulls_last(), data.c.id
+    )
+    if read.anchor is not None:
+        anchor = read.db.execute(select(col).where(data.c.id == read.anchor)).first()
+        if anchor is None:
+            raise StalePageError
+        value = anchor[0]
+        read.check(read.anchor, value)
+        after = and_(col.is_not_distinct_from(value), data.c.id > read.anchor)
+        if value is not None:
+            after = or_(after, col.is_(None), col > value if asc else col < value)
+        query = query.where(after)
+    rows = read.db.execute(query.limit(read.limit + 1)).mappings().all()
+    result = Result(
+        "objects",
+        visible=True,
+        details={
+            "tab": tab,
+            "sort": sort,
+            "direction": direction,
+            "range": read.period,
+        },
+    )
+    for row in rows[: read.limit]:
+        result.items.append(
+            {key: value for key, value in row.items() if not key.startswith("_")}
+        )
+    if len(rows) > read.limit:
+        last = rows[read.limit - 1]
+        result.next_cursor = read.after(last["id"], last[col.key])
+    return result

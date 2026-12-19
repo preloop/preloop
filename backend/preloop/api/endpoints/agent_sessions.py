@@ -22,7 +22,8 @@ from preloop.schemas.agent_sessions import (
     AgentSessionStatus,
     SessionProgressReplayResponse,
 )
-from preloop.services import session_progress_log
+from preloop.schemas.session_reader import TurnWindow
+from preloop.services import session_progress_log, session_reader
 from preloop.services.agent_control_dispatch import (
     control_offline_reason,
     native_control_session,
@@ -248,4 +249,50 @@ def get_session_progress(
         events=replay.events,
         latest_seq=replay.latest_seq,
         reset=replay.reset,
+    )
+
+
+@router.get("/runtime-sessions/{runtime_session_id}/turns")
+@require_permission("view_runtime_sessions")
+def runtime_turns(
+    runtime_session_id: uuid.UUID,
+    limit: int = Query(50, ge=1, le=50),
+    before: str | None = Query(None, min_length=1, max_length=255),
+    after: str | None = Query(None, min_length=1, max_length=255),
+    around: str | None = Query(None, min_length=1, max_length=255),
+    changed_since: int | None = Query(None, ge=0),
+    count_only: bool = False,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> TurnWindow:
+    """Load bounded durable turns and a replay position for live progress."""
+    if sum(value is not None for value in (before, after, around, changed_since)) > 1:
+        raise HTTPException(422, "Choose one turn position")
+    scope = session_reader.reader_scope(db, current_user)
+    summary = session_reader.resolve(
+        db, current_user, str(runtime_session_id), scope=scope
+    )
+    seq = session_progress_log.latest_seq(str(runtime_session_id))
+    try:
+        page = crud_runtime_session_activity.turn_window(
+            db,
+            account_id=current_user.account_id,
+            runtime_session_id=runtime_session_id,
+            before=before,
+            after=after,
+            around=around,
+            limit=limit,
+            count_only=count_only,
+            changed_since=changed_since,
+            costs=scope.costs,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Turn not found") from exc
+    return TurnWindow.model_validate(
+        {
+            **page,
+            "latest_seq": seq,
+            "control": summary.control,
+            "cost_withheld": not scope.costs,
+        }
     )

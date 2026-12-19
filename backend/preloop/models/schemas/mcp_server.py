@@ -1,7 +1,7 @@
 """Pydantic schemas for MCP server configuration."""
 
 from datetime import datetime
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, cast
 from uuid import UUID
 
 from pydantic import (
@@ -311,6 +311,16 @@ class MCPServerCreate(MCPServerBase):
     url: str
 
 
+class ReviewedMCPServerCreate(MCPServerCreate, extra="forbid"):
+    """Require the sign-in choices confirmed in the guided server review."""
+
+    connection_mode: Literal["shared", "per_member"] = Field(...)
+    auth_type: Literal["none", "bearer", "api_key", "oauth"] = Field(...)
+    auth_config: dict[str, Any] | None = Field(
+        None, json_schema_extra={"writeOnly": True}
+    )
+
+
 class MCPServerUpdate(MCPServerBase):
     """Schema for updating an MCP server."""
 
@@ -422,4 +432,4 @@ class MCPServerResponse(MCPServerBase):
         self, value: Optional[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
         """Never return stored secrets; mask them on every read."""
-        return redact_auth_config(value)
+        return cast(dict[str, Any] | None, redact_auth_config(value))

@@ -1,3 +1,10 @@
+import { isNewConsole } from '../../../utils/console-preferences';
+import '../members-view';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
 import { consoleHref } from '../../../console-route-aliases';
 import { relativeTime } from '../../../utils/relative-time';
 import {
@@ -54,7 +61,10 @@ export class InvitationManagementView extends LitElement {
     (keepEditor) => {
       ++this.requestId;
       this.invitations = [];
-      if (!keepEditor) this.isCreateModalOpen = false;
+      if (!keepEditor) {
+        this.initialEmail = '';
+        this.isCreateModalOpen = false;
+      }
       this.isLoading = true;
       this.error = null;
     },
@@ -153,12 +163,36 @@ export class InvitationManagementView extends LitElement {
 
   private requestId = 0;
 
-  // The router reuses this view for query-only navigation and history traversal.
-  onAfterEnter(): void {
-    const tab = this.tabFromUrl();
-    if (this.activeTab === tab) return;
-    this.activeTab = tab;
-    if (this.featureEnabled && this.requestId) void this.fetchInvitations();
+  @state() private initialEmail = '';
+
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const { id, email, signal } = request;
+    if (this.combinedDirectory) {
+      await this.updateComplete;
+      if (this.isConnected && !signal.aborted)
+        await this.renderRoot
+          .querySelector('members-view')
+          ?.openConsoleForm(request);
+      return;
+    }
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.current(this.editPermissions.generation) ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.isCreateModalOpen = true;
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.initialEmail = '';
+        this.isCreateModalOpen = false;
+      },
+      { once: true }
+    );
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
   }
 
   private tabFromUrl(): 'pending' | 'accepted' | 'all' {
@@ -167,9 +201,50 @@ export class InvitationManagementView extends LitElement {
     return tab === 'accepted' || tab === 'all' ? tab : 'pending';
   }
 
+  private get combinedDirectory(): boolean {
+    const params = new URLSearchParams(location.search);
+    return (
+      !this.directory &&
+      isNewConsole() &&
+      params.get('classic') !== '1' &&
+      !params.has('tab')
+    );
+  }
+
+  private directoryLocation = '';
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.directoryLocation = '';
+    this.onAfterEnter();
+  }
+
+  /** Back and same-page actions reuse this route host. */
+  onAfterEnter(): void {
+    const next = location.pathname + location.search;
+    if (this.directoryLocation === next) return;
+    const previous = this.directoryLocation;
+    const changed = !!this.directoryLocation;
+    this.directoryLocation = next;
+    this.requestUpdate();
+    if (previous && !isNewConsole()) {
+      const tab = this.tabFromUrl();
+      if (this.activeTab !== tab) {
+        this.activeTab = tab;
+        if (this.featureEnabled && this.requestId) void this.fetchInvitations();
+      }
+      return;
+    }
+    if (changed) this.editPermissions.reload();
+  }
+
   private loadDirectory(features?: FeaturesResponse): void {
+    if (this.combinedDirectory) return;
     this.activeTab = this.tabFromUrl();
-    this.featureEnabled = !features || !!features.features?.user_management;
+    this.featureEnabled =
+      !features ||
+      !!features.features?.user_management ||
+      (isNewConsole() && !!features.features?.team_management);
     this.isLoading = false;
     if (!this.editPermissions.loaded) {
       this.error = 'Could not verify access to invitations.';
@@ -179,16 +254,25 @@ export class InvitationManagementView extends LitElement {
     ) {
       void this.fetchInvitations();
     }
+
+    if (
+      !this.directory &&
+      isNewConsole() &&
+      this.featureEnabled &&
+      new URLSearchParams(location.search).get('dialog') === 'invite' &&
+      this.editPermissions.allows('invite_users')
+    )
+      this.isCreateModalOpen = true;
   }
 
-  private canAct(generation: number, invitation: UserInvitation): boolean {
+  private canAct(generation: number, row: UserInvitation): boolean {
     return (
       this.editPermissions.current(generation) &&
       this.featureEnabled &&
-      this.editPermissions.inAccount(invitation) &&
-      this.invitations.some(
-        (row) => row.id === invitation.id && row.status === 'pending'
-      ) &&
+      !this.isLoading &&
+      this.editPermissions.inAccount(row) &&
+      row.status === 'pending' &&
+      this.visibleInvitations.includes(row) &&
       this.editPermissions.allows('view_users') &&
       this.editPermissions.allows('invite_users')
     );
@@ -311,6 +395,9 @@ export class InvitationManagementView extends LitElement {
   }
 
   render() {
+    // The new console folds members and invitations into one People list.
+    if (this.combinedDirectory)
+      return keyed(this.directoryLocation, html`<members-view></members-view>`);
     if (this.directory) {
       if (this.isLoading || !this.featureEnabled) return nothing;
       return html`
@@ -358,12 +445,15 @@ export class InvitationManagementView extends LitElement {
         canInvite || this.editPermissions.keepEditor
           ? html`<preloop-invite-dialog
               resume="invitations"
+              .initialEmail=${this.initialEmail}
               ?open=${this.isCreateModalOpen}
               @close=${() => {
+                this.initialEmail = '';
                 this.isCreateModalOpen = false;
               }}
               @invitations-sent=${(e: CustomEvent) => {
                 if (!e.detail?.partial) {
+                  this.initialEmail = '';
                   this.isCreateModalOpen = false;
                 }
                 void this.fetchInvitations();

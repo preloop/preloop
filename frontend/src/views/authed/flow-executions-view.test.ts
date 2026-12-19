@@ -1,5 +1,7 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import '../../components/view-header.ts';
 import './flow-executions-view';
 import { FlowExecutionsView, RANGE_OPTIONS } from './flow-executions-view';
@@ -7,7 +9,6 @@ import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ConfirmDialog } from '../../components/confirm-dialog';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
-  usePricedExecutions,
   FINISHED_EXECUTION,
   FINISHED_EXECUTION_COST,
   FINISHED_EXECUTION_TOOL_CALLS,
@@ -63,16 +64,27 @@ const TOKEN_EXECUTION = {
 };
 
 describe('FlowExecutionsView', () => {
-  usePricedExecutions();
   let fetchStub: sinon.SinonStub;
 
   beforeEach(() => {
+    setConsoleSession({
+      enabled: false,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        account: 'account',
+        person: 'member',
+        effectivePerson: 'member',
+        scope: 'scope',
+        accessRevision: '1',
+      }),
+    });
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
     window.history.replaceState({}, '', '/console/flows/executions');
   });
 
   afterEach(async () => {
+    setConsoleSession(null);
     for (const alert of document.body.querySelectorAll('sl-alert')) {
       await waitUntil(
         () => alert.open || !alert.isConnected,
@@ -1609,21 +1621,16 @@ describe('FlowExecutionsView', () => {
     });
 
     it('explains the disabled retry for a controller continuation in the list', async () => {
-      fetchStub = sinon.stub(window, 'fetch').resolves(
-        new Response(
-          JSON.stringify([
-            {
-              id: 'repair',
-              flow_id: 'flow-1',
-              flow_name: 'Follow-up',
-              status: 'FAILED',
-              start_time: '2026-09-15T15:25:00Z',
-              resume_of: 'publisher',
-            },
-          ]),
-          { status: 200 }
-        )
-      );
+      fetchStub = stub([
+        {
+          id: 'repair',
+          flow_id: 'flow-1',
+          flow_name: 'Follow-up',
+          status: 'FAILED',
+          start_time: '2026-09-15T15:25:00Z',
+          resume_of: 'publisher',
+        },
+      ]);
       const el = await render();
       expect(el.shadowRoot?.querySelectorAll('tbody tr').length).to.equal(1);
       const action = actionById(el, 'retry');

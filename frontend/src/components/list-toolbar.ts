@@ -313,7 +313,7 @@ export class ListToolbar extends LitElement {
           <div class="filter-controls"><slot></slot></div>
         </form>
 
-        <div class="view-switcher-group">
+        <div class="view-switcher-group" part="views">
           <slot name="actions"></slot>
           <span class="results-count" aria-live="polite">
             <slot name="count"></slot>

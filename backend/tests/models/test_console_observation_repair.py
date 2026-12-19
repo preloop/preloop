@@ -1,17 +1,29 @@
 """Verify browser observations on databases already past the console chain."""
 
+from types import ModuleType
+
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-from preloop.models.alembic.versions import console_observation_repair as repair
+from preloop.models.alembic.versions import console_observation_forward_repair
+from preloop.models.alembic.versions import console_observation_repair
+
+REPAIRS = [console_observation_repair, console_observation_forward_repair]
 
 
+@pytest.mark.parametrize("repair", REPAIRS, ids=lambda m: m.revision)
 @pytest.mark.parametrize("existing", [False, True])
-def test_repair_skipped_observations(db_session: Session, existing: bool) -> None:
-    """Create the missing table once and keep any recorded observation."""
+def test_repair_skipped_observations(
+    db_session: Session, existing: bool, repair: ModuleType
+) -> None:
+    """Create the missing table once and keep any recorded observation.
+
+    The forward repair covers databases already at ``agent_access``, which skip
+    both the browser observation revision and the first repair.
+    """
     db_session.execute(text("CREATE SCHEMA observation_repair"))
     db_session.execute(text("SET LOCAL search_path TO observation_repair"))
     db_session.execute(text('CREATE TABLE "user" (id uuid PRIMARY KEY)'))

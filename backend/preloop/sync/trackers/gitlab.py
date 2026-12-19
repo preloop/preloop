@@ -813,8 +813,15 @@ class GitLabTracker(BaseTracker):
         project_list = []
         for project in projects:
             project_attributes = project.attributes
+            grants = project_attributes.get("permissions") or {}
+            level = max(
+                ((grant or {}).get("access_level") or 0 for grant in grants.values()),
+                default=0,
+            )
             project_list.append(
                 {
+                    "can_register_hook": False if level and level < 40 else None,
+                    "can_post_review": False if level and level < 20 else None,
                     "id": str(project_attributes.get("id")),
                     "identifier": str(project_attributes.get("id")),
                     "name": project_attributes.get("name"),
@@ -962,6 +969,14 @@ class GitLabTracker(BaseTracker):
             )
             for h in existing_hooks:
                 if h.url == webhook_url:
+                    if any(
+                        getattr(h, key, None) is False
+                        for key in hook_attrs
+                        if key.endswith("_events")
+                    ):
+                        await self._make_request(
+                            gitlab_project.hooks.update, h.id, hook_attrs
+                        )
                     return True
 
             hook = await self._make_request(gitlab_project.hooks.create, hook_attrs)
@@ -1616,11 +1631,14 @@ class GitLabTracker(BaseTracker):
 
         return comments_data
 
-    async def get_merge_request(self, mr_identifier: str) -> Dict[str, Any]:
+    async def get_merge_request(
+        self, mr_identifier: str, *, metadata_only: bool = False
+    ) -> Dict[str, Any]:
         """
         Get details of a GitLab merge request.
 
         Args:
+            metadata_only: Read identity and revision without comments or diff.
             mr_identifier: MR identifier (IID, slug, or URL)
 
         Returns:
@@ -1647,6 +1665,14 @@ class GitLabTracker(BaseTracker):
             # Get project and MR
             project = await self._make_request(self.gl.projects.get, project_id)
             mr = await self._make_request(project.mergerequests.get, mr_iid)
+
+            if metadata_only:
+                return {
+                    "url": mr.web_url,
+                    "state": mr.state,
+                    "head_sha": mr.sha,
+                    "target_branch": mr.target_branch,
+                }
 
             # Get MR notes (comments)
             notes = await self._make_request(

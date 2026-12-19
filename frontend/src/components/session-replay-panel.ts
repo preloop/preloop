@@ -282,6 +282,8 @@ export class SessionReplayPanel extends LitElement {
   @property({ type: Boolean }) recordingEnabled = false;
   @property({ attribute: false }) recordingActivityId: string | null = null;
   @property({ type: Boolean }) syncedRecordingPlayer = false;
+  /** The session case header owns Play; the bar's button becomes secondary. */
+  @property({ type: Boolean }) headerTransport = false;
 
   @property({ type: Object })
   session: ObservedSession | null = null;
@@ -2426,6 +2428,23 @@ export class SessionReplayPanel extends LitElement {
     }
   }
 
+  /** Play or pause from a host's header. Returns whether it now plays. */
+  public togglePlayback(): boolean {
+    if (this.replayActive) this.pauseReplay();
+    else this.startReplay();
+    return this.replayActive;
+  }
+
+  private announcePlayback(): void {
+    this.dispatchEvent(
+      new CustomEvent('replay-playback', {
+        detail: { playing: this.replayActive },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
   private startReplay(): void {
     this.requestReplayMetadata();
     const messages = this.getVisibleReplayMessages();
@@ -2442,6 +2461,7 @@ export class SessionReplayPanel extends LitElement {
       if (this.replayIndex >= messages.length - 1) {
         this.stopReplay();
         this.replayActive = false;
+        this.announcePlayback();
         return;
       }
       const nextIndex = this.replayIndex + 1;
@@ -2459,12 +2479,14 @@ export class SessionReplayPanel extends LitElement {
         }
       }
     }, this.replaySpeedMs);
+    this.announcePlayback();
   }
 
   private pauseReplay(): void {
     this.stopReplay();
     this.replayActive = false;
     this.resumeReplayAfterScroll = false;
+    this.announcePlayback();
   }
 
   private initializeReplayView(): void {
@@ -3750,7 +3772,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
-              variant="primary"
+              variant=${this.headerTransport ? 'default' : 'primary'}
               title=${this.replayActive ? 'Pause' : 'Play'}
               ?disabled=${messages.length === 0}
               @click=${() =>

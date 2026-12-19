@@ -2,7 +2,12 @@ import '../components/mcp-server-form';
 import '../components/mcp-setup-dialog';
 import '../components/tools-editor-component';
 import { expect, fixture, html } from '@open-wc/testing';
-import { memberConnection, isConnected, incompleteSignIn } from './mcp-sign-in';
+import {
+  memberConnection,
+  isConnected,
+  incompleteSignIn,
+  serverProblem,
+} from './mcp-sign-in';
 import '../components/mcp-server-card';
 import type { MCPServer } from '../components/mcp-server-card';
 
@@ -46,6 +51,20 @@ describe('Member sign-in', () => {
     ).to.equal(false);
   });
 
+  it('keeps scan failures distinct without copying provider text', () => {
+    const row = {
+      ...server,
+      status: 'error',
+      last_error: 'private provider detail',
+    };
+    expect(serverProblem(row)).to.contain('Scan failed');
+    expect(serverProblem(row)).not.to.contain('private');
+    expect(serverProblem({ ...row, status: 'active' })).to.be.null;
+    expect(serverProblem({ ...row, connection_state: 'connecting' })).to.equal(
+      'Sign-in not completed.'
+    );
+  });
+
   it('distinguishes unfinished OAuth from a rejected credential', () => {
     const expired = memberConnection('reconnect_required', 'expired');
     expect(expired.label).to.contain('Sign-in not completed');
@@ -63,7 +82,9 @@ describe('Member sign-in', () => {
     expect(
       memberConnection('reconnect_required', 'constructor').label
     ).to.equal('Sign-in not completed');
-    expect(memberConnection('future' as never).label).to.equal('Unavailable');
+    expect(memberConnection('future' as never).label).to.equal(
+      'Status unavailable'
+    );
     expect(
       incompleteSignIn({
         ...server,

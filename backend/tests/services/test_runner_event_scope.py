@@ -1,137 +1,173 @@
-"""Runner log routing with inert frames and in-memory recipients."""
+"""Runner log storage and account delivery with in-memory transports."""
 
-import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
-from uuid import UUID
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import runners
-from preloop.services import db_executor, execution_realtime
-from preloop.services import websocket_manager as ws
-from preloop.sync.services import event_bus
-
-ACCOUNT, OTHER, FLOW, RUN = (str(UUID(int=n)) for n in range(1, 5))
-FRAME = {
-    "type": "agent_log_line",
-    "execution_id": RUN,
-    "flow_id": FLOW,
-    "account_id": ACCOUNT,
-    "persisted": True,
-    "payload": {"line": 1},
-}
-
-
-@pytest.fixture
-def scope(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """Supply only an execution and its ordinary parent in this transaction."""
-    db_session.execute(text("CREATE TEMP TABLE flow (id uuid, account_id uuid)"))
-    db_session.execute(text("CREATE TEMP TABLE flow_execution (id uuid, flow_id uuid)"))
-    db_session.execute(
-        text("INSERT INTO pg_temp.flow VALUES (:flow, :account)"),
-        {"flow": FLOW, "account": ACCOUNT},
-    )
-    db_session.execute(
-        text("INSERT INTO pg_temp.flow_execution VALUES (:run, :flow)"),
-        {"run": RUN, "flow": FLOW},
-    )
-    lookup = AsyncMock(side_effect=lambda operation: operation(db_session))
-    monkeypatch.setattr(db_executor, "run_db_async", lookup)
-    return lookup
+from preloop.services import websocket_manager as sockets
+from preloop.utils.execution_credentials import CredentialMasker
 
 
 @pytest.mark.asyncio
-async def test_runner_scopes_before_publish_and_preserves_stamp(
-    scope: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Build the live frame from persisted ownership, ignoring supplied scope."""
-    publish = AsyncMock()
-    monkeypatch.setattr(
-        event_bus,
-        "get_nats_client",
-        AsyncMock(return_value=SimpleNamespace(publish=publish)),
+async def test_runner_batch_reaches_only_its_account() -> None:
+    """Bind the whole batch before dispatch and preserve masking and replay ids."""
+    account, flow, execution = uuid4(), uuid4(), uuid4()
+    db = MagicMock()
+    db.execute.return_value.one_or_none.return_value = (account, flow)
+    bus = SimpleNamespace(publish=AsyncMock())
+    manager = sockets.WebSocketManager()
+    local, other, anonymous = AsyncMock(), AsyncMock(), AsyncMock()
+    key = await manager.connect_with_account(local, str(account))
+    manager.execution_recipients[key] = MagicMock(
+        account_id=account, delivery=AsyncMock(return_value=sockets.Delivery.FULL)
     )
-    stamp = AsyncMock(side_effect=lambda event: {**event, "seq": 7})
-    monkeypatch.setattr(execution_realtime, "stamp_execution_event_async", stamp)
-    await runners._publish_flow_update(
-        RUN, {**FRAME, "account_id": OTHER, "flow_id": OTHER}
-    )
-    stamp.assert_awaited_once_with(FRAME)
-    assert publish.await_args is not None
-    subject, encoded = publish.await_args.args
-    assert subject == f"flow-updates.{RUN}"
-    assert json.loads(encoded) == {**FRAME, "seq": 7}
-    await runners._publish_flow_update(OTHER, FRAME)
-    scope.side_effect = RuntimeError()
-    await runners._publish_flow_update(RUN, FRAME)
-    publish.assert_awaited_once()
+    await manager.connect_with_account(other, str(uuid4()))
+    await manager.connect(anonymous)
+    with (
+        patch("preloop.services.db_executor.get_db_session", lambda: iter([db])),
+        patch("preloop.sync.services.event_bus.get_nats_client", return_value=bus),
+        patch(
+            "preloop.models.crud.execution_credentials.for_execution",
+            return_value=CredentialMasker.from_values(["synthetic-value"]),
+        ),
+        patch(
+            "preloop.services.execution_realtime.crud_realtime.allocate_sequence",
+            return_value=(1, 0),
+        ),
+        patch.object(runners.crud_flow_execution_log, "append_logs") as append,
+    ):
+        await runners.persist_runner_logs(
+            db, execution, ["synthetic-value", "second"], str(uuid4())
+        )
+        stored = append.call_args.args[1]
+        assert len(stored) == bus.publish.await_count == 2
+        for (_, entry), call in zip(stored, bus.publish.await_args_list, strict=True):
+            subject, encoded = call.args
+            event = json.loads(encoded)
+            assert subject == f"flow-updates.{execution}"
+            assert event["account_id"] == str(account)
+            assert event["flow_id"] == str(flow)
+            assert event["execution_id"] == str(execution)
+            assert event["log_id"] == entry["_persistence_id"]
+            assert event["payload"] == entry["payload"]
+            assert "synthetic-value" not in repr(entry)
+            assert not await sockets.persist_flow_update(event)
+            await manager.broadcast_json(event, account_id=str(account))
+    assert local.send_text.await_count == 2
+    other.send_text.assert_not_awaited()
+    anonymous.send_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_runner_relay_checks_scope_once_before_fanout(
-    scope: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A missing or inconsistent routing field must never widen the audience."""
-    manager = ws.WebSocketManager()
-    sinks = [AsyncMock() for _ in range(4)]
-    for index, sink in enumerate(sinks):
-        manager.active_connections[str(index)] = sink
-    manager.connection_accounts.update({"0": ACCOUNT, "1": ACCOUNT, "2": OTHER})
-    manager.subscribe("1", "flow_executions")
-    handlers: dict[tuple[str, str], Any] = {}
-    ready = asyncio.Event()
+async def test_runner_scope_failure_preserves_storage() -> None:
+    """A missing or private execution has no live account audience."""
+    db = MagicMock()
+    db.execute.return_value.one_or_none.return_value = None
+    with (
+        patch("preloop.services.db_executor.get_db_session", lambda: iter([db])),
+        patch.object(runners.crud_flow_execution_log, "append_logs") as append,
+        patch.object(runners, "_publish_flow_update") as publish,
+    ):
+        await runners.persist_runner_logs(db, uuid4(), ["example"], None)
+    append.assert_called_once()
+    publish.assert_not_awaited()
 
-    async def subscribe(subject: str, queue: str, cb: Any) -> None:
-        handlers[subject, queue] = cb
-        if subject == "account-updates.*":
-            ready.set()
 
-    bus = SimpleNamespace(is_connected=True, subscribe=subscribe)
-    monkeypatch.setattr(
-        ws, "get_task_publisher", AsyncMock(return_value=SimpleNamespace(nc=bus))
+@pytest.mark.asyncio
+async def test_runner_relay_denies_missing_or_conflicting_scope() -> None:
+    """Neither an unscoped legacy frame nor a forged account may fan out."""
+    account, flow, execution, other = (uuid4() for _ in range(4))
+    db = MagicMock()
+    db.execute.return_value.one_or_none.return_value = (account, flow)
+    manager = sockets.WebSocketManager()
+    local, peer = AsyncMock(), AsyncMock()
+    key = await manager.connect_with_account(local, str(account))
+    manager.execution_recipients[key] = MagicMock(
+        account_id=account, delivery=AsyncMock(return_value=sockets.Delivery.FULL)
     )
-    persist = AsyncMock()
-    monkeypatch.setattr(ws, "persist_execution_log", persist)
-    consumer = asyncio.create_task(ws.nats_consumer(manager))
-    try:
-        await asyncio.wait_for(ready.wait(), 2)
-        relay = handlers["flow-updates.*", ""]
-
-        def frame(subject: str = f"flow-updates.{RUN}", **changes: Any) -> Any:
-            return SimpleNamespace(
-                subject=subject, data=json.dumps({**FRAME, **changes}).encode()
-            )
-
-        await relay(frame())
-        scope.assert_awaited_once()
-        assert [s.send_text.await_count for s in sinks] == [1, 1, 0, 0]
-        for message in (
-            frame(account_id=None),
-            frame(account_id=OTHER),
-            frame(flow_id=None),
-            frame(flow_id=OTHER),
-            frame(execution_id=None),
-            frame(subject=f"flow-updates.{OTHER}"),
+    await manager.connect_with_account(peer, str(other))
+    frame = {
+        "type": "agent_log_line",
+        "execution_id": str(execution),
+        "flow_id": str(flow),
+        "account_id": str(account),
+        "payload": {"line": "example"},
+    }
+    with patch("preloop.services.db_executor.get_db_session", lambda: iter([db])):
+        for changes in (
+            {"account_id": None},
+            {"account_id": str(other)},
+            {"execution_id": None},
+            {"flow_id": str(uuid4())},
+            {"flow_id": None},
         ):
-            await relay(message)
-        await manager.broadcast_json(FRAME, OTHER)
-        await manager.broadcast_json(FRAME)
-        await manager.broadcast(json.dumps(FRAME), OTHER)
-        scope.side_effect = RuntimeError()
-        await relay(frame())
-        assert [s.send_text.await_count for s in sinks] == [1, 1, 0, 0]
+            event: dict[str, Any] = {**frame, **changes}
+            await manager.broadcast_json(event, account_id=event["account_id"])
+        await manager.broadcast_json(frame, account_id=str(other))
+        db.execute.side_effect = RuntimeError("unavailable")
+        await manager.broadcast_json(frame, account_id=str(account))
+    local.send_text.assert_not_awaited()
+    peer.send_text.assert_not_awaited()
 
-        store = handlers["flow-updates.*", "log-persisters"]
-        await store(frame())
-        persist.assert_not_awaited()
-        await store(frame(account_id=None, persisted=False))
-        persist.assert_awaited_once()
-    finally:
-        consumer.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await consumer
+
+@pytest.mark.asyncio
+async def test_bound_socket_checks_the_authorized_snapshot() -> None:
+    """A subject match alone cannot authorize an unscoped or misrouted log."""
+    from fastapi import WebSocketDisconnect
+
+    from preloop.api.endpoints import websockets
+    from tests.endpoints.test_execution_lifecycle import bus, socket
+
+    client, transport = socket(), bus()
+    account = client.scope["state"]["user"].account_id
+    execution, flow = uuid4(), uuid4()
+    snapshot = {"type": "snapshot", "seq": 0, "flow_id": str(flow)}
+    event = {
+        "type": "agent_log_line",
+        "account_id": str(account),
+        "flow_id": str(flow),
+        "execution_id": str(execution),
+        "payload": {"line": "example"},
+    }
+
+    async def deliver() -> None:
+        """Exercise the subscribed callback after the snapshot."""
+        send = transport.nc.subscribe.await_args.kwargs["cb"]
+        for changes in (
+            {"account_id": None},
+            {"account_id": str(uuid4())},
+            {"flow_id": str(uuid4())},
+            {"execution_id": str(uuid4())},
+            {},
+        ):
+            await send(
+                SimpleNamespace(
+                    subject=f"flow-updates.{execution}",
+                    data=json.dumps({**event, **changes}).encode(),
+                )
+            )
+        raise WebSocketDisconnect()
+
+    client.receive_json = deliver
+    with (
+        patch.object(websockets, "EventBus", return_value=transport),
+        patch.object(websockets, "run_db_async", side_effect=[account, snapshot]),
+        patch.object(
+            websockets.ExecutionRecipient,
+            "delivery",
+            return_value=sockets.Delivery.FULL,
+        ),
+        patch.object(
+            websockets,
+            "delivery_scope",
+            return_value=websockets.EventScope(execution, flow),
+        ),
+    ):
+        await websockets.flow_execution_websocket(client, execution)
+    sent = [call.args[0] for call in client.send_json.await_args_list]
+    assert sent[1:] == [snapshot, event]

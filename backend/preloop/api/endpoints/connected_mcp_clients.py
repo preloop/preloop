@@ -4,13 +4,18 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.models import models
-from preloop.models.crud import crud_user, oauth_mcp_connection, tool_sets
+from preloop.models.crud import (
+    agent_directory,
+    crud_user,
+    oauth_mcp_connection,
+    tool_sets,
+)
 from preloop.models.db.session import get_db_session
 from preloop.services.harness_inventory import viewer_is_account_admin
 
@@ -108,3 +113,69 @@ def revoke_client(
         db, account_id=current_user.account_id, user_id=user_id, client_id=client_id
     )
     return Response(status_code=204)
+
+
+# Registered with the literal discovery paths before /agents/{agent_id}.
+directory_router = APIRouter()
+
+
+@directory_router.get("/agents/connections")
+def list_agent_connections(
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    count: bool = False,
+    limit: int = Query(50, ge=1, le=50),
+    cursor: str | None = Query(None, max_length=8192),
+    query: str = Query("", max_length=256),
+    kind: str = "",
+    state: str = "",
+    sort: str = "-seen",
+    seen: str = "",
+    identify: str = "",
+    agent: str = "",
+    own: bool = False,
+) -> dict[str, Any]:
+    """Read connections or independent filtered totals within current authority."""
+    from preloop.api.endpoints.upstream_connections import interactive
+
+    interactive(current_user)
+    try:
+        return agent_directory.connections(
+            db,
+            current_user,
+            admin=viewer_is_account_admin(db, current_user),
+            count=count,
+            cursor=cursor,
+            limit=limit,
+            query=query,
+            kind=kind,
+            state=state,
+            sort=sort,
+            seen=seen,
+            identify=identify,
+            agent=agent,
+            own=own,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid connection filter or cursor") from exc
+
+
+@directory_router.get("/agents/connections/setup")
+def connection_setup(
+    response: Response,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    selection: UUID | None = None,
+    connection: str = Query("", max_length=512),
+) -> dict[str, Any]:
+    """Check a member's currently usable tools-only setup without changing it."""
+    from preloop.api.endpoints.upstream_connections import interactive
+
+    interactive(current_user)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return agent_directory.setup(
+            db, current_user, selection=selection, connection=connection
+        )
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(404, "Connection or tool set unavailable") from exc

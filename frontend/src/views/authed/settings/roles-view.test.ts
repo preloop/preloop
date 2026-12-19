@@ -1,8 +1,15 @@
+import { ConsoleReadCache } from '../../../console-read-cache';
+import { setConsoleSession } from '../../../console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../../utils/console-preferences';
 import { memberToken, renewMember } from '../../../test-helpers/member-token';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../../api';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
+import { StepUpDialog } from '../../../components/step-up-dialog';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import './roles-view';
 
@@ -12,7 +19,7 @@ describe('Role definitions', () => {
   let manager = true;
   beforeEach(() => {
     invalidateApiCaches();
-    localStorage.setItem('accessToken', 'test');
+    localStorage.setItem('accessToken', memberToken(1));
     entitled = manager = true;
     fetch = sinon
       .stub(window, 'fetch')
@@ -23,8 +30,8 @@ describe('Role definitions', () => {
           : path.includes('/auth/users/me')
             ? {
                 id: 'member',
-                person_id: 'person',
                 account_id: 'account',
+                person_id: 'person',
                 permissions: [
                   'view_users',
                   'view_policies',
@@ -65,7 +72,7 @@ describe('Role definitions', () => {
     localStorage.clear();
   });
   async function mount(): Promise<ShadowRoot> {
-    const page = await fixture(html`<roles-view></roles-view>`);
+    const page = await fixture(html`<classic-roles-view></classic-roles-view>`);
     await waitUntil(() => !!page.shadowRoot?.querySelector('main'));
     return page.shadowRoot!;
   }
@@ -231,6 +238,60 @@ describe('Role definitions', () => {
     });
   }
 
+  for (const enabled of [false, true]) {
+    it(`renews the mounted custom editor once and withdraws it on cache disposal (new frame ${enabled})`, async () => {
+      setNewConsoleForTest(enabled);
+      const cache = new ConsoleReadCache({
+        account: 'account',
+        effectivePerson: 'member',
+        person: 'person',
+        scope: 'test',
+        accessRevision: 'one',
+      });
+      setConsoleSession({
+        enabled,
+        cache,
+        permissions: [
+          'view_users',
+          'view_policies',
+          'view_tools',
+          'manage_tools',
+        ],
+      });
+      localStorage.setItem('refreshToken', 'initial');
+      try {
+        const root = await mount();
+        root.querySelector<HTMLElement>('[data-edit]')!.click();
+        await waitUntil(() => !!root.querySelector('form'));
+        const form = root.querySelector('form')!;
+        const me = fetch.withArgs('/api/v1/auth/users/me');
+        me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+        const renew = fetch
+          .withArgs('/api/v1/auth/refresh')
+          .callsFake(async () =>
+            Response.json({
+              access_token: memberToken(2),
+              refresh_token: 'next',
+            })
+          );
+        const put = fetch
+          .withArgs('/api/v1/roles/two')
+          .callsFake(async () => Response.json({}, { status: 401 }));
+        form.requestSubmit();
+        await waitUntil(() => !!root.querySelector('[role=alert]'));
+        expect(renew.calledOnce).to.equal(true);
+        expect(put.calledOnce).to.equal(true);
+        cache.dispose();
+        await waitUntil(() => !root.querySelector('form'));
+        form.dispatchEvent(new SubmitEvent('submit'));
+        expect(put.calledOnce).to.equal(true);
+      } finally {
+        setConsoleSession(null);
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
   it('does not retry a refused role save under a renewed membership', async () => {
     localStorage.setItem('accessToken', memberToken(1));
     const root = await mount();
@@ -368,7 +429,7 @@ describe('Role definitions', () => {
     list
       .onFirstCall()
       .returns(new Promise<Response>((resolve) => (finish = resolve)));
-    const page = await fixture(html`<roles-view></roles-view>`);
+    const page = await fixture(html`<classic-roles-view></classic-roles-view>`);
     await waitUntil(() => list.called);
     renewMember(memberToken(2));
     await waitUntil(() => !!page.shadowRoot!.querySelector('[data-edit]'));
@@ -418,6 +479,79 @@ describe('Role definitions', () => {
     invalidateApiCaches('refresh');
     await waitUntil(() => root.textContent!.includes('unavailable'));
     form.dispatchEvent(new SubmitEvent('submit'));
+    expect(fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
+      .false;
+  });
+
+  for (const outcome of ['same', 'switched', 'refused', 'changed'] as const) {
+    it(
+      'checks the exact membership and grants after step-up: ' + outcome,
+      async () => {
+        const root = await mount();
+        root.querySelector<HTMLElement>('[data-edit]')!.click();
+        await waitUntil(() => !!root.querySelector('form'));
+        const writes: string[] = [];
+        fetch.withArgs('/api/v1/roles/two').callsFake(async (_, options) => {
+          writes.push(options.body);
+          return writes.length === 1
+            ? Response.json(
+                { detail: { code: 'step_up_required', methods: ['totp'] } },
+                { status: 401 }
+              )
+            : Response.json({});
+        });
+        const prompt = sinon
+          .stub(StepUpDialog.prototype, 'ask')
+          .callsFake(async () => {
+            localStorage.setItem('accessToken', memberToken(2));
+            if (outcome !== 'same') {
+              fetch.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+                outcome === 'refused'
+                  ? Response.json({}, { status: 403 })
+                  : Response.json({
+                      id: 'member',
+                      account_id: 'account',
+                      person_id: outcome === 'switched' ? 'other' : 'person',
+                      permissions:
+                        outcome === 'changed'
+                          ? ['view_users', 'view_policies']
+                          : [
+                              'view_users',
+                              'view_policies',
+                              'view_tools',
+                              'manage_tools',
+                            ],
+                    })
+              );
+            }
+            return true;
+          });
+        try {
+          root.querySelector('form')!.requestSubmit();
+          await waitUntil(
+            () => prompt.calledOnce && !root.querySelector('form')
+          );
+          expect(writes).to.have.length(outcome === 'same' ? 2 : 1);
+          if (outcome === 'same') expect(writes[1]).to.equal(writes[0]);
+          else expect(root.querySelector('[data-edit]')).to.be.null;
+        } finally {
+          prompt.restore();
+          document.querySelector('step-up-dialog')?.remove();
+        }
+      }
+    );
+  }
+
+  it('withdraws the editor when the fresh profile is refused before a save', async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    fetch
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => root.textContent!.includes('Access changed'));
+    expect(root.querySelector('form, [data-edit]')).to.be.null;
     expect(fetch.getCalls().some((c) => c.args[1]?.method === 'PUT')).to.be
       .false;
   });

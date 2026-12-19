@@ -42,6 +42,23 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             .first()
         )
 
+    def preview_reference(
+        self, db: Session, account_id: str | UUID, *, name: str | None = None
+    ) -> Optional[models.ApprovalWorkflow]:
+        """Resolve the same default or named route without delivery credentials."""
+        from sqlalchemy.orm import load_only
+
+        flow = self.model
+        return db.scalar(
+            select(flow)
+            .options(load_only(flow.id, flow.name, raiseload=True))
+            .where(
+                flow.account_id == account_id,
+                flow.name == name if name is not None else flow.is_default,
+            )
+            .limit(1)
+        )
+
     def get_by_name(
         self, db: Session, account_id: str, name: str
     ) -> Optional[models.ApprovalWorkflow]:

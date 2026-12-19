@@ -10,8 +10,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from preloop.api.endpoints.oauth_consent import (
+    OAuthConsentRequest,
     _CLI_MANUAL_REDIRECT_URI,
     _render_template,
+    _reviewed_destination,
     _validate_client_and_redirect,
     router,
 )
@@ -648,3 +650,66 @@ def test_spa_consent_preserves_only_verified_assurance(client, app, monkeypatch)
         provider.create_authorization_code_for_user.call_args.kwargs["auth_context"]
         == context
     )
+
+
+@pytest.mark.parametrize(
+    ("uri", "allowed"),
+    [
+        ("com.example.app2:/oauth/Return_1-test", True),
+        ("a.b:/x", True),
+        ("abc:/x", False),
+        ("com..app:/x", False),
+        ("com.2app:/x", False),
+        ("com.App:/x", False),
+        ("com.example://host/callback", False),
+        ("com.example:///callback", False),
+        ("com.example:/", False),
+        ("com.example:/callback?query", False),
+        ("com.example:/callback#fragment", False),
+        ("com.example:/callback%2Fmore", False),
+        ("com.example:/café", False),
+        ("a.b:/" + "x" * 2043, True),
+        ("a.b:/" + "x" * 2044, False),
+        ("a." * 1022 + "a:/x", True),
+        ("a." * 1022 + "a:/!", False),
+    ],
+)
+def test_native_callback_grammar(uri: str, allowed: bool) -> None:
+    """Check private-use paths and the authorization code storage limit."""
+    payload = OAuthConsentRequest(
+        client_id="app", redirect_uri=uri, code_challenge="a" * 43, state="state"
+    )
+    assert _reviewed_destination(payload) is allowed
+
+
+def test_reject_oversized_callback_before_parsing() -> None:
+    """Do not parse or look up a destination too long for the stored code."""
+    uri = "a" * 2049 + ".app:/callback"
+    payload = OAuthConsentRequest(client_id="app", redirect_uri=uri)
+    with patch("preloop.api.endpoints.oauth_consent.urlparse") as parse:
+        assert _validate_client_and_redirect("app", uri)["error"]
+        assert not _reviewed_destination(payload)
+        parse.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("client", "challenge", "state"),
+    [
+        ("cli", "a" * 43, "state"),
+        ("app", "a" * 43, ""),
+        ("app", "a" * 42, "state"),
+        ("app", "a" * 44, "state"),
+        ("app", "a" * 42 + "!", "state"),
+    ],
+)
+def test_native_callback_requires_pkce_and_state(
+    client: str, challenge: str, state: str
+) -> None:
+    """An allowed private path still requires the exact native flow inputs."""
+    payload = OAuthConsentRequest(
+        client_id=client,
+        redirect_uri="com.example:/callback",
+        code_challenge=challenge,
+        state=state,
+    )
+    assert not _reviewed_destination(payload)

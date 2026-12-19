@@ -178,8 +178,8 @@ def family_ids(
     *,
     account_id: str,
     session_ids: Sequence[str],
-    limit: int = 500,
     owner_user_id: UUID | None = None,
+    limit: int = 500,
     since: datetime | None = None,
 ) -> tuple[list[str], bool]:
     """Return ancestors, siblings and children in one account-bounded query.
@@ -188,25 +188,27 @@ def family_ids(
     Context does not inherit a text or state filter: a matching child must still
     identify its parent. The caller applies the account's history entitlement.
     """
+    from .agent_settings import private_aliases
+
     if not session_ids:
         return [], False
     session = models.RuntimeSession
-    visible = [session.account_id == account_id]
+    visible = [session.id.notin_(hidden) for hidden in private_aliases(db, account_id)]
     if owner_user_id is not None:
         visible.append(session.id.in_(_owned_sessions(account_id, owner_user_id)))
     ancestors = (
         select(session.id, session.parent_session_id)
-        .where(*visible, session.id.in_(session_ids))
+        .where(session.account_id == account_id, session.id.in_(session_ids), *visible)
         .cte("session_ancestors", recursive=True)
     )
     ancestors = ancestors.union(
         select(session.id, session.parent_session_id)
         .join(ancestors, session.id == ancestors.c.parent_session_id)
-        .where(*visible)
+        .where(session.account_id == account_id, *visible)
     )
     query = db.query(session.id).filter(
+        session.account_id == account_id,
         *visible,
-        ordinary_session_id(session.id, account_id),
         or_(
             session.id.in_(select(ancestors.c.id)),
             session.parent_session_id.in_(select(ancestors.c.id)),

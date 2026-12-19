@@ -73,6 +73,11 @@ export class DeliveryCard extends LitElement {
    * Delivery compares with the same previous window Usage does.
    */
   @property({ type: String }) timeRange = '';
+  /**
+   * Where the person manages the account delivery definition, when
+   * they may. Shown beside the title like Manage compliance.
+   */
+  @property({ type: String }) manageHref: string | null = null;
 
   @state() private kind: BuiltinOutputKind | null = null;
   /** An outcome definition selected in place of a built-in kind. */
@@ -369,6 +374,13 @@ export class DeliveryCard extends LitElement {
           ${
             this.refreshing
               ? html`<small role="status">Refreshing…</small>`
+              : nothing
+          }
+          ${
+            this.manageHref
+              ? html`<a class="range" href=${this.manageHref}
+                  >Manage delivery</a
+                >`
               : nothing
           }
         </div>

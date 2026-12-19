@@ -110,6 +110,20 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
             .all()
         )
 
+    def lock_for_change(
+        self, db: Session, *, id: UUID, account_id: str
+    ) -> models.FlowRunner | None:
+        """Read the latest revision under a lock held through the reviewed write."""
+        return (
+            db.query(models.FlowRunner)
+            .filter(
+                models.FlowRunner.id == id, models.FlowRunner.account_id == account_id
+            )
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+
     def get_fresh(self, db: Session, *, runner_id: UUID) -> Optional[models.FlowRunner]:
         """Reload committed runner state after a compare-and-swap update."""
         return (
@@ -520,6 +534,8 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
             _runner_visibility_clause(db, account_id),
             # Inventory-only runners (#2866) are never offered work.
             FlowRunner.enrollment_source != INVENTORY_ONLY_SOURCE,
+            # Retired runners take no new leases (work_39).
+            FlowRunner.retired_at.is_(None),
         )
         if online_only:
             cutoff = datetime.now(timezone.utc) - ONLINE_HEARTBEAT_TTL
@@ -544,6 +560,85 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
         # still see it, but it sorts last and fails ``claim_free_slot``.
         rows.sort(key=lambda row: (-row.free_slots, str(row.id)))
         return rows
+
+    def retire(
+        self, db: Session, *, runner: FlowRunner, user_id: Any, commit: bool = True
+    ) -> FlowRunner:
+        """Retire a runner: no new leases, assigned work may finish.
+
+        Assignments are left alone, so running executions finish and report
+        back. Once the runner holds none, its reconnects are refused.
+
+        Args:
+            db: Database session.
+            runner: Runner to retire.
+            user_id: Who retired it.
+            commit: Commit and refresh; False only flushes.
+
+        Returns:
+            The runner.
+        """
+        if runner.retired_at is None:
+            runner.retired_at = datetime.now(timezone.utc)
+            runner.retired_by = user_id
+        db.add(runner)
+        if commit:
+            db.commit()
+            db.refresh(runner)
+        else:
+            db.flush()
+        return runner
+
+    def set_paused(
+        self, db: Session, *, runner: FlowRunner, paused: bool, commit: bool = True
+    ) -> FlowRunner:
+        """Pause or resume new leases on one runner (bumps its revision)."""
+        runner.paused = paused
+        db.add(runner)
+        if commit:
+            db.commit()
+            db.refresh(runner)
+        else:
+            db.flush()
+        return runner
+
+    def bump_revision(
+        self, db: Session, *, runner_id: Any, commit: bool = False
+    ) -> None:
+        """Move a runner's revision for a change outside its own columns.
+
+        A standing flow grant changes what the runner accepts under "Ask me"
+        without touching a revisioned column, so a consent preview taken
+        before the grant changed must be read again.
+
+        Args:
+            db: Database session.
+            runner_id: Runner whose revision moves.
+            commit: Commit when True, otherwise only flush.
+        """
+        db.query(FlowRunner).filter(FlowRunner.id == runner_id).update(
+            {FlowRunner.revision: FlowRunner.revision + 1},
+            synchronize_session=False,
+        )
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+
+    def refuses_connection(self, runner: FlowRunner) -> bool:
+        """Whether a retired runner has no assigned work left to finish."""
+        retired = getattr(runner, "retired_at", None)
+        return isinstance(retired, datetime) and not list(
+            getattr(runner, "assignments", None) or []
+        )
+
+    def owner_names(self, db: Session, *, user_ids: List[Any]) -> Dict[str, Any]:
+        """Owner users of runners, by id, in one query."""
+        unique = [value for value in dict.fromkeys(user_ids) if value]
+        if not unique:
+            return {}
+        rows = db.query(models.User).filter(models.User.id.in_(unique)).all()
+        return {str(row.id): row for row in rows}
 
     def get_by_ids(self, db: Session, *, ids: List[UUID]) -> List[FlowRunner]:
         """Load many runners in one query.
@@ -587,6 +682,8 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
                 # when a caller holds a runner id from before the signal.
                 FlowRunner.sleep_signaled_at.is_(None),
                 FlowRunner.paused.is_(False),
+                # Retired runners keep assigned work but get no new slot.
+                FlowRunner.retired_at.is_(None),
             )
             .populate_existing()
             .with_for_update(skip_locked=True)

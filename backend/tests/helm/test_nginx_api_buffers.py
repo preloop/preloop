@@ -10,6 +10,14 @@ from tests.test_nginx_csp import run_envsh
 from tests.test_nginx_route_parity import DOCKER_TEMPLATE, _parse_locations
 
 
+def test_console_excludes_provider_queries_from_access_log() -> None:
+    """Both console templates run under the same query-sensitive log guard."""
+    config = DOCKER_TEMPLATE.with_name("nginx.conf").read_text()
+    assert "map $uri $log_console_request" in config
+    assert "oauth/authorize|oauth/callback)/?$ 0;" in config
+    assert "main if=$log_console_request;" in config
+
+
 def _render_docker() -> str:
     """Expand entrypoint variables while leaving nginx variables intact."""
     result = run_envsh({})

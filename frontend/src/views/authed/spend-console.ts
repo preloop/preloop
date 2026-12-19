@@ -1,0 +1,1855 @@
+import { pinControl } from '../../components/pin-view';
+/**
+ * The Spend body of the new console: one notice strip, the cumulative spend
+ * chart against a matching limit, and spend grouped by person, agent, flow or
+ * model with the work behind each group.
+ *
+ * Every region reads on its own (series, notice, groups, count) against the
+ * same window, paints a cached answer at once and refreshes it, and fails
+ * and retries alone. Today's breakdowns stay below it in the host view.
+ */
+import { LitElement, css, html, nothing, svg, unsafeCSS } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import { consoleDialogStyles } from '../../styles/console-dialog';
+import {
+  INBOX_CHANGED_EVENT,
+  refreshInboxCount,
+} from '../../console-inbox-item';
+import { repriceFacts, repriceStyles } from '../../components/reprice-usage';
+import { validFilterDate } from '../../utils/list-filter-url';
+import { currentConsoleSession } from '../../console-session';
+import { consoleHref } from '../../console-route-aliases';
+import '../../components/price-gap-fix';
+import { replaceListFilters } from '../../utils/list-filter-url';
+import {
+  type GroupQuery,
+  type GroupState,
+  type RepricePreview,
+  type SpendAttention,
+  type SpendDimension,
+  type SpendGroup,
+  type SpendGroups,
+  type SpendPriceGap,
+  type SpendRange,
+  type SpendSelection,
+  type SpendSeries,
+  type SpendWork,
+  SpendReadError,
+  readSpend,
+  bindSpendScope,
+  countSpendGroups,
+  formatShare,
+  formatTrend,
+  formatUsd,
+  getSpendAttention,
+  getSpendGroups,
+  getSpendSeries,
+  getSpendWork,
+  repricePastUsage,
+} from '../../spend-api';
+
+export const PAGE_SIZE = 50;
+const DIMENSIONS: readonly {
+  value: SpendDimension;
+  label: string;
+  plural: string;
+}[] = [
+  { value: 'person', label: 'Person', plural: 'people' },
+  { value: 'agent', label: 'Agent', plural: 'agents' },
+  { value: 'flow', label: 'Flow', plural: 'flows' },
+  { value: 'model', label: 'Model', plural: 'models' },
+];
+const RANGES: readonly { value: SpendRange; label: string }[] = [
+  { value: 'period', label: 'Budget period' },
+  { value: '24h', label: '24h' },
+  { value: '7d', label: '7d' },
+  { value: '30d', label: '30d' },
+  { value: '1y', label: '1y' },
+];
+/** Longest a single reprice request may cover, matching the server. */
+export const REPRICE_MAX_DAYS = 92;
+
+type Region<T> =
+  | { status: 'loading'; value?: T }
+  | { status: 'ready'; value: T; refreshing?: boolean }
+  | { status: 'error'; value?: T };
+
+/** Read the page selection from the URL, keeping unknown params untouched. */
+export function readSelection(search: string): {
+  range?: SpendRange;
+  month?: string;
+  dimension: SpendDimension;
+  search: string;
+  sort: 'amount' | 'name';
+  offset: number;
+} {
+  const params = new URLSearchParams(search);
+  const range = params.get('range');
+  const month = params.get('month');
+  const group = params.get('group');
+  const page = Number(params.get('page') ?? '1');
+  return {
+    range: RANGES.some((r) => r.value === range)
+      ? (range as SpendRange)
+      : undefined,
+    month: month && /^\d{4}-\d{2}$/.test(month) ? month : undefined,
+    dimension: DIMENSIONS.some((d) => d.value === group)
+      ? (group as SpendDimension)
+      : 'person',
+    search: params.get('q') ?? '',
+    sort: params.get('sort') === 'name' ? 'name' : 'amount',
+    offset: Number.isSafeInteger(page) && page > 1 ? (page - 1) * PAGE_SIZE : 0,
+  };
+}
+
+/** `1–50 of 348 people`; the count arrives on its own and may lag. */
+export function rangeLabel(
+  offset: number,
+  shown: number,
+  count: number | null,
+  plural: string
+): string {
+  if (!shown)
+    return count === null ? '' : `0 of ${count.toLocaleString()} ${plural}`;
+  const span = `${offset + 1}–${offset + shown}`;
+  return count === null
+    ? `${span} ${plural}`
+    : `${span} of ${count.toLocaleString()} ${plural}`;
+}
+
+/** Variant of the state chip. Unpriced and partial are never shown as free. */
+export function stateVariant(state: GroupState): string {
+  if (state === 'Unpriced') return 'warning';
+  if (state === 'Partial') return 'warning';
+  if (state === 'Actual') return 'success';
+  return 'neutral';
+}
+
+/** Render only the status colours supported by the console. */
+export function usageChip(label: string, variant: string) {
+  switch (variant) {
+    case 'success':
+      return html`<sl-badge class="chip" pill variant="success"
+        >${label}</sl-badge
+      >`;
+    case 'danger':
+      return html`<sl-badge class="chip" pill variant="danger"
+        >${label}</sl-badge
+      >`;
+    case 'warning':
+      return html`<sl-badge class="chip" pill variant="warning"
+        >${label}</sl-badge
+      >`;
+    default:
+      return html`<sl-badge class="chip" pill variant="neutral"
+        >${label}</sl-badge
+      >`;
+  }
+}
+
+/** Add a safe return link to a Fix price target. */
+export function fixPriceHref(gap: SpendPriceGap, back: string): string {
+  const url = new URL(gap.fix_href, location.origin);
+  url.searchParams.set('back', back);
+  return consoleHref(url.pathname + url.search);
+}
+
+function shortDate(iso: string): string {
+  const date = new Date(iso + 'T00:00:00Z');
+  return date.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  });
+}
+
+/** A round axis step so `steps` of it cover `value`: 1, 2, 2.5 or 5 × 10^k. */
+export function niceStep(value: number, steps: number): number {
+  const raw = value / steps;
+  if (!(raw > 0)) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(raw));
+  for (const step of [1, 2, 2.5, 5, 10]) {
+    if (step * magnitude >= raw) return step * magnitude;
+  }
+  return 10 * magnitude;
+}
+
+/** Split a series into runs of present values, so gaps break the line. */
+export function lineRuns(
+  values: readonly (number | null)[]
+): { start: number; values: number[] }[] {
+  const runs: { start: number; values: number[] }[] = [];
+  let current: { start: number; values: number[] } | null = null;
+  values.forEach((value, index) => {
+    if (value === null) {
+      current = null;
+      return;
+    }
+    if (!current) {
+      current = { start: index, values: [] };
+      runs.push(current);
+    }
+    current.values.push(value);
+  });
+  return runs;
+}
+
+@customElement('spend-console')
+export class SpendConsole extends LitElement {
+  static styles = [
+    unsafeCSS(consoleStyles),
+    consoleDialogStyles,
+    repriceStyles,
+    css`
+      :host {
+        display: block;
+      }
+      .strip {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        margin-bottom: var(--sl-spacing-medium);
+        border-radius: var(--sl-border-radius-large);
+        background: color-mix(
+          in srgb,
+          var(--sl-color-warning-500) 10%,
+          transparent
+        );
+        border: 1px solid
+          color-mix(in srgb, var(--sl-color-warning-500) 35%, transparent);
+        font-size: var(--console-text-body);
+      }
+      .strip p {
+        margin: 0;
+        flex: 1;
+        min-width: 0;
+      }
+      .card {
+        background: var(--console-surface, var(--sl-panel-background-color));
+        border: 1px solid var(--console-card-border, transparent);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-large);
+      }
+      .chart-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--sl-spacing-medium);
+      }
+      .chart-head h2 {
+        margin: 0;
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+      }
+      .headline {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: var(--sl-spacing-small) var(--sl-spacing-medium);
+        margin: var(--sl-spacing-x-small) 0 var(--sl-spacing-medium);
+        min-height: 2rem;
+      }
+      .total {
+        font-size: var(--console-stat-value);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .total small {
+        font-size: var(--console-text-body);
+        font-weight: 600;
+      }
+      .meta {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      select,
+      input[type='search'],
+      input[type='date'] {
+        min-height: 2.25rem;
+        padding: 0 var(--sl-spacing-small);
+        border-radius: var(--sl-border-radius-medium);
+        border: 1px solid var(--sl-input-border-color);
+        background: var(--sl-input-background-color);
+        color: var(--sl-input-color);
+        font: inherit;
+        font-size: var(--console-text-body);
+      }
+      .graph {
+        position: relative;
+        height: 11rem;
+      }
+      .graph svg {
+        width: 100%;
+        height: 100%;
+        overflow: visible;
+      }
+      .graph:focus-visible {
+        outline: 2px solid var(--sl-color-primary-500);
+        outline-offset: 4px;
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .axis {
+        fill: var(--console-meta-color);
+        font-size: 12px;
+      }
+      .grid {
+        stroke: var(--sl-color-neutral-200);
+        stroke-width: 1;
+      }
+      .line {
+        fill: none;
+        stroke: var(--sl-color-neutral-900);
+        stroke-width: 2;
+        vector-effect: non-scaling-stroke;
+      }
+      .limit {
+        stroke: var(--sl-color-neutral-500);
+        stroke-dasharray: 4 4;
+        stroke-width: 1;
+        vector-effect: non-scaling-stroke;
+      }
+      .tip {
+        position: absolute;
+        top: 0;
+        transform: translateX(-50%);
+        padding: 2px 8px;
+        border-radius: var(--sl-border-radius-medium);
+        background: var(--sl-tooltip-background-color, #18181b);
+        color: var(--sl-tooltip-color, #fff);
+        font-size: var(--console-text-meta);
+        white-space: nowrap;
+        pointer-events: none;
+      }
+      details.amounts summary {
+        cursor: pointer;
+        color: var(--sl-color-primary-600);
+        font-size: var(--console-text-meta);
+        margin-top: var(--sl-spacing-small);
+      }
+      .tools {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-large) 0 var(--sl-spacing-medium);
+      }
+      .tools label {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        font-size: var(--console-text-body);
+      }
+      .tools input[type='search'] {
+        width: 14rem;
+      }
+      .sort-toggle {
+        display: none;
+        min-height: var(--hit, 2.75rem);
+        padding: 0 var(--sl-spacing-medium);
+        border-radius: var(--sl-border-radius-medium);
+        border: 1px solid var(--sl-input-border-color);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        font-size: var(--console-text-body);
+        cursor: pointer;
+      }
+      .pager {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-body);
+      }
+      .pager span {
+        margin-right: var(--sl-spacing-small);
+      }
+      .icon-button {
+        display: inline-grid;
+        place-items: center;
+        width: 2.25rem;
+        height: 2.25rem;
+        border-radius: var(--sl-border-radius-medium);
+        border: 1px solid var(--sl-input-border-color);
+        background: transparent;
+        color: inherit;
+        cursor: pointer;
+      }
+      .icon-button[disabled] {
+        opacity: 0.4;
+        cursor: default;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: var(--console-text-body);
+      }
+      th {
+        text-align: left;
+        font-weight: 500;
+        color: var(--console-meta-color);
+        padding: var(--sl-spacing-small) var(--sl-spacing-medium);
+        border-bottom: 1px solid var(--sl-color-neutral-200);
+        white-space: nowrap;
+      }
+      td {
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        border-bottom: 1px solid var(--sl-color-neutral-200);
+        height: 2.875rem;
+        box-sizing: border-box;
+      }
+      .num {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+      td.amount {
+        font-weight: 600;
+      }
+      th button {
+        all: unset;
+        cursor: pointer;
+      }
+      th button:focus-visible,
+      .name button:focus-visible {
+        outline: 2px solid var(--sl-color-primary-500);
+        outline-offset: 2px;
+      }
+      .name button {
+        all: unset;
+        cursor: pointer;
+        overflow-wrap: anywhere;
+      }
+      .name small {
+        display: block;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      tr.open td {
+        border-bottom: none;
+      }
+      .work td {
+        padding-top: 0;
+        height: auto;
+      }
+      .work ul {
+        list-style: none;
+        margin: 0;
+        padding: 0 0 var(--sl-spacing-small) var(--sl-spacing-medium);
+        border-left: 2px solid var(--sl-color-neutral-200);
+      }
+      .work li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        align-items: baseline;
+        padding: var(--sl-spacing-2x-small) 0;
+      }
+      .work li .spacer {
+        flex: 1;
+      }
+      a {
+        color: var(--sl-color-primary-600);
+      }
+      .muted {
+        color: var(--console-meta-color);
+      }
+      .skeleton {
+        display: block;
+        height: 0.875rem;
+        border-radius: 4px;
+        background: var(--sl-color-neutral-200);
+      }
+      .empty {
+        padding: var(--sl-spacing-2x-large) var(--sl-spacing-large);
+        text-align: center;
+      }
+      .error {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-medium);
+      }
+      .review-list {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+      }
+      .review-list li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        justify-content: space-between;
+        padding: var(--sl-spacing-small) 0;
+        border-bottom: 1px solid var(--sl-color-neutral-200);
+      }
+      dl.facts {
+        display: grid;
+        grid-template-columns: max-content 1fr;
+        gap: 0;
+        margin: 0;
+      }
+      dl.facts dt,
+      dl.facts dd {
+        margin: 0;
+        padding: var(--sl-spacing-x-small) 0;
+        border-bottom: 1px solid var(--sl-color-neutral-200);
+      }
+      dl.facts dt {
+        color: var(--console-meta-color);
+        padding-right: var(--sl-spacing-large);
+      }
+      .fields {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+        gap: var(--sl-spacing-small);
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .fields label {
+        display: grid;
+        gap: var(--sl-spacing-2x-small);
+        font-size: var(--console-text-meta);
+      }
+      @media (max-width: 1100px) {
+        /* Medium: name, estimate and state stay; share and trend move into
+           the row's details line. */
+        .col-share,
+        .col-trend {
+          display: none;
+        }
+      }
+      @media (max-width: 767px) {
+        .card {
+          padding: var(--sl-spacing-medium);
+        }
+        .graph {
+          height: 8rem;
+        }
+        .tools {
+          display: grid;
+          grid-template-columns: auto 1fr;
+          padding: var(--sl-spacing-medium) 0;
+        }
+        .tools input[type='search'] {
+          grid-column: 1;
+          grid-row: 2;
+          width: auto;
+        }
+        .sort-toggle {
+          display: block;
+          grid-column: 2;
+          grid-row: 2;
+        }
+        .pager {
+          grid-column: 1 / -1;
+          margin-left: 0;
+          justify-content: space-between;
+        }
+        .icon-button {
+          width: var(--hit, 2.75rem);
+          height: var(--hit, 2.75rem);
+        }
+        select,
+        input[type='search'] {
+          min-height: var(--hit, 2.75rem);
+        }
+        thead {
+          display: none;
+        }
+        /* Narrow: name with state on line one; amount, share and trend on
+           line two. */
+        tbody tr.group {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          padding: var(--sl-spacing-small) 0;
+          border-bottom: 1px solid var(--sl-color-neutral-200);
+          min-height: var(--hit, 2.75rem);
+        }
+        tbody tr.group td {
+          border: none;
+          height: auto;
+          padding: 0 var(--sl-spacing-small);
+        }
+        tbody tr.group .col-state {
+          grid-row: 1;
+          grid-column: 2;
+          text-align: right;
+        }
+        tbody tr.group .narrow-line strong {
+          color: var(--sl-color-neutral-900);
+          margin-right: var(--sl-spacing-small);
+        }
+        tbody tr.group .narrow-trend {
+          float: right;
+        }
+        tbody tr.group .narrow-line {
+          display: block;
+          grid-column: 1 / -1;
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+          padding-top: var(--sl-spacing-2x-small);
+        }
+        tbody tr.group .col-amount {
+          display: none;
+        }
+        tbody tr.work {
+          display: block;
+        }
+        .work td {
+          display: block;
+          height: auto;
+        }
+      }
+      @media (min-width: 768px) {
+        .narrow-line {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+    `,
+  ];
+
+  /** Whether the person may change budgets and reprice past usage. */
+  @property({ type: Boolean }) canManageBudgets = false;
+
+  @state() private series: Region<SpendSeries> = { status: 'loading' };
+  @state() private attention: Region<SpendAttention> = { status: 'loading' };
+  @state() private groups: Region<SpendGroups> = { status: 'loading' };
+  @state() private count: number | null = null;
+  @state() private selection = readSelection(location.search);
+  @state() private openKey: string | undefined;
+  @state() private work: Region<SpendWork> = { status: 'loading' };
+  @state() private activePoint: number | null = null;
+  @state() private reviewOpen = false;
+  @state() private repriceOpen = false;
+  @state() private repriceFrom = '';
+  @state() private repriceUntil = '';
+  @state() private repriceOnlyUnpriced = true;
+  @state() private repricePreview: RepricePreview | null = null;
+  @state() private repriceResult: RepricePreview | null = null;
+  @state() private repriceError = '';
+  @state() private repriceBusy = false;
+  @state() private narrow = false;
+  /** A missing or revoked scope leaves a single denial for the whole page. */
+  @state() private denied = false;
+
+  private releaseScope?: () => void;
+  private reviewMounted = false;
+  private repriceMounted = false;
+  protected willUpdate(): void {
+    if (this.repriceOpen) this.repriceMounted = true;
+    if (this.reviewOpen) this.reviewMounted = true;
+  }
+
+  private reviewGeneration = 0;
+  private groupGeneration = 0;
+  private workGeneration = 0;
+  private reads = new AbortController();
+  private clearReview(): void {
+    ++this.reviewGeneration;
+    this.repricePreview = null;
+    this.repriceError = '';
+    this.repriceBusy = false;
+  }
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('canManageBudgets') && this.repriceOpen) {
+      if (!this.canManageBudgets) {
+        this.clearReview();
+        this.repriceResult = null;
+      } else if (
+        !this.repriceBusy &&
+        !this.repricePreview &&
+        !this.repriceResult
+      )
+        void this.previewReprice();
+    }
+  }
+  private searchTimer?: number;
+  private media?: MediaQueryList;
+  private onMedia = (): void => {
+    this.narrow = Boolean(this.media?.matches);
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.media = window.matchMedia?.('(max-width: 767px)');
+    this.media?.addEventListener?.('change', this.onMedia);
+    this.onMedia();
+    this.releaseScope = bindSpendScope(
+      () => {
+        this.loadAll();
+        const since = new URLSearchParams(location.search).get('reprice');
+        if (since && validFilterDate(since)) this.openReprice(since);
+      },
+      () => this.clearScope()
+    );
+  }
+
+  private clearScope(): void {
+    this.clearReview();
+    this.reviewOpen = false;
+    this.repriceResult = null;
+    this.repriceOpen = false;
+    this.reads.abort();
+    window.clearTimeout(this.searchTimer);
+    this.openKey = undefined;
+    this.attention = { status: 'loading' };
+    this.series = { status: 'loading' };
+    this.groups = { status: 'loading' };
+    this.work = { status: 'loading' };
+    this.count = null;
+    this.denied = true;
+  }
+
+  disconnectedCallback(): void {
+    this.releaseScope?.();
+    this.clearScope();
+    this.media?.removeEventListener?.('change', this.onMedia);
+    super.disconnectedCallback();
+  }
+
+  private get period(): SpendSelection {
+    return { range: this.selection.range, month: this.selection.month };
+  }
+
+  private get groupQuery(): GroupQuery {
+    return {
+      ...this.period,
+      dimension: this.selection.dimension,
+      search: this.selection.search || undefined,
+      sort: this.selection.sort,
+      limit: PAGE_SIZE,
+      offset: this.selection.offset,
+    };
+  }
+
+  /** Paint a scoped cached answer at once, then refresh it. */
+  private cached<T>(
+    resource: string,
+    filters: Record<string, string | number>,
+    load: (signal: AbortSignal) => Promise<T>,
+    set: (region: Region<T>) => void,
+    previous?: T
+  ): void {
+    const signal = this.reads.signal;
+    const { hit, refresh } = readSpend(signal, resource, filters, load);
+    const shown = hit ?? previous;
+    set(
+      shown === undefined
+        ? { status: 'loading' }
+        : { status: 'ready', value: shown, refreshing: true }
+    );
+    refresh.then(
+      (value) => {
+        if (!signal.aborted) set({ status: 'ready', value });
+      },
+      () => {
+        if (!signal.aborted) set({ status: 'error', value: shown });
+      }
+    );
+  }
+
+  private periodFilters(): Record<string, string> {
+    return {
+      range: this.selection.range ?? '',
+      month: this.selection.month ?? '',
+    };
+  }
+
+  private loadAll(): void {
+    this.reads.abort();
+    this.reads = new AbortController();
+    this.denied = false;
+    this.loadSeries();
+    this.loadAttention();
+    this.loadGroups();
+  }
+
+  private loadSeries(): void {
+    this.cached(
+      'spend.series',
+      this.periodFilters(),
+      (signal) => getSpendSeries(this.period, signal),
+      (region) => (this.series = region),
+      this.series.value
+    );
+  }
+
+  private loadAttention(): void {
+    this.cached(
+      'spend.attention',
+      this.periodFilters(),
+      (signal) => getSpendAttention(this.period, signal),
+      (region) => (this.attention = region),
+      this.attention.value
+    );
+  }
+
+  private loadGroups(): void {
+    const generation = ++this.groupGeneration;
+    ++this.workGeneration;
+    const query = this.groupQuery;
+    const filters = {
+      ...this.periodFilters(),
+      dimension: query.dimension,
+      search: query.search ?? '',
+      sort: query.sort ?? 'amount',
+      offset: query.offset ?? 0,
+    };
+    this.openKey = undefined;
+    this.cached(
+      'spend.groups',
+      filters,
+      (signal) => getSpendGroups(query, signal),
+      (region) => {
+        if (generation === this.groupGeneration) this.groups = region;
+      }
+    );
+    const countFilters = { ...filters, offset: 0, sort: '' };
+    this.count = null;
+    this.cached(
+      'spend.groups.count',
+      countFilters,
+      (signal) => countSpendGroups(query, signal),
+      (region) => {
+        if (generation !== this.groupGeneration) return;
+        this.count = region.status === 'ready' ? region.value : null;
+      }
+    );
+  }
+
+  private update_(patch: Partial<ReturnType<typeof readSelection>>): void {
+    const next = { ...this.selection, ...patch };
+    if (!('offset' in patch)) next.offset = 0;
+    this.selection = next;
+    replaceListFilters({
+      range: next.month ? null : (next.range ?? null),
+      month: next.month ?? null,
+      group: next.dimension === 'person' ? null : next.dimension,
+      q: next.search || null,
+      sort: next.sort === 'amount' ? null : next.sort,
+      page: next.offset ? String(next.offset / PAGE_SIZE + 1) : null,
+    });
+  }
+
+  private onPeriod(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    if (value.startsWith('month:'))
+      this.update_({ month: value.slice(6), range: undefined });
+    else this.update_({ range: value as SpendRange, month: undefined });
+    this.loadAll();
+  }
+
+  private onDimension(event: Event): void {
+    const dimension = (event.target as HTMLSelectElement)
+      .value as SpendDimension;
+    this.update_({ dimension });
+    this.loadGroups();
+  }
+
+  private onSearch(event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    window.clearTimeout(this.searchTimer);
+    this.searchTimer = window.setTimeout(() => {
+      this.update_({ search: value.trim() });
+      this.loadGroups();
+    }, 200);
+  }
+
+  private page(step: number): void {
+    const offset = Math.max(0, this.selection.offset + step * PAGE_SIZE);
+    this.update_({ offset });
+    this.loadGroups();
+  }
+
+  private toggleSort(): void {
+    this.update_({
+      sort: this.selection.sort === 'amount' ? 'name' : 'amount',
+    });
+    this.loadGroups();
+  }
+
+  private toggleGroup(group: SpendGroup): void {
+    const id = group.key ?? '';
+    if (this.openKey === id) {
+      this.openKey = undefined;
+      return;
+    }
+    this.openKey = id;
+    this.loadWork(group.key, 0);
+  }
+
+  private loadWork(key: string | null, offset: number): void {
+    const generation = ++this.workGeneration;
+    const previous = offset ? this.work.value : undefined;
+    this.cached(
+      'spend.work',
+      {
+        ...this.periodFilters(),
+        dimension: this.selection.dimension,
+        key: key ?? '',
+        offset,
+      },
+      (signal) =>
+        getSpendWork(
+          { ...this.period, dimension: this.selection.dimension, key, offset },
+          signal
+        ),
+      (region) => {
+        if (generation !== this.workGeneration) return;
+        if (region.status === 'ready' && previous && offset)
+          region = {
+            ...region,
+            value: {
+              ...region.value,
+              units: [...previous.units, ...region.value.units],
+            },
+          };
+        this.work = region;
+      },
+      previous
+    );
+  }
+
+  private backHref(): string {
+    return location.pathname + location.search + location.hash;
+  }
+
+  openReprice(since?: string, through?: string): void {
+    if (this.reads.signal.aborted || !currentConsoleSession()) return;
+    const series = this.series.value;
+    const today = through ?? new Date().toISOString().slice(0, 10);
+    const from = since ?? series?.window.start.slice(0, 10) ?? today;
+    const limit = new Date(Date.parse(from + 'T00:00:00Z'));
+    // Inclusive of both dates, so the default never exceeds the server cap.
+    limit.setUTCDate(limit.getUTCDate() + REPRICE_MAX_DAYS - 1);
+    const until =
+      limit.toISOString().slice(0, 10) < today
+        ? limit.toISOString().slice(0, 10)
+        : today;
+    this.repriceFrom = from;
+    this.repriceUntil = until;
+    this.repriceOnlyUnpriced = true;
+    this.repricePreview = null;
+    this.repriceResult = null;
+    this.repriceError = '';
+    this.repriceOpen = true;
+    // The dry run only reads, so the review opens with its numbers.
+    if (this.canManageBudgets) void this.previewReprice();
+  }
+
+  private repriceBody(dryRun: boolean): Parameters<typeof repricePastUsage>[0] {
+    const end = new Date(Date.parse(this.repriceUntil + 'T00:00:00Z'));
+    end.setUTCDate(end.getUTCDate() + 1);
+    return {
+      start_date: this.repriceFrom + 'T00:00:00Z',
+      end_date: end.toISOString(),
+      only_unpriced: this.repriceOnlyUnpriced,
+      dry_run: dryRun,
+      preview: dryRun ? undefined : (this.repricePreview ?? undefined),
+    };
+  }
+
+  /** Days in the reprice window, inclusive of both dates. */
+  private repriceDays(): number {
+    const from = Date.parse(this.repriceFrom + 'T00:00:00Z');
+    const until = Date.parse(this.repriceUntil + 'T00:00:00Z');
+    if (Number.isNaN(from) || Number.isNaN(until)) return 0;
+    return Math.round((until - from) / 86_400_000) + 1;
+  }
+
+  private async previewReprice(): Promise<void> {
+    const days = this.repriceDays();
+    if (days < 1) {
+      this.repriceError = 'Pick an end date on or after the start date.';
+      return;
+    }
+    if (days > REPRICE_MAX_DAYS) {
+      this.repriceError = `Pick at most ${REPRICE_MAX_DAYS} days, then apply the rest separately.`;
+      return;
+    }
+    if (!this.canManageBudgets || this.repriceBusy) return;
+    const generation = ++this.reviewGeneration;
+    const session = currentConsoleSession();
+    this.repriceBusy = true;
+    this.repriceError = '';
+    try {
+      const result = await repricePastUsage(this.repriceBody(true));
+      if (
+        generation !== this.reviewGeneration ||
+        currentConsoleSession()?.cache !== session?.cache
+      )
+        return;
+      this.repricePreview = result;
+    } catch (error) {
+      if (generation !== this.reviewGeneration) return;
+      this.repriceError =
+        error instanceof Error
+          ? error.message
+          : 'Could not load Apply to past usage.';
+    } finally {
+      if (generation === this.reviewGeneration) this.repriceBusy = false;
+    }
+  }
+
+  private async applyReprice(): Promise<void> {
+    if (
+      !this.repricePreview?.preview_token ||
+      this.repricePreview.rows_examined === 0 ||
+      this.repricePreview.rows_examined === this.repricePreview.rows_skipped
+    )
+      return;
+    if (!this.canManageBudgets || this.repriceBusy) return;
+    const generation = ++this.reviewGeneration;
+    const session = currentConsoleSession();
+    this.repriceBusy = true;
+    this.repriceError = '';
+    try {
+      const result = await repricePastUsage(this.repriceBody(false));
+      if (
+        generation !== this.reviewGeneration ||
+        currentConsoleSession()?.cache !== session?.cache
+      )
+        return;
+      this.repriceResult = result;
+      currentConsoleSession()?.cache.invalidate(
+        'spend.series',
+        'spend.groups',
+        'spend.groups.count',
+        'spend.attention',
+        'spend.work',
+        'traffic.page',
+        'traffic.coverage',
+        'traffic.count',
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox',
+        'work.case',
+        'budgets'
+      );
+      if (session) {
+        window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+        void refreshInboxCount();
+      }
+      replaceListFilters({ reprice: null, reprice_model: null });
+      this.loadAll();
+    } catch (error) {
+      if (generation !== this.reviewGeneration) return;
+      this.repricePreview = null;
+      if (error instanceof SpendReadError && error.status === 409) {
+        this.repriceError = 'Review the change again.';
+      } else {
+        this.repriceError =
+          error instanceof Error
+            ? error.message
+            : 'Could not verify yet. Check again.';
+      }
+    } finally {
+      if (generation === this.reviewGeneration) this.repriceBusy = false;
+    }
+  }
+
+  // ---- render ----
+
+  private renderStrip() {
+    const value = this.attention.value;
+    if (!value?.message) return nothing;
+    return html`<div class="strip" role="status">
+      <sl-icon name="bell" aria-hidden="true"></sl-icon>
+      <p>${value.message}</p>
+      <sl-button
+        variant="text"
+        size="small"
+        @click=${() => (this.reviewOpen = true)}
+        >Review</sl-button
+      >
+    </div>`;
+  }
+
+  private periodOptions(window?: SpendSeries['window']) {
+    const now = new Date();
+    const months: { value: string; label: string }[] = [];
+    for (let back = 1; back <= 3; back++) {
+      const date = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - back, 1)
+      );
+      const value = date.toISOString().slice(0, 7);
+      months.push({
+        value: 'month:' + value,
+        label: date.toLocaleDateString('en-GB', {
+          month: 'long',
+          year:
+            date.getUTCFullYear() === now.getUTCFullYear()
+              ? undefined
+              : 'numeric',
+          timeZone: 'UTC',
+        }),
+      });
+    }
+    const current = this.selection.month
+      ? 'month:' + this.selection.month
+      : (this.selection.range ?? 'period');
+    const periodLabel =
+      window && window.range === 'period' && !this.selection.month
+        ? window.label
+        : 'Budget period';
+    if (
+      this.selection.month &&
+      !months.some((m) => m.value === current) &&
+      window
+    )
+      months.push({ value: current, label: window.label });
+    return html`<select
+      aria-label="Period"
+      .value=${current}
+      @change=${this.onPeriod}
+    >
+      ${RANGES.map(
+        (r) =>
+          html`<option value=${r.value} ?selected=${current === r.value}>
+            ${r.value === 'period' ? periodLabel : r.label}
+          </option>`
+      )}
+      ${months.map(
+        (m) =>
+          html`<option value=${m.value} ?selected=${current === m.value}>
+            ${m.label}
+          </option>`
+      )}
+    </select>`;
+  }
+
+  private renderChart() {
+    const region = this.series;
+    const value = region.value;
+    const head = html`<div class="chart-head">
+      <h2>Spend over time</h2>
+      ${this.periodOptions(value?.window)}
+    </div>`;
+    if (region.status === 'error' && !value)
+      return html`<section class="card" aria-label="Spend over time">
+        ${head}${this.renderError(region, () => this.loadSeries())}
+      </section>`;
+    return html`<section
+      class="card"
+      aria-label="Spend over time"
+      aria-busy=${region.status !== 'ready' || region.refreshing ? 'true' : 'false'}
+    >
+      ${head}
+      <div class="headline">
+        ${
+          value
+            ? html`<span class="total"
+                  >${formatUsd(value.total)} <small>est.</small></span
+                >
+                <span class="meta">${this.limitText(value)}</span>
+                ${
+                  value.unpriced_requests
+                    ? html`<span class="meta"
+                        >Partial estimate ·
+                        ${value.unpriced_requests.toLocaleString()} requests
+                        with no rate</span
+                      >`
+                    : nothing
+                }`
+            : html`<span
+                class="skeleton"
+                style="width: 12rem; height: 1.5rem"
+              ></span>`
+        }
+      </div>
+      ${value ? this.renderGraph(value) : html`<div class="graph"></div>`}
+      ${value ? this.renderAmounts(value) : nothing}
+    </section>`;
+  }
+
+  private limitText(series: SpendSeries): string {
+    if (!series.limit) return series.limit_note ?? '';
+    const left =
+      series.remaining_usd !== null && series.remaining_usd >= 0
+        ? `${formatUsd(series.remaining_usd)} left`
+        : `${formatUsd(Math.abs(series.remaining_usd ?? 0))} over`;
+    return `${left} · ${series.limit.label} ${formatUsd(series.limit.limit_usd)}`;
+  }
+
+  private renderGraph(series: SpendSeries) {
+    const width = 1000;
+    const height = 160;
+    const left = 56;
+    const bottom = 22;
+    const values = series.points.map((p) => p.cumulative);
+    const limit = series.limit?.limit_usd ?? 0;
+    const peak = Math.max(limit, ...values.map((v) => v ?? 0), 0.01);
+    const step = niceStep(peak, 3);
+    // As few round steps as cover the peak, so a limit sits on the top line.
+    const steps = Math.max(1, Math.ceil(peak / step - 1e-9));
+    const top = step * steps;
+    const n = Math.max(series.points.length - 1, 1);
+    const x = (index: number): number => left + ((width - left) * index) / n;
+    const y = (amount: number): number =>
+      (height - bottom) * (1 - amount / top);
+    const runs = lineRuns(values);
+    const tickCount = this.narrow ? 3 : 6;
+    const ticks = new Set<number>();
+    for (let t = 0; t < tickCount; t++)
+      ticks.add(Math.round((n * t) / Math.max(tickCount - 1, 1)));
+    let last = -1;
+    series.points.forEach((p, index) => {
+      if (p.cumulative !== null) last = index;
+    });
+    const active = this.activePoint;
+    const activePoint = active !== null ? series.points[active] : undefined;
+    const label = `Cumulative spend, ${series.window.label}. ${formatUsd(series.total)} estimated${
+      series.limit ? `, ${this.limitText(series)}` : ''
+    }. Use the arrow keys to read each day.`;
+    return html`<div
+      class="graph"
+      tabindex="0"
+      role="img"
+      aria-label=${label}
+      @keydown=${(event: KeyboardEvent) => this.onGraphKey(event, last)}
+      @pointermove=${(event: PointerEvent) => this.onGraphPointer(event, n, left, width)}
+      @pointerleave=${() => (this.activePoint = null)}
+      @blur=${() => (this.activePoint = null)}
+    >
+      <svg
+        viewBox="0 0 ${width} ${height}"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        ${Array.from({ length: steps + 1 }, (_, i) => {
+          const amount = (top * i) / steps;
+          return svg`<line class="grid" x1=${left} x2=${width} y1=${y(amount)} y2=${y(amount)}></line>`;
+        })}
+        ${
+          series.limit
+            ? svg`<line class="limit" x1=${left} x2=${width} y1=${y(limit)} y2=${y(limit)}></line>`
+            : nothing
+        }
+        ${runs.map((run) =>
+          run.values.length === 1
+            ? svg`<circle cx=${x(run.start)} cy=${y(run.values[0])} r="2" fill="currentColor"></circle>`
+            : svg`<polyline class="line" points=${run.values
+                .map((v, i) => `${x(run.start + i)},${y(v)}`)
+                .join(' ')}></polyline>`
+        )}
+        ${
+          activePoint && activePoint.cumulative !== null
+            ? svg`<line class="grid" x1=${x(active!)} x2=${x(active!)} y1="0" y2=${height - bottom}></line>`
+            : nothing
+        }
+      </svg>
+      <svg
+        viewBox="0 0 ${width} ${height}"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+        style="position:absolute;inset:0;pointer-events:none"
+      >
+        ${
+          last >= 0
+            ? svg`<circle cx=${x(last)} cy=${y(values[last] ?? 0)} r="4" fill="var(--sl-color-neutral-900)" vector-effect="non-scaling-stroke"></circle>`
+            : nothing
+        }
+      </svg>
+      ${Array.from({ length: steps + 1 }, (_, i) => {
+        const amount = (top * i) / steps;
+        return html`<span
+          class="axis"
+          style="position:absolute;left:0;top:calc(${(y(amount) / height) * 100}% - 0.5em);font-size:12px;color:var(--console-meta-color)"
+          >${formatUsd(amount).replace('.00', '')}</span
+        >`;
+      })}
+      ${[...ticks].map(
+        (index) =>
+          html`<span
+            style="position:absolute;bottom:0;left:${(x(index) / width) * 100}%;transform:translateX(${index === 0 ? '0' : index === n ? '-100%' : '-50%'});font-size:12px;white-space:nowrap;color:var(--console-meta-color)"
+            >${shortDate(series.points[index]?.date ?? '')}</span
+          >`
+      )}
+      ${
+        activePoint
+          ? html`<span
+              class="tip"
+              role="status"
+              style="left:${(x(active!) / width) * 100}%"
+              >${shortDate(activePoint.date)} ·
+              ${
+                activePoint.cumulative === null
+                  ? 'No data yet'
+                  : `${formatUsd(activePoint.amount ?? 0)} that day · ${formatUsd(activePoint.cumulative)} so far`
+              }</span
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
+  private onGraphKey(event: KeyboardEvent, last: number): void {
+    const points = this.series.value?.points ?? [];
+    if (!points.length) return;
+    let next = this.activePoint ?? Math.max(last, 0);
+    if (event.key === 'ArrowRight')
+      next = Math.min(points.length - 1, next + 1);
+    else if (event.key === 'ArrowLeft') next = Math.max(0, next - 1);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = Math.max(last, 0);
+    else if (event.key === 'Escape') {
+      this.activePoint = null;
+      return;
+    } else return;
+    event.preventDefault();
+    this.activePoint = next;
+  }
+
+  private onGraphPointer(
+    event: PointerEvent,
+    n: number,
+    left: number,
+    width: number
+  ): void {
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    if (!box.width) return;
+    const ratio = ((event.clientX - box.left) / box.width) * width;
+    const index = Math.round(((ratio - left) / (width - left)) * n);
+    this.activePoint = Math.min(Math.max(index, 0), n);
+  }
+
+  private renderAmounts(series: SpendSeries) {
+    return html`<details class="amounts">
+      <summary>Daily amounts</summary>
+      <table>
+        <thead>
+          <tr>
+            <th>Day</th>
+            <th class="num">USD est.</th>
+            <th class="num">So far</th>
+            <th class="num">Requests</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${series.points
+            .filter((p) => p.cumulative !== null)
+            .map(
+              (p) =>
+                html`<tr>
+                  <td>${shortDate(p.date)}</td>
+                  <td class="num">${formatUsd(p.amount ?? 0)}</td>
+                  <td class="num">${formatUsd(p.cumulative ?? 0)}</td>
+                  <td class="num">
+                    ${p.requests.toLocaleString()}${
+                      p.unpriced
+                        ? html` <span class="muted"
+                            >(${p.unpriced} no rate)</span
+                          >`
+                        : nothing
+                    }
+                  </td>
+                </tr>`
+            )}
+        </tbody>
+      </table>
+    </details>`;
+  }
+
+  private renderError<T>(region: Region<T>, retry: () => void) {
+    if (region.status !== 'error') return nothing;
+    return html`<div class="error" role="alert">
+      <span>Could not load Spend.</span>
+      <sl-button size="small" @click=${retry}>Retry</sl-button>
+    </div>`;
+  }
+
+  private dimensionInfo() {
+    return DIMENSIONS.find((d) => d.value === this.selection.dimension)!;
+  }
+
+  private renderTools() {
+    const info = this.dimensionInfo();
+    const shown = this.groups.value?.groups.length ?? 0;
+    const offset = this.selection.offset;
+    const hasMore = this.groups.value?.has_more ?? false;
+    return html`<div class="tools">
+      <label
+        >Group by
+        <select
+          aria-label="Group by"
+          .value=${info.value}
+          @change=${this.onDimension}
+        >
+          ${DIMENSIONS.map(
+            (d) =>
+              html`<option value=${d.value} ?selected=${d.value === info.value}>
+                ${d.label}
+              </option>`
+          )}
+        </select></label
+      >
+      <input
+        type="search"
+        aria-label="Search ${info.plural}"
+        placeholder="Search ${info.plural}"
+        .value=${this.selection.search}
+        @input=${this.onSearch}
+      />
+      <button
+        class="sort-toggle"
+        aria-label="Sort ${info.plural}"
+        @click=${this.toggleSort}
+      >
+        ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
+      </button>
+      ${pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
+      <div class="pager" aria-live="polite">
+        <span>${rangeLabel(offset, shown, this.count, info.plural)}</span>
+        <button
+          class="icon-button"
+          aria-label="Previous page"
+          ?disabled=${offset === 0}
+          @click=${() => this.page(-1)}
+        >
+          <sl-icon name="chevron-left" aria-hidden="true"></sl-icon>
+        </button>
+        <button
+          class="icon-button"
+          aria-label="Next page"
+          ?disabled=${!hasMore}
+          @click=${() => this.page(1)}
+        >
+          <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
+        </button>
+      </div>
+    </div>`;
+  }
+
+  private renderGroups() {
+    const region = this.groups;
+    const info = this.dimensionInfo();
+    const value = region.value;
+    if (region.status === 'error' && !value)
+      return html`<section class="card">
+        ${this.renderError(region, () => this.loadGroups())}
+      </section>`;
+    if (region.status === 'ready' && !value!.groups.length) {
+      if (this.selection.search)
+        return html`<section class="card empty">
+          <p>No ${info.plural} match “${this.selection.search}”.</p>
+        </section>`;
+      return html`<section class="card empty">
+        <p>Metered calls will show what each run costs.</p>
+        <sl-button href=${consoleHref('/console/ai-models')}
+          >Open Models</sl-button
+        >
+      </section>`;
+    }
+    const sortLabel =
+      this.selection.sort === 'amount' ? 'USD est. ↓' : 'USD est.';
+    return html`<section
+      class="card"
+      style="padding: 0"
+      aria-busy=${region.status !== 'ready' || region.refreshing ? 'true' : 'false'}
+    >
+      <table aria-label="Spend by ${info.label.toLowerCase()}">
+        <thead>
+          <tr>
+            <th scope="col">
+              <button
+                @click=${this.toggleSort}
+                aria-label="Sort by name"
+                aria-pressed=${this.selection.sort === 'name' ? 'true' : 'false'}
+              >
+                ${info.label}${this.selection.sort === 'name' ? ' ↑' : ''}
+              </button>
+            </th>
+            <th scope="col" class="num">
+              <button
+                @click=${this.toggleSort}
+                aria-label="Sort by amount"
+                aria-pressed=${this.selection.sort === 'amount' ? 'true' : 'false'}
+              >
+                ${sortLabel}
+              </button>
+            </th>
+            <th scope="col" class="num col-share">Share</th>
+            <th scope="col" class="num col-trend">Trend vs prior</th>
+            <th scope="col">State</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            value
+              ? repeat(
+                  value.groups,
+                  (g) => g.key ?? '',
+                  (g) => this.renderGroupRow(g)
+                )
+              : Array.from(
+                  { length: 6 },
+                  () =>
+                    html`<tr>
+                      <td>
+                        <span class="skeleton" style="width: 9rem"></span>
+                      </td>
+                      <td class="num">
+                        <span
+                          class="skeleton"
+                          style="width: 4rem; margin-left: auto"
+                        ></span>
+                      </td>
+                      <td class="col-share"></td>
+                      <td class="col-trend"></td>
+                      <td></td>
+                    </tr>`
+                )
+          }
+        </tbody>
+      </table>
+      ${region.status === 'error' ? this.renderError(region, () => this.loadGroups()) : nothing}
+    </section>`;
+  }
+
+  private renderGroupRow(group: SpendGroup) {
+    const id = group.key ?? '';
+    const open = this.openKey === id;
+    const amount = group.amount === null ? 'Unknown' : formatUsd(group.amount);
+    const share = group.share === null ? '—' : formatShare(group.share);
+    const trend = group.trend === null ? '—' : formatTrend(group.trend);
+    return html`<tr class="group ${open ? 'open' : ''}">
+        <td class="name">
+          <button
+            aria-expanded=${open ? 'true' : 'false'}
+            @click=${() => this.toggleGroup(group)}
+          >
+            ${group.label}
+          </button>
+          ${group.note ? html`<small>${group.note}</small>` : nothing}
+          <span class="narrow-line"
+            ><strong>${amount}${group.amount === null ? '' : ' est.'}</strong>
+            Share ${share}
+            <span class="narrow-trend" title=${group.trend_note ?? ''}
+              >${trend}</span
+            ></span
+          >
+        </td>
+        <td class="num amount col-amount">${amount}</td>
+        <td class="num col-share">${share}</td>
+        <td class="num col-trend" title=${group.trend_note ?? ''}>${trend}</td>
+        <td
+          class="col-state"
+          title=${group.state === 'Partial' ? (group.note ?? '') : ''}
+        >
+          ${usageChip(group.state, stateVariant(group.state))}
+        </td>
+      </tr>
+      ${
+        open
+          ? html`<tr class="work">
+              <td colspan="5">${this.renderWork(group)}</td>
+            </tr>`
+          : nothing
+      }`;
+  }
+
+  private renderWork(group: SpendGroup) {
+    const region = this.work;
+    if (region.status === 'error' && !region.value)
+      return this.renderError(region, () => this.loadWork(group.key, 0));
+    if (!region.value)
+      return html`<span class="skeleton" style="width: 50%"></span>`;
+    const work = region.value;
+    if (!work.units.length)
+      return html`<p class="muted">No runs or sessions in this period.</p>`;
+    return html`<ul aria-label="Work behind ${group.label}">
+        ${work.units.map(
+          (unit) =>
+            html`<li>
+              ${
+                unit.href
+                  ? html`<a href=${consoleHref(unit.href)}>${unit.label}</a>`
+                  : html`<span>${unit.label}</span>`
+              }
+              <span class="muted"
+                >${unit.requests.toLocaleString()}
+                ${unit.requests === 1 ? 'request' : 'requests'}${
+                  unit.retries
+                    ? ` · ${unit.retries} ${unit.retries === 1 ? 'retry' : 'retries'}`
+                    : ''
+                }${unit.unpriced ? ` · ${unit.unpriced} with no rate` : ''}</span
+              >
+              <span class="spacer"></span>
+              <span class="num"
+                >${unit.amount === null ? 'Unknown' : formatUsd(unit.amount)}</span
+              >
+              ${
+                unit.pull_request &&
+                unit.pull_request_url &&
+                /^https?:\/\//i.test(unit.pull_request_url)
+                  ? html`<a
+                      href=${unit.pull_request_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      >${unit.pull_request}</a
+                    >`
+                  : nothing
+              }
+              ${
+                unit.cost_href
+                  ? html`<a href=${consoleHref(unit.cost_href)}>Cost</a>`
+                  : nothing
+              }
+            </li>`
+        )}
+      </ul>
+      ${
+        work.units.length < work.total
+          ? html`<sl-button
+              size="small"
+              @click=${() => this.loadWork(group.key, work.units.length)}
+              >Show more
+              (${(work.total - work.units.length).toLocaleString()})</sl-button
+            >`
+          : nothing
+      }
+      <p class="meta">
+        Pull requests across these runs:
+        <a href=${consoleHref('/console/spend?tab=work-items#panel-breakdowns')}
+          >Work items</a
+        >
+      </p>`;
+  }
+
+  private renderReview() {
+    const value = this.attention.value;
+    const back = this.backHref();
+    return html`<sl-dialog
+      label="Review"
+      ?open=${this.reviewOpen}
+      @sl-after-hide=${(e: Event) => {
+        if (e.target === e.currentTarget) this.reviewOpen = false;
+      }}
+    >
+      ${
+        value?.budgets.length
+          ? html`<h3>Budgets</h3>
+              <ul class="review-list">
+                ${value.budgets.map(
+                  (b) =>
+                    html`<li>
+                      <span
+                        >${b.label} · ${formatUsd(b.spent_usd)}
+                        spent${
+                          b.level === 'limit'
+                            ? ` of ${formatUsd(b.limit_usd ?? 0)}`
+                            : `, warning at ${formatUsd(b.threshold_usd ?? 0)}`
+                        }</span
+                      >
+                      <a href=${consoleHref(b.href)}>Open budget</a>
+                    </li>`
+                )}
+              </ul>`
+          : nothing
+      }
+      ${
+        value?.price_gaps.length
+          ? html`<h3>Models with no price</h3>
+              <ul class="review-list">
+                ${value.price_gaps.map(
+                  (gap) =>
+                    html`<li>
+                      <span
+                        >${gap.model_alias} · ${gap.requests.toLocaleString()}
+                        requests with no rate</span
+                      >
+                      <price-gap-fix
+                        .alias=${gap.model_alias}
+                        .back=${back}
+                      ></price-gap-fix>
+                    </li>`
+                )}
+              </ul>
+              ${
+                this.canManageBudgets
+                  ? html`<p>
+                      <sl-button
+                        size="small"
+                        @click=${() => {
+                          this.reviewOpen = false;
+                          this.openReprice();
+                        }}
+                        >Apply to past usage</sl-button
+                      >
+                    </p>`
+                  : nothing
+              }`
+          : nothing
+      }
+      ${!value?.message ? html`<p>Nothing needs attention.</p>` : nothing}
+      <sl-button slot="footer" @click=${() => (this.reviewOpen = false)}
+        >Close</sl-button
+      >
+    </sl-dialog>`;
+  }
+
+  private renderReprice() {
+    const preview = this.repricePreview;
+    const result = this.repriceResult;
+    const model = new URLSearchParams(location.search).get('reprice_model');
+    const days = this.repriceDays();
+    const canEdit = this.canManageBudgets;
+    const data = result ?? preview;
+    const empty =
+      data &&
+      (data.rows_examined === 0 || data.rows_examined === data.rows_skipped);
+    return html`<sl-dialog
+      label="Apply to past usage"
+      ?open=${this.repriceOpen}
+      @sl-request-close=${(e: Event) => {
+        if (this.repriceBusy && this.repricePreview) e.preventDefault();
+      }}
+      @sl-after-hide=${(e: Event) => {
+        if (e.target !== e.currentTarget) return;
+        this.clearReview();
+        this.repriceOpen = false;
+        replaceListFilters({ reprice: null, reprice_model: null });
+      }}
+    >
+      <p>
+        Past estimates can be recalculated without changing budget counters.
+      </p>
+      ${
+        !canEdit
+          ? html`<p role="note">
+              The rate is saved. An admin with budget access can apply it to
+              past usage.
+            </p>`
+          : nothing
+      }
+      <p>
+        <strong>${data?.account_label ?? 'This account'} · All models</strong>
+      </p>
+      <p class="meta">
+        ${model ? html`Rate under review · ${model} · ${new URLSearchParams(location.search).get('reprice')} UTC<br />` : nothing}
+        Spend selection · ${this.selection.dimension}
+        ${this.selection.month ?? this.selection.range ?? 'budget period'}
+        ${this.selection.search}
+      </p>
+      <div class="fields">
+        <label
+          >From · UTC
+          <input
+            type="date"
+            .value=${this.repriceFrom}
+            ?disabled=${!canEdit || Boolean(result) || Boolean(this.repriceBusy && preview)}
+            @change=${(e: Event) => {
+              this.repriceFrom = (e.target as HTMLInputElement).value;
+              this.clearReview();
+            }}
+        /></label>
+        <label
+          >Until · UTC
+          <input
+            type="date"
+            .value=${this.repriceUntil}
+            ?disabled=${!canEdit || Boolean(result) || Boolean(this.repriceBusy && preview)}
+            @change=${(e: Event) => {
+              this.repriceUntil = (e.target as HTMLInputElement).value;
+              this.clearReview();
+            }}
+        /></label>
+        <label
+          style="grid-auto-flow: column; justify-content: start; align-items: center"
+          ><input
+            type="checkbox"
+            .checked=${this.repriceOnlyUnpriced}
+            ?disabled=${!canEdit || Boolean(result) || Boolean(this.repriceBusy && preview)}
+            @change=${(e: Event) => {
+              this.repriceOnlyUnpriced = (e.target as HTMLInputElement).checked;
+              this.clearReview();
+            }}
+          />
+          Only unpriced requests</label
+        >
+      </div>
+      ${
+        days > REPRICE_MAX_DAYS
+          ? html`<p class="meta">
+              ${days} days selected. Apply at most ${REPRICE_MAX_DAYS} days at a
+              time.
+            </p>`
+          : nothing
+      }
+      ${data ? repriceFacts(data, this.repriceFrom, this.repriceUntil) : this.repriceBusy ? html`<p role="status">Reviewing estimates…</p>` : nothing}
+      <p class="consequence">
+        This changes estimates across the account for these dates. Actual
+        charges and budget counters stay as they are.
+      </p>
+      <p class="meta">
+        Provider, imported, reconciled and subscription rows are excluded.
+      </p>
+      ${
+        result
+          ? html`<p role="status">
+              Applied. ${result.rows_updated?.toLocaleString() ?? 0}
+              ${result.rows_updated === 1 ? 'estimate' : 'estimates'} updated.
+            </p>`
+          : nothing
+      }
+      ${
+        this.repriceError
+          ? html`<p role="alert">${this.repriceError}</p>`
+          : nothing
+      }
+      <sl-button
+        slot="footer"
+        ?disabled=${!!(this.repriceBusy && preview)}
+        @click=${() => (this.repriceOpen = false)}
+        >${result ? 'Close' : 'Cancel'}</sl-button
+      >
+      ${
+        canEdit && !result && !empty
+          ? preview
+            ? html`<sl-button
+                slot="footer"
+                variant="primary"
+                ?loading=${this.repriceBusy}
+                @click=${() => void this.applyReprice()}
+                >Apply to past usage</sl-button
+              >`
+            : html`<sl-button
+                slot="footer"
+                variant="primary"
+                ?loading=${this.repriceBusy}
+                @click=${() => void this.previewReprice()}
+                >Review</sl-button
+              >`
+          : nothing
+      }
+    </sl-dialog>`;
+  }
+
+  render() {
+    if (this.denied)
+      return html`<div class="error" role="alert">
+        <span>An admin can grant the required access.</span>
+        <sl-button size="small" href="/console">Go back</sl-button>
+      </div>`;
+    return html`${this.renderStrip()}${this.renderChart()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'spend-console': SpendConsole;
+  }
+}

@@ -122,6 +122,7 @@ from .attention_dismissal import (
     CRUDAttentionDismissal,
     crud_attention_dismissal,
 )
+from . import price_gap
 from .classifier_verdict import (
     CRUDClassifierSegmentState,
     CRUDClassifierVerdict,
@@ -189,6 +190,7 @@ from .forge_reconciliation import (
     crud_pull_request_refresh,
 )
 from .flow_runner import CRUDFlowRunner, crud_flow_runner
+from .work_selection import CRUDWorkSelection, crud_work_selection
 from .desktop import crud_desktop
 from .runner_remote_session import (
     CRUDRunnerRemoteSession,
@@ -351,6 +353,8 @@ crud_webauthn_credential = CRUDWebAuthnCredential(WebAuthnCredential)
 crud_webhook = CRUDWebhook(Webhook)
 crud_flow = CRUDFlow()  # Instantiate CRUDFlow
 crud_flow_execution = CRUDFlowExecution()  # Instantiate CRUDFlowExecution
+from .work_case import crud_work_case  # noqa: E402
+
 crud_flow_execution_log = CRUDFlowExecutionLog()
 crud_tracker_scope_rule = CRUDTrackerScopeRule(TrackerScopeRule)
 crud_issue_relationship = CRUDIssueRelationship(IssueRelationship)
@@ -464,6 +468,8 @@ __all__ = [
     "CRUDFlowExecutionLog",
     "CRUDFlowRunner",
     "crud_flow_runner",
+    "CRUDWorkSelection",
+    "crud_work_selection",
     "CRUDRunnerRemoteSession",
     "crud_desktop",
     "crud_runner_remote_session",
@@ -531,6 +537,7 @@ __all__ = [
     "crud_webhook",
     "crud_flow",
     "crud_flow_execution",
+    "crud_work_case",
     "crud_flow_execution_log",
     "crud_issue_relationship",
     "issue_compliance_result",
@@ -618,6 +625,7 @@ __all__ = [
     "crud_account_milestone",
     "CRUDAttentionDismissal",
     "crud_attention_dismissal",
+    "price_gap",
     "CRUDClassifierSegmentState",
     "CRUDClassifierVerdict",
     "crud_classifier_segment_state",

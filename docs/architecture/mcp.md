@@ -82,6 +82,20 @@ sequenceDiagram
     end
 ```
 
+## Management bridge
+
+The bridge compares each installed OpenAPI method, path and operation ID with
+`backend/preloop/catalog/operation_classes.yaml`. New operations require an
+explicit review. A missing or mismatched review prevents dispatch. Changes to
+the personal console switch are reserved for the person using the console.
+
+The host must supply live admission for `preloop_find_operations` and
+`preloop_call`. Both stay unavailable without the agent flag, account opt-in,
+new console choice and verified owner session. An authorized write also needs
+a server-side plan for reading, projecting and locking its targets. Protected
+changes wait for the required decisions, then recheck authority and target
+versions before applying the change and recording the receipts.
+
 ## Built-in tools and external MCP servers
 
 One endpoint serves two kinds of tools. Built-in tools are Preloop's own (for

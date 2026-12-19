@@ -1,3 +1,4 @@
+import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
@@ -144,6 +145,7 @@ function withWorkflowRules(
 @customElement('policy-generate-dialog')
 export class PolicyGenerateDialog extends LitElement {
   private _open = false;
+  private releaseScope?: () => void;
   private _identity: string | null = null;
   @state() private _hiding = false;
 
@@ -155,6 +157,10 @@ export class PolicyGenerateDialog extends LitElement {
   set open(value: boolean) {
     if (value === this._open) return;
     this._open = value;
+    this.releaseScope?.();
+    this.releaseScope = value
+      ? currentConsoleSession()?.cache.onDispose(() => this._handleClose())
+      : undefined;
     this._identity = value ? getConsoleAuthIdentity() : null;
     if (!value) {
       this._discard();
@@ -466,6 +472,11 @@ export class PolicyGenerateDialog extends LitElement {
       .loading-container sl-spinner {
         font-size: 2rem;
         --track-width: 3px;
+      }
+
+      /* Shoelace alerts use display: contents, which cannot receive focus. */
+      sl-alert[tabindex] {
+        display: block;
       }
 
       .draft-review {
@@ -1306,6 +1317,7 @@ export class PolicyGenerateDialog extends LitElement {
         ? ''
         : await this._loadDiffSummary(result.yaml, review.signal);
       if (!this._isCurrent(review)) return;
+      this._publishPreview(result);
       this._checks = result.checks || [];
       this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
       this._changes = withWorkflowRules(
@@ -1319,7 +1331,6 @@ export class PolicyGenerateDialog extends LitElement {
             (old) => JSON.stringify(old) === JSON.stringify(rule)
           )
       );
-      this._publishPreview(result);
       this._generatedYaml = result.yaml;
       this._unchanged = unchanged;
       this._unifiedDiff = diff;

@@ -30,6 +30,11 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from preloop.models.models.user import User
+    from preloop.services.agent_holds import Mutation
+
+current_mutation: ContextVar[Mutation | None] = ContextVar(
+    "management_mutation", default=None
+)
 
 logger = logging.getLogger(__name__)
 
@@ -259,12 +264,24 @@ def require_permission(
 
             @functools.wraps(func)
             async def enter_handler(*args: Any, **kwargs: Any) -> Any:
+                mutation = current_mutation.get()
+                if mutation is not None:
+                    from preloop.api.loop_safety import run_db_off_loop
+
+                    await run_db_off_loop(
+                        lambda: mutation.stage(
+                            kwargs["db"], kwargs["current_user"], wrapped
+                        )
+                    )
                 entered.get()[0] = True
                 return await func(*args, **kwargs)
         else:
 
             @functools.wraps(func)
             def enter_handler(*args: Any, **kwargs: Any) -> Any:
+                mutation = current_mutation.get()
+                if mutation is not None:
+                    mutation.stage(kwargs["db"], kwargs["current_user"], wrapped)
                 entered.get()[0] = True
                 return func(*args, **kwargs)
 
@@ -353,6 +370,7 @@ def require_permission(
 
         # Inventory only enables policies on handlers that explicitly opt in.
         wrapped._ci_action = ci_action
+        wrapped.__dict__["_management_permission"] = permission_name
         return permission_checked(wrapped)
 
     return decorator

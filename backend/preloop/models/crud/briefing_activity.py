@@ -1,0 +1,553 @@
+"""One newest-first activity stream with caller filtering before aggregation."""
+
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    String,
+    and_,
+    case,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    tuple_,
+    union_all,
+)
+
+from preloop.models import models
+from preloop.models.crud import console_inbox
+from preloop.models.crud import overview_pulse as pulse
+from preloop.models.crud.briefing_traffic import (
+    ERRORS,
+    model_scope,
+    priced,
+    tool_status,
+)
+from preloop.models.crud.console_briefing import Read, Result, StalePageError
+from preloop.models.crud.spend_visibility import ordinary_usage
+
+MAX_EVENTS = 500
+ERROR_STATES = (*ERRORS, "FAILED", "TIMEOUT", "TIMED_OUT", "budget_denied", "refused")
+AGENT = models.ManagedAgent
+
+
+# Only known action codes cross the boundary. An arbitrary action or
+# resource identifier can contain a path, query, credential or private label.
+POLICY_ACTIONS = ("policy_deny", "policy_allow", "policy_require_approval")
+CONFIG_TYPES = (
+    "mcp_server",
+    "tool_configuration",
+    "tool_rule",
+    "approval_workflow",
+    "tracker",
+    "flow",
+    "policy",
+    "fleet_finding",
+)
+AUDIT_ACTIONS = (
+    *POLICY_ACTIONS,
+    "approval_created",
+    "approval_approved",
+    "approval_denied",
+    "approval_expired",
+    "approval_escalated",
+    "approval_notification_sent",
+    "approval_tool_executed",
+    "ai_approval",
+    "ai_approval_evaluated",
+    "redaction_applied",
+    "budget_limit_reached",
+    "model_gateway_request",
+    "configuration_change",
+    "permission_check",
+    "runtime_session_created",
+    "runtime_session_updated",
+    "runtime_session_ended",
+    "session_content_search",
+    "audit_chain_verified",
+    "artifact_download",
+    "optimization_result_viewed",
+    "session_optimization_applied",
+    "agent_session_start",
+    "agent.note_sent",
+    "agent.note_delivered",
+    "agent.note_undeliverable",
+    "agent.note_scope_denied",
+    "flow_execution_stop_requested",
+    "auth.sessions.revoked",
+    "authentication",
+    "user.login",
+    "user.logout",
+    "auth.login.succeeded",
+    "auth.login.failed",
+    "sso.login.succeeded",
+    "sso.login.failed",
+    "role_assigned",
+    "role_removed",
+    "api_key_issued",
+    "access.revoked",
+    "access.restored",
+    "managed_agent_updated",
+    "managed_agent_removed",
+    "management_change",
+    "management_undo",
+    "runner_session_start",
+)
+
+
+def _audit_object(read: Read) -> Any:
+    """Select only resource fields whose stored meaning is known."""
+    log = models.AuditLog
+    if "audit" not in read.rights or read.owner:
+        return literal(None, String)
+    return case(
+        (
+            and_(
+                log.action.in_(POLICY_ACTIONS),
+                log.resource_type.in_(("tool", "policy")),
+            ),
+            log.resource_id,
+        ),
+        (
+            and_(
+                log.action == "configuration_change",
+                log.resource_id.in_(CONFIG_TYPES),
+            ),
+            log.resource_id,
+        ),
+        (
+            and_(
+                literal("models" in read.rights),
+                log.action == "model_gateway_request",
+                log.resource_type == "model_gateway",
+            ),
+            log.resource_id,
+        ),
+    )
+
+
+def _callers(read: Read, rows: list[Any]) -> dict[str, str]:
+    """Resolve people as in Inventory, in one query bounded by the preview."""
+    names = {str(read.user.id): "You"}
+    ids = {
+        UUID(r.caller)
+        for r in rows
+        if not r.actor and r.caller and r.caller not in names
+    }
+    if ids and not read.owner and {"audit", "people"} <= read.rights:
+        user = models.User
+        names.update(
+            (str(uid), name)
+            for uid, name in read.db.execute(
+                select(
+                    user.id,
+                    func.coalesce(func.nullif(user.full_name, ""), user.username),
+                ).where(
+                    user.account_id == read.account,
+                    user.is_active.is_(True),
+                    user.membership_kind == "direct",
+                    user.id.in_(ids),
+                )
+            )
+        )
+    return names
+
+
+def _events(read: Read, agent_id: UUID | None) -> Any:
+    log, approval = models.AuditLog, models.ApprovalRequest
+    session, flow = models.RuntimeSession, models.Flow
+    run: Any = models.FlowExecution
+    w = read.window
+    agent = func.coalesce(
+        log.details["managed_agent_id"].astext,
+        log.acting_agent_id,
+        case(
+            (
+                log.details["runtime_principal_type"].astext == "managed_agent",
+                log.details["runtime_principal_id"].astext,
+            )
+        ),
+    )
+    personal = "audit" not in read.rights or read.owner is not None
+    own = select(AGENT.id.cast(String)).where(
+        read.agents(), AGENT.owner_user_id == read.user.id
+    )
+    scope = [
+        log.account_id == read.account,
+        log.timestamp >= w.since,
+        log.timestamp < w.until,
+    ]
+    if personal:
+        scope.append(
+            or_(
+                log.user_id == read.user.id, and_(log.user_id.is_(None), agent.in_(own))
+            )
+        )
+    kind = case((log.action == "tool_call", "tool"), else_="audit")
+    # Search writers keep agent identity in a different field. Resolve that
+    # hint only after scoping, never as evidence of ownership.
+    display_agent = agent
+    if not personal:
+        display_agent = func.coalesce(
+            agent,
+            case(
+                (
+                    log.action.in_(("query", "read")),
+                    log.details["actor_managed_agent_id"].astext,
+                )
+            ),
+        )
+    if agent_id is not None:
+        permitted = select(AGENT.id).where(read.agents(), AGENT.id == agent_id)
+        if "agents" not in read.rights or not read.db.scalar(
+            select(permitted.exists())
+        ):
+            raise PermissionError
+        scope.append(display_agent == str(agent_id))
+    artifact = log.resource_type == "runtime_session_artifact"
+    subject = case(
+        (log.action == "tool_call", log.resource_id),
+        (
+            and_(log.action == "query", log.resource_type == "session_search"),
+            "session_content_search",
+        ),
+        (and_(log.action == "query", artifact), "artifact_search"),
+        (and_(log.action == "read", artifact), "artifact_read"),
+        (log.action.in_(AUDIT_ACTIONS), log.action),
+        else_="audit",
+    )
+    status = case(
+        (log.action.in_(("approval_denied", "policy_deny")), "denied"),
+        else_=log.status if personal else tool_status(w),
+    )
+    event = select(
+        log.id.cast(String).label("id"),
+        kind.label("kind"),
+        log.timestamp.label("at"),
+        status.label("status"),
+        subject.label("subject"),
+        display_agent.label("actor"),
+        log.user_id.cast(String).label("caller"),
+        log.details["approval_id"].astext.label("approval"),
+        log.details["flow_execution_id"].astext.label("execution"),
+        log.details["correlation_id"].astext.label("correlation"),
+        literal(None, String).label("flow_id"),
+        _audit_object(read).label("object_name"),
+    ).where(*scope)
+    sources = [event]
+    if read.inbox.view_approvals or read.inbox.view_owner_consent:
+        visible, routed, requester = console_inbox._approval_access(
+            read.db, read.user, read.inbox
+        )
+        stamp = func.coalesce(approval.resolved_at, approval.requested_at)
+        conditions = [
+            approval.account_id == read.account,
+            visible,
+            stamp >= w.since,
+            stamp < w.until,
+        ]
+        if personal:
+            conditions.append(or_(routed, requester, console_inbox._voted(read.user)))
+        if agent_id:
+            conditions.append(approval.managed_agent_id == agent_id)
+        sources.append(
+            select(
+                approval.id.cast(String),
+                literal("approval"),
+                stamp,
+                approval.status.cast(String),
+                approval.tool_name,
+                approval.managed_agent_id.cast(String),
+                null(),
+                approval.id.cast(String),
+                null(),
+                approval.correlation_id,
+                null(),
+                null(),
+            ).where(*conditions)
+        )
+    if "flows" in read.rights and not agent_id:
+        sources.append(
+            select(
+                run.id.cast(String),
+                literal("run"),
+                run.start_time,
+                run.status,
+                flow.name,
+                null(),
+                null(),
+                null(),
+                run.id.cast(String),
+                null(),
+                flow.id.cast(String),
+                null(),
+            )
+            .join(flow, flow.id == run.flow_id)
+            .where(read.flows(), run.start_time >= w.since, run.start_time < w.until)
+        )
+    if "sessions" in read.rights:
+        at = func.coalesce(session.last_activity_at, session.started_at)
+        sessions = select(
+            session.id.cast(String),
+            literal("session"),
+            at,
+            case((session.ended_at.is_(None), "active"), else_="ended"),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+            null(),
+        ).where(
+            session.id.in_(
+                read.sessions(
+                    session.id,
+                    session.account_id == read.account,
+                    at >= w.since,
+                    at < w.until,
+                )
+            )
+        )
+        if agent_id:
+            sessions = sessions.where(
+                or_(
+                    and_(
+                        session.runtime_principal_type == "managed_agent",
+                        session.runtime_principal_id == str(agent_id),
+                    ),
+                    session.id.in_(
+                        select(AGENT.runtime_session_id).where(
+                            AGENT.id == agent_id, read.agents()
+                        )
+                    ),
+                )
+            )
+        sources.append(sessions)
+    return union_all(*sources).subquery()
+
+
+ApprovalLinks = dict[tuple[str, str], tuple[str, str]]
+
+
+def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
+    """Resolve untrusted audit references to visible, account-local case ids."""
+    approval, flow = models.ApprovalRequest, models.Flow
+    run: Any = models.FlowExecution
+    approvals: ApprovalLinks = {}
+    executions: set[str] = set()
+    if read.inbox.view_approvals or read.inbox.view_owner_consent:
+        visible, routed, requester = console_inbox._approval_access(
+            read.db, read.user, read.inbox
+        )
+        if "audit" not in read.rights or read.owner:
+            visible = and_(
+                visible, or_(routed, requester, console_inbox._voted(read.user))
+            )
+        keys = {r.approval for r in rows if r.approval}
+        cids = {r.correlation for r in rows if r.correlation and not r.approval}
+        allowed = (
+            approval.account_id == read.account,
+            visible,
+            approval.requested_at < read.window.until,
+        )
+        if keys:
+            for uid, name in read.db.execute(
+                select(approval.id, approval.tool_name).where(
+                    *allowed, approval.id.cast(String).in_(keys)
+                )
+            ):
+                approvals["id", str(uid)] = str(uid), name
+        if cids:
+            # One correlation may span several requests. A match is useful
+            # only if unambiguous. Return at most one row per preview key.
+            for cid, uid, name in read.db.execute(
+                select(
+                    approval.correlation_id,
+                    func.min(approval.id.cast(String)),
+                    func.min(approval.tool_name),
+                )
+                .where(*allowed, approval.correlation_id.in_(cids))
+                .group_by(approval.correlation_id)
+                .having(func.count() == 1)
+            ):
+                if cid:
+                    approvals["call", cid] = uid, name
+    runs = {r.execution for r in rows if r.execution}
+    if "flows" in read.rights and runs:
+        executions = {
+            str(uid)
+            for uid in read.db.scalars(
+                select(run.id)
+                .join(flow, flow.id == run.flow_id)
+                .where(read.flows(), run.id.cast(String).in_(runs))
+            )
+        }
+    return approvals, executions
+
+
+def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> Result:
+    """Count raw events, then fold adjacent matching tools for the preview."""
+    events = _events(read, agent_id)
+    c = events.c
+    failed = c.status.in_(ERROR_STATES)
+    tool = c.kind == "tool"
+    work = and_(
+        tool,
+        c.status.in_(("executed", "success", "succeeded")),
+        c.subject.in_(pulse.WORK_TOOLS),
+    )
+    query = select(events)
+    if kind:
+        query = query.where(c.kind == kind)
+    if mode != "all":
+        query = query.where(failed if mode == "errors" else work)
+    bucket = func.date_trunc(read.window.granularity, c.at)
+    hist = (
+        read.db.execute(
+            query.with_only_columns(
+                bucket.label("at"),
+                func.count().label("total"),
+                func.count().filter(tool).label("calls"),
+                func.count().filter(tool & failed).label("errors"),
+                func.count().filter(work).label("work"),
+                func.count().filter(c.kind == "session").label("sessions"),
+                func.count()
+                .filter(
+                    (c.kind == "approval") & c.status.in_(console_inbox.DECIDED_STATES)
+                )
+                .label("decided"),
+                func.count().filter(c.kind.in_(("audit", "tool"))).label("audit"),
+            ).group_by(bucket)
+        )
+        .mappings()
+        .all()
+    )
+    counts = {
+        key: sum(row[key] for row in hist)
+        for key in ("total", "calls", "errors", "work", "sessions", "decided", "audit")
+    }
+    by_time = {row["at"]: row for row in hist}
+    metric = "calls" if counts["calls"] else "total"
+    result = Result(
+        "calls" if counts["calls"] else "cases",
+        counts[metric],
+        visible=bool(counts["total"] or kind or agent_id or mode != "all"),
+    )
+    result.details = {
+        "counts": counts,
+        "personal": "audit" not in read.rights or read.owner is not None,
+        "histogram": {
+            key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
+            for key in ("calls", "errors", "work", "total")
+        },
+    }
+    result.series = result.details["histogram"][metric]
+    if read.anchor is not None:
+        source, _, identifier = read.anchor.partition(":")
+        found = read.db.execute(
+            query.where(c.id == identifier, c.kind == source)
+        ).first()
+        if found is None:
+            raise StalePageError
+        read.check(read.anchor, (found.at, found.status))
+        query = query.where(tuple_(c.at, c.kind, c.id) < (found.at, source, identifier))
+    rows = list(
+        read.db.execute(
+            query.order_by(c.at.desc(), c.kind.desc(), c.id.desc()).limit(
+                MAX_EVENTS + 1
+            )
+        )
+    )
+    approvals, runs = _links(read, rows)
+    callers = _callers(read, rows)
+    agents = {}
+    actors = {row.actor for row in rows if row.actor}
+    if actors and "agents" in read.rights:
+        agents = {
+            str(uid): name
+            for uid, name in read.db.execute(
+                select(AGENT.id, AGENT.display_name).where(
+                    read.agents(), AGENT.id.cast(String).in_(actors)
+                )
+            )
+        }
+    costs = {}
+    if runs and "cost" in read.rights:
+        usage = models.ApiUsage
+        selection = and_(
+            model_scope(read, read.window),
+            usage.flow_execution_id.in_([UUID(uid) for uid in runs]),
+        )
+        costs = {
+            str(uid): total
+            for uid, total in read.db.execute(
+                select(usage.flow_execution_id, func.sum(usage.estimated_cost))
+                .where(selection, ordinary_usage(read.account, selection))
+                .group_by(usage.flow_execution_id)
+                .having(func.bool_and(priced()))
+            )
+        }
+    previous = None
+    last = None
+    for row in rows[:MAX_EVENTS]:
+        approval = approvals.get(
+            ("id", row.approval) if row.approval else ("call", row.correlation)
+        )
+        aid = approval[0] if approval else None
+        target = row.object_name
+        if approval and row.kind == "audit" and row.subject.startswith("approval_"):
+            target = approval[1]
+        run = row.execution if row.execution in runs else None
+        fold = (row.subject, row.actor, row.caller, row.status, aid, run)
+        if row.kind == "tool" and previous == fold:
+            item = result.items[-1]
+            item["count"] += 1
+            if len(item["ids"]) < 50:
+                item["ids"].append(row.id)
+        else:
+            if len(result.items) == read.limit:
+                break
+            result.items.append(
+                {
+                    "id": row.id,
+                    "kind": row.kind,
+                    "at": pulse.aware(row.at),
+                    "status": row.status,
+                    "subject": row.subject,
+                    "count": 1,
+                    "ids": [row.id],
+                    "case_id": aid
+                    or run
+                    or (row.id if row.kind == "session" else None),
+                    "approval_id": aid,
+                    "execution_id": run,
+                    "flow_id": row.flow_id,
+                    "agent_id": row.actor if row.actor in agents else None,
+                    "agent_name": agents.get(row.actor),
+                    "actor_name": callers.get(row.caller) if not row.actor else None,
+                    "object_name": target,
+                    **(
+                        {"estimated_cost": costs.get(row.id)}
+                        if row.kind == "run" and "cost" in read.rights
+                        else {}
+                    ),
+                    "audit_id": row.id
+                    if row.kind in ("tool", "audit") and "audit" in read.rights
+                    else None,
+                }
+            )
+        previous = fold if row.kind == "tool" else None
+        last = row
+    result.coverage = {
+        "floor": False,
+        "fold_capped": len(rows) > MAX_EVENTS and last is rows[MAX_EVENTS - 1],
+    }
+    if last is not None and last is not rows[-1]:
+        result.next_cursor = read.after(
+            last.kind + ":" + last.id, (last.at, last.status)
+        )
+    return result

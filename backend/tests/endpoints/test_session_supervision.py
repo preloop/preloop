@@ -206,8 +206,33 @@ def test_worker_results(
     assert response.json()["has_more"]
     assert first.ticket not in response.text and "ticket_hash" not in response.text
     assert client.get(path, params={"limit": 51}).status_code == 422
+    # Search, parent and counts share the page's scope.
+    assert len(client.get(path, params={"q": "REV"}).json()["items"]) == 2
+    assert client.get(path, params={"q": "100%"}).json()["items"] == []
+    assert client.get(path, params={"parent": str(uuid4())}).json()["items"] == []
+    by_parent = client.get(path, params={"parent": str(parent_id)}).json()
+    assert len(by_parent["items"]) == 2
+    counts = client.get(path + "/counts").json()["counts"]
+    assert counts["needs_owner"] == 1
+    assert counts["ended_without_outcome"] == 1
+    assert counts["exceptions"] == 2 and counts["all"] == 2
+    assert client.get(path + "/counts", params={"q": "nothing"}).json()["counts"] == {
+        "exceptions": 0,
+        "all": 0,
+    }
+    # One spawn by id, including an unclaimed worker shown through its parent.
+    spawn_path = "/api/v1/runtime-sessions/workers/spawns/"
+    one = client.get(spawn_path + str(first.id))
+    assert one.status_code == 200, one.text
+    assert one.json()["spawn_id"] == str(first.id)
+    assert one.json()["parent_session_id"] == str(parent_id)
+    assert first.ticket not in one.text
+    assert client.get(spawn_path + str(uuid4())).status_code == 404
     monkeypatch.setattr(endpoint, "own_work_user_id", lambda *_: uuid4())
     assert client.get(path).json()["items"] == []
+    assert client.get(path + "/counts").json()["counts"]["all"] == 0
+    # A hidden worker is not found rather than forbidden.
+    assert client.get(spawn_path + str(first.id)).status_code == 404
 
 
 def test_supervised_start_retries_duplicate_source_inside_savepoint(

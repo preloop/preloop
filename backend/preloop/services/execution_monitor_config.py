@@ -73,6 +73,7 @@ def restore_monitor_config(orchestrator: Any, saved: dict[str, Any]) -> None:
             for key in (
                 "id",
                 "account_id",
+                "builtin_agent",
                 "name",
                 "config_revision",
                 "created_by_user_id",

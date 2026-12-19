@@ -82,7 +82,7 @@ async def test_direct_retry_dispatch(
         await flows.retry_flow_execution(
             db=MagicMock(), execution_id=original.id, current_user=user
         )
-    assert read.call_args.kwargs["account_id"] == user.account_id
+    assert read.call_args.kwargs["account_id"] == str(user.account_id)
     assert error.value.status_code == 409
     if manual is None:
         trigger.assert_not_awaited()

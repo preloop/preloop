@@ -43,7 +43,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.loop_safety import run_db_off_loop
-from preloop.models.crud import crud_managed_agent, crud_runtime_session
+from preloop.models.crud import crud_runtime_session
 from preloop.models.crud.session_search_document import (
     MAX_SIMILAR_MATCHES_PER_SESSION,
     MAX_SIMILAR_SESSIONS,
@@ -51,6 +51,8 @@ from preloop.models.crud.session_search_document import (
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
+from preloop.schemas.session_reader import SessionQuery, SessionPage, SessionRow
+from preloop.services import session_reader
 from preloop.schemas.session_search import (
     SessionSearchRequest,
     SessionSearchResponse,
@@ -66,6 +68,7 @@ from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
 from preloop.services.runtime_session_visibility import (
     can_search_session_content,
+    private_session_response,
     project_session_list,
     require_session_reader,
 )
@@ -127,6 +130,7 @@ async def search_runtime_sessions(
 
     def _query() -> SessionSearchResponse:
         # Keep the query, including the cost decision, inside the audit.
+        session_reader.require_active_member(db, current_user)
         scope_search_request(db, current_user, payload)
         found = session_search_audit.audited_search(
             db,
@@ -137,12 +141,15 @@ async def search_runtime_sessions(
                 db,
                 account_id=account.id,
                 request=payload,
+                owner_user_id=own_work_user_id(db, current_user),
                 withhold_gateway_cost=not _require_content_reader(
                     db, current_user, response
                 ),
             ),
         )
-        return restrict_search_results(db, current_user, found)
+        return SessionSearchResponse.model_validate(
+            restrict_search_results(db, current_user, found)
+        )
 
     return await run_db_off_loop(_query)
 
@@ -206,20 +213,21 @@ async def similar_runtime_sessions(
             so a probe cannot tell an existing session of another account
             apart from one that never existed.
     """
-    session = await run_db_off_loop(
-        lambda: crud_runtime_session.get_account_session(
+
+    def _query() -> SimilarSessionsResponse:
+        session_reader.require_active_member(db, current_user)
+        session = crud_runtime_session.get_account_session(
             db,
             account_id=str(account.id),
             runtime_session_id=str(runtime_session_id),
         )
-    )
-    if session is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Runtime session not found",
-        )
-    similar = await run_db_off_loop(
-        lambda: session_similarity.similar_sessions(
+        if session is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Runtime session not found",
+            )
+        can_view_cost = _require_content_reader(db, current_user, response)
+        similar = session_similarity.similar_sessions(
             db,
             account_id=account.id,
             runtime_session_id=runtime_session_id,
@@ -227,21 +235,19 @@ async def similar_runtime_sessions(
             max_matches_per_session=max_matches_per_session,
             window_days=window_days,
             include_match_text=include_match_text,
-            withhold_gateway_cost=not _require_content_reader(
-                db, current_user, response
-            ),
+            owner_user_id=own_work_user_id(db, current_user),
+            withhold_gateway_cost=not can_view_cost,
         )
-    )
-    visible = await run_db_off_loop(
-        lambda: visible_session_ids(
+        visible = visible_session_ids(
             db, current_user, (row.runtime_session_id for row in similar.results)
         )
-    )
-    if visible is not None:
-        similar.results = [
-            row for row in similar.results if str(row.runtime_session_id) in visible
-        ]
-    return similar
+        if visible is not None:
+            similar.results = [
+                row for row in similar.results if str(row.runtime_session_id) in visible
+            ]
+        return similar
+
+    return await run_db_off_loop(_query)
 
 
 @router.post(
@@ -262,12 +268,9 @@ def find_runtime_sessions(
 
     A plain handler so FastAPI runs it, and its session, on the threadpool.
     """
-    if (
-        current_user.account_id != account.id
-        or not current_user.is_active
-        or not crud_managed_agent.active_reader(db, user=current_user)
-    ):
+    if getattr(current_user, "account_id", None) != account.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Active membership required")
+    session_reader.require_active_member(db, current_user)
     actor = session_search_audit.user_actor(
         current_user,
         ip_address=request.client.host if request.client else None,
@@ -299,3 +302,37 @@ def find_runtime_sessions(
                 if result["runtime_session_id"] in visible
             ]
     return project_session_list(found, can_view_cost=can_view_cost)
+
+
+@router.post("/sessions/query")
+@require_permission("view_runtime_sessions")
+def query_sessions(
+    payload: SessionQuery,
+    request: Request,
+    response: Response,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionPage:
+    """Page or count the current reader's sessions, keeping words out of URLs."""
+    private_session_response(response)
+    if payload.find_scope is not None:
+        from preloop.api.endpoints.console_navigation import operator_id
+        from preloop.models.crud import console_preference
+
+        operator = operator_id(request, response, current_user)
+        if payload.find_scope != console_preference.scope_key(current_user, operator):
+            raise HTTPException(403, "The active account changed.")
+    return session_reader.read_page(db, current_user, payload)
+
+
+@router.get("/sessions/resolve")
+@require_permission("view_runtime_sessions")
+def resolve_session(
+    response: Response,
+    session_id: str = Query(..., max_length=64),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SessionRow:
+    """Resolve an exact session or its permanent thread alias in viewer scope."""
+    private_session_response(response)
+    return session_reader.resolve(db, current_user, session_id)

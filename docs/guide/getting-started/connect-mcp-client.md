@@ -2,15 +2,38 @@
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
 
-Connect your client to the Preloop MCP gateway to apply its tool rules,
-approvals, and audit trail. You can connect directly with your Preloop account
-and keep your existing model login.
+Use Connection setup to connect your MCP client to the Preloop gateway.
+Keep your existing model login and apply Preloop's tool rules, approvals
+and audit trail.
+
+## MCP connection setup
+
+In the New UI, open **Tools → More → Connection setup**. In Classic, choose
+**Tools → Set up MCP**. Both open `/console/tools?setup=mcp`.
+
+1. Choose a service. If it uses individual sign-in, choose **Sign in** or **Reconnect**. Choose **Manage my provider sign-in** to review an existing connection. A successful discovery sign-in lets the account list tools. You still need your own provider authorization.
+2. Check **Limit tool access**. Administrators can use **Open Tool sets** to create an enabled set of individual tools from this service. In New, choose **Continue connection setup** to return. In Classic, return to the guide on the same page and choose **Refresh setup status**. Select the saved set for this client.
+3. Choose your client app and copy its configuration. All your direct and team limits still apply. Use the URL shown in setup if it differs from the account URL below.
+4. Sign in from the app and list tools. Choose **Check client activity** to see whether Preloop received an authenticated request. Authorization alone does not verify use. Check the client result and audit log for the outcome of a call.
 
 ## Sign in to Preloop
 
-Open **Tools → Connect an agent**, choose your client, and use **MCP tools
-only, without the Preloop CLI**. Replace `https://preloop.example.com` in the
-examples with the origin of your Preloop instance.
+In the New UI, open **Agents → Connections → Connect an agent**. Choose
+**My Preloop sign-in**, the app and an available tool set or your current
+inherited access. Confirm the provider accounts, review the endpoint and
+follow the client instructions. The same dialog is available from Home and
+Find. If you manage your own agents, **Existing agent key** lets you reuse
+an active binding. Supply the key separately in your app.
+
+For client instructions alone, open **Tools → More → Connect an agent** in
+New or **Tools → Connect an agent** in Classic. Choose your client and follow
+**MCP tools only, without the Preloop CLI**. To register a separate identity,
+see [Connect a custom agent](../tools/framework-agent.md).
+
+Use the full URL shown for your instance in place of
+`https://preloop.example.com/mcp/v1` in the examples. Keep any tool set
+path and optional [discovery suffix](../tools/external-mcp.md#discovery-mode-for-agents).
+Activity confirms a request reached Preloop. Check the result in your client.
 
 Preloop attributes tool calls to the MCP client and the Preloop user who signs
 in. Setup uses no Preloop API key or client secret. Your client manages the OAuth
@@ -69,18 +92,22 @@ permissions govern who can add custom connectors.
 ## API key setup
 
 For headless setup, or for a client that accepts bearer headers, create a
-tool-scoped key. In **Connect an agent**, open **Use a tool-scoped key for headless
+tool-scoped key. In the **Tools** client picker, open **Use a tool-scoped key for headless
 setup** to generate a client-specific command. Keep the key private. Preloop
 attributes calls to the key and its owner.
 
 ### 1. Get Your API Key
 
-Open **Settings → API Keys** from the MCP client setup instructions, or visit
-`/console/settings/api-keys?purpose=mcp_client` on your Preloop instance.
-Click **Create API key**, enter a **Key name** for the client in the **Create MCP client key** dialog, and click **Create**. Copy the key when it is shown; it is not shown again.
-This path grants `mcp:read` and `mcp:write`.
+Open `/console/settings/api-keys?purpose=mcp_client` and choose **Create API key**.
 
-To create the same key through the API, sign in with `preloop auth login` and run:
+- **New UI** — Enter a **Key name** for your client and keep **Integration** as the purpose. **Read only · MCP** allows discovery. To make calls, select **Read and call tools · MCP**, then **Review access** and **Create API key**.
+- **Classic UI** — In **Create MCP client key**, enter a **Key name** and choose **Create**. This grants `mcp:read` and `mcp:write`.
+
+Copy the key when it appears. It is shown only once. An interactive MCP
+client key uses your personal upstream sign-in. A managed agent needs its
+own [upstream assignment](../tools/upstream-connection-modes.md#agents-and-api-keys).
+
+To create a read and call key through the API, sign in with `preloop auth login` and run:
 
 ```bash
 curl --fail-with-body -X POST "$PRELOOP_URL/api/v1/auth/api-keys" \

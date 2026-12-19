@@ -2,27 +2,19 @@
 
 import asyncio
 import logging
-from typing import Literal, Optional, List, Dict
+from datetime import datetime
+from typing import Any, Dict, List, Literal, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from datetime import datetime
-from uuid import UUID
-
+from preloop.api.auth import get_current_active_user
+from preloop.api.auth.permissions import has_permission
 from preloop.api.common import get_tracker_client
-from preloop.schemas.issue import (
-    IssueCreate,
-    IssueListResponse,
-    IssueResponse,
-    IssueUpdate,
-)
-from preloop.schemas.tracker_models import (
-    IssueUpdate as TrackerIssueUpdate,
-    IssueCreate as TrackerIssueCreate,
-)
-from preloop.models.models.user import User
-
+from preloop.api.loop_safety import run_db_off_loop
+from preloop.config import settings
+from preloop.models import models
 from preloop.models.crud import (
     CRUDComment,
     CRUDIssue,
@@ -32,18 +24,27 @@ from preloop.models.crud import (
     crud_embedding_model,
     crud_issue_embedding,
 )
+from preloop.models.crud.issue import issue_work, visible_check_scope, visible_issue
+from preloop.models.crud.tracker import tracker_context
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.models.comment import Comment
 from preloop.models.models.issue import Issue
 from preloop.models.models.organization import Organization
 from preloop.models.models.project import Project
 from preloop.models.models.tracker import Tracker
-from preloop.api.auth import get_current_active_user
+from preloop.models.models.user import User
+from preloop.schemas.issue import (
+    IssueCreate,
+    IssueListResponse,
+    IssueResponse,
+    IssueUpdate,
+)
+from preloop.schemas.tracker_models import IssueCreate as TrackerIssueCreate
+from preloop.schemas.tracker_models import IssueUpdate as TrackerIssueUpdate
 from preloop.services.aux_model_retry import call_with_aux_retry_async
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
+from preloop.sync.exceptions import TrackerError
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
-from preloop.config import settings
-from preloop.api.loop_safety import run_db_off_loop
 
 # Initialize CRUD operations
 crud_comment = CRUDComment(Comment)
@@ -1625,3 +1626,160 @@ async def update_issue(
         raise HTTPException(
             status_code=500, detail="Internal server error during issue update."
         )
+
+
+@router.get("/work/issues")
+@require_permission("view_issues")
+def issue_inventory(
+    kind: Literal["issues", "similar", "dependencies", "compliance"] = "issues",
+    tracker_id: UUID | None = None,
+    project_id: str = Query("", pattern=r"^[a-fA-F0-9,-]*$"),
+    search: str = "",
+    state: str = "",
+    prompt: str = "",
+    resolution: Literal["unresolved", "resolved", "all"] = "unresolved",
+    score: float = Query(0, ge=0, le=1),
+    sort: str = "-updated",
+    count: bool = False,
+    cursor: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=50),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """List visible issue summaries without starting checks."""
+    result = issue_work(
+        db,
+        current_user.account_id,
+        kind=kind,
+        tracker_id=tracker_id,
+        project_id=project_id,
+        search=search,
+        state=state,
+        prompt=prompt,
+        resolution=resolution,
+        score=score,
+        count=count,
+        cursor=cursor,
+        limit=limit,
+        sort=sort,
+    )
+    if not count:
+        result["items"] = [dict(row._mapping) for row in result["items"]]
+    return result
+
+
+def require_check_scope(db: Session, user: User, ids: list[str]) -> None:
+    """Check the complete input before sending any text to optional analysis."""
+    try:
+        keys = [UUID(key) for key in ids]
+    except ValueError as exc:
+        raise HTTPException(422, "Choose issues in one project.") from exc
+    if not visible_check_scope(db, user.account_id, keys):
+        raise HTTPException(404, "Choose visible issues in one project.")
+
+
+def reviewed_issue(
+    db: Session,
+    user: User,
+    issue_id: UUID,
+    revision: datetime | None = None,
+    tracker_id: UUID | None = None,
+) -> models.Issue:
+    """Revalidate scope and the reviewed version before using an issue."""
+    issue = visible_issue(db, user.account_id, issue_id, tracker_id)
+    if not issue:
+        raise HTTPException(404, "Issue unavailable on this tracker.")
+    if revision is not None and issue.updated_at != revision:
+        raise HTTPException(409, "The issue changed. Review again.")
+    return issue
+
+
+@router.get("/work/trackers/{tracker_id}/issues/{issue_id}")
+@require_permission("view_issues")
+def issue_detail(
+    tracker_id: UUID,
+    issue_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Validate joint membership before exposing activity or related issues."""
+    issue = reviewed_issue(db, current_user, issue_id, tracker_id=tracker_id)
+    result = dict(
+        id=issue.id,
+        tracker_id=tracker_id,
+        tracker=issue.tracker.name,
+        tracker_type=issue.tracker.tracker_type,
+        project=issue.project.slug or issue.project.name,
+        project_id=issue.project_id,
+        title=issue.title,
+        key=issue.key,
+        status=issue.status,
+        description=issue.description,
+        labels=extract_label_strings((issue.meta_data or {}).get("labels", [])),
+        updated_at=issue.updated_at,
+        external_url=issue.external_url,
+    )
+    if issue.parent_id:
+        parent = visible_issue(db, current_user.account_id, issue.parent_id, tracker_id)
+        if parent:
+            result["parent"] = {"id": parent.id, "key": parent.key}
+    if has_permission(current_user, "view_flows", db):
+        result.update(
+            tracker_context(db, current_user.account_id, tracker_id, issue_id)
+        )
+    return result
+
+
+def provider_key(issue: models.Issue) -> str:
+    """Use the repository-local number for GitHub and GitLab reads."""
+    if issue.tracker.tracker_type in {"github", "gitlab"}:
+        return issue.key.rsplit("#", 1)[-1]
+    return issue.key
+
+
+async def checked_client(db: Session, user: User, issue: models.Issue) -> Any:
+    """Reject provider text changes that haven't reached the sync yet."""
+    client = await get_tracker_client(
+        issue.project.organization_id, issue.project_id, db, user
+    )
+    try:
+        actual = await client.get_issue(provider_key(issue))
+    except (TrackerError, NotImplementedError) as exc:
+        raise HTTPException(502, "Could not verify the current issue.") from exc
+    status = actual.status.name.lower()
+    if (
+        actual.title != issue.title
+        or (actual.description or "") != (issue.description or "")
+        or (
+            status != issue.status.lower()
+            and {status, issue.status.lower()} != {"open", "opened"}
+        )
+    ):
+        raise HTTPException(409, "The issue changed. Review again.")
+    return client
+
+
+async def verified_update(
+    db: Session, client: Any, issue: models.Issue, **changes: str
+) -> str:
+    """Persist only edits read back from the provider."""
+    try:
+        await client.update_issue(issue.key, TrackerIssueUpdate(**changes))
+        actual = await client.get_issue(provider_key(issue))
+    except (TrackerError, NotImplementedError) as exc:
+        raise HTTPException(502, "Could not confirm the update. Refresh.") from exc
+    status = actual.status.name.lower()
+    if (
+        "status" in changes
+        and status != changes["status"]
+        and actual.status.category != "done"
+    ):
+        raise HTTPException(409, "The tracker declined the change.")
+    if any(
+        (getattr(actual, key) or "") != value
+        for key, value in changes.items()
+        if key != "status"
+    ):
+        raise HTTPException(409, "The tracker declined the change.")
+    crud_issue.update(db, db_obj=issue, obj_in={**changes, "status": status})
+    return status

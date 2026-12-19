@@ -1,0 +1,791 @@
+import { hasPermission } from '../permissions';
+import { canReviewToolRule } from '../utils/rule-authority';
+import { currentConsoleSession } from '../console-session';
+import { visibleApprovalArguments } from '../utils/approval-identity';
+import { pressConsoleLink } from '../console-transition';
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import { approveRequest, declineRequest } from '../api';
+import {
+  hasDecisionFacts,
+  pendingDecision,
+  type InboxRow,
+} from '../console-inbox-item';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { reducedMotionStyles } from '../styles/reduced-motion';
+import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import type { Inspection } from '../utils/argument-language';
+import './approval-request-content';
+import './question-answer-panel';
+import type { QuestionAnswerDetail } from './question-answer-panel';
+
+interface Vote {
+  user_id?: string | null;
+  username?: string | null;
+  approved?: boolean | null;
+  at?: string | null;
+}
+
+/** The approval evidence the routed read projects for the caller. */
+export interface ApprovalEvidence {
+  request_id: string;
+  agent: string;
+  tool: string;
+  server?: string | null;
+  arguments: Record<string, unknown>;
+  reasoning?: string | null;
+  inspection?: Inspection;
+  rule?: string | null;
+  compared?: unknown;
+  workflow?: string | null;
+  timeout_decision?: string | null;
+  require_reason?: boolean;
+  approvals_required?: number | null;
+  votes?: Vote[];
+  my_vote?: boolean | null;
+  status: string;
+  item_kind?: string | null;
+  question?: string | null;
+  options?: string[];
+  allow_free_text?: boolean;
+  question_schema?: Record<string, unknown> | null;
+  question_items?: Record<string, unknown>[];
+  has_answer_form?: boolean;
+  comment?: string | null;
+  decided_by_ai?: boolean;
+  runtime_session_id?: string | null;
+  execution_id?: string | null;
+  own?: boolean;
+  can_approve?: boolean;
+}
+
+export interface InboxDecidedDetail {
+  id: string;
+  approved: boolean;
+}
+
+/** One literal chip per decision state; the chip check reads each variant. */
+export function decisionChip(status: string): unknown {
+  switch (status) {
+    case 'approved':
+      return html`<sl-badge class="chip" variant="success" pill
+        >Approved</sl-badge
+      >`;
+    case 'declined':
+      return html`<sl-badge class="chip" variant="danger" pill
+        >Denied</sl-badge
+      >`;
+    case 'expired':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Expired</sl-badge
+      >`;
+    case 'cancelled':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Cancelled</sl-badge
+      >`;
+    case 'pending':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Your vote</sl-badge
+      >`;
+    case 'waiting':
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >Waiting</sl-badge
+      >`;
+    default:
+      return html`<sl-badge class="chip" variant="neutral" pill
+        >${status}</sl-badge
+      >`;
+  }
+}
+
+/** Minutes or hours left, in the words of the mock. */
+export function timeLeft(deadline: string | null, now = Date.now()): string {
+  if (!deadline) return '';
+  const ms = Date.parse(deadline) - now;
+  if (!Number.isFinite(ms)) return '';
+  if (ms <= 0) return 'Expired';
+  const minutes = Math.ceil(ms / 60_000);
+  if (minutes < 60) return `${minutes} min left`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `${hours} h left`;
+  return `${Math.round(hours / 24)} days left`;
+}
+
+function inWords(deadline: string | null): string {
+  const left = timeLeft(deadline);
+  return left.endsWith(' left') ? left.replace(/ left$/, '') : '';
+}
+
+/** Short scalar arguments read best on one line, as `key: value`. */
+export function inlineArguments(args: Record<string, unknown>): string | null {
+  const entries = Object.entries(args ?? {});
+  if (!entries.length || entries.length > 8) return null;
+  if (entries.some(([, v]) => v !== null && typeof v === 'object')) return null;
+  const line = entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ');
+  return line.length <= 240 ? line : null;
+}
+
+/** One line of arguments for the closed summary. The full set shows below. */
+export function argumentLine(args: Record<string, unknown>): string {
+  return Object.values(args ?? {})
+    .filter((value) => value !== null && value !== undefined && value !== '')
+    .map((value) =>
+      typeof value === 'object' ? JSON.stringify(value) : String(value)
+    )
+    .join(' · ');
+}
+
+/** The server resolves the permitted tool from the id, without original arguments. */
+export function ruleFromCallHref(evidence: ApprovalEvidence): string | null {
+  if (
+    evidence.item_kind ||
+    evidence.question ||
+    evidence.tool === 'owner_consent'
+  )
+    return null;
+  return `/console/rule-editor?from_approval=${encodeURIComponent(evidence.request_id)}`;
+}
+
+function refusal(error: unknown): string {
+  const status = (error as { status?: number })?.status;
+  if (status === 409 || status === 412)
+    return 'This request changed. Review it again.';
+  if (status === 403 || status === 404)
+    return 'This request is no longer assigned to you.';
+  if (status === 401) return 'Sign in again to decide this request.';
+  const message = (error as Error)?.message;
+  return message && !/^Failed to /.test(message)
+    ? message
+    : 'Could not update this request.';
+}
+
+/**
+ * Facts, consequence and one decision for a held call or a question.
+ *
+ * The parent owns the row. This element never removes it: it fires
+ * `inbox-decided` after the server confirms, and `inbox-refused` with the
+ * reason after a refusal, so the list, Home and the badge stay together.
+ */
+@customElement('inbox-decision')
+export class InboxDecision extends LitElement {
+  @property({ attribute: false }) row?: InboxRow;
+  /** Bulk confirmation shows the evidence without independent actions. */
+  @property({ type: Boolean }) reviewOnly = false;
+
+  /** Home shows the same facts with a little less air. */
+  @property({ type: Boolean, reflect: true }) compact = false;
+
+  @state() private reason = '';
+  @state() private reasonOpen = false;
+  @state() private busy: 'approve' | 'deny' | null = null;
+  @state() private message = '';
+  @state() private done: boolean | null = null;
+
+  private releaseScope?: () => void;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
+      this.row = undefined;
+      this.reason = this.message = '';
+      this.done = null;
+    });
+  }
+
+  disconnectedCallback(): void {
+    this.releaseScope?.();
+    super.disconnectedCallback();
+  }
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    reducedMotionStyles,
+    css`
+      /* The one decision action reads as a tint, like the mock, not a paint. */
+      sl-button[variant='success']::part(base) {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 16%,
+          transparent
+        );
+        border-color: transparent;
+        color: var(--sl-color-success-800);
+      }
+      sl-button[variant='success']::part(base):hover {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 24%,
+          transparent
+        );
+      }
+      a.pending {
+        background: var(--console-hover-tint);
+        opacity: 0.7;
+      }
+      :host {
+        display: block;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      dl {
+        margin: 0;
+      }
+      .fact {
+        padding: var(--sl-spacing-x-small) 0;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      dt {
+        font-size: var(--console-text-body);
+        color: var(--sl-color-neutral-900);
+      }
+      dd {
+        margin: 2px 0 0;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
+      @media (min-width: 768px) {
+        dl {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          column-gap: var(--sl-spacing-medium);
+        }
+        .fact.wide {
+          grid-column: 1 / -1;
+        }
+      }
+      .consequence {
+        margin: var(--sl-spacing-medium) 0 var(--sl-spacing-small);
+        font-size: var(--console-text-body);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+      }
+      .actions a {
+        color: var(--console-link-color);
+      }
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        min-height: 3.5em;
+        margin-bottom: var(--sl-spacing-small);
+        font: inherit;
+        color: inherit;
+        background: transparent;
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-x-small);
+      }
+      label {
+        display: block;
+        font-size: var(--console-text-meta);
+        margin-bottom: 4px;
+      }
+      [role='alert'] {
+        margin: var(--sl-spacing-x-small) 0;
+        font-size: var(--console-text-meta);
+        color: var(--sl-color-warning-800);
+      }
+      .link-button {
+        border: 0;
+        background: none;
+        padding: 0;
+        font: inherit;
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      .readback {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        align-items: center;
+        margin-top: var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .readback a {
+        color: var(--console-link-color);
+        font-size: var(--console-text-body);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button {
+          --sl-input-height-small: 44px;
+        }
+        :host(:not([compact])) a,
+        :host(:not([compact])) .link-button,
+        :host([compact]) .actions a,
+        :host([compact]) .actions .link-button,
+        :host([compact]) .readback a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
+        .actions {
+          gap: var(--sl-spacing-small);
+        }
+      }
+      /* Home (compact): every fact stays, as one flowing line of labelled
+         facts and the consequence under it; the actions line up on the
+         right when there is room and drop below the facts when not. Inbox
+         itself never sets compact. */
+      :host([compact]) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        column-gap: var(--sl-spacing-large);
+        container-type: inline-size;
+      }
+      :host([compact]) > * {
+        grid-column: 1;
+      }
+      :host([compact]) dl {
+        display: block;
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+        color: var(--console-meta-color);
+      }
+      :host([compact]) .fact {
+        display: inline;
+        border: 0;
+        padding: 0;
+      }
+      :host([compact]) .fact + .fact::before {
+        content: '·';
+        margin: 0 0.4em;
+      }
+      :host([compact]) dt {
+        display: inline;
+        font-size: inherit;
+        font-weight: 600;
+        color: var(--sl-color-neutral-800);
+      }
+      :host([compact]) dd {
+        display: inline;
+        margin: 0;
+      }
+      :host([compact]) .consequence {
+        margin: 2px 0 0;
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+        color: var(--sl-color-neutral-800);
+      }
+      :host([compact]) .actions {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      :host([compact]) .links,
+      :host([compact]) .decide {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+      }
+      :host([compact]) .actions {
+        justify-content: space-between;
+        column-gap: var(--sl-spacing-medium);
+      }
+      :host([compact]) .decide {
+        gap: var(--sl-spacing-small);
+        margin-inline-start: auto;
+      }
+
+      :host([compact]) label {
+        margin-top: var(--sl-spacing-x-small);
+      }
+      @container (min-width: 52rem) {
+        :host([compact]) .actions {
+          grid-column: 2;
+          grid-row: 1 / span 2;
+          align-self: center;
+          justify-content: flex-end;
+          margin-top: 0;
+          max-width: 22rem;
+        }
+      }
+    `,
+  ];
+
+  private get evidence(): ApprovalEvidence | undefined {
+    return this.row?.evidence as unknown as ApprovalEvidence | undefined;
+  }
+
+  /** Focus the first decision control, for Review next and Home. */
+  focusDecision(options?: FocusOptions): boolean {
+    const target = this.renderRoot.querySelector<HTMLElement>(
+      'sl-button[data-decide], question-answer-panel, a[data-case]'
+    );
+    target?.focus(options);
+    return Boolean(target);
+  }
+
+  private async decide(
+    approved: boolean,
+    answer?: QuestionAnswerDetail
+  ): Promise<void> {
+    const evidence = this.evidence;
+    if (
+      !this.isConnected ||
+      !evidence ||
+      this.busy ||
+      !this.row?.eligible ||
+      this.reviewOnly ||
+      this.row.state !== 'waiting' ||
+      evidence.own ||
+      this.done !== null ||
+      !hasDecisionFacts(this.row)
+    )
+      return;
+    const id = this.row.id;
+    if (approved && evidence.can_approve === false) return;
+    const reason = (answer?.comment ?? this.reason).trim();
+    if (evidence.require_reason && !reason) {
+      this.reasonOpen = true;
+      this.message = 'Add a reason before deciding.';
+      await this.updateComplete;
+      this.renderRoot.querySelector('textarea')?.focus();
+      return;
+    }
+    this.busy = approved ? 'approve' : 'deny';
+    this.message = '';
+    const settle = pendingDecision();
+    const options = {
+      comment: reason || null,
+      selected_option: answer?.selectedOption,
+      answer_text: answer?.answerText,
+      answer: answer?.answer,
+    };
+    try {
+      if (approved) await approveRequest(evidence.request_id, options);
+      else await declineRequest(evidence.request_id, options);
+      settle(false);
+      if (!this.isConnected || this.row?.id !== id) return;
+      this.done = approved;
+      this.dispatchEvent(
+        new CustomEvent<InboxDecidedDetail>('inbox-decided', {
+          detail: { id: this.row.id, approved },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    } catch (error) {
+      settle(true);
+      if (!this.isConnected || this.row?.id !== id) return;
+      this.message = refusal(error);
+      this.dispatchEvent(
+        new CustomEvent('inbox-refused', {
+          detail: { id: this.row.id, message: this.message },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await this.updateComplete;
+      this.focusDecision();
+    } finally {
+      this.busy = null;
+    }
+  }
+
+  private consequence(evidence: ApprovalEvidence): string {
+    if (evidence.can_approve === false)
+      return 'Another admin must approve desktop control. You can deny it now.';
+    const what = argumentLine(visibleApprovalArguments(evidence.arguments));
+    const who = /^an agent$/i.test(evidence.agent)
+      ? 'an agent'
+      : evidence.agent;
+    const approving = `Approving lets ${who} run ${evidence.tool}${what ? ` with ${what}` : ''} once.`;
+    const denying = 'Denying prevents this call.';
+    const left = inWords(this.row?.deadline ?? null);
+    const fallback = left
+      ? evidence.timeout_decision === 'approve'
+        ? ` Without a decision it is approved in ${left}.`
+        : ` Without a decision it expires in ${left}.`
+      : '';
+    return `${approving} ${denying}${fallback}`;
+  }
+
+  private renderVotes(evidence: ApprovalEvidence): unknown {
+    const votes = evidence.votes ?? [];
+    const required = evidence.approvals_required ?? 1;
+    if (!votes.length && required <= 1) return nothing;
+    const yes = votes.filter((v) => v.approved).length;
+    const named = votes
+      .map(
+        (v) =>
+          `${v.username || 'An approver'} ${v.approved ? 'approved' : 'denied'}`
+      )
+      .join(' · ');
+    const remaining = Math.max(0, required - yes);
+    return html`<div class="fact">
+      <dt>Votes</dt>
+      <dd>
+        ${named || 'No votes yet'}${
+          remaining && evidence.status === 'pending'
+            ? ` · ${remaining} more approval${remaining === 1 ? '' : 's'} needed`
+            : ''
+        }
+      </dd>
+    </div>`;
+  }
+
+  private renderFacts(evidence: ApprovalEvidence): unknown {
+    const compared =
+      typeof evidence.compared === 'string'
+        ? evidence.compared
+        : evidence.compared
+          ? JSON.stringify(evidence.compared)
+          : '';
+    const facts = visibleApprovalArguments(evidence.arguments);
+    const args = evidence.inspection ? null : inlineArguments(facts);
+    return html`<dl>
+      <div class="fact">
+        <dt>Asked by</dt>
+        <dd>
+          ${evidence.agent}${evidence.server ? ` · ${evidence.server}` : ''}
+        </dd>
+      </div>
+      <div class="fact">
+        <dt>Tool</dt>
+        <dd>
+          ${evidence.tool}${evidence.server ? ` · ${evidence.server}` : ''}
+        </dd>
+      </div>
+      ${
+        evidence.reasoning
+          ? html`<div class="fact wide">
+              <dt>Reason given</dt>
+              <dd>${evidence.reasoning}</dd>
+            </div>`
+          : nothing
+      }
+      <div class=${args && args.length <= 60 ? 'fact' : 'fact wide'}>
+        <dt>Arguments</dt>
+        <dd>
+          ${
+            args ??
+            html`<approval-request-content
+              outline
+              .inspection=${evidence.inspection}
+              .args=${facts}
+            ></approval-request-content>`
+          }
+        </dd>
+      </div>
+      ${
+        evidence.rule || evidence.workflow
+          ? html`<div class="fact">
+              <dt>Rule</dt>
+              <dd>
+                ${evidence.rule ?? evidence.workflow}${compared ? ` ${compared}` : ''}
+              </dd>
+            </div>`
+          : nothing
+      }
+      ${this.renderVotes(evidence)}
+    </dl>`;
+  }
+
+  /** The quiet link that opens an optional reason, beside the actions. */
+  private renderReasonLink(evidence: ApprovalEvidence): unknown {
+    if (this.reasonOpen || evidence.require_reason) return nothing;
+    return html`<button
+      type="button"
+      class="link-button"
+      @click=${async () => {
+        this.reasonOpen = true;
+        await this.updateComplete;
+        this.renderRoot.querySelector('textarea')?.focus();
+      }}
+    >
+      Add a reason
+    </button>`;
+  }
+
+  private renderReason(evidence: ApprovalEvidence): unknown {
+    if (!this.reasonOpen && !evidence.require_reason) return nothing;
+    return html`<label for="reason"
+        >Reason${evidence.require_reason ? ' (required)' : ''}</label
+      >
+      <textarea
+        id="reason"
+        .value=${this.reason}
+        maxlength="2000"
+        @input=${(event: Event) => {
+          this.reason = (event.target as HTMLTextAreaElement).value;
+          if (this.reason.trim()) this.message = '';
+        }}
+      ></textarea>`;
+  }
+
+  private renderCaseLinks(evidence: ApprovalEvidence): unknown {
+    const permissions = currentConsoleSession()?.permissions;
+    const direct = canReviewToolRule(permissions);
+    const suggest =
+      hasPermission(permissions, 'view_approvals') &&
+      hasPermission(permissions, 'decide_approvals');
+    const rule = direct || suggest ? ruleFromCallHref(evidence) : null;
+    const id = encodeURIComponent(evidence.request_id);
+    return html`<a
+        data-case
+        @pointerdown=${pressConsoleLink}
+        href=${`/console/approvals/${id}`}
+        >Open case</a
+      >
+      ${rule ? html`<a href=${rule}>${direct ? 'Rule from this call' : 'Propose a rule from this call'}</a>` : nothing}
+      <a href=${`/console/audit?approval_id=${id}`}>Audit log</a>
+      ${
+        evidence.runtime_session_id
+          ? html`<a
+              href=${`/console/sessions/${encodeURIComponent(evidence.runtime_session_id)}`}
+              >Open session</a
+            >`
+          : nothing
+      }`;
+  }
+
+  private renderReadback(evidence: ApprovalEvidence): unknown {
+    const row = this.row!;
+    const status =
+      this.done === null
+        ? evidence.status
+        : this.done
+          ? 'approved'
+          : 'declined';
+    const mine =
+      status === 'pending' && evidence.my_vote != null
+        ? `You ${evidence.my_vote ? 'approved' : 'denied'}. Waiting on others.`
+        : '';
+    const decider = (evidence.votes ?? [])
+      .map((v) => v.username)
+      .filter(Boolean)
+      .join(', ');
+    const when = row.decided_at;
+    return html`<div class="readback" role="status">
+      ${decisionChip(status === 'pending' ? 'waiting' : status)}
+      ${mine ? html`<span>${mine}</span>` : nothing}
+      ${
+        decider || when
+          ? html`<span
+              >${decider || (evidence.decided_by_ai ? 'AI approver' : '')}${
+                when
+                  ? html`${decider ? ' · ' : ''}<time
+                        datetime=${when}
+                        title=${formatLocalDateTime(when)}
+                        >${formatRelativeTime(when)}</time
+                      >`
+                  : nothing
+              }</span
+            >`
+          : nothing
+      }
+      ${evidence.comment ? html`<span>“${evidence.comment}”</span>` : nothing}
+      ${this.renderCaseLinks(evidence)}
+    </div>`;
+  }
+
+  private renderQuestion(evidence: ApprovalEvidence): unknown {
+    return html`<question-answer-panel
+      compact
+      .question=${evidence.question ?? ''}
+      .options=${evidence.options ?? []}
+      .allowFreeText=${evidence.allow_free_text ?? true}
+      .inputSchema=${evidence.question_schema ?? null}
+      .items=${evidence.question_items ?? []}
+      .submitting=${this.busy !== null}
+      @question-answer=${(event: CustomEvent<QuestionAnswerDetail>) =>
+        this.decide(true, event.detail)}
+      @question-dismiss=${() => this.decide(false)}
+    ></question-answer-panel>`;
+  }
+
+  /**
+   * Approve, Deny, Open case and Add a reason. Home (compact) reads them as
+   * the mock does, link first and the decision last at the right edge; the
+   * DOM follows, so focus order matches what is on screen.
+   */
+  private renderActions(evidence: ApprovalEvidence): unknown {
+    const approve = html`<sl-button
+      data-decide
+      size="small"
+      variant="success"
+      ?loading=${this.busy === 'approve'}
+      ?disabled=${this.busy !== null || evidence.can_approve === false}
+      @click=${() => this.decide(true)}
+      >Approve</sl-button
+    >`;
+    const deny = html`<sl-button
+      ?data-decide=${this.compact}
+      size="small"
+      ?loading=${this.busy === 'deny'}
+      ?disabled=${this.busy !== null}
+      @click=${() => this.decide(false)}
+      >Deny</sl-button
+    >`;
+    const open = html`<a
+      data-case
+      @pointerdown=${pressConsoleLink}
+      href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
+      >Open case</a
+    >`;
+    return this.compact
+      ? html`<span class="links">${open}${this.renderReasonLink(evidence)}</span
+          ><span class="decide">${deny}${approve}</span>`
+      : html`${approve}${deny}${open}${this.renderReasonLink(evidence)}`;
+  }
+
+  render(): unknown {
+    const row = this.row;
+    const evidence = this.evidence;
+    if (!row || !evidence) return nothing;
+    const decided = row.state === 'decided' || this.done !== null;
+    const question = row.kind === 'questions';
+    if (this.reviewOnly)
+      return html`${this.renderFacts(evidence)}
+        <p class="consequence">${this.consequence(evidence)}</p>`;
+    if (!decided && row.eligible && !evidence.own && !hasDecisionFacts(row))
+      return html`<p class="consequence">
+          The request details are incomplete. Review the case before deciding.
+        </p>
+        ${evidence.request_id ? html`<div class="actions"><a data-case href=${'/console/approvals/' + encodeURIComponent(evidence.request_id)}>Open case</a></div>` : nothing}`;
+    return html`
+      ${question ? nothing : this.renderFacts(evidence)}
+      ${
+        decided
+          ? this.renderReadback(evidence)
+          : evidence.own
+            ? html`<p class="consequence">
+                  You asked for this call.
+                  ${evidence.workflow ? `${evidence.workflow} decides it.` : 'Another person decides it.'}
+                </p>
+                <div class="actions">${this.renderCaseLinks(evidence)}</div>`
+            : !row.eligible
+              ? html`<p class="consequence">
+                  This request is no longer assigned to you.
+                </p>`
+              : question
+                ? html`${this.renderQuestion(evidence)}
+                    <div class="actions">
+                      <a
+                        data-case
+                        @pointerdown=${pressConsoleLink}
+                        href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
+                        >Open case</a
+                      >
+                    </div>`
+                : html`<p class="consequence">${this.consequence(evidence)}</p>
+                    ${this.renderReason(evidence)}
+                    <div class="actions">${this.renderActions(evidence)}</div>`
+      }
+      ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'inbox-decision': InboxDecision;
+  }
+}

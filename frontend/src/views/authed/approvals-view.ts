@@ -1,3 +1,5 @@
+import '../../components/conversation-activity';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
 import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleHref } from '../../utils/approval-question';
@@ -10,8 +12,15 @@ import { deliveryFailureText } from '../../services/chat-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
-import { replaceListFilters } from '../../utils/list-filter-url';
+import {
+  approvalStatusParam,
+  replaceListFilters,
+} from '../../utils/list-filter-url';
 import { html, css, nothing, unsafeCSS } from 'lit';
+import {
+  unifiedInboxChosen,
+  unifiedInboxKnownOff,
+} from '../../console-inbox-item';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { LOCATION_CHANGED, Router } from '../../router';
@@ -377,6 +386,7 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-list {
+        container-type: inline-size;
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-small);
@@ -496,7 +506,6 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-info .reason {
-        overflow-wrap: anywhere;
         white-space: pre-wrap;
       }
       summary.arguments {
@@ -504,6 +513,7 @@ export class ApprovalsView extends AuthedElement {
         color: var(--console-link-color);
       }
       .approval-info {
+        overflow-wrap: anywhere;
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-2x-small);
@@ -512,11 +522,28 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-tool {
+        flex-wrap: wrap;
         font-weight: 600;
         color: var(--sl-color-neutral-900);
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-small);
+      }
+
+      .approval-tool > *,
+      .approval-meta > *,
+      .approval-info sl-badge::part(base) {
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+
+      .approval-info sl-badge::part(base) {
+        white-space: normal;
+        text-align: start;
+      }
+
+      .request-title {
+        font-weight: 500;
       }
 
       .approval-tool code {
@@ -577,11 +604,42 @@ export class ApprovalsView extends AuthedElement {
         text-decoration: underline;
       }
 
+      /* A sidebar can leave a narrow list even on a wide viewport. */
+      @container (max-width: 38rem) {
+        .approval-row {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          column-gap: var(--sl-spacing-small);
+          align-items: start;
+        }
+
+        .approval-info,
+        .approval-actions {
+          grid-column: 1 / -1;
+        }
+
+        .row-select + .approval-info {
+          grid-column: 2;
+        }
+
+        .approval-actions {
+          row-gap: var(--sl-spacing-large);
+        }
+
+        .approval-actions sl-button::part(base),
+        .approval-actions .row-details {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+      }
+
       .approval-group {
         margin-bottom: var(--sl-spacing-large);
       }
 
       .group-header {
+        flex-wrap: wrap;
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-small);
@@ -631,8 +689,33 @@ export class ApprovalsView extends AuthedElement {
   private readonly onKeyDown = (event: KeyboardEvent) =>
     this.handleKeyDown(event);
 
+  /** True once the new console hands this address to the unified Inbox. */
+  @state() private unified = false;
+  @state() private choosing = false;
+
+  onAfterEnter(): void {
+    this.requestUpdate();
+  }
+
   async connectedCallback() {
     super.connectedCallback();
+    if (!unifiedInboxKnownOff()) {
+      // Cold load in the new frame: wait for the frame before any read.
+      this.choosing = true;
+      const unified = await unifiedInboxChosen();
+      if (!this.isConnected) return;
+      // A private decision link has its own reader and no Inbox dependency.
+      if (
+        unified &&
+        !new URLSearchParams(location.search).has('conversation_id')
+      ) {
+        await consoleRouteLoaders['inbox-view']();
+        if (!this.isConnected) return;
+      }
+      this.choosing = false;
+      this.unified = unified;
+      if (unified) return;
+    }
     this.readFilterLocation();
     window.addEventListener('popstate', this.onFilterNavigation);
     window.addEventListener(LOCATION_CHANGED, this.onFilterNavigation);
@@ -1465,7 +1548,9 @@ export class ApprovalsView extends AuthedElement {
   private filterSearchTimer: number | null = null;
   private readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
-    this.statusFilter = ApprovalsView.normalizeStatus(params.get('status'));
+    this.statusFilter = ApprovalsView.normalizeStatus(
+      approvalStatusParam(params)
+    );
     this.toolFilter = params.get('tool') ?? 'all';
     this.searchQuery = params.get('q') ?? '';
   }
@@ -1484,7 +1569,12 @@ export class ApprovalsView extends AuthedElement {
     this.reloadFromFirstPage();
   };
   private syncFilterLocation(): void {
+    const params = new URLSearchParams(location.search);
+    const tabs = ['decided', 'waiting'];
     replaceListFilters({
+      // A new choice on the classic page supersedes the original Inbox tab.
+      ...(tabs.includes(params.get('state') ?? '') && { state: null }),
+      ...(tabs.includes(params.get('tab') ?? '') && { tab: null }),
       // The default is left out of the URL; "all" has to be spelled out.
       status:
         this.statusFilter === ApprovalsView.DEFAULT_STATUS
@@ -1832,6 +1922,19 @@ export class ApprovalsView extends AuthedElement {
   }
 
   render() {
+    if (this.unified) {
+      // The unified Inbox owns the page's padding and width.
+      this.style.padding = '0';
+      this.style.maxWidth = 'none';
+      const params = new URLSearchParams(location.search);
+      if (params.has('conversation_id'))
+        return html`<conversation-activity
+          section="decisions"
+          .conversation=${params.get('conversation_id')}
+        ></conversation-activity>`;
+      return html`<inbox-view></inbox-view>`;
+    }
+    if (this.choosing) return nothing;
     if (this.loading) {
       return html`
         <view-header headerText="Approval requests" width="wide"></view-header>
@@ -2339,15 +2442,12 @@ export class ApprovalsView extends AuthedElement {
               ${
                 this.isQuestion(request)
                   ? html`<span
-                      style="font-weight: 500; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                      class="request-title"
                       title=${this.questionText(request)}
                       >${this.questionText(request)}</span
                     >`
                   : request.summary
-                    ? html`<span
-                        class="request-title"
-                        style="font-weight: 500; max-width: 640px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;"
-                        title=${request.summary}
+                    ? html`<span class="request-title" title=${request.summary}
                         >${request.summary}</span
                       >`
                     : html`<code>${request.tool_name}</code>`
@@ -2379,7 +2479,10 @@ export class ApprovalsView extends AuthedElement {
                     </a>`
                   : nothing
               }
-              <repository-chip .toolArgs=${request.tool_args}></repository-chip>
+              <repository-chip
+                wrap
+                .toolArgs=${request.tool_args}
+              ></repository-chip>
               ${
                 ['approved', 'declined'].includes(request.status)
                   ? html`<sl-tooltip
@@ -2423,6 +2526,7 @@ export class ApprovalsView extends AuthedElement {
                 : nothing
             }
             <attribution-line
+              wrap
               class="row-attribution"
               .source=${request}
             ></attribution-line>

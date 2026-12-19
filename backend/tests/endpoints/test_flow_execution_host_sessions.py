@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from unittest.mock import patch
 from uuid import uuid4
 
 from preloop.models.crud import crud_api_usage, crud_flow, crud_flow_execution
@@ -77,6 +78,10 @@ def test_host_sessions_reports_hook_events_and_premium_requests(
     (session,) = body["sessions"]
     assert session["conversation_id"] == "copilot-session-1"
     assert session["event_types"] == {"session_start": 1, "session_end": 1}
+    with patch("preloop.services.work_selection.holds_permission", return_value=False):
+        limited = client.get(f"/api/v1/flows/executions/{execution.id}/host-sessions")
+    assert limited.status_code == 200
+    assert limited.json() == {**body, "premium_requests": None}
 
 
 def test_host_sessions_is_empty_for_other_runs_and_404_for_unknown(

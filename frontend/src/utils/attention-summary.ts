@@ -63,18 +63,37 @@ export function summariseAttentionItems(
   };
 }
 
-export function publishAttentionSummary(items: AttentionItem[]): void {
-  const summary = summariseAttentionItems(items);
+/** A revoked scope has no summary. An answered empty list has a count of zero. */
+export function publishAttentionSummary(items: AttentionItem[] | null): void {
+  publishSummary(items === null ? null : summariseAttentionItems(items));
+}
+
+function publishSummary(summary: AttentionSummary | null): void {
   try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(summary));
+    if (summary === null) sessionStorage.removeItem(STORAGE_KEY);
+    else sessionStorage.setItem(STORAGE_KEY, JSON.stringify(summary));
   } catch {
     // A full or blocked sessionStorage costs the header its memory across
     // route changes, nothing else.
   }
   window.dispatchEvent(
-    new CustomEvent<AttentionSummary>(ATTENTION_SUMMARY_EVENT, {
+    new CustomEvent<AttentionSummary | null>(ATTENTION_SUMMARY_EVENT, {
       detail: summary,
     })
+  );
+}
+
+/** A standalone review can finish after the Classic strip has unmounted. */
+export function updatePolicyReviewCount(count: number): void {
+  const summary = readAttentionSummary();
+  if (!summary) return;
+  const approvals = summary.counts.find((entry) => entry.kind === 'approval');
+  const tools = Math.max(
+    0,
+    (approvals?.count ?? 0) - (summary.policyReviews ?? 0)
+  );
+  publishSummary(
+    withLiveApprovalCount({ ...summary, policyReviews: count }, tools)
   );
 }
 
@@ -146,8 +165,8 @@ export function withLiveApprovalCount(
   // Approvals are never low severity: one waiting approval makes the slice
   // the loud items, so low-only counts drop out of it.
   if (summary.lowOnly) {
-    if (liveApprovals === 0) return summary;
-    return { total: liveApprovals, counts: approvals, lowOnly: false };
+    if (count === 0) return summary;
+    return { ...summary, total: count, counts: approvals, lowOnly: false };
   }
   const counts = ATTENTION_KIND_ORDER.flatMap((kind) =>
     kind === 'approval'

@@ -1,3 +1,12 @@
+import {
+  mountReports,
+  reportStyles,
+  day,
+  selectField,
+  facts,
+} from './reports-page';
+import { badge } from './record-list';
+import type { ConsoleSession } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -6,6 +15,9 @@ import {
   actOnDeliveryReport,
   DeliveryReportActionError,
   getDeliveryReport,
+  getDeliverySummary,
+  rerunDeliveryReport,
+  readDeliveryExport,
   getReviewerWeek,
   type ClosedIssue,
   type DeliveryReportAction,
@@ -17,8 +29,6 @@ import {
   type ShippedChange,
 } from '../../delivery-reports-api';
 import { PermissionError } from '../../permissions';
-import { fetchWithAuth } from '../../api';
-import { REST_API_PREFIX } from '../../api-path';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import {
   collectionFailed,
@@ -35,7 +45,13 @@ import { isSafeSubjectUrl } from '../../utils/execution-subject';
 import { downloadBlob } from '../../utils/records-format';
 import { formatUsd } from '../../utils/money';
 import { reportSpend, spendLabel } from './delivery-reports-view';
-import { ClassicReportAccess, projectReport } from './delivery-report-access';
+import { readStatus } from '../../console-read-cache';
+import {
+  ReportAccess,
+  DeliveryPage,
+  type ReportPrices,
+} from './delivery-report-access';
+import { reportPriceReadable, visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -58,16 +74,153 @@ export function decisionLabel(decision: ProposalDecision): string {
   return decision.kind === 'reopen' ? 'Reopened' : 'Issue opened';
 }
 
-type Outcome =
-  | { status: 'confirmed'; execution?: string }
-  | { status: 'refused'; message: string }
-  | { status: 'uncertain' };
+type ChangeReply = { id: string } | { key: string; decision: ProposalDecision };
 
-interface Submission {
-  key: string;
-  permission: string;
-  outcome?: Outcome;
-  withdrawn?: boolean;
+/** One submission on one mounted report. Only the read can be retried. */
+class ReportChange {
+  busy = true;
+  reloadFailed = false;
+  private uncertain = false;
+  refusal?: string;
+  private execution?: string;
+  private receipt?: string;
+  private permitted: () => boolean = () => false;
+  message = 'Checking the result…';
+
+  constructor(
+    private readonly submitted: Set<string>,
+    readonly permission: string,
+    private readonly target: string,
+    private readonly dismiss = false
+  ) {}
+
+  get key(): string | undefined {
+    return this.permission === 'execute_flows' ? undefined : this.target;
+  }
+
+  get runId(): string | undefined {
+    return !this.locked && this.permitted() ? this.execution : undefined;
+  }
+
+  get error(): string | undefined {
+    return !this.busy && this.permitted() ? this.refusal : undefined;
+  }
+
+  get locked(): boolean {
+    return this.busy || this.reloadFailed;
+  }
+
+  async submit(
+    post: () => Promise<ChangeReply>,
+    access: ReportAccess,
+    reload: () => Promise<DeliveryReportDetail | undefined>
+  ): Promise<void> {
+    // A grant can return without proving that the earlier write failed.
+    // Keep only its target, independent of the lifetime of the response.
+    if (this.submitted.has(this.target)) return;
+    this.submitted.add(this.target);
+    this.permitted = access.trackAction(this.permission);
+    try {
+      const result = await post();
+      if (
+        'id' in result &&
+        !this.key &&
+        typeof result.id === 'string' &&
+        result.id
+      )
+        this.execution = result.id;
+      else if (
+        'key' in result &&
+        result.key === this.key &&
+        result.decision &&
+        ['applied', 'dismissed'].includes(result.decision.status)
+      )
+        this.receipt =
+          result.decision.status === 'dismissed'
+            ? 'Dismissed'
+            : decisionLabel(result.decision);
+    } catch (error) {
+      // A transport failure can follow a committed write. Never display an
+      // unverified response body or offer a second submit in the same form.
+      if (
+        error instanceof DeliveryReportActionError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408
+      ) {
+        this.refusal = [401, 403].includes(error.status)
+          ? 'The server refused this change. Check your access.'
+          : error.message;
+      }
+    }
+    if (!(await access.verified())) return;
+    await this.refresh(access, reload);
+  }
+
+  async refresh(
+    access: ReportAccess,
+    reload: () => Promise<DeliveryReportDetail | undefined>
+  ): Promise<void> {
+    this.busy = true;
+    this.reloadFailed = false;
+    const detail = await reload();
+    if (!(await access.verified())) return;
+    this.busy = false;
+    if (!this.permitted()) {
+      this.execution = undefined;
+      this.receipt = undefined;
+      this.refusal =
+        'Your permissions changed. Check the report for the result.';
+    }
+    const stored = this.key
+      ? detail?.report.proposal_actions?.[this.key]
+      : undefined;
+    // A pending tracker decision can predate our Dismiss request.
+    const decision =
+      this.dismiss &&
+      stored &&
+      ['pending', 'unconfirmed'].includes(stored.status)
+        ? undefined
+        : stored;
+    if (detail && this.permitted() && (this.refusal || decision))
+      this.submitted.delete(this.target);
+    this.uncertain = !this.refusal && !this.execution && !decision;
+    this.reloadFailed = !detail;
+    if (decision)
+      this.message =
+        decision.status === 'dismissed' ? 'Dismissed' : decisionLabel(decision);
+    else if (this.refusal) this.message = this.refusal;
+    else if (this.execution) this.message = 'Report run started.';
+    else if (this.receipt)
+      this.message = this.receipt + '. Waiting for the updated report.';
+    else
+      this.message = this.key
+        ? 'Could not confirm the change. Check the report and tracker before trying again.'
+        : 'Could not confirm the run. Check Runs before starting another.';
+    if (this.reloadFailed)
+      this.message += ' Could not verify the updated report.';
+  }
+
+  get canRefresh(): boolean {
+    return !this.busy && (this.reloadFailed || (this.uncertain && !!this.key));
+  }
+
+  notice(access: ReportAccess, retry: () => void): unknown {
+    if (!access.can('view_flows')) return nothing;
+    if (this.busy) return html`<p role="status">Checking the result…</p>`;
+    return html`<p
+      role=${this.locked || this.uncertain || this.refusal ? 'alert' : 'status'}
+    >
+      ${this.permitted() ? this.message : 'Your permissions changed. Check the report for the result.'}
+      ${
+        this.canRefresh
+          ? html`<sl-button size="small" @click=${retry}
+              >Retry report</sl-button
+            >`
+          : nothing
+      }
+    </p>`;
+  }
 }
 
 /** An anchor id for a project or area name. */
@@ -89,7 +242,11 @@ export function anchorId(prefix: string, name: string): string {
  */
 @customElement('delivery-report-view')
 export class DeliveryReportView extends LitElement {
+  private access?: ReportAccess;
+  private loadedId = '';
+  private reports?: ReportWeek;
   static styles = [
+    reportStyles,
     unsafeCSS(consoleStyles),
     css`
       .back {
@@ -131,7 +288,7 @@ export class DeliveryReportView extends LitElement {
         display: flex;
         flex-wrap: wrap;
         align-items: baseline;
-        gap: 8px 28px;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-medium);
         padding: 12px 0;
         border-top: 1px solid var(--console-hairline);
         border-bottom: 1px solid var(--console-hairline);
@@ -342,9 +499,8 @@ export class DeliveryReportView extends LitElement {
   @state() private error: string | null = null;
   @state() private permissionError: PermissionError | null = null;
   @state() private expanded = new Set<string>();
-  /** Hold the write lock until a subsequent report read succeeds. */
-  @state() private submitting?: Submission;
-  private readonly outcomes = new Map<string, Submission>();
+  private submitted = new Set<string>();
+  @state() private submission?: ReportChange;
   /** The proposal whose Dismiss form is open, and its reason. */
   @state() private dismissKey: string | null = null;
   @state() private dismissReason = '';
@@ -352,35 +508,49 @@ export class DeliveryReportView extends LitElement {
 
   /** Vaadin Router hands the route params over before the view connects. */
   onBeforeEnter(location: { params: Record<string, unknown> }): void {
-    this.reportId = String(location.params.reportId ?? '');
+    const id = String(location.params.reportId ?? '');
+    this.reportId = id;
   }
 
-  private access?: ClassicReportAccess;
-  private loadedId?: string;
-
   onAfterEnter(): void {
-    if (this.isConnected && this.loadedId !== this.reportId) void this.load();
+    if (this.access?.active && this.loadedId !== this.reportId) {
+      void this.load();
+    } else if (this.reports && this.reports.address !== location.href) {
+      const session = this.reports.session;
+      this.reports.disconnect();
+      this.reports = new ReportWeek(this, session, this.reportId);
+      this.requestUpdate();
+    }
   }
 
   connectedCallback(): void {
     super.connectedCallback();
-    window.addEventListener('hashchange', this.scrollToAnchor);
-    this.access = new ClassicReportAccess(
+    mountReports(
       this,
-      () => this.withhold(),
-      (error) => {
-        this.clearReport();
-        this.permissionError = error;
+      (session) => {
+        this.reports = new ReportWeek(this, session, this.reportId);
       },
-      () => this.checkActionPermissions()
+      () => {
+        window.addEventListener('hashchange', this.scrollToAnchor);
+        this.access = new ReportAccess(
+          this,
+          () => this.withhold(),
+          (error) => {
+            this.clearReport();
+            this.permissionError = error;
+          }
+        );
+        void this.load();
+      }
     );
-    void this.load();
   }
 
   disconnectedCallback(): void {
     this.access?.disconnect();
     this.access = undefined;
     this.clearReport();
+    this.reports?.disconnect();
+    this.reports = undefined;
     window.removeEventListener('hashchange', this.scrollToAnchor);
     super.disconnectedCallback();
   }
@@ -397,7 +567,7 @@ export class DeliveryReportView extends LitElement {
   };
 
   private withhold(): void {
-    if (this.detail) this.detail = projectReport(this.detail, false);
+    if (this.detail) this.detail = visibleDeliveryReport(this.detail, false);
     this.assessmentError = '';
   }
 
@@ -406,8 +576,8 @@ export class DeliveryReportView extends LitElement {
     this.expanded = new Set();
     this.dismissReason = '';
     this.dismissKey = null;
-    this.submitting = undefined;
-    this.outcomes.clear();
+    this.submitted = new Set();
+    this.submission = undefined;
     this.rerunProject = '';
     this.assessmentError = '';
     this.downloadingAssessment = false;
@@ -432,8 +602,7 @@ export class DeliveryReportView extends LitElement {
       (detail, priced) => {
         if (id !== this.reportId) return;
         if (detail.id !== id) throw new Error('Unexpected delivery report.');
-        this.detail = projectReport(detail, priced);
-        this.reconcileSubmission(this.detail);
+        this.detail = visibleDeliveryReport(detail, priced);
         if (!this.detail.rerun_projects?.includes(this.rerunProject))
           this.rerunProject = this.detail.rerun_projects?.[0] ?? '';
         this.loading = false;
@@ -450,15 +619,16 @@ export class DeliveryReportView extends LitElement {
           this.detail
         ) {
           this.withhold();
-          if (this.submitting?.outcome)
+          if (this.submission?.busy)
             this.error = 'Could not refresh the report.';
           return;
         }
         if (
+          this.submission?.busy &&
           !(error instanceof PermissionError) &&
-          this.detail &&
-          (this.submitting?.outcome || this.outcomes.size)
+          readStatus(error) !== 404
         ) {
+          this.withhold();
           this.error = 'Could not refresh the report.';
           return;
         }
@@ -472,9 +642,9 @@ export class DeliveryReportView extends LitElement {
   private get mayDownload(): boolean {
     return (
       !this.loading &&
-      !this.error &&
       !!this.detail &&
-      !this.detail.cost_withheld &&
+      this.detail.id === this.reportId &&
+      reportPriceReadable(this.detail) &&
       !!this.access?.can('view_cost') &&
       this.access.can('view_projects') &&
       this.access.can('view_flows')
@@ -485,7 +655,8 @@ export class DeliveryReportView extends LitElement {
   @state() private assessmentError = '';
 
   private async downloadReviewerWeek(): Promise<void> {
-    const ref = this.detail?.report.reviewer_week;
+    const detail = this.detail;
+    const ref = detail?.report.reviewer_week;
     const access = this.access;
     if (!access || !ref || !this.mayDownload || this.downloadingAssessment)
       return;
@@ -494,7 +665,7 @@ export class DeliveryReportView extends LitElement {
     this.assessmentError = '';
     try {
       const report = await getReviewerWeek(ref);
-      if (!current() || !this.mayDownload) return;
+      if (!current() || detail !== this.detail || !this.mayDownload) return;
       downloadBlob(
         new Blob([JSON.stringify(report, null, 2)], {
           type: 'application/json',
@@ -502,7 +673,7 @@ export class DeliveryReportView extends LitElement {
         `reviewer-week-${ref.as_of.slice(0, 10)}.json`
       );
     } catch (error) {
-      if (!current() || !this.mayDownload) return;
+      if (!current() || detail !== this.detail || !this.mayDownload) return;
       if (
         error instanceof PermissionError &&
         error.requiredPermission === 'view_cost'
@@ -517,133 +688,89 @@ export class DeliveryReportView extends LitElement {
     }
   }
 
-  private get rerunKey(): string {
-    return `rerun:${this.rerunProject}`;
+  private get changeLocked(): boolean {
+    return this.loading || !!this.submission?.locked;
   }
 
-  private locked(key: string): boolean {
-    const result = this.outcomes.get(key)?.outcome;
-    return (
-      this.loading ||
-      !!this.error ||
-      !!this.submitting ||
-      (!!result && result.status !== 'refused')
+  private async submit(
+    change: ReportChange,
+    post: () => Promise<ChangeReply>
+  ): Promise<void> {
+    const access = this.access;
+    if (!access) return;
+    this.submission = change;
+    await change.submit(post, access, async () =>
+      this.submission === change ? this.refreshReport() : undefined
+    );
+    if (change !== this.submission) return;
+    if (!change.error) {
+      this.dismissKey = null;
+      this.dismissReason = '';
+    }
+    this.requestUpdate();
+  }
+
+  private refreshReport = async (): Promise<
+    DeliveryReportDetail | undefined
+  > => {
+    if (this.loadedId !== this.reportId) return;
+    await this.load();
+    return this.error || this.loading ? undefined : (this.detail ?? undefined);
+  };
+
+  private retryReport = async (): Promise<void> => {
+    const change = this.submission;
+    if (!change?.canRefresh || !this.access?.can('view_flows')) return;
+    await change.refresh(this.access, this.refreshReport);
+    this.requestUpdate();
+  };
+
+  private rerun(): void {
+    const detail = this.detail;
+    const project = this.rerunProject;
+    if (
+      this.changeLocked ||
+      detail?.id !== this.reportId ||
+      this.submitted.has('run:' + project) ||
+      !detail.rerun_projects?.includes(project) ||
+      !this.access?.can('view_flows') ||
+      !this.access.can('execute_flows')
+    )
+      return;
+    void this.submit(
+      new ReportChange(this.submitted, 'execute_flows', 'run:' + project),
+      () => rerunDeliveryReport(detail, project)
     );
   }
 
-  /** A later grant cannot release an old execution link or error message. */
-  private checkActionPermissions(): void {
-    for (const action of [this.submitting, ...this.outcomes.values()]) {
-      if (!action || this.access?.can(action.permission)) continue;
-      action.withdrawn = true;
-      if (action.outcome) action.outcome = { status: 'uncertain' };
-    }
-  }
-
-  private reconcileSubmission(detail: DeliveryReportDetail): void {
-    const pending = this.submitting;
-    if (pending?.outcome) {
-      this.submitting = undefined;
-      this.outcomes.set(pending.key, pending);
-    }
-    // A fresh decision supersedes even a lost POST response. In particular,
-    // a pending or unconfirmed tracker operation can still be dismissed.
-    const decisions = detail.report.proposal_actions ?? {};
-    if (this.dismissKey) {
-      const decision = decisions[this.dismissKey];
-      if (
-        decision?.status === 'applied' ||
-        decision?.status === 'dismissed' ||
-        this.outcomes.get(this.dismissKey)?.outcome?.status === 'confirmed'
-      ) {
-        this.dismissKey = null;
-        this.dismissReason = '';
-      }
-    }
-    for (const key of this.outcomes.keys()) {
-      if (decisions[key]) this.outcomes.delete(key);
-    }
-  }
-
-  /** Only the GET goes through renewed verification. The POST runs once. */
-  private async submit(
-    key: string,
-    permission: string,
-    send: () => Promise<Outcome>
-  ): Promise<void> {
-    const id = this.reportId;
-    if (
-      this.detail?.id !== id ||
-      this.locked(key) ||
-      !this.access?.can('view_flows') ||
-      !this.access.can(permission)
-    )
-      return;
-    const pending: Submission = { key, permission };
-    this.submitting = pending;
-    this.outcomes.delete(key);
-    try {
-      pending.outcome = await send();
-    } catch (error) {
-      pending.outcome =
-        error instanceof DeliveryReportActionError &&
-        error.code &&
-        error.code !== 'tracker_error'
-          ? { status: 'refused', message: error.message }
-          : { status: 'uncertain' };
-    }
-    // Removal, access loss or a different routed report retires this write.
-    if (this.submitting !== pending || this.reportId !== id) return;
-    if (pending.withdrawn) pending.outcome = { status: 'uncertain' };
-    await this.load();
-  }
-
-  private async rerun(): Promise<void> {
+  private act(key: string, action: DeliveryReportAction): void {
     const detail = this.detail;
-    const project = this.rerunProject;
-    if (!project || !detail?.rerun_projects?.includes(project)) return;
-    await this.submit(this.rerunKey, 'execute_flows', async () => {
-      // The shared manual trigger retries a POST on 401. This report must
-      // never start a second execution while reconciling the first.
-      const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/flows/${encodeURIComponent(detail.flow_id)}/trigger`,
-        {
-          method: 'POST',
-          retryAuth: false,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            delivery_report_project: project,
-            payload: { window: detail.window },
-          }),
-        }
-      );
-      if (!response.ok) {
-        return response.status >= 500
-          ? { status: 'uncertain' }
-          : { status: 'refused', message: 'Could not start the report.' };
-      }
-      const execution = (await response.json()).id;
-      return typeof execution === 'string' && execution
-        ? { status: 'confirmed', execution }
-        : { status: 'uncertain' };
-    });
-  }
-
-  private async act(key: string, action: DeliveryReportAction): Promise<void> {
-    if (!this.detail?.actions[action.kind]) return;
-    const decision = this.detail.report.proposal_actions?.[key];
-    if (
-      decision &&
-      (action.kind !== 'dismiss' ||
-        (decision.status !== 'pending' && decision.status !== 'unconfirmed'))
-    )
-      return;
     const permission =
       action.kind === 'open_issue' ? 'create_issues' : 'edit_issues';
-    await this.submit(key, permission, async () => {
-      await actOnDeliveryReport(this.reportId, action);
-      return { status: 'confirmed' };
-    });
+    const decision = detail?.report.proposal_actions?.[key];
+    if (
+      this.changeLocked ||
+      detail?.id !== this.reportId ||
+      this.submitted.has(key) ||
+      !detail.actions[action.kind] ||
+      !this.access?.can('view_flows') ||
+      !this.access.can(permission) ||
+      (action.kind === 'reopen' &&
+        detail.stale_reopen_requests?.[action.ref]) ||
+      (decision &&
+        (action.kind !== 'dismiss' ||
+          !['unconfirmed', 'pending'].includes(decision.status)))
+    )
+      return;
+    void this.submit(
+      new ReportChange(
+        this.submitted,
+        permission,
+        key,
+        action.kind === 'dismiss'
+      ),
+      () => actOnDeliveryReport(detail.id, action)
+    );
   }
 
   private toggle(key: string): void {
@@ -731,7 +858,6 @@ export class DeliveryReportView extends LitElement {
   }
 
   private actionButton(
-    key: string,
     label: string,
     enabled: boolean,
     variant = 'default',
@@ -741,10 +867,10 @@ export class DeliveryReportView extends LitElement {
     return html`<sl-button
       size="small"
       variant=${variant}
-      ?disabled=${!enabled || this.locked(key)}
+      ?disabled=${!enabled || this.changeLocked}
       title=${enabled ? label : disabledTitle}
       data-testid="action-${label.toLowerCase().replace(/\s+/g, '-')}"
-      @click=${() => onClick?.()}
+      @click=${() => enabled && !this.changeLocked && onClick?.()}
       >${label}</sl-button
     >`;
   }
@@ -761,7 +887,9 @@ export class DeliveryReportView extends LitElement {
     },
     detail: DeliveryReportDetail
   ) {
-    const dismiss = detail.actions.dismiss && !!this.access?.can('edit_issues');
+    const available = !this.submitted.has(key);
+    const dismiss =
+      available && detail.actions.dismiss && !!this.access?.can('edit_issues');
     if (decision) {
       const label = decisionLabel(decision);
       const unconfirmed = decision.status === 'unconfirmed';
@@ -781,7 +909,7 @@ export class DeliveryReportView extends LitElement {
         }
         ${
           unconfirmed || decision.status === 'pending'
-            ? this.actionButton(key, 'Dismiss', dismiss, 'default', () => {
+            ? this.actionButton('Dismiss', dismiss, 'default', () => {
                 this.dismissKey = key;
                 this.dismissReason = '';
               })
@@ -791,74 +919,27 @@ export class DeliveryReportView extends LitElement {
     }
     return html`<span class="proposal-actions">
       ${this.actionButton(
-        key,
         primary.label,
-        primary.enabled,
+        available && primary.enabled,
         'primary',
         primary.run,
         primary.title
       )}
-      ${this.actionButton(key, 'Dismiss', dismiss, 'default', () => {
+      ${this.actionButton('Dismiss', dismiss, 'default', () => {
         this.dismissKey = key;
         this.dismissReason = '';
       })}
     </span>`;
   }
 
-  private outcomeFor(key: string): Outcome | undefined {
-    const result = this.outcomes.get(key);
-    return result && this.access?.can(result.permission)
-      ? result.outcome
-      : undefined;
-  }
-
-  private retryButton() {
-    return html`<sl-button
-      size="small"
-      data-testid="retry-report"
-      @click=${() => void this.load()}
-      >Refresh report</sl-button
-    >`;
-  }
-
-  private refreshError() {
-    if (this.access?.needsRetry)
-      return html`<div class="notice" role="alert">
-        Could not verify report access. ${this.retryButton()}
-      </div>`;
-    if (!this.error) return nothing;
-    const pending = this.submitting;
-    const outcome =
-      pending && this.access?.can(pending.permission)
-        ? pending.outcome
-        : undefined;
-    return html`<div class="notice" role="alert">
-      ${
-        outcome?.status === 'confirmed'
-          ? 'Action completed.'
-          : outcome?.status === 'uncertain'
-            ? 'Could not confirm the action.'
-            : outcome?.message
-      }
-      ${this.error} ${this.reportId ? this.retryButton() : nothing}
-    </div>`;
-  }
-
   /** The inline Dismiss form and any refusal for one proposal. */
   private proposalFooter(key: string) {
-    const result = this.outcomeFor(key);
-    const error = result
-      ? html`<div class="meta" role="alert" data-testid="action-error">
-          ${
-            result.status === 'refused'
-              ? result.message
-              : html`
-                  ${result.status === 'confirmed' ? 'Action completed.' : 'Could not confirm the action.'}
-                  ${this.retryButton()}
-                `
-          }
-        </div>`
-      : nothing;
+    const error =
+      this.submission?.key === key && this.submission.error
+        ? html`<div class="meta" role="alert" data-testid="action-error">
+            ${this.submission.error}
+          </div>`
+        : nothing;
     if (this.dismissKey !== key) return error;
     return html`${error}
       <form
@@ -884,7 +965,7 @@ export class DeliveryReportView extends LitElement {
         <sl-button
           size="small"
           type="submit"
-          ?disabled=${!this.dismissReason.trim() || this.locked(key) || !this.detail?.actions.dismiss || !this.access?.can('edit_issues')}
+          ?disabled=${!this.dismissReason.trim() || this.changeLocked || this.submitted.has(key) || !this.access?.can('edit_issues')}
           data-testid="dismiss-confirm"
           >Dismiss</sl-button
         >
@@ -1404,6 +1485,10 @@ export class DeliveryReportView extends LitElement {
   }
 
   render() {
+    if (this.reports)
+      return this.reports.readable
+        ? this.reports.render()
+        : html`<p role="alert">An admin can grant the required access.</p>`;
     if (this.permissionError) {
       return html`<view-header
           headerText="Delivery report"
@@ -1419,27 +1504,23 @@ export class DeliveryReportView extends LitElement {
         </div>`;
     }
     const detail =
-      this.detail &&
-      (this.loading || this.error || !this.access?.can('view_cost'))
-        ? projectReport(this.detail, false)
-        : this.detail;
+      this.detail && this.loadedId === this.reportId
+        ? visibleDeliveryReport(
+            this.detail,
+            !this.loading && !!this.access?.can('view_cost')
+          )
+        : null;
     if (!detail) {
       return html`<div class="column-layout wide">
         <a class="back" href=${consoleHref('/console/delivery-reports')}
           ><sl-icon name="arrow-left"></sl-icon>All delivery reports</a
         >
-        ${
-          this.error || this.access?.needsRetry
-            ? this.refreshError()
-            : html`<div class="empty" role="status">Loading…</div>`
-        }
+        ${this.access?.notice}
+        <div class="empty" role=${this.error ? 'alert' : 'status'}>
+          ${this.error ?? 'Loading…'}
+        </div>
       </div>`;
     }
-    const rerun = this.outcomeFor(this.rerunKey);
-    const rerunning =
-      !this.error &&
-      !this.access?.needsRetry &&
-      this.submitting?.key === this.rerunKey;
     const projects = detail.projects.join(', ');
     const title = `Delivery report · ${periodLabel(detail.window)}${projects ? ` · ${projects}` : ''}`;
     const failed = collectionFailed(detail);
@@ -1465,7 +1546,7 @@ export class DeliveryReportView extends LitElement {
                     size="small"
                     label="Project"
                     .value=${this.rerunProject}
-                    ?disabled=${rerunning}
+                    ?disabled=${this.changeLocked}
                     @sl-change=${(event: Event) => {
                       this.rerunProject = (
                         event.target as HTMLSelectElement
@@ -1478,33 +1559,15 @@ export class DeliveryReportView extends LitElement {
                     size="small"
                     variant="primary"
                     data-testid="rerun"
-                    ?loading=${rerunning}
-                    ?disabled=${!this.rerunProject || this.locked(this.rerunKey)}
+                    ?loading=${this.submission?.busy && !this.submission.key}
+                    ?disabled=${!this.rerunProject || this.changeLocked || this.submitted.has('run:' + this.rerunProject)}
                     @click=${() => void this.rerun()}
                     >Re-run project</sl-button
                   >
                 `
               : nothing
           }
-          ${
-            rerun?.status === 'confirmed' && rerun.execution
-              ? html`<a
-                  data-testid="rerun-execution"
-                  href=${consoleHref(`/console/flows/executions/${encodeURIComponent(rerun.execution)}`)}
-                  >Open new execution</a
-                >`
-              : nothing
-          }
-          ${
-            rerun?.status === 'refused'
-              ? html`<span role="alert">${rerun.message}</span>`
-              : rerun?.status === 'uncertain'
-                ? html`<span role="alert"
-                    >Could not confirm the run. Check the flow’s
-                    executions.</span
-                  >`
-                : nothing
-          }
+          ${this.submission?.runId ? html`<a data-testid="rerun-execution" href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.submission.runId)}`)}>Open new execution</a>` : nothing}
           <sl-button size="small" href="/console/flows/${detail.flow_id}"
             >Open flow</sl-button
           >
@@ -1517,7 +1580,11 @@ export class DeliveryReportView extends LitElement {
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
-          ${this.refreshError()}
+          ${this.access?.notice}
+          ${
+            this.access &&
+            this.submission?.notice(this.access, this.retryReport)
+          }
           ${
             failed
               ? html`<div class="notice" role="status">
@@ -1539,5 +1606,721 @@ export class DeliveryReportView extends LitElement {
 declare global {
   interface HTMLElementTagNameMap {
     'delivery-report-view': DeliveryReportView;
+  }
+}
+
+import { getDeliveryReportPolicy } from '../../delivery-report-policy-api';
+import type { ConsoleRow } from '../../components/console-windowed-list';
+
+const WORK_SECTIONS = {
+  shipped: 'Pull requests',
+  closed_issues: 'Closed issues',
+  open_past_window: 'Open past the window',
+  follow_ups: 'Follow-ups',
+  reopen_requests: 'Reopen requests',
+  open_questions: 'Open questions',
+};
+type WorkSection = keyof typeof WORK_SECTIONS;
+type Week = DeliveryReportDetail & { sections: Record<WorkSection, number> };
+interface Work extends ShippedChange, ReportPrices {
+  id: string;
+  reason?: string;
+  evidence?: string[];
+  question?: string;
+  closed_by?: string[];
+  age_days?: number;
+  draft?: boolean;
+  applied?: boolean;
+  issue_url?: string;
+  revision?: string;
+  updated_at?: string;
+  unpriced?: number;
+  runs?: {
+    id: string;
+    cost_withheld?: boolean;
+    status: string;
+    cost_usd?: number | null;
+    retries: number;
+    unpriced: boolean;
+  }[];
+}
+
+export function csvCell(value: unknown): string {
+  const text = String(value ?? '');
+  return (
+    '"' +
+    (/^[\s]*[=+@-]/.test(text) ? "'" : '') +
+    text.replace(/"/g, '""') +
+    '"'
+  );
+}
+
+function workRefused(row: Work): boolean {
+  return !!row.cost_withheld || !!row.runs?.some((run) => run.cost_withheld);
+}
+
+function workPrice(amount?: number | null, missing?: boolean | number): string {
+  if (!Number.isFinite(amount)) return missing ? 'Unpriced' : 'Unknown';
+  return spendLabel(amount) + (missing ? ' · Partial' : '');
+}
+
+class ReportWeek extends DeliveryPage<Work, Week> {
+  readonly address = location.href;
+  private tab = 'Work';
+  private section: WorkSection = 'shipped';
+  private path: string;
+  private readonly submitted = new Set<string>();
+  private submission?: ReportChange;
+
+  private refreshReport = async (): Promise<Week | undefined> => {
+    if (!this.readable) return;
+    // The summary owns decisions and stale markers. Do not replay a work
+    // page POST or join a cached GET that predates the submission.
+    this.session.cache.invalidate(
+      'reports.detail',
+      'console.home',
+      'console.home.inbox',
+      'console.inbox',
+      'console.inbox.count'
+    );
+    this.readConfirmed = false;
+    this.changed();
+    await this.access.read(
+      (signal) => getDeliverySummary<Week>(this.id, signal),
+      (week, priced) => {
+        if (week.id !== this.id) throw Error('Unexpected delivery report.');
+        this.data = visibleDeliveryReport(week, priced);
+        this.readConfirmed = true;
+      },
+      (error) => {
+        if (
+          error instanceof PermissionError &&
+          error.requiredPermission === 'view_cost'
+        )
+          this.refused = true;
+        else if ([401, 403, 404].includes(readStatus(error) ?? 0))
+          this.disconnect();
+      }
+    );
+    this.changed();
+    return this.readConfirmed ? this.data : undefined;
+  };
+
+  private retryReport = async (): Promise<void> => {
+    if (!this.submission?.canRefresh || !this.can('view_flows')) return;
+    await this.submission.refresh(this.access, this.refreshReport);
+    this.changed();
+  };
+
+  private async submitChange(
+    change: ReportChange,
+    post: () => Promise<ChangeReply>
+  ): Promise<string> {
+    this.submission = change;
+    this.changed();
+    await change.submit(post, this.access, this.refreshReport);
+    this.changed();
+    if (!this.readable || !this.can(change.permission))
+      return 'Report access changed.';
+    if (change.reloadFailed)
+      return 'Close this dialog and retry the report to check the result.';
+    // The shared dialog retains its completion text until closed. Keep
+    // sensitive detail in the page, where it is gated on every render.
+    if (change.refusal) return 'Change refused. Check the report for details.';
+    return change.message;
+  }
+
+  constructor(
+    host: LitElement,
+    session: ConsoleSession,
+    private id: string
+  ) {
+    super(host, session, 'Delivery report');
+    this.path = '/delivery-reports/' + encodeURIComponent(id);
+    if (!this.readable) return;
+    const anchor = location.hash.slice(1).replace(/-/g, '_');
+    if (anchor === 'spend') this.tab = 'Cost';
+    if (
+      anchor === 'needs_you' ||
+      ['open_questions', 'follow_ups', 'reopen_requests'].includes(anchor)
+    )
+      this.tab = 'Questions';
+    if (Object.prototype.hasOwnProperty.call(WORK_SECTIONS, anchor))
+      this.section = anchor as WorkSection;
+    if (anchor === 'needs_you') this.section = 'follow_ups';
+    const fragment = location.hash.slice(1);
+    this.bind(this.path + '/work', {
+      section: this.section,
+      ...(/^(area|project)-/.test(fragment) ? { anchor: fragment } : {}),
+    });
+    void this.read(this.path + '/summary', (d) => {
+      if (
+        anchor === 'needs_you' &&
+        !d.sections.follow_ups &&
+        d.sections.reopen_requests
+      ) {
+        this.change('reopen_requests');
+      } else if (!d.sections[this.section] && !this.filters.q && !anchor) {
+        const section = (Object.keys(WORK_SECTIONS) as WorkSection[]).find(
+          (key) => d.sections[key]
+        );
+        if (section) {
+          if (
+            ['follow_ups', 'reopen_requests', 'open_questions'].includes(
+              section
+            )
+          )
+            this.tab = 'Questions';
+          this.change(section);
+        }
+      }
+    });
+  }
+  private change = (section: WorkSection): void => {
+    this.section = section;
+    delete this.filters.anchor;
+    this.filter('section', section);
+  };
+  /** A work-page refusal invalidates a previously quoted summary, too. */
+  private refused = false;
+
+  private get withheld(): boolean {
+    return (
+      this.refused ||
+      !this.mayReadCost ||
+      !!this.data?.cost_withheld ||
+      !!this.list?.pager?.rows.some(workRefused)
+    );
+  }
+
+  private get cost(): boolean {
+    return (
+      !!this.data &&
+      !collectionFailed(this.data) &&
+      this.pageConfirmed &&
+      this.readConfirmed &&
+      !this.withheld &&
+      reportPriceReadable(this.data)
+    );
+  }
+
+  protected override filter(key: string, value: string, delay = false): void {
+    // Changing sections discards the old pager. Never resurrect its summary
+    // quote until both the summary and the new page have been checked.
+    if (!this.readConfirmed && this.withheld) {
+      this.refused = true;
+    } else if (
+      this.can('view_flows') &&
+      !this.submission?.locked &&
+      this.readConfirmed &&
+      this.data &&
+      (this.withheld || !reportPriceReadable(this.data))
+    ) {
+      this.refused = false;
+      void this.read(this.path + '/summary');
+    }
+    super.filter(key, value, delay);
+  }
+
+  private async downloadRead<T>(url: string, body?: unknown): Promise<T> {
+    const current = this.access.checkpoint();
+    try {
+      return await readDeliveryExport<T>(url, body);
+    } catch (error) {
+      if (current() && [401, 403, 404].includes(readStatus(error) ?? 0)) {
+        this.disconnect();
+        this.changed();
+      }
+      throw error;
+    }
+  }
+
+  private reviewDownload(d: Week): void {
+    const ref = d.report.reviewer_week;
+    if (!ref || !this.cost || !this.can('view_projects')) return;
+    this.open({
+      title: 'Reviewer assessment',
+      action: 'Download JSON',
+      body: () => html`Save this reviewer week to your device.`,
+      submit: async () => {
+        const current = this.access.checkpoint();
+        const open = this.dialogCurrent();
+        const allowed = () =>
+          current() &&
+          open() &&
+          this.data === d &&
+          this.cost &&
+          this.can('view_projects');
+        if (!allowed()) throw Error('Review the report again.');
+        const result = await getReviewerWeek(ref).catch((error: unknown) => {
+          if (
+            allowed() &&
+            error instanceof PermissionError &&
+            error.requiredPermission === 'view_cost'
+          )
+            this.refused = true;
+          throw error;
+        });
+        if (!allowed()) throw Error('Review the report again.');
+        downloadBlob(
+          new Blob([JSON.stringify(result)], { type: 'application/json' }),
+          'reviewer-week.json'
+        );
+        return 'Reviewer assessment downloaded.';
+      },
+    });
+  }
+
+  private exportWeek = (d: Week): void => {
+    if (
+      !this.readable ||
+      !this.can('view_flows') ||
+      !this.readConfirmed ||
+      !this.pageConfirmed
+    )
+      return;
+    const includeCost = this.cost;
+    const header = [
+      'Section',
+      'Reference',
+      'Title or question',
+      'Review state',
+      'Source',
+      ...(includeCost ? ['USD est.', 'Unpriced runs'] : []),
+    ];
+    this.open({
+      title: 'Download report',
+      action: 'Download CSV',
+      body: () =>
+        includeCost && !this.cost
+          ? html`Access changed. Review the report again.`
+          : html`<p>
+                Save the visible week (${periodLabel(d.window)}) to this device.
+              </p>
+              <p>${header.join(' · ')}</p>`,
+      submit: async () => {
+        const current = this.access.checkpoint();
+        const open = this.dialogCurrent();
+        const check = () => {
+          if (
+            !current() ||
+            !open() ||
+            !this.readable ||
+            !this.can('view_flows') ||
+            this.data !== d ||
+            !this.readConfirmed ||
+            (includeCost && !this.cost)
+          )
+            throw Error('Access changed. Review the report again.');
+        };
+        const rows: unknown[][] = [header];
+        for (const [section, total] of Object.entries(d.sections)) {
+          for (let cursor = 0; cursor < total; cursor += 50) {
+            check();
+            const result = await this.downloadRead<
+              ReportPrices & { items: Work[] }
+            >(this.path + '/work/page?cursor=' + cursor, { section });
+            check();
+            if (result.cost_withheld || result.items.some(workRefused))
+              this.refused = true;
+            check();
+            if (result.items.length !== Math.min(total - cursor, 50))
+              throw Error('Review the change again.');
+            for (const row of result.items)
+              rows.push([
+                WORK_SECTIONS[section as WorkSection],
+                row.ref,
+                row.title ?? row.question,
+                row.purpose?.verdict,
+                row.url,
+                ...(includeCost
+                  ? [
+                      Number.isFinite(row.cost_usd) ? row.cost_usd : '',
+                      result.cost_withheld === false || reportPriceReadable(row)
+                        ? row.unpriced
+                        : '',
+                    ]
+                  : []),
+              ]);
+          }
+        }
+        // Verify even a non-monetary export against current report access.
+        check();
+        const latest = await this.downloadRead<Week>(this.path + '/summary');
+        check();
+        if (latest.id !== d.id) throw Error('Review the change again.');
+        if (
+          latest.status !== d.status ||
+          latest.report_status !== d.report_status ||
+          (includeCost && !reportPriceReadable(latest))
+        ) {
+          this.data = latest;
+          throw Error('Review the change again.');
+        }
+        downloadBlob(
+          new Blob(
+            [rows.map((row) => row.map(csvCell).join(',')).join('\r\n')],
+            { type: 'text/csv;charset=utf-8' }
+          ),
+          'delivery-' + this.id + '.csv'
+        );
+        return 'Downloaded ' + (rows.length - 1) + ' items.';
+      },
+    });
+  };
+  private availableProjects(d: Week): string[] {
+    return (d.rerun_projects ?? []).filter(
+      (p) => !this.submitted.has('run:' + p)
+    );
+  }
+
+  private rerun = async (d: Week): Promise<void> => {
+    const projects = this.availableProjects(d);
+    let project = projects[0];
+    if (!project || this.submission?.locked) return;
+    if (!this.readable || !this.can('execute_flows') || this.data !== d) return;
+    const policy = this.cost
+      ? await getDeliveryReportPolicy().catch(() => null)
+      : null;
+    if (!this.readable || !this.can('execute_flows') || this.data !== d) return;
+    this.open({
+      title: 'Run again',
+      action: 'Run again',
+      body: () =>
+        html`<label
+            >Project
+            ${selectField('Project', project, Object.fromEntries(projects.map((p) => [p, p])), (v) => (project = v))}</label
+          >
+          <p>
+            Start another report for ${periodLabel(d.window)}. Model calls can
+            cost money.
+          </p>
+          ${this.cost && this.data === d ? html`<p>Last estimate · ${reportSpend(d)} ${policy && Number.isFinite(policy.effective.per_run_usd) ? ' · Limit ' + spendLabel(policy.effective.per_run_usd) : ''}</p>` : nothing}`,
+      submit: async () => {
+        if (
+          !this.readable ||
+          !this.can('execute_flows') ||
+          !this.readConfirmed ||
+          this.data !== d ||
+          this.submission?.locked
+        )
+          throw Error('Report access changed.');
+        if (!project || !this.availableProjects(d).includes(project))
+          throw Error('Choose a connected project.');
+        return this.submitChange(
+          new ReportChange(this.submitted, 'execute_flows', 'run:' + project),
+          () => rerunDeliveryReport(d, project)
+        );
+      },
+    });
+  };
+  private issue = (
+    row: Work,
+    key: string,
+    kind: 'open_issue' | 'reopen' | 'dismiss'
+  ): void => {
+    const detail = this.data;
+    const permission = kind === 'open_issue' ? 'create_issues' : 'edit_issues';
+    let text = kind === 'open_issue' ? (row.title ?? '') : '';
+    const action =
+      kind === 'open_issue'
+        ? 'Open issue'
+        : kind === 'reopen'
+          ? 'Reopen issue'
+          : 'Dismiss';
+    this.open({
+      title: action,
+      action: 'Review change',
+      body: () =>
+        html` <p>${row.ref ?? this.data?.projects.join(', ')} · ${row.title}</p>
+          <label
+            >${kind === 'open_issue' ? 'Title' : 'Reason'}<textarea
+              rows="3"
+              maxlength=${kind === 'open_issue' ? 255 : 2000}
+              .value=${text}
+              @input=${(e: Event) => (text = (e.target as HTMLTextAreaElement).value)}
+            ></textarea>
+          </label>`,
+      submit: () => {
+        if (!text.trim())
+          throw Error(
+            kind === 'open_issue'
+              ? 'Enter an issue title.'
+              : 'Explain what you checked.'
+          );
+        this.open({
+          title: 'Review change',
+          action,
+          body: () =>
+            html`<p>${row.ref ?? this.data?.projects.join(', ')}</p>
+              <p>
+                ${kind === 'dismiss' ? 'Keep this reason on the report. The tracker stays unchanged.' : 'The title or comment and supporting evidence will be visible to everyone who can read the linked tracker.'}
+              </p>
+              <p>${text}</p>
+              <p>${row.reason}</p>
+              ${row.evidence?.map((v) => html`<p>${v}</p>`)}`,
+          submit: async () => {
+            if (
+              !this.can(permission) ||
+              this.submission?.locked ||
+              this.submitted.has(key) ||
+              !this.pageConfirmed ||
+              !this.readConfirmed ||
+              !detail ||
+              this.data !== detail ||
+              !detail.actions[kind] ||
+              !this.list?.pager?.rows.includes(row) ||
+              (kind === 'reopen' && detail.stale_reopen_requests?.[row.ref])
+            )
+              throw Error('Review the report again.');
+            const payload: DeliveryReportAction =
+              kind === 'open_issue'
+                ? { kind, index: Number(row.id), title: text }
+                : kind === 'reopen'
+                  ? { kind, ref: row.ref, reason: text }
+                  : { kind, key, reason: text };
+            return this.submitChange(
+              new ReportChange(
+                this.submitted,
+                permission,
+                key,
+                kind === 'dismiss'
+              ),
+              () => actOnDeliveryReport(this.id, payload)
+            );
+          },
+        });
+      },
+    });
+  };
+  private details = (row: Work, key: string, proposal: boolean): unknown => {
+    const d = this.data,
+      decision = d?.report.proposal_actions?.[key],
+      stale = d?.stale_reopen_requests?.[row.ref];
+    const url = decision?.issue_url ?? row.issue_url ?? row.url;
+    return html` ${url && isSafeSubjectUrl(url) ? html`<a href=${url} target="_blank" rel="noopener noreferrer">Open tracker item</a>` : nothing}
+      <p>
+        ${[row.project, row.area, row.author, row.merged_at ? day(row.merged_at) : '', row.draft ? 'Draft' : '', row.age_days != null ? row.age_days + ' days open' : '', row.updated_at ? 'Updated ' + day(row.updated_at) : '', row.metadata_only, row.revision].filter(Boolean).join(' · ')}
+      </p>
+      ${[row.summary, row.reason, ...(row.evidence ?? []), ...(row.evidence_gaps ?? [])].filter(Boolean).map((line) => html`<p>${line}</p>`)}
+      ${row.purpose?.source ? html`<p>${sourceLabel(row.purpose.source)}</p>` : nothing}
+      ${row.purpose?.criteria?.map((c) => html`<p>${c.text} · ${c.met === null ? 'Unverified' : c.met ? 'Met' : 'Unmet'} · ${c.evidence?.join(', ')}</p>`)}
+      ${row.risk_flags?.map((r) => html`<p>${flagLabel(r.flag)} · ${r.evidence?.join(', ')} · ${r.source}</p>`)}
+      <p>${(row.issues ?? row.closed_by)?.join(', ')}</p>
+      ${this.cost && (this.pageGranted || reportPriceReadable(row)) ? row.runs?.map((run) => html`<p><a href=${'/console/runs/' + run.id}>Run ${run.id.slice(0, 8)}</a> · ${run.status} · ${workPrice(run.cost_usd, run.unpriced)} · ${run.retries} ${run.retries === 1 ? 'retry' : 'retries'}</p>`) : nothing}
+      ${stale ? html`<p>${stale} · ${day(d?.started_at)}</p>` : nothing}
+      ${
+        proposal &&
+        d &&
+        this.readConfirmed &&
+        this.pageConfirmed &&
+        !this.submission?.locked &&
+        !this.submitted.has(key) &&
+        !row.applied &&
+        !row.issue_url
+          ? html`<div class="actions">
+              ${decision ? decisionLabel(decision) : this.section === 'follow_ups' && d.actions.open_issue && this.can('create_issues') ? html`<button @click=${() => this.issue(row, key, 'open_issue')}>Open issue</button>` : this.section === 'reopen_requests' && d.actions.reopen && !stale && this.can('edit_issues') ? html`<button @click=${() => this.issue(row, key, 'reopen')}>Reopen issue</button>` : nothing}
+              ${(!decision || decision.status === 'unconfirmed') && this.can('edit_issues') && d.actions.dismiss ? html`<button @click=${() => this.issue(row, key, 'dismiss')}>Dismiss</button>` : nothing}
+            </div>`
+          : nothing
+      }`;
+  };
+  private present = (row: Work): ConsoleRow => {
+    const proposal = ['follow_ups', 'reopen_requests'].includes(this.section);
+    const key =
+      this.section === 'follow_ups'
+        ? 'follow_up:' + row.id
+        : 'reopen:' + row.ref;
+    const decision = this.data?.report.proposal_actions?.[key];
+    const verdict = verdictChip(row.purpose?.verdict);
+    const state = proposal
+      ? badge(
+          decision
+            ? decisionLabel(decision)
+            : row.applied || row.issue_url
+              ? 'Applied'
+              : 'Open'
+        )
+      : row.purpose
+        ? badge(verdict.label, verdict.variant)
+        : badge(this.section === 'shipped' ? 'Reported' : 'Open');
+    return {
+      id: this.section + row.id,
+      name:
+        [row.ref, row.title ?? row.question].filter(Boolean).join(' · ') ||
+        'Report item',
+      href: row.url && isSafeSubjectUrl(row.url) ? row.url : '#' + this.section,
+      facts: [
+        state,
+        this.cost && this.section === 'shipped'
+          ? this.pageGranted || reportPriceReadable(row)
+            ? workPrice(row.cost_usd, row.unpriced)
+            : 'Unavailable'
+          : (row.project ?? row.ref ?? '—'),
+      ],
+      actions: this.details(row, key, proposal),
+    };
+  };
+  render(): unknown {
+    if (this.holdResults)
+      return this.shell(
+        'Checking report access…',
+        nothing,
+        this.access.notice,
+        nothing
+      );
+    const cost = this.cost;
+    const d =
+      this.data &&
+      visibleDeliveryReport(
+        this.data,
+        this.readConfirmed &&
+          this.pageConfirmed &&
+          !this.withheld &&
+          !collectionFailed(this.data)
+      );
+    const tab = this.tab === 'Cost' && !cost ? 'Work' : this.tab;
+    const questions = tab === 'Questions';
+    const sections: WorkSection[] = questions
+      ? ['open_questions', 'follow_ups', 'reopen_requests']
+      : tab === 'Cost'
+        ? ['shipped']
+        : ['shipped', 'closed_issues', 'open_past_window'];
+    const spend = d?.report.spend;
+    const filters = html`${this.filters.anchor ? html`<button @click=${() => this.filter('anchor', '')}>All work</button>` : nothing}
+    ${selectField(
+      'Report section',
+      this.section,
+      Object.fromEntries(
+        sections.map((s) => [
+          s,
+          WORK_SECTIONS[s] + ' · ' + (d?.sections[s] ?? ''),
+        ])
+      ),
+      (v) => this.change(v as WorkSection)
+    )}`;
+    const total = d ? Object.values(d.sections).reduce((a, b) => a + b, 0) : 0;
+    const content = html`${this.access.notice}
+    ${this.submission?.notice(this.access, this.retryReport)}
+    ${d?.report.reason ? html`<p role="alert">${d.report.reason}</p>` : nothing}
+    ${
+      tab === 'Cost'
+        ? html`<div class="record-panel">
+            <h2>Report run</h2>
+            <p>
+              ${d && reportSpend(d)} · ${spend?.total_tokens ?? 'Unknown'}
+              tokens
+              ${Number.isFinite(spend?.limit_usd) ? ' · Limit ' + formatUsd(spend?.limit_usd) : ''}
+            </p>
+            ${spend?.skipped_for_budget?.join(', ')}
+          </div>`
+        : nothing
+    }
+    ${
+      d && !total
+        ? html`<p class="record-panel">
+            Nothing was reported for this week.
+            <a href="/console/reports/delivery">Open Delivery</a>
+          </p>`
+        : this.table(
+            this.section === 'shipped'
+              ? 'Work this week'
+              : WORK_SECTIONS[this.section],
+            [
+              this.section === 'shipped' ? 'Pull request' : 'Item',
+              'Review state',
+              this.section === 'shipped' && cost ? 'USD est.' : 'Tracker',
+            ],
+            this.present,
+            'Nothing was reported for this section.',
+            filters,
+            { section: this.section }
+          )
+    }
+    ${
+      d?.report.delta && tab === 'Work'
+        ? html`<section class="record-panel">
+            <h2>Changes since last week</h2>
+            ${Object.entries(d.report.delta.previous_report ?? {}).map(([k, v]) => html`<p>${k.replace(/_/g, ' ')} · ${String(v)}</p>`)}
+            ${d.report.delta.open_questions?.map((q) => html`<p>${q.question} · ${q.status}</p>`)}
+          </section>`
+        : nothing
+    }`;
+    return this.shell(
+      d
+        ? 'Week of ' +
+            day(d.window.from ?? d.started_at) +
+            ' · ' +
+            d.projects.join(', ')
+        : 'Work and evidence for this week.',
+      this.primary(
+        'Download report',
+        () => this.data && this.exportWeek(this.data),
+        !this.can('view_flows') ||
+          !d ||
+          !total ||
+          !this.readConfirmed ||
+          !this.pageConfirmed
+      ),
+      content,
+      html`<h2>Related</h2>
+        <a href="/console/reports/delivery">Delivery</a>
+        ${cost && d ? html`<a href=${'/console/spend?' + new URLSearchParams({ start_date: d.window.from?.slice(0, 10) ?? '', end_date: d.window.to?.slice(0, 10) ?? '' })}>Spend this week</a>` : nothing}
+        ${d ? html`<a href=${'/console/flows/' + d.flow_id}>Open flow</a>` : nothing}
+        <a href=${'/console/runs/' + this.id}>Report run</a>
+        ${this.submission?.runId ? html`<a href=${'/console/runs/' + encodeURIComponent(this.submission.runId)}>Open new run</a>` : nothing}
+        ${
+          d
+            ? html`<h2>Coverage</h2>
+                ${denominators(d.report.summary).map((r) => html`<div title=${r.title}>${r.label} · ${r.part} of ${r.total}</div>`)}
+                ${d.closed ? html`<div>Closed issue verdicts · ${verdictCounts(d.report.summary).map((v, i) => html`${i ? ' · ' : ''}${verdictChip(v.verdict).label} ${v.count}`)}</div>` : nothing}
+                ${d.report.summary?.assessments_skipped_for_budget ? html`<p>Some checks were skipped for budget.</p>` : nothing}
+                <details>
+                  <summary>More</summary>
+                  ${this.readConfirmed && !this.submission?.locked && this.can('execute_flows') && this.availableProjects(d).length ? html`<button @click=${() => this.data && this.rerun(this.data)}>Run again</button>` : nothing}
+                  ${
+                    cost && this.can('view_projects') && d.report.reviewer_week
+                      ? html`<button @click=${() => this.reviewDownload(d)}>
+                          Download reviewer assessment
+                        </button>`
+                      : nothing
+                  }
+                </details>`
+            : nothing
+        }`,
+      ['Work', ...(cost ? ['Cost'] : []), 'Questions'],
+      tab,
+      (tab) => {
+        this.tab = tab;
+        this.change(
+          tab === 'Questions'
+            ? ((
+                [
+                  'open_questions',
+                  'follow_ups',
+                  'reopen_requests',
+                ] as WorkSection[]
+              ).find((k) => d?.sections[k]) ?? 'open_questions')
+            : 'shipped'
+        );
+      },
+      d && !total
+        ? nothing
+        : facts({
+            'Pull requests': d?.shipped,
+            'Closed issues': d?.closed,
+            'Questions and proposals': d
+              ? d.sections.open_questions +
+                d.sections.follow_ups +
+                d.sections.reopen_requests
+              : '',
+            ...(!d ||
+            collectionFailed(d) ||
+            !this.readConfirmed ||
+            !this.pageConfirmed
+              ? {}
+              : { 'Report run': reportSpend(d) }),
+          })
+    );
   }
 }

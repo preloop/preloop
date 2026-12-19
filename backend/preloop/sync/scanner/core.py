@@ -63,6 +63,16 @@ def _naive_utc(value: Any) -> Optional[datetime.datetime]:
     return value
 
 
+def provider_closed_at(issue_data: Dict[str, Any]) -> Optional[datetime.datetime]:
+    """Normalize explicit tracker closure times from scans and webhooks to UTC."""
+    fields = issue_data.get("fields")
+    return _naive_utc(
+        issue_data.get("closed_at")
+        or issue_data.get("resolved_at")
+        or (fields.get("resolutiondate") if isinstance(fields, dict) else None)
+    )
+
+
 def stamped_times_to_heal(
     current: Any, incoming: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
@@ -84,12 +94,15 @@ def stamped_times_to_heal(
     """
     provider = _naive_utc(incoming.get("last_updated_external"))
     stored = _naive_utc(getattr(current, "last_updated_external", None))
-    if provider is None or stored is None:
-        return None
-    if stored <= provider + datetime.timedelta(seconds=1):
-        return None
-    healed: Dict[str, Any] = {"last_updated_external": provider}
     local = _naive_utc(getattr(current, "updated_at", None))
+    healed: Dict[str, Any] = {}
+    if incoming.get("closed_at") and not getattr(current, "closed_at", None) and local:
+        healed.update(closed_at=incoming["closed_at"], updated_at=local)
+    if provider is None or stored is None:
+        return healed or None
+    if stored <= provider + datetime.timedelta(seconds=1):
+        return healed or None
+    healed["last_updated_external"] = provider
     if local is not None and abs(local - stored) <= datetime.timedelta(seconds=1):
         # ``updated_at`` still carries the stamp; a later local edit keeps its time.
         healed["updated_at"] = provider
@@ -539,6 +552,9 @@ class TrackerClient:
             Stored issue and number of issue embeddings refreshed.
         """
         xformed_issue_data = self.client.transform_issue(issue_data, project)
+        closed = provider_closed_at(issue_data)
+        if closed is not None:
+            xformed_issue_data["closed_at"] = closed
         comment_data = xformed_issue_data.pop("comments", [])
         dependencies = xformed_issue_data.pop("dependencies", [])
 
@@ -813,6 +829,17 @@ async def _process_organization(
                             )
                             org_stats["organizations"]["errors"] += 1
                             org_stats["errors"] += 1
+            elif (
+                client.tracker_type in {"github", "gitlab", "bitbucket"}
+                and (client.tracker.meta_data or {}).get("repository_hooks") is True
+            ):
+                from preloop.models.crud.tracker import visible_project_ids
+                from preloop.services.tracker_hooks import reconcile_project
+
+                selected = visible_project_ids(db, client.tracker.account_id, org.id)
+                for project in projects:
+                    if project.id in selected:
+                        await reconcile_project(db, client.client, project)
             elif client.tracker_type == "github":
                 try:
                     if not await client.client.is_webhook_registered_for_organization(

@@ -71,7 +71,11 @@ export class ColumnPicker extends LitElement {
     }
     .compact-trigger::part(base) {
       padding: 0;
-      min-width: 28px;
+      min-width: var(--column-picker-target, 28px);
+      min-height: var(--column-picker-target, var(--sl-input-height-small));
+    }
+    sl-menu-item::part(base) {
+      min-height: var(--column-picker-target, auto);
     }
     .compact-trigger::part(label) {
       padding: 0 6px;

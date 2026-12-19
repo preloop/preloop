@@ -10,6 +10,7 @@
  * shown.
  */
 import {
+  ApiError,
   assignUserRole,
   cancelInvitation,
   getUserRoles,
@@ -312,7 +313,8 @@ export function validate(draft: GrantDraft, connections: string[]): string[] {
 export function planSteps(
   draft: GrantDraft,
   scopeName: string,
-  roleName: string
+  roleName: string,
+  reviewed = false
 ): PlanStep[] {
   const steps: PlanStep[] = [];
   if (draft.newScope)
@@ -323,7 +325,7 @@ export function planSteps(
     });
   const replaces =
     draft.previousToolSetId && draft.previousToolSetId !== draft.toolSetId
-      ? `, replacing their assignment to ${draft.previousToolSetName || 'another tool set'} (Revoke restores it)`
+      ? `, replacing their assignment to ${draft.previousToolSetName || 'another tool set'}${reviewed ? '' : ' (Revoke restores it)'}`
       : '';
   if (draft.path === 'person') {
     if (draft.memberId) {
@@ -336,7 +338,9 @@ export function planSteps(
     } else {
       steps.push({
         id: 'invite',
-        label: `Invite ${draft.inviteEmail} with role ${roleName}. Pending until accepted; no access before then. Assign ${scopeName} after they join.`,
+        label: reviewed
+          ? `Invite ${draft.inviteEmail} with role ${roleName} and ${scopeName}. Access starts on acceptance.`
+          : `Invite ${draft.inviteEmail} with role ${roleName}. Pending until accepted; no access before then. Assign ${scopeName} after they join.`,
         broadens: true,
       });
     }
@@ -374,6 +378,8 @@ export interface GrantProgress {
   agentId?: string;
   memberId?: string;
   invitationId?: string;
+  invitationUnconfirmed?: boolean;
+  invitationEmailSent?: boolean;
   invitationExpiresAt?: string;
   credentialId?: string;
   credentialAgentId?: string;
@@ -396,11 +402,29 @@ export interface GrantResult {
 export async function applyGrant(
   draft: GrantDraft,
   existing: ToolSet | null,
-  previous: GrantProgress = { done: [] }
+  previous: GrantProgress = { done: [] },
+  review?: {
+    revision?: string;
+    current?: () => boolean;
+    sameSession?: () => boolean;
+  }
 ): Promise<GrantResult> {
   const progress: GrantProgress = { ...previous, done: [...previous.done] };
+  // A retry that grants a role or credential must recheck the reviewed limit.
+  if (
+    review &&
+    !progress.done.includes('role') &&
+    !progress.done.includes('credential')
+  ) {
+    progress.done = progress.done.filter((step) => step !== 'bind');
+  }
+  const checkScope = (): void => {
+    if (review?.current && !review.current())
+      throw new Error('Access changed. Review access again.');
+  };
   const step = async (id: string, run: () => Promise<void>) => {
     if (progress.done.includes(id)) return;
+    checkScope();
     await run();
     progress.done.push(id);
   };
@@ -419,32 +443,56 @@ export async function applyGrant(
     });
     const setId = progress.toolSet?.id ?? draft.toolSetId;
     if (!setId) throw new Error('The tool set is unavailable.');
+    if (review && (draft.memberId || draft.agentId) && !review.revision) {
+      throw new Error('Review the current access before applying.');
+    }
+    const binding = {
+      tool_set_id: setId,
+      ...(review?.revision ? { revision: review.revision } : {}),
+    };
     if (draft.path === 'person') {
       if (draft.memberId) {
         await step('bind', async () => {
           await toolSetRequest(
             `/principals/users/${encodeURIComponent(draft.memberId)}`,
             'PUT',
-            { tool_set_id: setId }
+            binding
           );
           progress.memberId = draft.memberId;
           progress.previousToolSetId = draft.previousToolSetId;
         });
         await step('role', async () => {
           const held = await getUserRoles(draft.memberId);
+          checkScope();
           if (held.some((role) => role.id === draft.roleId)) return;
           await assignUserRole(draft.memberId, draft.roleId);
           progress.roleId = draft.roleId;
         });
       } else {
         await step('invite', async () => {
-          const invite = await createInvitation({
-            email: draft.inviteEmail,
-            role_ids: [draft.roleId],
-            team_ids: draft.teamId ? [draft.teamId] : [],
-          });
-          progress.invitationId = invite.id;
-          progress.invitationExpiresAt = invite.expires_at;
+          const uncertain =
+            'Could not confirm the invitation. Check People before sending another.';
+          if (progress.invitationUnconfirmed) throw new Error(uncertain);
+          try {
+            const invite = await createInvitation(
+              {
+                email: draft.inviteEmail,
+                role_ids: [draft.roleId],
+                team_ids: draft.teamId ? [draft.teamId] : [],
+                ...(review ? { tool_set_id: setId } : {}),
+              },
+              { isCurrent: review?.current }
+            );
+            checkScope();
+            progress.invitationId = invite.id;
+            progress.invitationExpiresAt = invite.expires_at;
+            if (review) progress.invitationEmailSent = invite.email_sent;
+          } catch (error) {
+            if (!review || (error instanceof ApiError && error.status < 500))
+              throw error;
+            progress.invitationUnconfirmed = true;
+            throw new Error(uncertain);
+          }
         });
       }
     } else {
@@ -453,7 +501,7 @@ export async function applyGrant(
           await toolSetRequest(
             `/principals/agents/${encodeURIComponent(draft.agentId)}`,
             'PUT',
-            { tool_set_id: setId }
+            binding
           );
           progress.agentId = draft.agentId;
           progress.previousToolSetId = draft.previousToolSetId;
@@ -476,6 +524,7 @@ export async function applyGrant(
           );
           progress.credentialId = undefined;
         }
+        checkScope();
         const minted = await createManagedAgentCredential(agentId, {
           name: draft.credentialName.trim(),
           expires_in_days: draft.expiresInDays,
@@ -484,12 +533,16 @@ export async function applyGrant(
         progress.credentialAgentId = agentId;
         const keyId = minted.credential.api_key_id;
         try {
+          checkScope();
           if (!keyId) throw new Error('The credential has no key to limit.');
           await toolSetRequest(`/keys/${encodeURIComponent(keyId)}`, 'PUT', {
             tool_set_id: setId,
           });
+          checkScope();
         } catch (error) {
           // Never hand out a credential broader than the plan.
+          // A closed form can clean up, but a different account must not.
+          if (review?.sameSession && !review.sameSession()) throw error;
           const reason = (error as Error).message;
           try {
             await revokeManagedAgentCredential(agentId, minted.credential.id);

@@ -37,6 +37,8 @@ import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 
 import {
   cancelAgentControlQueued,
+  ControlRequestError,
+  getControlReceipt,
   getAgentControlQueue,
   getRuntimeSessionControl,
   getAgentControlCommandStatus,
@@ -50,13 +52,32 @@ import {
   transcribeAudio,
   uploadAgentControlAttachment,
 } from '../api';
+import {
+  AudioRecording,
+  FAILURE_COPY,
+  joinDraft,
+  SpeechCapture,
+  audioRecordingAvailable,
+  browserSpeechConsent,
+  recordingFilename,
+  serverFailureMessage,
+  serverTranscriptionAllowed,
+  watchPageLeave,
+  mediaFailure,
+  speechRecognition,
+  startupMessage,
+  type CaptureSnapshot,
+} from '../utils/speech-capture';
 import type {
   AgentControlAttachment,
   QueuedPrompt,
   RuntimeSessionControl,
   TalkStartOptions,
 } from '../api';
-import type { ManagedAgentSummary } from '../types';
+import type { AgentControlReceipt, ManagedAgentSummary } from '../types';
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
+
 import {
   getAgentControlInstallHint,
   getAgentControlSessionMode,
@@ -71,36 +92,27 @@ import {
   queuedLabel,
 } from '../utils/talk-control';
 import type { PendingTalkMessage } from './session-chat-view';
+import { newRequestId } from '../utils/talk-control';
 import './talk-command-menu';
 import './talk-start-picker';
 import { TALK_COMMANDS, matchCommands } from './talk-command-menu';
 import type { TalkCommand, TalkCommandName } from './talk-command-menu';
 
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  processLocally?: boolean;
-  start(): void;
-  stop(): void;
-  abort(): void;
-  onresult:
-    | ((event: {
-        resultIndex: number;
-        results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }>;
-      }) => void)
-    | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
+interface LiveAttempt {
+  agentId: string;
+  sessionId: string;
+  requestId: string;
+  consentId: string;
+  claimId?: string;
+  claimCommand?: string;
+  takeover?: string;
+  commandId?: string;
+  text: string;
+  attachments: AgentControlAttachment[];
+  voice?: Record<string, unknown>;
+  state:
+    AgentControlReceipt['state'] | 'unknown' | 'retry' | 'claiming' | 'sending';
 }
-
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
-
-type SpeechWindow = Window &
-  typeof globalThis & {
-    SpeechRecognition?: SpeechRecognitionConstructor;
-    webkitSpeechRecognition?: SpeechRecognitionConstructor;
-  };
 
 /** Emitted whenever the pending list changes, so the thread can render it. */
 export const TALK_PENDING_CHANGED_EVENT = 'talk-pending-changed';
@@ -319,7 +331,14 @@ export class TalkComposer extends LitElement {
 
   /** Hosted conversations share the composer without Agent Control takeover. */
   @property({ attribute: false }) sendMessage:
-    ((text: string) => Promise<void>) | null = null;
+    ((text: string, source?: 'typed' | 'voice') => Promise<void>) | null = null;
+  /**
+   * A hosted conversation's own dictation: explains who may process audio,
+   * then resolves with reviewed words (or null). The words land in the field
+   * and are sent as voice only when the person presses Send.
+   */
+  @property({ attribute: false }) dictate:
+    (() => Promise<string | null>) | null = null;
   @property({ type: Boolean }) transportDisabled = false;
   @property({ type: String }) transportNotice = '';
   /**
@@ -358,6 +377,35 @@ export class TalkComposer extends LitElement {
   /** A turn is running in the open session: Stop is enabled. */
   @property({ type: Boolean })
   turnRunning = false;
+
+  /**
+   * Docked under a session case's transcript. The case header owns Stop and
+   * Release, so the composer drops them from its control row and reports
+   * each acknowledged claim, send and release as `talk-control-changed`.
+   */
+  @property({ type: Boolean, reflect: true })
+  docked = false;
+
+  /** Keep control and draft state mounted without sizing a hidden input. */
+  @property({ attribute: false }) dockHidden = false;
+
+  @property({ type: Boolean }) herdr = false;
+  @property({ attribute: false }) sessionMode: string | null = null;
+  @property({ type: Number }) queuedCount = 0;
+
+  private get liveEnabled(): boolean {
+    return (
+      this.liveAllowed() &&
+      !this.sessionLoadFailed &&
+      !!this.sessionControl &&
+      this.sessionControl.runtime_session_id === this.sessionId &&
+      (!this.sessionControl.managed_agent_id ||
+        this.sessionControl.managed_agent_id === this.agent?.id) &&
+      (this.herdr
+        ? this.sessionControl.herdr === true
+        : getAgentControlState(this.agent).enabled)
+    );
+  }
 
   /** Prompts waiting for the running turn or for the agent to reconnect. */
   @state()
@@ -411,6 +459,29 @@ export class TalkComposer extends LitElement {
   @state()
   private recordingFallback = false;
 
+  /** The person is being offered the opt-in server transcription. */
+  @state()
+  private voiceOffer = false;
+
+  /** How browser transcription works, shown before the first capture. */
+  @state()
+  private voiceConsent = false;
+
+  /**
+   * Why dictation or recording stopped. Shown above the field, before any
+   * offer it explains, so the two stay together on a phone.
+   */
+  @state()
+  private voiceError: string | null = null;
+
+  /** Waiting for the microphone permission of a chosen recording. */
+  private recordingStarting = false;
+  private releaseLeave: (() => void) | null = null;
+  private releaseScope: (() => void) | null = null;
+
+  @state()
+  private transcribing = false;
+
   @state()
   private statusMessage: string | null = null;
 
@@ -441,12 +512,24 @@ export class TalkComposer extends LitElement {
   private textarea!: HTMLElement & { focus: () => void };
 
   private lastInputMode: 'text' | 'voice_transcript' = 'text';
-  private recognition: SpeechRecognitionLike | null = null;
   private recognitionStartedAt: number | null = null;
-  private mediaRecorder: MediaRecorder | null = null;
-  private mediaRecorderChunks: Blob[] = [];
-  private fallbackTranscribing = false;
-  private fallbackTranscriptionUnavailable = false;
+  /** The draft when dictation started; spoken words are added after it. */
+  private voiceBase = '';
+  private voiceGeneration = 0;
+  private readonly startupRecovery = currentConsoleSession()?.enabled === true;
+  private readonly capture = new SpeechCapture({
+    monitorStartup: this.startupRecovery,
+    onChange: (snapshot) => this.onVoice(snapshot),
+    // Agent sessions keep speech on the device unless the person chooses
+    // the server path below.
+    configure: (recognition) => {
+      const local = recognition as { processLocally?: boolean };
+      local.processLocally = true;
+      if (local.processLocally !== true)
+        throw new Error('On-device recognition unavailable');
+    },
+  });
+  private readonly recording = new AudioRecording();
   private copyResetTimer: number | null = null;
   private controlGeneration = 0;
   private controlRefreshTimer: number | null = null;
@@ -487,6 +570,23 @@ export class TalkComposer extends LitElement {
       font-size: var(--console-text-meta, 13px);
     }
 
+    .voice-offer {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-size: var(--console-text-meta, 12px);
+      color: var(--console-meta-color, inherit);
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      .voice-offer sl-button::part(base),
+      .mic::part(base) {
+        align-items: center;
+        min-width: 44px;
+        min-height: 44px;
+      }
+    }
     .input-row {
       align-items: flex-end;
       display: flex;
@@ -519,7 +619,9 @@ export class TalkComposer extends LitElement {
     }
 
     sl-textarea::part(textarea) {
+      height: var(--composer-input-height, auto);
       max-height: 30vh;
+      overflow-y: auto;
     }
 
     .helptext,
@@ -637,6 +739,65 @@ export class TalkComposer extends LitElement {
       display: none;
     }
 
+    :host([docked]) {
+      border-top: 0;
+      padding: 0 0 env(safe-area-inset-bottom, 0px);
+    }
+    :host([docked]) .queue {
+      max-height: 20vh;
+      overflow-y: auto;
+    }
+    :host([docked]) .queue-item span {
+      max-width: none;
+      min-width: 0;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    :host([docked]) .queue-item span:not(.queue-badge) {
+      flex: 1;
+    }
+    :host([docked]) sl-textarea::part(textarea) {
+      min-height: var(--sl-input-height-medium);
+      font-size: var(--sl-font-size-small);
+    }
+    /* Reflow the draft during layout. Keep two rows outside the dock. */
+    @supports (field-sizing: content) {
+      :host(:not([docked])) sl-textarea::part(textarea) {
+        min-height: calc(2lh + 1em);
+      }
+      sl-textarea::part(textarea) {
+        field-sizing: content;
+        height: auto !important;
+      }
+      sl-textarea::part(textarea-adjuster) {
+        display: none;
+      }
+    }
+    .receipt {
+      display: flex;
+      align-items: center;
+      justify-content: flex-start;
+      gap: var(--sl-spacing-small);
+      font-size: var(--console-text-meta, 13px);
+      margin-block: var(--sl-spacing-x-small);
+      color: var(--sl-color-neutral-800);
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      :host([docked]) sl-textarea::part(textarea) {
+        min-height: 44px;
+      }
+      :host([docked]) sl-button::part(base),
+      :host([docked]) sl-icon-button::part(base) {
+        min-height: 44px;
+        min-width: 44px;
+        align-items: center;
+        justify-content: center;
+      }
+    }
+    .control-row:empty {
+      display: none;
+    }
     .error {
       color: var(--sl-color-danger-700);
       font-size: var(--console-text-meta, 13px);
@@ -644,12 +805,69 @@ export class TalkComposer extends LitElement {
     }
   `;
 
+  private readonly nativeSizing = CSS.supports('field-sizing: content');
+
+  // On older browsers, defer measurement to the next frame. Changing the
+  // observed height in the resize callback can trigger a resize loop.
+  private sizeObserver?: ResizeObserver;
+  private sizedWidth = -1;
+  private sizeFrame: number | null = null;
+
+  private scheduleTextareaSize(): void {
+    if (this.dockHidden || this.sizeFrame !== null) return;
+    this.sizeFrame = requestAnimationFrame(() => {
+      this.sizeFrame = null;
+      const host = this.textarea;
+      const input = host?.shadowRoot?.querySelector('textarea');
+      if (this.dockHidden || !host || !input) return;
+      // Shoelace clears the inline height inside its own observer, so the
+      // inline value is only used to measure; the size lives on the host.
+      host.style.removeProperty('--composer-input-height');
+      input.style.height = 'auto';
+      const height = input.scrollHeight;
+      input.style.height = '';
+      host.style.setProperty('--composer-input-height', `${height}px`);
+    });
+  }
+
+  private observeTextareaWidth(): void {
+    const host = this.textarea;
+    if (!host || this.sizeObserver) return;
+    this.sizeObserver = new ResizeObserver((entries) => {
+      const width = entries[entries.length - 1]?.contentRect.width ?? 0;
+      if (width === this.sizedWidth) return;
+      this.sizedWidth = width;
+      this.scheduleTextareaSize();
+    });
+    this.sizeObserver.observe(host);
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    // A blur is not leaving (permission prompts blur the window); a hidden
+    // tab or page is. Capture ends then and never restarts by itself.
+    this.releaseLeave = watchPageLeave(() => this.leaveVoice());
+    // Another account, person or access revision: words meant for the old
+    // scope go, the typed draft stays.
+    this.releaseScope =
+      this.liveScope?.onDispose(() => this.resetVoiceScope()) ?? null;
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.stopListening();
+    this.releaseLeave?.();
+    this.releaseLeave = null;
+    this.releaseScope?.();
+    this.releaseScope = null;
+    this.sizeObserver?.disconnect();
+    this.sizeObserver = undefined;
+    this.sizedWidth = -1;
+    if (this.sizeFrame !== null) cancelAnimationFrame(this.sizeFrame);
+    this.sizeFrame = null;
+    if (this.docked) this.clearLive();
+    this.cancelVoice();
     for (const timer of this.commandTimers.values()) window.clearTimeout(timer);
     this.commandTimers.clear();
-    this.stopFallbackRecording();
     if (this.copyResetTimer !== null) window.clearTimeout(this.copyResetTimer);
     if (this.controlRefreshTimer !== null)
       window.clearTimeout(this.controlRefreshTimer);
@@ -681,9 +899,10 @@ export class TalkComposer extends LitElement {
       const known = control?.mode === 'command' || control?.mode === 'note';
       this.sessionControl = known ? control : null;
       this.sessionControlLegacy = !known;
-      this.sessionControlFailed = false;
-    } catch {
+      this.sessionControlFailed = this.docked && !known;
+    } catch (error) {
       if (generation !== this.controlGeneration) return;
+      if (this.docked && this.denied(error)) return this.denyLive();
       this.sessionControl = null;
       this.sessionControlFailed = true;
     }
@@ -787,10 +1006,23 @@ export class TalkComposer extends LitElement {
       return;
     }
     const sessionId = this.sessionId;
-    const items = await getAgentControlQueue(agentId, sessionId).catch(
-      () => [] as QueuedPrompt[]
-    );
+    const items = await getAgentControlQueue(
+      agentId,
+      sessionId,
+      this.docked
+    ).catch((error: unknown) => {
+      if (
+        this.docked &&
+        this.agent?.id === agentId &&
+        this.sessionId === sessionId &&
+        this.denied(error)
+      )
+        this.denyLive();
+      return null;
+    });
+    if (!items) return;
     if (this.agent?.id !== agentId || this.sessionId !== sessionId) return;
+    if (this.docked && !this.liveAllowed()) return this.denyLive();
     this.queue = items;
   }
 
@@ -808,14 +1040,26 @@ export class TalkComposer extends LitElement {
     if (!this.agent) return;
     this.controlError = null;
     try {
-      await cancelAgentControlQueued(this.agent.id, commandId);
+      if (this.docked && !this.liveAllowed()) return this.denyLive();
+      await cancelAgentControlQueued(this.agent.id, commandId, this.docked);
+      if (this.attempt?.commandId === commandId)
+        this.attempt = { ...this.attempt, state: 'cancelled' };
       this.queue = this.queue.filter((item) => item.command_id !== commandId);
       this.setPending(
         this.pending.filter((item) => item.commandId !== commandId)
       );
     } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Could not cancel';
+      if (
+        this.docked &&
+        error instanceof ControlRequestError &&
+        [401, 403].includes(error.status)
+      )
+        return this.denyLive();
+      this.controlError = this.docked
+        ? 'Cancellation is unconfirmed. Check the queue.'
+        : error instanceof Error
+          ? error.message
+          : 'Could not cancel';
     }
   }
 
@@ -905,6 +1149,24 @@ export class TalkComposer extends LitElement {
   }
 
   willUpdate(changed: PropertyValues<this>): void {
+    // Another session or agent: words and audio meant for the old one go.
+    if (
+      (changed.has('sessionId') && changed.get('sessionId') !== undefined) ||
+      (changed.has('agent') &&
+        changed.get('agent') !== undefined &&
+        changed.get('agent')?.id !== this.agent?.id)
+    ) {
+      this.resetVoiceScope();
+    }
+    if (
+      this.docked &&
+      ((changed.has('sessionId') && changed.get('sessionId')) ||
+        (changed.has('agent') &&
+          changed.get('agent') &&
+          changed.get('agent')?.id !== this.agent?.id))
+    ) {
+      this.clearLive();
+    }
     if (changed.has('agent') && changed.get('agent')?.id !== this.agent?.id) {
       this.startOptions = null;
       this.directoryLoadId++;
@@ -929,6 +1191,15 @@ export class TalkComposer extends LitElement {
   }
 
   updated(changed: PropertyValues<this>): void {
+    if (!this.nativeSizing && !this.dockHidden) {
+      this.observeTextareaWidth();
+      if (
+        (changed as Map<PropertyKey, unknown>).has('message') ||
+        changed.has('docked') ||
+        changed.has('dockHidden')
+      )
+        this.scheduleTextareaSize();
+    }
     if (
       (changed.has('agent') || changed.has('sessionId')) &&
       this.startsNewSession &&
@@ -939,7 +1210,8 @@ export class TalkComposer extends LitElement {
     if (
       changed.has('agent') ||
       changed.has('sessionId') ||
-      changed.has('turnRunning')
+      changed.has('turnRunning') ||
+      changed.has('queuedCount')
     ) {
       if (changed.has('agent') && changed.get('agent')?.id !== this.agent?.id) {
         this.chosenModel = '';
@@ -949,204 +1221,373 @@ export class TalkComposer extends LitElement {
       // otherwise the queued reply or a prompt_queued event refreshes it.
       if (
         this.sessionId &&
-        (this.turnRunning || this.agent?.control_online === false)
+        (this.turnRunning ||
+          this.agent?.control_online === false ||
+          (this.docked && this.queuedCount > 0))
       )
         void this.refreshQueue();
       else if (!this.turnRunning) this.queue = [];
     }
-    if (!changed.has('sessionId')) return;
+    if (!changed.has('sessionId')) {
+      if (
+        this.docked &&
+        (changed.has('herdr') ||
+          (changed.has('agent') && changed.get('agent')?.id !== this.agent?.id))
+      )
+        void this.loadSessionControl();
+      return;
+    }
     void this.loadSessionControl();
     // Re-emit for the new session: its pending turns, never the old one's.
     if (changed.get('sessionId') !== undefined) this.emitPending();
   }
 
-  private getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null {
-    const speechWindow = window as SpeechWindow;
-    return (
-      speechWindow.SpeechRecognition ??
-      speechWindow.webkitSpeechRecognition ??
-      null
-    );
-  }
-
   private get localSpeechRecognitionAvailable(): boolean {
-    const Recognition = this.getSpeechRecognitionConstructor();
-    if (!Recognition) return false;
-    try {
-      return 'processLocally' in new Recognition();
-    } catch {
-      return false;
-    }
+    const Recognition = speechRecognition();
+    // WebIDL attributes live on the prototype; checking there avoids
+    // building a recognizer on every render.
+    return Boolean(
+      Recognition?.prototype && 'processLocally' in Recognition.prototype
+    );
   }
 
-  private get mediaRecorderAvailable(): boolean {
+  /**
+   * The opt-in server path: this browser can record and the person holds the
+   * permission the transcription endpoint checks.
+   */
+  private get serverPathAvailable(): boolean {
     return (
-      typeof navigator !== 'undefined' &&
-      Boolean(navigator.mediaDevices?.getUserMedia) &&
-      typeof MediaRecorder !== 'undefined'
+      this.agent?.supports_voice !== false &&
+      !this.sendMessage &&
+      !this.herdr &&
+      this.liveScope === currentConsoleSession()?.cache &&
+      serverTranscriptionAllowed() &&
+      audioRecordingAvailable()
     );
+  }
+
+  private get voiceActive(): boolean {
+    return (
+      this.listening ||
+      this.recordingFallback ||
+      this.recordingStarting ||
+      this.transcribing
+    );
+  }
+
+  /** Mic button: stop whatever is running, or start browser dictation. */
+  private toggleVoice(): void {
+    if (this.transcribing) return;
+    if (this.recordingStarting) this.cancelRecording();
+    else if (this.listening) this.capture.stop();
+    else if (this.recordingFallback) void this.stopFallbackRecording();
+    else this.startListening();
   }
 
   private startListening(): void {
-    const Recognition = this.getSpeechRecognitionConstructor();
-    if (!Recognition || !this.localSpeechRecognitionAvailable) {
-      void this.startFallbackRecording();
+    this.cancelVoice();
+    this.controlError = null;
+    this.voiceError = null;
+    this.statusMessage = null;
+    if (!this.localSpeechRecognitionAvailable) {
+      // Never record without a choice: explain the server path first.
+      this.offerServer(
+        'On-device dictation is unavailable. You can type instead.'
+      );
       return;
     }
-    this.stopListening();
-    const recognition = new Recognition();
-    recognition.lang = navigator.language || 'en-US';
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    recognition.processLocally = true;
-    recognition.onresult = (event) => {
-      let finalTranscript = '';
-      let interimTranscript = '';
-      for (
-        let index = event.resultIndex;
-        index < event.results.length;
-        index += 1
-      ) {
-        const result = event.results[index];
-        const transcript = result[0]?.transcript?.trim() ?? '';
-        if (!transcript) continue;
-        if (result.isFinal) {
-          finalTranscript = `${finalTranscript} ${transcript}`.trim();
-        } else {
-          interimTranscript = `${interimTranscript} ${transcript}`.trim();
-        }
-      }
-      const transcript = finalTranscript || interimTranscript;
-      if (transcript) {
-        this.message = transcript;
-        this.lastInputMode = 'voice_transcript';
-        this.statusMessage = finalTranscript
-          ? 'Voice captured. Review or send it.'
-          : 'Listening...';
-      }
-    };
-    recognition.onerror = (event) => {
-      this.listening = false;
-      this.recognition = null;
-      if (this.mediaRecorderAvailable) {
-        this.statusMessage = 'Recording for server transcription...';
-        void this.startFallbackRecording();
-        return;
-      }
-      this.controlError = event.error
-        ? `Speech recognition failed: ${event.error}`
-        : 'Speech recognition failed.';
-    };
-    recognition.onend = () => {
-      this.listening = false;
-      this.recognition = null;
-    };
-    try {
-      recognition.start();
-      this.recognition = recognition;
-      this.recognitionStartedAt = Date.now();
-      this.listening = true;
-      this.controlError = null;
-      this.statusMessage = 'Listening...';
-    } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Unable to start microphone.';
-      this.recognition = null;
-      this.listening = false;
+    if (!browserSpeechConsent.given) {
+      this.voiceConsent = true;
+      return;
+    }
+    this.voiceBase = this.message;
+    this.capture.start();
+  }
+
+  /** The person read how browser transcription works and chose it. */
+  private acceptBrowserSpeech(): void {
+    browserSpeechConsent.give();
+    this.voiceConsent = false;
+    this.startListening();
+    this.renderRoot.querySelector<HTMLElement>('.mic')?.focus();
+  }
+
+  /**
+   * The person left the page: keep the words heard, drop a recording or a
+   * pending microphone request, send nothing and start nothing on return.
+   * A transcription already requested by Stop is left to finish.
+   */
+  private leaveVoice(): void {
+    if (this.listening) {
+      this.capture.interrupt();
+      this.statusMessage = null;
+      this.voiceError =
+        'Dictation stopped when you left the page. Review the words, or press the microphone to dictate again.';
+      return;
+    }
+    if (this.recordingFallback || this.recordingStarting) {
+      this.cancelVoice();
+      this.setMessage(this.voiceBase);
+      this.statusMessage = null;
+      this.voiceError =
+        'Recording stopped when you left the page. Nothing was sent.';
     }
   }
 
-  private stopListening(): void {
-    if (!this.recognition) {
-      this.listening = false;
+  private onVoice(snapshot: CaptureSnapshot): void {
+    const active =
+      snapshot.phase === 'starting' ||
+      snapshot.phase === 'listening' ||
+      snapshot.phase === 'stopping';
+    this.listening = active;
+    if (snapshot.phase === 'idle') return;
+    if (active && !this.recognitionStartedAt)
+      this.recognitionStartedAt = Date.now();
+    if (snapshot.phase === 'failed') {
+      this.setMessage(this.voiceBase);
+      this.recognitionStartedAt = null;
+      const copy = FAILURE_COPY[snapshot.failure ?? 'failed'];
+      if (snapshot.failure !== 'denied') this.offerServer(copy.message);
+      else {
+        this.statusMessage = null;
+        this.voiceError = copy.message;
+      }
       return;
     }
-    try {
-      this.recognition.stop();
-    } catch {
-      this.recognition.abort();
+    const spoken = joinDraft(snapshot.final, snapshot.interim);
+    if (spoken) {
+      this.setMessage(joinDraft(this.voiceBase, spoken));
+      this.lastInputMode = 'voice_transcript';
     }
-    this.recognition = null;
+    this.statusMessage =
+      snapshot.phase === 'starting'
+        ? this.startupRecovery
+          ? startupMessage(snapshot.permission)
+          : 'Allow the microphone when the browser asks. Listening starts after that.'
+        : snapshot.phase === 'listening'
+          ? 'Listening. Press the microphone again to stop.'
+          : snapshot.phase === 'stopping'
+            ? 'Finishing the last words…'
+            : spoken
+              ? 'Voice captured. Review or send it.'
+              : null;
+  }
+
+  /** Show why speech failed and, where possible, the opt-in server path. */
+  private offerServer(reason: string): void {
+    this.statusMessage = null;
+    this.voiceError = reason;
+    this.voiceOffer = this.serverPathAvailable;
+  }
+
+  /** Abort speech and any recording; late results and audio are dropped. */
+  private cancelVoice(): void {
+    this.voiceGeneration++;
+    this.capture.abort();
+    this.recording.cancel();
     this.listening = false;
+    this.recordingFallback = false;
+    this.recordingStarting = false;
+    this.transcribing = false;
+    this.voiceOffer = false;
+    this.voiceConsent = false;
+  }
+
+  private resetVoiceScope(): void {
+    if (this.voiceActive) {
+      this.setMessage(this.voiceBase);
+      this.statusMessage = null;
+    }
+    this.cancelVoice();
+    this.voiceError = null;
+  }
+
+  private cancelRecording(): void {
+    this.cancelVoice();
+    this.statusMessage = 'Recording cancelled. Nothing was sent.';
+    this.textarea?.focus();
   }
 
   private async startFallbackRecording(): Promise<void> {
-    if (!this.mediaRecorderAvailable) {
-      this.controlError =
-        'Microphone capture is not available in this browser. Type your message instead.';
+    if (!this.voiceOffer || !this.serverPathAvailable || !this.isConnected)
       return;
-    }
-    this.stopFallbackRecording();
+    this.cancelVoice();
+    const generation = this.voiceGeneration;
+    this.controlError = null;
+    this.voiceError = null;
+    this.voiceBase = this.message;
+    this.recording.onDeviceLost = () => {
+      if (generation !== this.voiceGeneration) return;
+      this.cancelVoice();
+      this.voiceError = `${FAILURE_COPY.device.message} Nothing was sent.`;
+      this.statusMessage = null;
+    };
+    this.recordingStarting = true;
+    this.renderRoot.querySelector<HTMLElement>('.mic')?.focus();
+    this.statusMessage =
+      'Allow the microphone when the browser asks. Recording starts after that.';
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      this.mediaRecorderChunks = [];
-      this.fallbackTranscriptionUnavailable = false;
-      const recorder = new MediaRecorder(stream);
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) this.mediaRecorderChunks.push(event.data);
-      };
-      recorder.onstop = () => {
-        for (const track of stream.getTracks()) track.stop();
-        void this.transcribeFallbackRecording();
-      };
-      recorder.start();
-      this.mediaRecorder = recorder;
-      this.recordingFallback = true;
-      this.recognitionStartedAt = Date.now();
-      this.statusMessage = 'Recording. Stop to transcribe.';
-      this.controlError = null;
+      await this.recording.start();
     } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Unable to start microphone.';
-      this.recordingFallback = false;
-      this.mediaRecorder = null;
-    }
-  }
-
-  private stopFallbackRecording(): void {
-    if (!this.mediaRecorder) {
-      this.recordingFallback = false;
+      if (generation !== this.voiceGeneration) return;
+      this.recordingStarting = false;
+      this.statusMessage = null;
+      this.voiceError = FAILURE_COPY[mediaFailure(error)].message;
       return;
     }
-    if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
-    this.mediaRecorder = null;
+    if (generation !== this.voiceGeneration) return;
+    this.recordingStarting = false;
+    this.recordingFallback = true;
+    this.recognitionStartedAt = Date.now();
+    this.statusMessage =
+      'Recording. Press the microphone to stop and send it for transcription.';
+  }
+
+  /** Stop the chosen recording and send it once for transcription. */
+  private async stopFallbackRecording(): Promise<void> {
+    const generation = this.voiceGeneration;
+    // Keep the recording cancellable on leave or scope loss until the
+    // recorder actually delivers its last chunk.
+    this.transcribing = true;
+    this.statusMessage = 'Finishing the recording…';
+    const audio = await this.recording.stop();
+    if (generation !== this.voiceGeneration) return;
     this.recordingFallback = false;
-  }
-
-  private async transcribeFallbackRecording(): Promise<void> {
-    if (
-      this.fallbackTranscribing ||
-      this.fallbackTranscriptionUnavailable ||
-      this.mediaRecorderChunks.length === 0
-    ) {
+    if (!this.serverPathAvailable) return this.cancelRecording();
+    if (!audio) {
+      this.transcribing = false;
+      this.voiceError = 'Nothing was recorded. Try again, or type.';
+      this.statusMessage = null;
       return;
     }
-    this.fallbackTranscribing = true;
-    this.statusMessage = 'Transcribing audio...';
+    this.statusMessage = 'Transcribing the recording…';
     try {
-      const audio = new Blob(this.mediaRecorderChunks, {
-        type: this.mediaRecorderChunks[0]?.type || 'audio/webm',
-      });
       const response = await transcribeAudio(audio, {
-        filename: 'agent-talk.webm',
+        filename: recordingFilename(audio, 'agent-talk'),
       });
-      this.message = response.text;
+      if (generation !== this.voiceGeneration) return;
+      const words = (response.text ?? '').trim();
+      if (!words) {
+        this.voiceError = 'No speech was heard in the recording.';
+        this.statusMessage = null;
+        return;
+      }
+      this.setMessage(joinDraft(this.voiceBase, words));
       this.lastInputMode = 'voice_transcript';
       this.statusMessage = 'Voice captured. Review or send it.';
     } catch (error) {
-      this.fallbackTranscriptionUnavailable = true;
-      this.controlError =
-        error instanceof Error
-          ? error.message
-          : 'Failed to transcribe recorded audio.';
+      if (generation !== this.voiceGeneration) return;
+      this.voiceError = serverFailureMessage(error);
       this.statusMessage = null;
     } finally {
-      this.fallbackTranscribing = false;
-      this.mediaRecorderChunks = [];
+      if (generation === this.voiceGeneration) this.transcribing = false;
     }
   }
 
+  /**
+   * Everything about dictation that needs a decision sits above the field,
+   * in reading order: why it stopped, then what the person may do instead.
+   */
+  private renderVoiceOffer(canRetry: boolean): unknown {
+    if (this.recordingFallback && !this.transcribing)
+      return html`<div class="voice-offer">
+        <sl-button
+          size="small"
+          data-testid="composer-voice-cancel"
+          @click=${this.cancelRecording}
+          >Cancel recording</sl-button
+        >
+      </div>`;
+    if (this.voiceConsent)
+      return html`<div class="voice-offer" data-testid="composer-voice-consent">
+        <span
+          >Your browser turns your speech into text. Talk requires on-device
+          recognition. The words appear here to edit, and nothing reaches the
+          agent until you press Send.</span
+        >
+        <sl-button
+          size="small"
+          variant="primary"
+          data-testid="composer-voice-browser"
+          @click=${() => this.acceptBrowserSpeech()}
+          >Start dictation</sl-button
+        >
+        <sl-button
+          size="small"
+          data-testid="composer-voice-type"
+          @click=${() => this.dismissVoice()}
+          >Type instead</sl-button
+        >
+      </div>`;
+    if (!this.voiceError && !this.voiceOffer) return nothing;
+    return html`<div class="voice-offer" data-testid="composer-voice-offer">
+      ${
+        this.voiceError
+          ? html`<span
+              class="error"
+              role="alert"
+              data-testid="composer-voice-reason"
+              >${this.voiceError}</span
+            >`
+          : nothing
+      }
+      ${
+        canRetry &&
+        this.capture.phase === 'failed' &&
+        this.capture.failure === 'startup'
+          ? html`<sl-button
+              size="small"
+              data-testid="composer-voice-retry"
+              @click=${() => {
+                this.startListening();
+                this.renderRoot
+                  .querySelector<HTMLElement>('.mic')
+                  ?.focus({ preventScroll: true });
+              }}
+              >Try again</sl-button
+            >`
+          : nothing
+      }
+      ${
+        this.voiceOffer && this.serverPathAvailable
+          ? html`<span
+                >Stop and transcribe sends one recording to Preloop. The
+                provider processes the audio if this account has a speech model.
+                Charges may apply. Review the words before sending.</span
+              >
+              <sl-button
+                size="small"
+                data-testid="composer-voice-server"
+                @click=${() => void this.startFallbackRecording()}
+                >Record for Preloop to transcribe</sl-button
+              >
+              <sl-button
+                size="small"
+                data-testid="composer-voice-type"
+                @click=${() => this.dismissVoice()}
+                >Type instead</sl-button
+              >`
+          : nothing
+      }
+    </div>`;
+  }
+
+  /** Close the dictation notice and return to the typed draft. */
+  private dismissVoice(): void {
+    this.voiceConsent = false;
+    this.voiceOffer = false;
+    this.voiceError = null;
+    void this.updateComplete.then(() => this.textarea?.focus());
+  }
+
   private get controlMode(): 'local' | 'remote' | 'queued' | 'offline' {
+    if (
+      this.docked &&
+      (this.sessionMode === 'local' ||
+        this.sessionMode === 'remote' ||
+        this.sessionMode === 'queued')
+    )
+      return this.sessionMode;
     return getAgentControlSessionMode(this.agent);
   }
 
@@ -1184,22 +1625,93 @@ export class TalkComposer extends LitElement {
     });
   }
 
-  private async releaseSession(): Promise<void> {
-    if (!this.agent) return;
+  private controlChanged(kind: 'claim' | 'send' | 'release'): void {
+    this.dispatchEvent(
+      new CustomEvent('talk-control-changed', {
+        detail: { kind, sessionId: this.sessionId },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  public forgetClaim(): void {
+    this.liveClaim = undefined;
+    this.releaseId = undefined;
+    this.releaseCommand = undefined;
+    if (this.attempt?.takeover && this.attempt.state === 'retry')
+      this.restoreDraft(this.attempt);
+  }
+
+  /** Hand the session back. True only once the server acknowledged it. */
+  public async release(): Promise<boolean> {
+    if (!this.agent) return false;
     this.controlError = null;
     try {
-      await sendAgentControlRelease(this.agent.id, {
-        target_session_id: this.sessionId,
-      });
+      if (this.docked && this.sessionId) {
+        if (!this.liveAllowed() || this.sending) return false;
+        const id = this.releaseId ?? newRequestId();
+        const target = this.sessionId;
+        const agent = this.agent.id;
+        let receipt;
+        if (!this.releaseId) {
+          this.releaseId = id;
+          const response = await sendAgentControlRelease(agent, {
+            target_session_id: target,
+            client_request_id: id,
+          });
+          if (this.releaseId !== id || !this.liveAllowed()) return false;
+          this.releaseCommand = response.command_id;
+          receipt = response.receipt;
+        }
+        if (!this.liveAllowed() || this.releaseId !== id) return false;
+        for (const delay of [0, 120, 300]) {
+          if (receipt && receipt.state !== 'pending') break;
+          if (delay)
+            await new Promise((resolve) => window.setTimeout(resolve, delay));
+          if (!this.liveAllowed() || this.releaseId !== id) return false;
+          receipt = await getControlReceipt(agent, target, id);
+          if (receipt === null) break;
+        }
+        if (!this.liveAllowed() || this.releaseId !== id) return false;
+        if (
+          receipt?.state !== 'confirmed' ||
+          !receipt.command_id ||
+          (this.releaseCommand && receipt.command_id !== this.releaseCommand) ||
+          receipt.action !== 'release' ||
+          receipt.target_session_id !== target
+        ) {
+          if (
+            (receipt === null && !this.releaseCommand) ||
+            (receipt &&
+              ['failed', 'expired', 'cancelled'].includes(receipt.state))
+          )
+            this.releaseId = undefined;
+          this.controlError = 'Release is unconfirmed. Check again.';
+          return false;
+        }
+        this.forgetClaim();
+      } else
+        await sendAgentControlRelease(this.agent.id, {
+          target_session_id: this.sessionId,
+        });
       this.statusMessage = 'Released. The local session can resume.';
+      this.controlChanged('release');
+      return true;
     } catch (error) {
-      this.controlError =
-        error instanceof Error ? error.message : 'Release failed';
+      if (this.docked && this.denied(error)) this.denyLive();
+      this.controlError = this.docked
+        ? 'Release is unconfirmed. Check again.'
+        : error instanceof Error
+          ? error.message
+          : 'Release failed';
+      return false;
     }
   }
 
-  private async interruptSession(): Promise<void> {
-    if (!this.agent) return;
+  /** Interrupt the current turn without releasing control. */
+  public async interrupt(): Promise<boolean> {
+    if (!this.agent) return false;
     this.controlError = null;
     try {
       await sendAgentControlCommand(this.agent.id, {
@@ -1213,10 +1725,25 @@ export class TalkComposer extends LitElement {
         },
       });
       this.statusMessage = 'Interrupt sent.';
+      return true;
     } catch (error) {
       this.controlError =
         error instanceof Error ? error.message : 'Interrupt failed';
+      return false;
     }
+  }
+
+  /** The last control error, for a host that shows it beside its button. */
+  public get lastControlError(): string | null {
+    return this.controlError;
+  }
+
+  private async releaseSession(): Promise<void> {
+    await this.release();
+  }
+
+  private async interruptSession(): Promise<void> {
+    await this.interrupt();
   }
 
   /** The control row shows (and Interrupt/Release may appear in it). */
@@ -1251,7 +1778,7 @@ export class TalkComposer extends LitElement {
   private get availableCommands(): TalkCommand[] {
     return TALK_COMMANDS.filter((command) => {
       if (command.name === 'interrupt') return this.canInterrupt;
-      if (command.name === 'release') return this.canRelease;
+      if (command.name === 'release') return !this.docked && this.canRelease;
       if (command.name === 'new')
         return this.agent?.supports_new_session !== false;
       return true;
@@ -1273,6 +1800,10 @@ export class TalkComposer extends LitElement {
       return 'Agent is working. A message is queued as the next prompt.';
     if (this.sessionId && !this.sessionDrivable)
       return 'Your message is queued as the next prompt for this session.';
+    if (this.docked && this.agent?.control_online === false)
+      return 'Offline. Your message will send when this agent reconnects.';
+    if (this.docked && this.controlMode === 'remote')
+      return 'Ready for a follow-up.';
     if (this.controlMode === 'remote') return 'You have this session';
     if (this.controlMode === 'local')
       return 'Local session. Sending takes it over.';
@@ -1326,7 +1857,27 @@ export class TalkComposer extends LitElement {
       writeHistory(sessionId, [...history, text]);
   }
 
+  private async hostedDictation(): Promise<void> {
+    const generation = this.voiceGeneration;
+    const words = await this.dictate?.();
+    if (!words || generation !== this.voiceGeneration || !this.isConnected)
+      return;
+    const draft = this.message.trim();
+    this.setMessage(draft ? `${draft} ${words}` : words);
+    this.lastInputMode = 'voice_transcript';
+  }
+
   private setMessage(text: string): void {
+    // Sending and history recall can replace a draft without an input event.
+    // A pending grant must not bring that draft back.
+    if (
+      this.startupRecovery &&
+      this.capture.phase === 'starting' &&
+      text !== this.message
+    ) {
+      this.cancelVoice();
+      this.statusMessage = null;
+    }
     this.message = text;
     this.menuIndex = 0;
     this.menuDismissed = false;
@@ -1368,7 +1919,9 @@ export class TalkComposer extends LitElement {
   private recallHistory(direction: -1 | 1): boolean {
     // A window starting a new session has no history of its own yet.
     if (!this.sessionId) return false;
-    const history = readHistory(this.sessionId);
+    const history = this.docked
+      ? this.liveHistory
+      : readHistory(this.sessionId);
     if (!history.length) return false;
     if (this.historyCursor === null) {
       // Only an empty box recalls, so Up still moves the caret in a draft.
@@ -1460,7 +2013,7 @@ export class TalkComposer extends LitElement {
   /** Retry a failed turn, keeping its place in the thread. */
   public async retry(id: string): Promise<void> {
     const found = this.pending.find((item) => item.id === id);
-    if (!found) return;
+    if (!found || found.state !== 'failed') return;
     // Route by what the server says now, not by the shape the turn had when
     // it failed: the session's mode may have been learned since.
     // A retried line is a prompt even if it once went as a note.
@@ -1503,6 +2056,406 @@ export class TalkComposer extends LitElement {
     );
   }
 
+  /** Keep drafts and request ids local to the person and the mounted target. */
+  private readonly liveScope = currentConsoleSession()?.cache;
+  private liveHistory: string[] = [];
+  private liveTimer?: number;
+  private liveClaim?: string;
+  private releaseId?: string;
+  private releaseCommand?: string;
+  @state() private attempt: LiveAttempt | null = null;
+  @state() private checking = false;
+
+  private clearLive(): void {
+    window.clearTimeout(this.liveTimer);
+    this.attempt = null;
+    this.liveHistory = [];
+    this.liveClaim = undefined;
+    this.releaseId = this.releaseCommand = undefined;
+    this.controlGeneration++;
+    this.sending = false;
+    this.checking = false;
+    this.message = '';
+    this.queue = [];
+    this.attachments = [];
+    this.dropPreviews();
+    this.statusMessage = this.controlError = null;
+  }
+
+  private liveAllowed(): boolean {
+    const session = currentConsoleSession();
+    return (
+      this.isConnected &&
+      !this.sessionEnded &&
+      session?.cache === this.liveScope &&
+      hasPermission(session?.permissions, 'control_managed_agent')
+    );
+  }
+
+  private current(attempt: LiveAttempt): boolean {
+    return (
+      this.attempt === attempt &&
+      this.liveAllowed() &&
+      this.agent?.id === attempt.agentId &&
+      this.sessionId === attempt.sessionId
+    );
+  }
+
+  private get blocked(): boolean {
+    return (
+      !!this.attempt &&
+      ['sending', 'unknown', 'retry', 'claiming'].includes(this.attempt.state)
+    );
+  }
+
+  private beginLive(text: string): void {
+    if (
+      !this.agent ||
+      !this.sessionId ||
+      this.sending ||
+      this.blocked ||
+      this.checking
+    )
+      return;
+    if (!this.liveAllowed()) return this.denyLive();
+    const voice = this.lastInputMode === 'voice_transcript';
+    const claim =
+      this.controlMode === 'local' &&
+      !this.liveClaim &&
+      !this.herdr &&
+      !this.sessionControl?.herdr &&
+      this.agent.control_online !== false &&
+      this.sessionControl?.mode === 'command';
+    const attempt: LiveAttempt = {
+      agentId: this.agent.id,
+      sessionId: this.sessionId,
+      requestId: newRequestId(),
+      consentId: newRequestId(),
+      claimId: claim ? newRequestId() : undefined,
+      takeover: this.liveClaim,
+      text,
+      attachments: [...this.attachments],
+      voice: voice
+        ? {
+            locale: navigator.language || 'en-US',
+            transcript_source: 'browser_speech_recognition',
+            duration_ms: this.recognitionStartedAt
+              ? Date.now() - this.recognitionStartedAt
+              : undefined,
+          }
+        : undefined,
+      state: 'sending',
+    };
+    this.attempt = attempt;
+    this.setMessage('');
+    this.lastInputMode = 'text';
+    this.historyCursor = null;
+    this.attachments = [];
+    this.dropPreviews();
+    this.recognitionStartedAt = null;
+    void this.submitLive(attempt);
+  }
+
+  private denied(error: unknown): boolean {
+    return (
+      error instanceof ControlRequestError &&
+      [401, 403, 404].includes(error.status)
+    );
+  }
+
+  /** Edit only after a definitive refusal or an explicit absence of a command. */
+  private restoreDraft(attempt: LiveAttempt): void {
+    if (!this.current(attempt)) return;
+    if (this.message || this.attachments.length) {
+      this.attempt = { ...attempt, state: 'retry' };
+      return;
+    }
+    this.attempt = null;
+    this.setMessage(attempt.text);
+    this.attachments = attempt.attachments;
+    this.lastInputMode = attempt.voice ? 'voice_transcript' : 'text';
+    this.focusInput();
+  }
+
+  private denyLive(): void {
+    this.clearLive();
+    this.sessionLoadFailed = true;
+    this.dispatchEvent(new CustomEvent('talk-access-lost'));
+  }
+
+  private onLiveError(error: unknown, attempt: LiveAttempt): void {
+    if (!this.current(attempt)) return;
+    if (this.denied(error)) return this.denyLive();
+    if (
+      this.sending &&
+      !attempt.commandId &&
+      error instanceof ControlRequestError &&
+      ([400, 422].includes(error.status) ||
+        [
+          'control_changed',
+          'control_unsupported',
+          'session_unavailable',
+          'control_conflict',
+        ].includes(error.code ?? ''))
+    ) {
+      if (error.code === 'control_changed') this.forgetClaim();
+      this.restoreDraft(attempt);
+      this.controlError =
+        error.code === 'control_conflict'
+          ? 'Another person has control. Your message was not sent.'
+          : 'Message not sent. Check the session and your draft.';
+      return;
+    }
+    // A timeout, broken response or admission in progress proves nothing.
+    // Only an explicit check may enable another attempt.
+    this.attempt = { ...attempt, state: 'unknown' };
+    this.controlError = null;
+  }
+
+  private async submitLive(attempt: LiveAttempt): Promise<void> {
+    if (this.sending || this.checking || !this.current(attempt)) return;
+    if (attempt.takeover && attempt.takeover !== this.liveClaim)
+      return this.restoreDraft(attempt);
+    this.sending = true;
+    this.controlError = this.statusMessage = null;
+    const { agentId, sessionId, requestId } = attempt;
+    try {
+      if (attempt.claimId) {
+        const claim = await sendAgentControlTakeover(agentId, {
+          target_session_id: sessionId,
+          client_request_id: attempt.claimId,
+        });
+        if (!this.current(attempt)) return;
+        if (!claim.command_id) throw new Error('Missing takeover id');
+        attempt.claimCommand = claim.command_id;
+        let receipt = claim.receipt;
+        // Allow a short time for an accepted takeover to be acknowledged.
+        // On any lost response, further checks require an explicit send.
+        for (const delay of [0, 120, 300]) {
+          if (receipt && receipt.state !== 'pending') break;
+          if (delay)
+            await new Promise((resolve) => window.setTimeout(resolve, delay));
+          if (!this.current(attempt)) return;
+          receipt = await getControlReceipt(
+            agentId,
+            sessionId,
+            attempt.claimId
+          );
+          if (!this.current(attempt)) return;
+          if (receipt === null) break;
+        }
+        if (
+          !receipt ||
+          receipt.action !== 'request_takeover' ||
+          receipt.target_session_id !== sessionId ||
+          receipt.command_id !== attempt.claimCommand ||
+          receipt.state !== 'confirmed'
+        ) {
+          this.attempt = { ...attempt, state: 'claiming' };
+          return;
+        }
+        this.liveClaim = attempt.takeover = receipt.command_id;
+        attempt.claimId = undefined;
+        this.controlChanged('claim');
+      }
+      if (!this.current(attempt)) return;
+      attempt.claimCommand = undefined;
+      const common = {
+        client_request_id: requestId,
+        consent_request_id: attempt.consentId,
+        target_session_id: sessionId,
+        takeover_command_id: attempt.takeover,
+        attachment_ids: attempt.attachments.map((item) => item.attachment_id),
+        metadata: { source: 'preloop_console', requested_from: 'session-case' },
+      };
+      const response = attempt.voice
+        ? await sendAgentControlVoiceTranscript(agentId, {
+            ...common,
+            transcript: attempt.text,
+            voice: attempt.voice,
+          })
+        : await sendAgentControlPrompt(agentId, {
+            ...common,
+            message: attempt.text,
+          });
+      if (!this.current(attempt)) return;
+      if (
+        !response.receipt ||
+        response.receipt.command_id !== response.command_id
+      ) {
+        // Even a partial response can establish that a command exists.
+        if (response.command_id) attempt.commandId = response.command_id;
+        throw new Error('Missing receipt');
+      }
+      this.acceptLive(attempt, response.receipt);
+    } catch (error) {
+      this.onLiveError(error, attempt);
+    } finally {
+      if (!this.attempt || this.attempt.requestId === requestId)
+        this.sending = false;
+    }
+  }
+
+  private acceptLive(attempt: LiveAttempt, receipt: AgentControlReceipt): void {
+    if (
+      receipt.target_session_id !== attempt.sessionId ||
+      !receipt.command_id ||
+      receipt.action !==
+        (attempt.claimId ? 'request_takeover' : 'send_message') ||
+      (attempt.claimId &&
+        attempt.claimCommand &&
+        receipt.command_id !== attempt.claimCommand) ||
+      (attempt.commandId && receipt.command_id !== attempt.commandId)
+    )
+      throw new Error('Unmatched receipt');
+    if (attempt.claimId) {
+      if (receipt.state === 'confirmed') {
+        this.liveClaim = attempt.takeover = receipt.command_id;
+        attempt.claimId = undefined;
+        this.controlChanged('claim');
+        this.attempt = {
+          ...attempt,
+          state: 'retry',
+          claimCommand: receipt.command_id,
+        };
+      } else if (['failed', 'cancelled', 'expired'].includes(receipt.state)) {
+        this.attempt = {
+          ...attempt,
+          state: 'retry',
+          claimId: newRequestId(),
+          claimCommand: undefined,
+        };
+      } else this.attempt = { ...attempt, state: 'claiming' };
+      return;
+    }
+    const state = receipt.state;
+    if (
+      ![
+        'pending',
+        'queued',
+        'confirmed',
+        'failed',
+        'cancelled',
+        'expired',
+        'uncertain',
+      ].includes(state)
+    )
+      throw new Error('Unrecognized receipt');
+    const next: LiveAttempt = {
+      ...attempt,
+      state,
+      commandId: receipt.command_id,
+    };
+    this.attempt = next;
+    if (state === 'cancelled') this.controlError = null;
+    if (!attempt.commandId) {
+      if (state !== 'uncertain')
+        this.liveHistory = [...this.liveHistory, attempt.text].slice(
+          -TALK_HISTORY_LIMIT
+        );
+      this.controlChanged('send');
+    }
+    if (state === 'queued' || attempt.state === 'queued')
+      void this.refreshQueue();
+    if (state === 'pending' || state === 'queued') {
+      this.liveTimer = window.setTimeout(() => {
+        if (this.current(next) && !document.hidden) void this.checkDelivery();
+      }, 2000);
+    }
+  }
+
+  /** Reconnect and Check delivery are reads only, even when no record exists. */
+  public async checkDelivery(): Promise<void> {
+    const attempt = this.attempt;
+    if (
+      !attempt ||
+      this.checking ||
+      this.sending ||
+      !['pending', 'unknown', 'claiming', 'queued', 'uncertain'].includes(
+        attempt.state
+      )
+    )
+      return;
+    if (!this.current(attempt)) return this.denyLive();
+    this.checking = true;
+    try {
+      const receipt = await getControlReceipt(
+        attempt.agentId,
+        attempt.sessionId,
+        attempt.claimId ?? attempt.requestId
+      );
+      if (!this.current(attempt)) return;
+      if (receipt !== null) this.acceptLive(attempt, receipt);
+      else if (attempt.commandId)
+        this.attempt = { ...attempt, state: 'uncertain' };
+      else if (attempt.claimId && attempt.claimCommand)
+        this.attempt = { ...attempt, state: 'claiming' };
+      else this.attempt = { ...attempt, state: 'retry' };
+    } catch (error) {
+      this.onLiveError(error, attempt);
+    } finally {
+      if (!this.attempt || this.attempt.requestId === attempt.requestId)
+        this.checking = false;
+    }
+  }
+
+  private renderReceipt() {
+    const attempt = this.attempt;
+    if (!attempt) return nothing;
+    const retry = attempt.state === 'retry';
+    const check = ['unknown', 'claiming', 'uncertain', 'pending'].includes(
+      attempt.state
+    );
+    const label: Record<LiveAttempt['state'], string> = {
+      sending: attempt.claimId ? 'Requesting control…' : 'Sending…',
+      claiming: 'Control is unconfirmed. Your message has not been sent.',
+      pending: 'Waiting for delivery confirmation.',
+      queued:
+        this.agent?.control_online === false
+          ? 'Queued until the agent reconnects.'
+          : 'Queued for delivery.',
+      confirmed: 'Delivery confirmed.',
+      failed: 'The command failed. Check the session before sending again.',
+      cancelled: 'Queued message cancelled.',
+      expired: 'The command expired.',
+      unknown: attempt.claimId
+        ? 'Control is unconfirmed. Your message has not been sent.'
+        : 'Delivery is unconfirmed. Check before retrying.',
+      uncertain:
+        'Delivery is uncertain. Check the session before sending again.',
+      retry: attempt.claimId
+        ? 'Control was not confirmed. Your message is still here.'
+        : attempt.takeover && attempt.claimCommand && !attempt.commandId
+          ? 'You have control. Your message is ready to send.'
+          : 'No send receipt found. You can retry this message.',
+    };
+    return html`<div class="receipt" data-testid="live-receipt" role="status">
+      <span>${label[attempt.state]}</span>
+      ${
+        check || retry
+          ? html`<sl-button
+              size="small"
+              ?loading=${this.checking || this.sending}
+              @click=${() => (retry ? this.submitLive(attempt) : this.checkDelivery())}
+            >
+              ${retry ? 'Retry' : attempt.claimId ? 'Check control' : 'Check delivery'}
+            </sl-button>`
+          : nothing
+      }
+      ${
+        retry && !this.message && !this.attachments.length
+          ? html`<sl-button
+              size="small"
+              data-testid="edit-unsent"
+              ?disabled=${this.sending}
+              @click=${() => this.restoreDraft(attempt)}
+              >Edit</sl-button
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
   private async send(): Promise<void> {
     const text = this.message.trim();
     if (this.sendMessage) {
@@ -1511,8 +2464,12 @@ export class TalkComposer extends LitElement {
       this.controlError = null;
       this.requestUpdate();
       try {
-        await this.sendMessage(text);
+        await this.sendMessage(
+          text,
+          this.lastInputMode === 'voice_transcript' ? 'voice' : 'typed'
+        );
         this.setMessage('');
+        this.lastInputMode = 'text';
       } catch (error) {
         this.controlError =
           error instanceof Error
@@ -1525,7 +2482,12 @@ export class TalkComposer extends LitElement {
       return;
     }
     if (!text || !this.agent || this.startingSession) return;
-    if (!getAgentControlState(this.agent).enabled) return;
+    if (
+      this.docked
+        ? !this.liveEnabled
+        : !getAgentControlState(this.agent).enabled
+    )
+      return;
     if (
       this.sessionControl?.delivery_preview?.state === 'unavailable' ||
       this.sessionControl?.reason_code === 'sidecar_update_required'
@@ -1559,6 +2521,7 @@ export class TalkComposer extends LitElement {
       return;
     }
 
+    if (this.docked && this.sessionId) return this.beginLive(text);
     const id = `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const inputMode = this.lastInputMode;
     const targetSessionId = this.sessionId ?? null;
@@ -1567,6 +2530,9 @@ export class TalkComposer extends LitElement {
     // switch) must not move the turn with it.
     const pending: PendingTalkMessage = {
       id,
+      // Bound with the target before any await: a retry reuses it, so the
+      // server answers with the first receipt instead of a second prompt.
+      requestId: newRequestId(),
       text,
       at: new Date().toISOString(),
       state: 'sending',
@@ -1619,11 +2585,15 @@ export class TalkComposer extends LitElement {
       // claim it first. Already-remote sessions skip the extra round trip.
       if (this.controlMode === 'local' && !startNewSession) {
         await this.takeOverSession(targetSessionId, startNewSession);
+        // Claimed even if the prompt below fails: Release must stay visible.
+        this.controlChanged('claim');
       }
       const response =
         inputMode === 'voice_transcript'
           ? await sendAgentControlVoiceTranscript(this.agent.id, {
               transcript: text,
+              client_request_id: turn.requestId,
+              attachment_ids: attachmentIds,
               working_directory: this.workingDirectory || undefined,
               target_session_id: targetSessionId,
               start_new_session: startNewSession,
@@ -1647,6 +2617,9 @@ export class TalkComposer extends LitElement {
                 session_mode: targetSessionId ? 'existing' : 'current',
                 start_new_session: false,
                 metadata,
+                ...(turn.requestId
+                  ? { client_request_id: turn.requestId }
+                  : {}),
                 ...(attachmentIds.length
                   ? { attachment_ids: attachmentIds }
                   : {}),
@@ -1662,6 +2635,9 @@ export class TalkComposer extends LitElement {
                     : 'current',
                 start_new_session: startNewSession,
                 metadata,
+                ...(turn.requestId
+                  ? { client_request_id: turn.requestId }
+                  : {}),
                 ...(attachmentIds.length
                   ? { attachment_ids: attachmentIds }
                   : {}),
@@ -1714,6 +2690,7 @@ export class TalkComposer extends LitElement {
         )
       );
       if (commandId) this.followCommand(id, commandId);
+      this.controlChanged('send');
       this.dispatchEvent(
         new CustomEvent(TALK_MESSAGE_SENT_EVENT, {
           detail: { response, pendingId: id },
@@ -1856,7 +2833,7 @@ export class TalkComposer extends LitElement {
     // Stop stays on screen; it is enabled only while a turn runs.
     const stopEnabled = this.turnRunning && this.canInterrupt;
     return html`<div class="control-row">
-      <span class="mode" data-testid="composer-mode">${this.modeLine}</span>
+      ${this.docked && (this.attempt || (!this.turnRunning && this.agent?.control_online && this.sessionDrivable)) ? nothing : html`<span class="mode" data-testid="composer-mode">${this.modeLine}</span>`}
       ${
         models.length
           ? html`<sl-select
@@ -1906,7 +2883,7 @@ export class TalkComposer extends LitElement {
           : nothing
       }
       ${
-        hasSession || !this.startsNewSession
+        !this.docked && (hasSession || !this.startsNewSession)
           ? html`<sl-button
               size="small"
               variant=${stopEnabled ? 'danger' : 'default'}
@@ -1920,7 +2897,7 @@ export class TalkComposer extends LitElement {
           : nothing
       }
       ${
-        this.canRelease
+        this.canRelease && !this.docked
           ? html`<sl-button
               size="small"
               @click=${() => void this.releaseSession()}
@@ -1945,7 +2922,7 @@ export class TalkComposer extends LitElement {
         (item) =>
           html`<div class="queue-item" data-testid="queued-prompt">
             <span class="queue-badge"
-              >${queuedLabel(item.position, offline)}</span
+              >${this.docked ? 'Queued #' + item.position : queuedLabel(item.position, offline)}</span
             >
             <span>${item.text}</span>
             <sl-icon-button
@@ -1996,19 +2973,34 @@ export class TalkComposer extends LitElement {
   render() {
     const state = getAgentControlState(this.agent);
     const hint = getAgentControlInstallHint(this.agent);
-    const enabled = this.sendMessage ? !this.transportDisabled : state.enabled;
+    const enabled = this.sendMessage
+      ? !this.transportDisabled
+      : this.docked
+        ? this.liveEnabled
+        : state.enabled;
     const microphoneAvailable =
       !this.sendMessage &&
+      !this.herdr &&
       this.agent?.supports_voice !== false &&
-      (this.localSpeechRecognitionAvailable || this.mediaRecorderAvailable);
-    const listening = this.listening || this.recordingFallback;
+      (this.localSpeechRecognitionAvailable || this.serverPathAvailable);
+    const live = this.startupRecovery
+      ? this.capture.phase === 'listening' || this.recordingFallback
+      : this.voiceActive;
+    const micLabel = this.recordingStarting
+      ? 'Cancel recording'
+      : this.recordingFallback
+        ? 'Stop and transcribe'
+        : this.voiceActive
+          ? 'Stop dictation'
+          : 'Dictate';
 
     const showControlRow = !this.sendMessage && this.controlRowVisible;
     const menu = this.sendMessage ? [] : this.menuCommands;
-    const accept = this.sendMessage ? '' : attachmentAccept(this.agent);
+    const accept =
+      this.sendMessage || this.herdr ? '' : attachmentAccept(this.agent);
     return html`
       ${
-        !this.sendMessage
+        !this.sendMessage && !this.docked
           ? html`<div
               class="delivery-target"
               data-testid="talk-delivery-target"
@@ -2047,7 +3039,8 @@ export class TalkComposer extends LitElement {
           : nothing
       }
       ${showControlRow && this.routingKnown ? this.renderControlRow() : nothing}
-      ${showControlRow ? this.renderQueue() : nothing}
+      ${showControlRow || this.docked ? this.renderQueue() : nothing}
+      ${this.docked ? this.renderReceipt() : nothing}
       ${this.renderAttachments()}
       ${
         menu.length
@@ -2063,11 +3056,12 @@ export class TalkComposer extends LitElement {
             ></talk-command-menu>`
           : nothing
       }
+      ${this.renderVoiceOffer(enabled && microphoneAvailable)}
       <div class="input-row">
         <sl-textarea
           data-testid="composer-input"
-          resize="auto"
-          rows="2"
+          resize=${this.dockHidden || !this.nativeSizing ? 'none' : 'auto'}
+          rows=${(this.docked && !this.dockHidden) || !this.nativeSizing ? 1 : 2}
           label=${`Message ${this.transportLabel || this.agent?.display_name || 'agent'}`}
           placeholder=${
             this.sendMessage && this.transportPlaceholder
@@ -2081,31 +3075,57 @@ export class TalkComposer extends LitElement {
           .value=${this.message}
           ?disabled=${!enabled}
           @sl-input=${(event: Event) => {
+            if (this.listening) {
+              // A manual edit takes precedence over any pending recognition.
+              this.cancelVoice();
+              this.statusMessage = 'Dictation stopped while you edited.';
+            }
             this.setMessage((event.target as HTMLTextAreaElement).value);
+            if (this.voiceActive) this.voiceBase = this.message;
             this.historyCursor = null;
-            this.lastInputMode = 'text';
+            // A reviewed, edited transcript of a hosted conversation is
+            // still dictated; clearing the field starts a typed draft.
+            if (!this.sendMessage || !this.message) this.lastInputMode = 'text';
           }}
           @keydown=${(event: KeyboardEvent) => this.handleKeydown(event)}
         ></sl-textarea>
         ${
           enabled && microphoneAvailable
             ? html`
-                <sl-tooltip content=${listening ? 'Stop' : 'Dictate'}>
+                <sl-tooltip
+                  content=${micLabel}
+                  ?disabled=${this.startupRecovery && (this.voiceConsent || !!this.voiceError)}
+                >
                   <sl-button
                     size="medium"
                     circle
-                    variant=${listening ? 'danger' : 'default'}
-                    @click=${() =>
-                      this.listening
-                        ? this.stopListening()
-                        : this.recordingFallback
-                          ? this.stopFallbackRecording()
-                          : this.startListening()}
+                    class="mic"
+                    data-testid="composer-mic"
+                    aria-label=${micLabel}
+                    aria-pressed=${live ? 'true' : 'false'}
+                    ?disabled=${this.transcribing}
+                    variant=${live ? 'danger' : 'default'}
+                    @click=${() => this.toggleVoice()}
                   >
-                    <sl-icon name=${listening ? 'mic-mute' : 'mic'}></sl-icon>
+                    <sl-icon
+                      name=${live ? 'mic-mute' : this.voiceActive ? 'stop-fill' : 'mic'}
+                    ></sl-icon>
                   </sl-button>
                 </sl-tooltip>
               `
+            : nothing
+        }
+        ${
+          enabled && this.sendMessage && this.dictate
+            ? html`<sl-button
+                size="medium"
+                circle
+                aria-label="Dictate a request"
+                data-testid="composer-dictate"
+                @click=${() => void this.hostedDictation()}
+              >
+                <sl-icon name="mic"></sl-icon>
+              </sl-button>`
             : nothing
         }
         ${
@@ -2140,7 +3160,7 @@ export class TalkComposer extends LitElement {
           variant="primary"
           data-testid="composer-send"
           ?loading=${this.sending}
-          ?disabled=${!enabled || this.startingSession || !this.message.trim()}
+          ?disabled=${!enabled || this.blocked || this.checking || this.startingSession || !this.message.trim()}
           @click=${() => void this.send()}
         >
           Send
@@ -2149,17 +3169,35 @@ export class TalkComposer extends LitElement {
 
       ${
         enabled
-          ? html`<div class="hint">
-              Enter sends. Shift+Enter adds a new line. / for
-              commands.${this.canInterrupt ? ' Esc interrupts.' : nothing}${
-                this.statusMessage ? html` · ${this.statusMessage}` : nothing
+          ? html`<div
+              class="hint"
+              ?hidden=${this.docked && !!this.attempt && !this.statusMessage}
+            >
+              ${
+                this.docked
+                  ? this.attempt
+                    ? nothing
+                    : 'Enter sends. Shift+Enter adds a line.'
+                  : html`Enter sends. Shift+Enter adds a new line. / for
+                    commands.${this.canInterrupt ? ' Esc interrupts.' : nothing}`
+              }${
+                this.statusMessage
+                  ? html`${this.docked && this.attempt ? '' : ' · '}<span
+                        role=${this.startupRecovery && this.listening ? 'status' : nothing}
+                        >${this.statusMessage}</span
+                      >`
+                  : nothing
               }
             </div>`
           : this.sendMessage
             ? this.transportNotice
               ? html`<div class="helptext">${this.transportNotice}</div>`
               : nothing
-            : this.renderDisabledHelp()
+            : this.docked
+              ? html`<div class="helptext" role="status">
+                  ${this.sessionControlFailed ? 'Could not check delivery.' : this.sessionControl ? 'Sending is unavailable for this session.' : 'Checking delivery…'}${this.sessionControlFailed ? html`<sl-button size="small" @click=${() => this.loadSessionControl()}>Retry</sl-button>` : nothing}
+                </div>`
+              : this.renderDisabledHelp()
       }
       ${this.renderEndedGuard()}
       ${

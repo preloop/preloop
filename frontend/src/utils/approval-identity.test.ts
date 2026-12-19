@@ -6,6 +6,7 @@ import {
   formatApprovalRequester,
   getApprovalRepository,
   getApprovalSource,
+  visibleApprovalArguments,
   withoutApprovalMetadata,
 } from './approval-identity';
 
@@ -69,6 +70,23 @@ describe('approval identity', () => {
         tool_args: { _preloop_source: 'claude_code' },
       })
     ).to.equal('3f2a9c14 via Claude Code');
+  });
+
+  it('preserves nested tool fields even when their names match transport metadata', () => {
+    const fields = {
+      message: { _preloop_source: 'literal' },
+      _custom: false,
+      _preloop_custom: 0,
+      optional: null,
+    };
+    const args = {
+      ...fields,
+      _preloop_source: 'transport',
+      _preloop_repository: {},
+      _preloop_sealed_args: 'held',
+    };
+    expect(visibleApprovalArguments(args)).to.deep.equal(fields);
+    expect(args._preloop_source).to.equal('transport');
   });
 
   it('keeps adapter metadata out of tool arguments', () => {

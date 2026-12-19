@@ -33,6 +33,11 @@ describe('FlowExecutionView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
+        if (url.endsWith('/auth/users/me'))
+          return new Response(
+            JSON.stringify({ permissions: ['view_flows', 'view_cost'] })
+          );
+
         if (
           url.includes('/api/v1/flows/executions/exec-1/gateway-events') &&
           method === 'GET'
@@ -2261,27 +2266,46 @@ describe('FlowExecutionView', () => {
   });
 
   it('does not treat a zero-cost gateway event as priced', async () => {
-    const element = await fixture<FlowExecutionView>(
-      html`<flow-execution-view></flow-execution-view>`
-    );
-    (element as any).gatewayEvents = [
-      {
-        execution_id: 'exec-1',
-        timestamp: '2026-08-08T10:00:00Z',
-        type: 'model_gateway_call',
-        payload: {
-          api_usage_id: 'usage-unpriced',
-          total_tokens: 5000,
+    // Only the matching gateway call supplies tokens. Neither the
+    // detail nor the metrics response establishes a measured zero.
+    fetchStub
+      .withArgs('/api/v1/flows/executions/exec-1/metrics')
+      .callsFake(async () =>
+        Response.json({
+          tool_calls: 0,
+          api_requests: 0,
+          token_usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0 },
           estimated_cost: 0,
-          outcome: 'success',
-        },
-      },
-    ];
+          has_pricing: false,
+        })
+      );
+    fetchStub
+      .withArgs(sinon.match(/\/executions\/exec-1\/gateway-events\?/))
+      .callsFake(async () =>
+        Response.json({
+          source: 'database',
+          logs: [
+            {
+              execution_id: 'exec-1',
+              timestamp: '2026-03-09T10:01:00Z',
+              type: 'model_gateway_call',
+              payload: {
+                api_usage_id: 'usage-unpriced',
+                total_tokens: 5000,
+                estimated_cost: 0,
+                outcome: 'success',
+              },
+            },
+          ],
+        })
+      );
 
-    (element as any).applyGatewayMetricsFromEvents();
-
-    expect((element as any).totalTokens).to.equal(5000);
-    expect((element as any).hasPricing).to.equal(false);
+    const element = await load('exec-1');
+    await waitUntil(() => element['gatewayEventsLoaded']);
+    await element.updateComplete;
+    expect(element['totalTokens']).to.equal(5000);
+    expect(element['hasPricing']).to.equal(false);
+    expect(stripValue(element, 'strip-cost')).to.equal('Not priced');
   });
 
   describe('wave 7 review fixes', () => {
@@ -2800,6 +2824,8 @@ describe('FlowExecutionView', () => {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
+      if (url.endsWith('/auth/users/me'))
+        return json({ permissions: ['view_flows', 'view_cost'] });
       if (url.includes('/flows/executions/exec-cost/gateway-events')) {
         return json({
           logs: [gatewayEvent('usage-a'), gatewayEvent('usage-b')],

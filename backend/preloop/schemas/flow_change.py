@@ -314,6 +314,11 @@ class HumanProposalReview(ProposalReceipt):
     """Review document and durable human decision returned by the console API."""
 
     status: ReviewStatus
+    current_revision: int | None = None
+    source_name: str | None = None
+    source_revision: int | None = None
+    can_apply: bool = False
+    samples: list[dict[str, Any]] = Field(default_factory=list)
     flow_name: str | None = None
     note: str | None
     created_at: datetime

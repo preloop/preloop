@@ -1,0 +1,424 @@
+"""Account-local projections and atomic writes for the rule editor."""
+
+from collections.abc import Sequence
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import String, and_, case, func, or_, select, true, update
+from sqlalchemy.orm import Session
+
+from preloop.models import models
+from preloop.models.crud import access_request, console_inbox, tool_inventory
+from preloop.models.crud.owner_consent import visible_approval
+from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
+
+
+def _visible_rules(db: Session, user: models.User, *, routing: bool) -> Any:
+    """Share the exact visibility and assignment predicate across both directories."""
+    c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
+    w = models.ApprovalWorkflow
+    name = func.coalesce(func.nullif(r.description, ""), c.tool_name)
+    server = func.coalesce(s.name, c.tool_source)
+    fields = [
+        r.id,
+        name.label("name"),
+        r.action,
+        r.priority,
+        r.is_enabled,
+        c.tool_name,
+        c.tool_source,
+        c.mcp_server_id,
+        c.id.label("config_id"),
+        server.label("source"),
+        c.managed_agent_id,
+    ]
+    query = (
+        select(*fields)
+        .select_from(r)
+        .join(c, c.id == r.tool_configuration_id)
+        .outerjoin(s, s.id == c.mcp_server_id)
+        .where(
+            r.account_id == user.account_id,
+            c.account_id == user.account_id,
+            or_(
+                c.mcp_server_id.is_(None),
+                and_(
+                    s.account_id == user.account_id, tool_inventory._visible(db, user)
+                ),
+            ),
+        )
+    )
+    if not routing:
+        return query
+
+    # As in the policy evaluator, resolve the pin before joining its name.
+    # An inaccessible pin must never turn into a different workflow.
+    fallback = (
+        select(w.id)
+        .where(w.account_id == user.account_id, w.is_default.is_(True))
+        .limit(1)
+        .correlate(None)
+        .scalar_subquery()
+    )
+    hold = r.action == "require_approval"
+    flow = func.coalesce(r.approval_workflow_id, c.approval_workflow_id, fallback)
+    return query.outerjoin(
+        w, and_(hold, w.id == flow, w.account_id == user.account_id)
+    ).add_columns(
+        w.name.label("workflow"),
+        w.id.label("workflow_id"),
+        case(
+            (~hold, None),
+            (flow.is_(None), "missing"),
+            (w.id.is_(None), "unavailable"),
+            (r.approval_workflow_id.is_not(None), "rule"),
+            (c.approval_workflow_id.is_not(None), "tool"),
+            else_="account",
+        ).label("workflow_source"),
+    )
+
+
+def workflow_usage(db: Session, user: models.User) -> dict[str, tuple[int, list[str]]]:
+    """Count linkable holds, with at most twenty permitted examples per route."""
+    rows = _visible_rules(db, user, routing=True).subquery()
+    key = rows.c.workflow_id
+    ranked = (
+        select(
+            key,
+            rows.c.name,
+            func.count().over(partition_by=key).label("total"),
+            func.row_number()
+            .over(partition_by=key, order_by=(rows.c.name, rows.c.id))
+            .label("position"),
+        )
+        .where(key.is_not(None))
+        .subquery()
+    )
+    usage: dict[str, tuple[int, list[str]]] = {}
+    for row in db.execute(
+        select(ranked).where(ranked.c.position <= 20).order_by(ranked.c.position)
+    ):
+        usage.setdefault(str(row.workflow_id), (row.total, []))[1].append(row.name)
+    return usage
+
+
+def rule_index(
+    db: Session,
+    user: models.User,
+    *,
+    count: bool,
+    q: str = "",
+    source: str = "",
+    scope: str = "",
+    state: str = "",
+    action: str = "",
+    workflow: str = "",
+    sort: str = "name",
+    cursor: str | None = None,
+    limit: int = 50,
+    cases: bool = False,
+    routing: bool = False,
+) -> dict[str, Any]:
+    """Seek in the authorized rules, counting against the same filters."""
+    c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
+    w = models.ApprovalWorkflow
+    server = func.coalesce(s.name, c.tool_source)
+    query = _visible_rules(db, user, routing=routing)
+    filters = []
+    if q:
+        filters.append(
+            or_(
+                *(
+                    column.icontains(q, autoescape=True)
+                    for column in (
+                        c.tool_name,
+                        r.description,
+                        server,
+                        r.condition_expression,
+                    )
+                )
+            )
+        )
+    if scope:
+        filters.append(
+            or_(
+                c.id.cast(String) == scope,
+                c.tool_name == scope,
+                r.id.cast(String) == scope,
+                c.managed_agent_id.cast(String) == scope,
+            )
+        )
+    if source:
+        filters.append(
+            or_(c.tool_source == source, c.mcp_server_id.cast(String) == source)
+        )
+    if state:
+        filters.append(r.is_enabled.is_(state == "on"))
+    if action:
+        filters.append(r.action == action)
+    if workflow and routing:
+        filters.append(
+            or_(
+                w.name.icontains(workflow, autoescape=True),
+                w.id.cast(String) == workflow,
+            )
+        )
+    filtered = query.where(*filters)
+    if count:
+        total = db.scalar(select(func.count()).select_from(query.subquery()))
+        return {
+            "total": total,
+            "matched": db.scalar(select(func.count()).select_from(filtered.subquery()))
+            if filters
+            else total,
+        }
+    rows = filtered.subquery()
+    result = tool_inventory.page(
+        db,
+        rows,
+        sort=sort,
+        cursor=cursor,
+        limit=limit,
+        columns={
+            "name": func.lower(func.left(rows.c.name, 240), type_=String),
+            "source": rows.c.source,
+            "order": rows.c.priority,
+            "action": rows.c.action,
+        },
+    )
+    if cases and result["items"]:
+        ids = [str(row["id"]) for row in result["items"]]
+        latest = case_links(db, user, ids)
+        for row in result["items"]:
+            row["case"] = latest.get(str(row["id"]))
+    return result
+
+
+def case_links(
+    db: Session, user: models.User, ids: list[str], *, first: bool = False
+) -> dict[str, Any]:
+    """Link actual approval snapshots only, without looking at arguments."""
+    a = models.ApprovalRequest
+    key = a.rule_context["rule_id"].as_string()
+    query = (
+        select(key, a.id, a.requested_at)
+        .where(
+            a.account_id == user.account_id,
+            key.in_(ids),
+            a.item_kind.is_(None),
+            visible_approval(None),
+            console_inbox._routed(db, user),
+        )
+        .distinct(key)
+        .order_by(key, a.requested_at if first else a.requested_at.desc(), a.id)
+    )
+    return {k: dict(id=i, time=t) for k, i, t in db.execute(query)}
+
+
+def routes(db: Session, user: models.User) -> list[dict[str, Any]]:
+    """One visible route per upstream identity. Never read credentials."""
+    _, inventory = tool_inventory._routes(db, user, None, False)
+    t = models.MCPTool
+    query = (
+        select(inventory, t.input_schema, t.updated_at)
+        .join(t, t.id == inventory.c.id)
+        .order_by(inventory.c.id)
+    )
+    return [dict(row) for row in db.execute(query).mappings()]
+
+
+def configuration_rows(
+    db: Session, account_id: UUID, *, lock: bool = False
+) -> tuple[list[models.ToolConfiguration], list[models.ToolAccessRule]]:
+    """Read the ordered scope once. Lock configurations before their rules."""
+    c, r = models.ToolConfiguration, models.ToolAccessRule
+    configs = (
+        select(c)
+        .where(c.account_id == account_id, c.managed_agent_id.is_(None))
+        .order_by(c.id)
+    )
+    rules = select(r).where(r.account_id == account_id).order_by(r.priority, r.id)
+    if lock:
+        configs = configs.with_for_update().execution_options(populate_existing=True)
+        rules = rules.with_for_update().execution_options(populate_existing=True)
+    return list(db.scalars(configs)), list(db.scalars(rules))
+
+
+def workflows(
+    db: Session, account_id: UUID, *, lock: bool = False
+) -> list[models.ApprovalWorkflow]:
+    """Resolve only workflows belonging to this account."""
+    w = models.ApprovalWorkflow
+    query = select(w).where(w.account_id == account_id).order_by(w.id)
+    if lock:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return list(db.scalars(query))
+
+
+def dependencies(db: Session, account_id: UUID) -> dict[UUID, list[str]]:
+    """Include explicit routes and tool defaults inherited by approval rules."""
+    c, r = models.ToolConfiguration, models.ToolAccessRule
+    result: dict[UUID, list[str]] = {}
+    for workflow, label in db.execute(
+        select(c.approval_workflow_id, c.tool_name).where(
+            c.account_id == account_id, c.approval_workflow_id.is_not(None)
+        )
+    ):
+        if workflow is not None:
+            result.setdefault(workflow, []).append(label)
+    for workflow, label in db.execute(
+        select(r.approval_workflow_id, func.coalesce(r.description, c.tool_name))
+        .join(c, c.id == r.tool_configuration_id)
+        .where(
+            r.account_id == account_id,
+            c.account_id == account_id,
+            r.approval_workflow_id.is_not(None),
+        )
+    ):
+        if workflow is not None:
+            result.setdefault(workflow, []).append(label)
+    return result
+
+
+def replace_bindings(db: Session, account_id: UUID, old: UUID, new: UUID) -> None:
+    """Stage both forms of explicit tool routing before deleting a workflow."""
+    for model in (models.ToolAccessRule, models.ToolConfiguration):
+        db.execute(
+            update(model)
+            .where(model.account_id == account_id, model.approval_workflow_id == old)
+            .values(approval_workflow_id=new)
+        )
+
+
+def stage_rule(
+    db: Session,
+    account_id: UUID,
+    target: dict[str, Any],
+    ordered: Sequence[models.ToolAccessRule],
+    draft: models.ToolAccessRule,
+    existing: models.ToolAccessRule | None,
+    *,
+    remove: bool,
+) -> UUID:
+    """Stage exactly the reviewed order without committing intermediate tools."""
+    config = target["config"]
+    if not config:
+        config, created = get_or_create_tool_configuration_sync(
+            db,
+            values={
+                "account_id": account_id,
+                "tool_name": target["name"],
+                "tool_source": target["source"],
+                "mcp_server_id": target.get("server_id"),
+                "upstream_name": target.get("upstream"),
+                "is_enabled": target["default_enabled"],
+            },
+        )
+        if not created:
+            raise ValueError("A configuration changed. Review matches again.")
+    if remove:
+        if not existing:
+            raise ValueError("Rule unavailable.")
+        db.delete(existing)
+    for priority, rule in enumerate(ordered):
+        if rule is draft:
+            if existing is None:
+                draft.tool_configuration_id = config.id
+                db.add(draft)
+            else:
+                for key in (
+                    "description",
+                    "action",
+                    "condition_expression",
+                    "condition_type",
+                    "approval_workflow_id",
+                    "is_enabled",
+                ):
+                    setattr(existing, key, getattr(draft, key))
+                rule = existing
+        rule.priority = priority
+    db.flush()
+    return draft.id
+
+
+def routed_case(
+    db: Session, user: models.User, case_id: UUID, *, reviewer: bool = False
+) -> models.ApprovalRequest | None:
+    """Exclude private consent, questions and requests routed elsewhere."""
+    a = models.ApprovalRequest
+    return db.scalar(
+        select(a).where(
+            a.id == case_id,
+            a.account_id == user.account_id,
+            a.item_kind.is_(None),
+            a.tool_name != "ask_user",
+            visible_approval(None),
+            true() if reviewer else console_inbox._routed(db, user),
+        )
+    )
+
+
+def proposal(
+    db: Session, user: models.User, case_id: UUID, *, submit: str | None = None
+) -> models.AccessRequest | None:
+    """Coalesce retries under the account lock. A proposal can never grant access."""
+    r = models.AccessRequest
+    if submit:
+        access_request.lock_account(db, user.account_id)
+    row = db.scalar(
+        select(r).where(
+            r.requester_id == user.id,
+            r.account_id == user.account_id,
+            r.case_id == case_id,
+            r.state == "proposed",
+        )
+    )
+    if row is None and submit:
+        row = r(
+            account_id=user.account_id,
+            requester_id=user.id,
+            case_id=case_id,
+            tool_name=submit,
+            state="proposed",
+            reason="Review a hold for future calls to this tool.",
+        )
+        db.add(row)
+        db.flush()
+        access_request._notify(db, row, user.id)
+    return row
+
+
+def locked_account(db: Session, user: models.User) -> models.Account:
+    """Refresh the scope under the shared account write lock."""
+    account = models.Account
+    return db.scalars(
+        select(account)
+        .where(account.id == user.account_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one()
+
+
+def agents(db: Session, account_id: UUID) -> list[tuple[UUID, str]]:
+    """Resolve account-local names for governance defaults and exceptions."""
+    agent = models.ManagedAgent
+    return [
+        (key, label)
+        for key, label in db.execute(
+            select(agent.id, agent.display_name)
+            .where(agent.account_id == account_id)
+            .order_by(agent.display_name, agent.id)
+        )
+    ]
+
+
+def close_proposal(
+    db: Session, row: models.AccessRequest, user: models.User, *, withdraw: bool
+) -> None:
+    """Record a review without granting access or changing the original case."""
+    if row.state != "proposed" or (row.requester_id == user.id) != withdraw:
+        raise ValueError("This proposal is no longer available.")
+    row.state = "proposal_withdrawn" if withdraw else "proposal_reviewed"
+    row.revision += 1
+    row.decided_by = user.id
+    access_request._notify(db, row, user.id)

@@ -1,20 +1,45 @@
 """Endpoints for detecting dependencies between issues."""
 
+import asyncio
+import json
 import logging
 from datetime import datetime
-import asyncio
+from typing import Any
+from uuid import UUID
 
+import openai
 from fastapi import APIRouter, Depends, HTTPException
-
+from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from preloop.models.models.user import User
+from preloop.api.auth import get_current_active_user
+from preloop.api.common import (
+    get_tracker_client,
+    load_dependencies_prompts_config,
+)
+from preloop.api.loop_safety import run_db_off_loop
+from preloop.config import Settings, get_settings
 from preloop.models.crud import (
     CRUDIssue,
     crud_ai_model,
-    crud_issue_set,
     crud_issue_relationship,
+    crud_issue_set,
+)
+from preloop.models.crud.issue import (
+    dependency_cycle,
+    lock_project_links,
+    verified_dependency,
+)
+from preloop.models.db.session import get_db_session as get_db
+from preloop.models.models.issue import Issue
+from preloop.models.models.user import User
+from preloop.schemas.issue_dependency import (
+    CommitDependenciesRequest,
+    DependencyPair,
+    DependencyRequest,
+    DependencyResponse,
+    ExtendScanRequest,
 )
 from preloop.services.aux_model_retry import call_with_aux_retry
 from preloop.services.model_credentials import (
@@ -23,36 +48,43 @@ from preloop.services.model_credentials import (
     resolve_model_call_credentials,
 )
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
-from preloop.models.db.session import get_db_session as get_db
-from preloop.models.models.issue import Issue
-from preloop.api.auth import get_current_active_user
-import json
-import openai
+from preloop.sync.exceptions import TrackerError
+from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
-from preloop.config import get_settings, Settings
-from preloop.api.common import (
-    get_tracker_client,
-    load_dependencies_prompts_config,
-)
-from preloop.schemas.issue_dependency import (
-    CommitDependenciesRequest,
-    DependencyRequest,
-    DependencyResponse,
-    ExtendScanRequest,
-    DependencyPair,
-)
+from .issues import provider_key, require_check_scope, reviewed_issue
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+work_router = APIRouter()
 crud_issue = CRUDIssue(Issue)
+
+
+def _check_scan(
+    request: DependencyRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> None:
+    """Reject missing, hidden or cross-project inputs before a model call."""
+    require_check_scope(db, current_user, request.issue_ids)
+
+
+def _check_extension(
+    request: ExtendScanRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> None:
+    """Limit additional model input to the original visible project."""
+    require_check_scope(db, current_user, request.issue_ids)
 
 
 @router.post(
     "/issue-dependencies/detect",
+    dependencies=[Depends(_check_scan)],
     response_model=DependencyResponse,
     tags=["Issues", "AI"],
     summary="Detect dependencies between a list of issues using an AI model.",
 )
+@require_permission("view_issues")
 def detect_issue_dependencies(
     request: DependencyRequest,
     db: Session = Depends(get_db),
@@ -281,6 +313,7 @@ def detect_issue_dependencies(
     tags=["Issues"],
     summary="Commit a list of issue dependencies.",
 )
+@require_permission("edit_issues")
 async def commit_issue_dependencies(
     request: CommitDependenciesRequest,
     db: Session = Depends(get_db),
@@ -387,10 +420,12 @@ async def commit_issue_dependencies(
 
 @router.post(
     "/issue-dependencies/extend",
+    dependencies=[Depends(_check_extension)],
     response_model=DependencyResponse,  # Assuming it returns a similar response
     tags=["Issues", "AI"],
     summary="Extend the dependency scan for a specific issue.",
 )
+@require_permission("view_issues")
 def extend_dependency_scan(
     request: ExtendScanRequest,
     db: Session = Depends(get_db),
@@ -596,3 +631,134 @@ def extend_dependency_scan(
         raise HTTPException(
             status_code=500, detail=f"Error processing AI model response: {e}"
         )
+
+
+class ReviewedLink(BaseModel):
+    """The selected direction and versions shown in the confirmation."""
+
+    source: UUID
+    target: UUID
+    source_revision: datetime
+    target_revision: datetime
+
+
+async def provider_link(
+    client: Any, source: Issue, target: Issue, *, create: bool = False
+) -> bool:
+    """Read or create a directed block. An ordinary reference isn't a block."""
+    provider = source.tracker.tracker_type
+    if provider == "github":
+        # GitHub accepts writes on the dependent and lists blocks on the source.
+        issues = f"repos/{source.project.slug}/issues"
+        if create:
+            await client._request(
+                "POST",
+                f"{issues}/{provider_key(target)}/dependencies/blocked_by",
+                {"issue_id": int(source.external_id)},
+            )
+            return True
+        rows = await client._make_request(
+            f"{issues}/{provider_key(source)}/dependencies/blocking"
+        )
+        return any(str(row["id"]) == str(target.external_id) for row in rows)
+    if provider == "gitlab":
+        project = await client._make_request(
+            client.gl.projects.get, source.project.identifier
+        )
+        issue = await client._make_request(project.issues.get, provider_key(source))
+        if create:
+            await client._make_request(
+                issue.links.create,
+                {
+                    "target_project_id": source.project.identifier,
+                    "target_issue_iid": provider_key(target),
+                    "link_type": "blocks",
+                },
+            )
+            return True
+        links = await client._make_request(issue.links.list, all=True)
+        return any(
+            str(link.project_id) == source.project.identifier
+            and str(link.iid) == provider_key(target)
+            and link.link_type == "blocks"
+            for link in links
+        )
+    if provider == "jira":
+        if create:
+            await client._make_request(
+                "POST",
+                "issueLink",
+                json_data={
+                    "type": {"name": "Blocks"},
+                    "inwardIssue": {"key": source.key},
+                    "outwardIssue": {"key": target.key},
+                },
+            )
+            return True
+        data = await client._make_request(
+            "GET", f"issue/{source.key}", params={"fields": "issuelinks"}
+        )
+        return any(
+            link.get("outwardIssue", {}).get("key") == target.key
+            and link.get("type", {}).get("outward", "").lower() == "blocks"
+            for link in data["fields"]["issuelinks"]
+        )
+    raise HTTPException(422, "This provider cannot verify directed links.")
+
+
+async def verify_link(db: Session, user: User, body: ReviewedLink) -> str:
+    """Commit a suggestion only after a provider read confirms its direction."""
+    if body.source == body.target:
+        raise HTTPException(422, "An issue cannot block itself.")
+    source = reviewed_issue(db, user, body.source, body.source_revision)
+    target = reviewed_issue(db, user, body.target, body.target_revision)
+    if source.project_id != target.project_id:
+        raise HTTPException(422, "Choose a valid target in this project.")
+    client = await get_tracker_client(
+        source.project.organization_id, source.project_id, db, user
+    )
+    await run_db_off_loop(lambda: lock_project_links(db, source.project_id))
+    link = crud_issue_relationship.get_by_source_target_type(
+        db,
+        source_issue_id=str(body.source),
+        target_issue_id=str(body.target),
+        type="depends_on",
+    )
+    if not link:
+        link = crud_issue_relationship.get_by_source_target_type(
+            db,
+            source_issue_id=str(body.source),
+            target_issue_id=str(body.target),
+            type="blocks",
+        )
+    if not link:
+        raise HTTPException(409, "The suggestion changed. Review again.")
+    if link.is_committed or link.comes_from_tracker:
+        return "confirmed"
+    if dependency_cycle(db, source, target) or await provider_link(
+        client, target, source
+    ):
+        raise HTTPException(409, "This link would create a cycle.")
+    if not await provider_link(client, source, target):
+        await provider_link(client, source, target, create=True)
+        if not await provider_link(client, source, target):
+            raise HTTPException(409, "Could not confirm the update. Refresh.")
+    verified_dependency(db, link)
+    return "confirmed"
+
+
+@work_router.post("/work/link")
+@require_permission("edit_issues")
+def commit_reviewed_link(
+    body: ReviewedLink,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, str]:
+    """One response per pair lets a batch retry only missing links."""
+    from preloop.tools.utils import run_async
+
+    ensure_permission_in_oss(db, current_user, "edit_issues")
+    try:
+        return {"status": run_async(verify_link(db, current_user, body))}
+    except (TrackerError, ValueError, KeyError, NotImplementedError) as exc:
+        raise HTTPException(502, "Could not confirm the update. Refresh.") from exc

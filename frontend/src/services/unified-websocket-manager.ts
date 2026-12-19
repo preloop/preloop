@@ -12,6 +12,7 @@
 import { MessageRouter } from './message-router';
 import { getVisitorId } from './visitor-id';
 import { debugLog } from '../utils/debug';
+import { isTokenRefresh, tokenSubject } from '../api';
 
 export enum ConnectionState {
   DISCONNECTED = 'disconnected',
@@ -36,15 +37,28 @@ export class UnifiedWebSocketManager {
   private heartbeatInterval: number | null = null;
   private sessionId: string | null = null;
 
-  private authChangeHandler = (): void => {
-    if (this.state === ConnectionState.CONNECTED) {
-      const token = localStorage.getItem('accessToken');
-      if (token) {
-        this.send({ type: 'authenticate', token });
-        debugLog('Sent authentication message (auth-change)');
-      }
-    }
+  // The server answers authenticate messages in order. An earlier reply
+  // can still be in flight when another tab switches memberships again.
+  private pendingAuthentications = 0;
+  private authenticatedSubject: string | null = null;
+
+  private authChangeHandler = (event: Event): void => {
+    if (!isTokenRefresh(event)) this.authenticatedSubject = null;
+    if (this.state === ConnectionState.CONNECTED) this.authenticate();
   };
+
+  /** Renew topic permissions after a navigation access revision. */
+  refreshPermissions(): void {
+    this.authenticatedSubject = null;
+    if (this.state === ConnectionState.CONNECTED) this.authenticate();
+  }
+
+  private authenticate(): void {
+    const token = localStorage.getItem('accessToken');
+    if (token && this.send({ type: 'authenticate', token })) {
+      this.pendingAuthentications++;
+    }
+  }
 
   constructor() {
     this.router = new MessageRouter();
@@ -130,13 +144,20 @@ export class UnifiedWebSocketManager {
       const url = `${protocol}://${host}/api/v1/ws/unified?${params.toString()}`;
 
       // Create WebSocket connection
-      this.ws = new WebSocket(url);
-
-      // Setup event handlers
-      this.ws.onopen = this.handleOpen.bind(this);
-      this.ws.onmessage = this.handleMessage.bind(this);
-      this.ws.onclose = this.handleClose.bind(this);
-      this.ws.onerror = this.handleError.bind(this);
+      const socket = new WebSocket(url);
+      this.ws = socket;
+      this.pendingAuthentications = 0;
+      this.authenticatedSubject = null;
+      socket.onopen = () => {
+        if (this.ws === socket) this.handleOpen();
+      };
+      socket.onmessage = (event) => {
+        if (this.ws === socket) this.handleMessage(event);
+      };
+      socket.onclose = (event) => {
+        if (this.ws === socket) this.handleClose(event);
+      };
+      socket.onerror = this.handleError.bind(this);
     } catch (error) {
       console.error('Failed to create WebSocket connection:', error);
       this.scheduleReconnect();
@@ -206,11 +227,7 @@ export class UnifiedWebSocketManager {
     this.setState(ConnectionState.CONNECTED);
 
     // Authenticate via message if we have a token
-    const token = localStorage.getItem('accessToken');
-    if (token) {
-      this.send({ type: 'authenticate', token });
-      debugLog('Sent authentication message');
-    }
+    this.authenticate();
 
     this.syncServerSubscriptions();
 
@@ -235,6 +252,18 @@ export class UnifiedWebSocketManager {
       }
 
       // Handle authentication response
+      if (message.type === 'authenticated' || message.type === 'auth_error') {
+        if (
+          this.pendingAuthentications &&
+          --this.pendingAuthentications === 0
+        ) {
+          this.authenticatedSubject =
+            message.type === 'authenticated'
+              ? (message.user?.id ?? null)
+              : null;
+        }
+      }
+
       if (message.type === 'authenticated') {
         debugLog(`Authenticated as: ${message.user?.username}`);
         this.syncServerSubscriptions();
@@ -274,6 +303,23 @@ export class UnifiedWebSocketManager {
         this.send({ type: 'pong' });
         return;
       }
+
+      // Storage can change before this document receives the storage event.
+      // Check before routing, including wildcard and classic subscribers.
+      if (
+        (message.topic === 'approvals' ||
+          message.type?.startsWith('approval_') ||
+          message.type === 'model_gateway_call' ||
+          message.type === 'token_usage_update' ||
+          message.type === 'budget_update' ||
+          message.type === 'budget_health_updated' ||
+          (message.type === 'milestone' &&
+            message.payload?.milestone === 'tree_stopped')) &&
+        (!this.authenticatedSubject ||
+          this.authenticatedSubject !==
+            tokenSubject(localStorage.getItem('accessToken')))
+      )
+        return;
 
       // Route message to subscribers
       this.router.route(message);

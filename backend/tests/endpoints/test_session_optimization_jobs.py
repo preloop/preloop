@@ -2,23 +2,37 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import Mock, patch
+from uuid import UUID
 
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import literal
+from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import (
     crud_account,
+    crud_ai_model,
+    crud_managed_agent,
     crud_optimization_job,
     crud_runtime_session,
+    crud_runtime_session_activity,
+    crud_runtime_session_optimization_action,
 )
 from preloop.models.models.optimization_job import (
     OptimizationJob,
     OptimizationJobStatus,
 )
 from preloop.schemas.gateway_usage import (
+    GatewayTokenUsage,
+    RuntimeSessionOptimizationActionSpec,
     RuntimeSessionOptimizationRequest,
     RuntimeSessionOptimizationResponse,
+    RuntimeSessionOptimizationSuggestion,
 )
 from preloop.services.session_optimization import SessionOptimizationService
 from preloop.services.session_optimization_jobs import (
@@ -413,3 +427,432 @@ class TestLegacyInlineEndpoint:
             .count()
             == 0
         )
+
+
+def record_call(db: "Session", session: "models.RuntimeSession", role: str) -> str:
+    """Store a synthetic request without contacting a model."""
+    row = crud_runtime_session_activity.log_model_gateway_call(
+        db,
+        account_id=session.account_id,
+        runtime_session_id=session.id,
+        status="success",
+        metadata={
+            "prompt_tokens": 400,
+            "completion_tokens": 100,
+            "total_tokens": 500,
+            "request": {
+                "model": "sample",
+                "messages": [{"role": role, "content": "Check the change"}],
+                "tools": [{"name": "lookup"}],
+            },
+        },
+    )
+    return str(row.id)
+
+
+def test_frozen_selection(
+    cost_client: "TestClient",
+    db_session: "Session",
+    runtime_session: "models.RuntimeSession",
+    no_dispatch: "Mock",
+) -> None:
+    """A read is free, even on a miss, and later calls cannot move the end."""
+    url = jobs_url(runtime_session.id).removesuffix("/jobs") + "/scope"
+    record_call(db_session, runtime_session, "user")
+    record_call(db_session, runtime_session, "system")
+    response = cost_client.post(url, json={"sources": ["user"]})
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["total"] == 2
+    assert data["requests"] == 1
+    assert not data["result"] and not data["active_job"]
+    record_call(db_session, runtime_session, "user")
+    again = cost_client.post(url, json=data["selection"]).json()
+    assert again["total"] == 2
+    assert again["key"] == data["key"]
+    changed = cost_client.post(url, json={"sources": ["user"]}).json()
+    assert changed["total"] == 3 and changed["requests"] == 2
+    assert changed["key"] != data["key"]
+    assert cost_client.post(url, json={"sources": []}).status_code == 422
+    no_dispatch.assert_not_called()
+
+
+def test_scope_names_the_range_fault_and_the_size_limit(
+    cost_client: "TestClient",
+    db_session: "Session",
+    runtime_session: "models.RuntimeSession",
+    no_dispatch: "Mock",
+) -> None:
+    """A refused range says why, and a large one says how far it may reach."""
+    url = jobs_url(runtime_session.id).removesuffix("/jobs") + "/scope"
+    for _ in range(5):
+        record_call(db_session, runtime_session, "user")
+    whole = cost_client.post(url, json={}).json()
+    assert whole["total"] == 5 and whole["too_large"] is False
+    assert whole["fits_through"] is None
+    past = cost_client.post(url, json={"first": 1, "through": 9})
+    assert past.status_code == 422
+    assert past.json()["detail"] == "This session has 5 turns."
+    reversed_range = cost_client.post(url, json={"first": 4, "through": 2})
+    assert reversed_range.status_code == 422
+    assert reversed_range.json()["detail"] == "From must not be after Through."
+    # Give each request a fixed weight, independent of other sessions or
+    # metadata backfills, while exercising the actual running sum in SQL.
+    crud_module = sys.modules[type(crud_runtime_session_activity).__module__]
+    with patch.object(
+        crud_runtime_session_activity,
+        "metadata_size_expression",
+        return_value=literal(100),
+    ):
+        with patch.object(crud_module, "MAX_ANALYSIS_BYTES", 200):
+            large = cost_client.post(url, json={"first": 2}).json()
+            assert large["too_large"] is True
+            assert large["fits_through"] == 3
+            fits = cost_client.post(url, json={"first": 2, "through": 3}).json()
+            assert fits["too_large"] is False
+        with patch.object(crud_module, "MAX_ANALYSIS_BYTES", 50):
+            alone = cost_client.post(url, json={"first": 2}).json()
+            assert alone["too_large"] is True and alone["fits_through"] == 1
+    no_dispatch.assert_not_called()
+
+
+@pytest.fixture
+def analysis_models(
+    db_session: Session, test_user: models.User, isolate_system_ai_models: None
+) -> list[models.AIModel]:
+    """Two eligible models, an uncredentialed model and a speech model."""
+    return [
+        crud_ai_model.create(
+            db_session,
+            obj_in=dict(
+                account_id=test_user.account_id,
+                name=name,
+                model_identifier=name,
+                provider_name="example",
+                is_default=name == "sample",
+                meta_data={
+                    "provider_runtime": {"ambient_credentials": name != "unavailable"},
+                    "service_kind": "tts" if name == "voice" else "llm",
+                },
+            ),
+        )
+        for name in ("unavailable", "voice", "sample", "other")
+    ]
+
+
+def test_exact_scope_admission(
+    db_session: Session,
+    cost_client: TestClient,
+    runtime_session: models.RuntimeSession,
+    no_dispatch: Mock,
+    analysis_models: list[models.AIModel],
+) -> None:
+    """Different users, models and ranges cannot collide or read another job."""
+    base = jobs_url(runtime_session.id).removesuffix("/jobs")
+    record_call(db_session, runtime_session, "user")
+    record_call(db_session, runtime_session, "system")
+    first = cost_client.post(base + "/scope", json={"through": 1}).json()
+    assert [m["name"] for m in first["models"]] == ["sample", "other"]
+    assert (
+        cost_client.post(
+            base + "/scope", json={"model_id": str(analysis_models[0].id)}
+        ).status_code
+        == 422
+    )
+    body = {"selection": first["selection"], "key": first["key"]}
+    submitted = cost_client.post(base + "/generate", json=body)
+    assert submitted.status_code == 202, submitted.text
+    job = submitted.json()["job_id"]
+    assert cost_client.post(base + "/generate", json=body).json()["job_id"] == job
+    assert no_dispatch.call_count == 1
+    assert cost_client.post(base + "/scope", json={}).json()["active_job"] == job
+    other = cost_client.post(
+        base + "/scope", json={"model_id": str(analysis_models[-1].id)}
+    ).json()
+    assert not other["active_job"] and other["key"] != first["key"]
+    assert (
+        cost_client.post(
+            base + "/generate", json={**body, "selection": other["selection"]}
+        ).status_code
+        == 409
+    )
+    with patch(
+        "preloop.api.endpoints.session_optimization.reader_key", return_value="other"
+    ):
+        assert cost_client.get(base + "/jobs/" + job).status_code == 404
+        assert cost_client.post(base + "/scope", json={}).json()["active_job"] is None
+        assert cost_client.post(base + "/generate", json=body).json()["job_id"] != job
+    assert no_dispatch.call_count == 2
+    with patch(
+        "preloop.api.endpoints.session_optimization.eligible_models",
+        return_value=[analysis_models[-1]],
+    ):
+        fallback = cost_client.post(base + "/scope", json={}).json()
+        assert fallback["selection"]["model_id"] == str(analysis_models[-1].id)
+        assert not fallback["active_job"]
+
+
+@pytest.fixture
+def analysis_result(
+    db_session: Session,
+    cost_client: TestClient,
+    runtime_session: models.RuntimeSession,
+    test_user: models.User,
+    no_dispatch: Mock,
+    analysis_models: list[models.AIModel],
+) -> dict[str, Any]:
+    """Run the actual worker with a synthetic model response for one turn."""
+    agent = crud_managed_agent.upsert_from_runtime_session(
+        db_session,
+        account_id=test_user.account_id,
+        runtime_session_id=runtime_session.id,
+        session_source_type=runtime_session.session_source_type,
+        session_source_id=runtime_session.session_source_id,
+        display_name="Inventory review",
+        owner_user_id=test_user.id,
+    )
+    base = jobs_url(runtime_session.id).removesuffix("/jobs")
+    prompt = crud_runtime_session_activity.log_agent_control_message(
+        db_session,
+        account_id=test_user.account_id,
+        runtime_session_id=runtime_session.id,
+        message="Check inventory",
+        status="success",
+        metadata={"kind": "operator_command"},
+    )
+    event = record_call(db_session, runtime_session, "user")
+    record_call(db_session, runtime_session, "system")
+    scope = cost_client.post(base + "/scope", json={"sources": ["user", "tool"]}).json()
+    assert scope["total"] == scope["turns"] == 1
+    assert scope["requests"] == 2
+    body = {"selection": scope["selection"], "key": scope["key"]}
+    job = cost_client.post(base + "/generate", json=body).json()["job_id"]
+    record_call(db_session, runtime_session, "system")
+    suggestion = RuntimeSessionOptimizationSuggestion(
+        id="scope-tools",
+        title="Review tools",
+        description="Remove unused tools.",
+        action_label="Apply",
+        evidence_event_ids=[event],
+        action=RuntimeSessionOptimizationActionSpec(
+            type="scope_tools",
+            params={
+                "tool_names": ["lookup"],
+                "subject_id": str(agent.id),
+                "subject_type": "managed_agents",
+                "subject_name": "Inventory review",
+            },
+        ),
+    )
+    with patch.object(
+        SessionOptimizationService,
+        "_call_optimization_model",
+        return_value=(
+            [
+                suggestion,
+                suggestion.model_copy(
+                    update={"id": "inferred", "evidence_event_ids": []}
+                ),
+                suggestion.model_copy(
+                    update={
+                        "id": "unaffected",
+                        "action": RuntimeSessionOptimizationActionSpec(
+                            type="scope_tools", params={"tool_names": ["absent"]}
+                        ),
+                    }
+                ),
+            ],
+            GatewayTokenUsage(total_tokens=12),
+            0.002,
+        ),
+    ) as upstream:
+        _execute_job(UUID(job), db=db_session, **no_dispatch.call_args.kwargs)
+    assert upstream.call_count == 1
+    payloads = upstream.call_args.kwargs["scoped_payloads"]
+    assert len(payloads) == 2
+    assert payloads[0]["request"]["messages"][0]["role"] == "user"
+    assert payloads[1]["request"]["messages"] == []
+    cached = cost_client.post(base + "/scope", json=scope["selection"]).json()
+    assert cached["result_id"] == job, cached
+    result = cached["result"]
+    assert result["metered"] is False
+    cited, inferred, unaffected = result["suggestions"]
+    assert cited["turns"] == inferred["turns"] == [{"id": str(prompt.id), "number": 1}]
+    assert cited["verifiable"] and inferred["verifiable"]
+    assert not unaffected["verifiable"]
+    latest = cost_client.post(base + "/scope", json={}).json()
+    assert not latest["result"] and latest["previous"] == scope["selection"]
+    return dict(job_id=job, suggestion_id="scope-tools")
+
+
+def test_verify_requires_fresh_review_and_consent(
+    cost_client: TestClient,
+    runtime_session: models.RuntimeSession,
+    analysis_result: dict[str, Any],
+) -> None:
+    """Preview is free and verification replays only the reviewed request."""
+    base = jobs_url(runtime_session.id).removesuffix("/jobs")
+    body = {**analysis_result, "operation": "verify"}
+    with patch(
+        "preloop.services.replay_savings_service._default_gateway_factory"
+    ) as gateway:
+        preview = cost_client.post(base + "/preview", json=body)
+        assert preview.status_code == 200, preview.text
+        price = preview.json()
+        assert price["turn"] == 1 and price["provider"] == "example"
+        assert price["cap"] == 0.5 and price["trials"] == 3
+        assert "messages" not in preview.text
+        body["revision"] = price["revision"]
+        assert cost_client.post(base + "/confirm", json=body).status_code == 400
+        assert (
+            cost_client.post(
+                base + "/confirm",
+                json={**body, "consented": True, "revision": "changed"},
+            ).status_code
+            == 409
+        )
+        gateway.assert_not_called()
+        calls = gateway.return_value.create_chat_completion
+        calls.return_value = {
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "total_tokens": 120,
+            }
+        }
+        result = cost_client.post(base + "/confirm", json={**body, "consented": True})
+        assert result.status_code == 200, result.text
+        assert result.json()["verification"]["n_runs"] == 3
+        duplicate = cost_client.post(
+            base + "/confirm", json={**body, "consented": True}
+        )
+        assert duplicate.status_code == 409
+        fresh = cost_client.post(base + "/preview", json=body).json()
+        assert fresh["revision"] != body["revision"]
+        assert calls.call_count == 6
+        assert all(
+            call.args[0]["messages"][0]["role"] == "user"
+            for call in calls.call_args_list
+        )
+
+
+def test_confirm_reauthorizes_tools(
+    cost_client: TestClient,
+    runtime_session: models.RuntimeSession,
+    analysis_result: dict[str, Any],
+) -> None:
+    """Dropping permission or changing the subset invalidates the review."""
+    base = jobs_url(runtime_session.id).removesuffix("/jobs")
+    body = {**analysis_result, "operation": "apply"}
+    assert cost_client.post(base + "/preview", json=body).status_code == 422
+    body["tools"] = ["lookup"]
+    from preloop.models.crud.access_samples import InventoryTool
+    from preloop.services.effective_access import Preview, Sample
+
+    server = UUID(int=4)
+    recent = Sample(
+        f"{server}/read",
+        "read",
+        "Inventory",
+        "recent",
+        True,
+        Preview("allowed", "saved", None),
+    )
+    with (
+        patch(
+            "preloop.models.crud.access_samples.inventory",
+            return_value=[
+                InventoryTool(server, "Inventory", None, "lookup", False),
+            ],
+        ),
+        patch(
+            "preloop.services.effective_access.preview_samples", return_value=[recent]
+        ),
+        patch(
+            "preloop.services.effective_access.preview_access",
+            return_value=Preview("allowed", "saved", None),
+        ),
+    ):
+        preview = cost_client.post(base + "/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    assert preview.headers["cache-control"] == "private, no-store"
+    assert preview.json()["changes"] == [
+        dict(name="lookup", before="Shown", after="Hidden")
+    ]
+    read, write = preview.json()["samples"]
+    assert read["preview"]["outcome"] == "allowed"
+    assert write["preview"]["outcome"] == "blocked"
+    assert write["preview"]["scope"] == "proposed"
+    body["revision"] = preview.json()["revision"]
+    with patch(
+        "preloop.services.work_selection.has_permission",
+        side_effect=lambda user, permission, db: permission != "manage_tools",
+    ):
+        assert cost_client.post(base + "/confirm", json=body).status_code == 403
+    assert cost_client.post(base + "/history", json={}).json()["total"] == 0
+    # The reviewed sample is no longer visible. No setting may change until
+    # the caller has reviewed the new access outcomes.
+    assert cost_client.post(base + "/confirm", json=body).status_code == 409
+    assert cost_client.post(base + "/history", json={}).json()["total"] == 0
+    fresh = cost_client.post(base + "/preview", json=body)
+    assert fresh.status_code == 200
+    assert fresh.json()["revision"] != body["revision"]
+    body["revision"] = fresh.json()["revision"]
+    applied = cost_client.post(base + "/confirm", json=body)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["effective"][0]["before"] == "Hidden"
+    assert applied.json()["audit_id"]
+    assert cost_client.post(base + "/history", json={}).json()["total"] == 1
+    assert cost_client.post(base + "/confirm", json=body).status_code == 409
+
+
+def test_hidden_request_is_never_analyzed(
+    cost_client: TestClient,
+    db_session: Session,
+    runtime_session: models.RuntimeSession,
+    no_dispatch: Mock,
+) -> None:
+    """Capture-disabled requests do not count as evidence for Generate."""
+    crud_runtime_session_activity.log_model_gateway_call(
+        db_session,
+        account_id=runtime_session.account_id,
+        runtime_session_id=runtime_session.id,
+        status="success",
+        metadata={
+            "capture_policy": {"content_capture_enabled": False},
+            "request": {"messages": [{"role": "user", "content": "***REDACTED***"}]},
+        },
+    )
+    base = jobs_url(runtime_session.id).removesuffix("/jobs")
+    scope = cost_client.post(base + "/scope", json={}).json()
+    assert scope["total"] == 1 and scope["requests"] == 0
+    body = {"selection": scope["selection"], "key": scope["key"]}
+    assert cost_client.post(base + "/generate", json=body).status_code == 422
+    no_dispatch.assert_not_called()
+
+
+def test_history_pages_count_retained_changes(
+    cost_client: TestClient, db_session: Session, runtime_session: models.RuntimeSession
+) -> None:
+    """Count independently of the visible fifty changes."""
+    for i in range(53):
+        crud_runtime_session_optimization_action.create_applied(
+            db_session,
+            account_id=runtime_session.account_id,
+            runtime_session_id=runtime_session.id,
+            suggestion_id=f"change-{i}",
+            suggestion_title="Review tools",
+            action_type="scope_tools",
+            params={},
+            applied_by=None,
+            runtime_principal_id=None,
+            baseline=None,
+            result={},
+            commit=False,
+        )
+    url = jobs_url(runtime_session.id).removesuffix("/jobs") + "/history"
+    first = cost_client.post(url, json={}).json()
+    second = cost_client.post(url, json={"offset": 50}).json()
+    assert first["total"] == second["total"] == 53
+    assert len(first["items"]) == 50 and len(second["items"]) == 3
+    assert len({row["id"] for row in first["items"] + second["items"]}) == 53

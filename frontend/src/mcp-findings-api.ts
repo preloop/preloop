@@ -1,5 +1,6 @@
 import { REST_API_PREFIX } from './api-path';
 import { fetchWithAuth, getFeatures } from './api';
+import { hasPermission, type UserPermissions } from './permissions';
 
 /** Metadata only. Registry names, URLs and tool payloads never cross this API. */
 export interface MCPFinding {
@@ -18,24 +19,79 @@ export interface MCPFinding {
   limitation: string;
 }
 
-export async function loadMCPFindings(): Promise<MCPFinding[]> {
+type FindingsResult =
+  | { status: 'ready'; items: MCPFinding[]; limit: number; truncated: boolean }
+  | { status: 'unavailable' | 'forbidden' | 'failed' };
+
+/** Keep the optional inventory read separate from routed queue totals. */
+async function readFindings(signal?: AbortSignal): Promise<FindingsResult> {
   try {
     const features = await getFeatures();
-    if (features?.features?.mcp_findings !== true) return [];
+    if (signal?.aborted || features?.features?.mcp_findings !== true)
+      return { status: 'unavailable' };
     const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-findings', {
       passive: true,
+      signal,
     });
-    if (!response.ok) return [];
+    if ([401, 403].includes(response.status)) return { status: 'forbidden' };
+    if ([402, 404, 405].includes(response.status))
+      return { status: 'unavailable' };
+    if (!response.ok) return { status: 'failed' };
     const body = await response.json();
-    return Array.isArray(body.items) ? body.items : [];
+    if (!Array.isArray(body?.items)) return { status: 'failed' };
+    const limit =
+      Number.isSafeInteger(body.limit) && body.limit > 0 ? body.limit : 500;
+    return {
+      status: 'ready',
+      items: body.items,
+      limit,
+      truncated: body.possibly_truncated === true || body.items.length >= limit,
+    };
   } catch {
-    return [];
+    return { status: 'failed' };
   }
+}
+
+/** Classic Attention treats a missing optional source as an empty list. */
+export async function loadMCPFindings(
+  signal?: AbortSignal
+): Promise<MCPFinding[]> {
+  const result = await readFindings(signal);
+  return result.status === 'ready' ? result.items : [];
+}
+
+export type LinkedFinding =
+  | {
+      status: 'ready';
+      finding?: MCPFinding;
+      truncated: boolean;
+      limit: number;
+      empty: boolean;
+    }
+  | { status: 'unavailable' | 'forbidden' | 'failed' };
+
+/** Only the exact report target can leave the bounded, caller-scoped read. */
+export async function readLinkedFinding(
+  id: string,
+  permissions: UserPermissions,
+  signal: AbortSignal
+): Promise<LinkedFinding> {
+  if (
+    permissions === undefined ||
+    !hasPermission(permissions, 'view_mcp_findings')
+  )
+    return { status: 'forbidden' };
+  const result = await readFindings(signal);
+  if (result.status !== 'ready') return result;
+  const { items, truncated, limit } = result;
+  const finding = items.find((item) => item?.id === id);
+  return { status: 'ready', finding, truncated, limit, empty: !items.length };
 }
 
 export async function decideMCPFinding(
   id: string,
-  action: 'approve' | 'ignore'
+  action: 'approve' | 'ignore',
+  signal?: AbortSignal
 ): Promise<void> {
   const body =
     action === 'approve'
@@ -48,6 +104,7 @@ export async function decideMCPFinding(
     `${REST_API_PREFIX}/mcp-findings/${encodeURIComponent(id)}/${action}`,
     {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }

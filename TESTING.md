@@ -29,6 +29,97 @@ pytest backend/tests/utils backend/tests/schemas backend/tests/models/test_db_se
 cd frontend && npm run test
 ```
 
+### Preloop agent release fixture
+
+Run the complete fixture on every release candidate and after changing a
+model adapter, policy evaluator, tool or renderer. Use an isolated, migrated
+local PostgreSQL database with system roles. The tests supply synthetic
+memberships and fake transports. A skipped case, a missing suite or a failed
+assertion leaves release verification incomplete. The
+`agent_release_fixture` plugin maps each required case of the release test
+to the tests that prove it and fails the run if any mapped test is missing,
+deselected, skipped or failed.
+
+The browser half runs under Web Test Runner, which fails on any failed test.
+The manifest test checks before it that each required browser case named in
+`BROWSER_REQUIRED` exists by exact title and that no suite skips or focuses a
+test. Pytest cannot see the browser results, so run both commands and treat
+the fixture as passed only when both exit 0. The seed uses synthetic
+personas: an owner, an approver and a member with read access only, with
+roles enforced, plus a second account. A green run is local evidence only. It
+does not show that a deployment, adapter or forge is installed or live.
+
+```bash
+export PRELOOP_DISABLE_TELEMETRY=true
+export MODEL_PRICE_LIVE_LOOKUP_ENABLED=false LITELLM_LOCAL_MODEL_COST_MAP=true
+PYTHONPATH="$PWD/backend" .venv/bin/pytest -q \
+  -p tests.services.agent_release_fixture \
+  backend/tests/services/test_agent_release_manifest.py \
+  backend/tests/services/test_agent_injection.py \
+  backend/tests/services/test_agent_panel.py \
+  backend/tests/services/test_action_plans.py \
+  backend/tests/services/test_plan_workflows.py \
+  backend/tests/services/test_contribution.py
+(cd frontend && ./node_modules/.bin/web-test-runner \
+  src/views/authed/agent-injection.test.ts \
+  src/components/preloop-agent-panel.test.ts \
+  src/components/agent-plan.test.ts \
+  src/components/contribution-confirm.test.ts)
+```
+
+Keep publication adapters disconnected during verification. The worker and
+bot tests check the approved bytes, funding, retries, release inclusion and
+effective availability without sending a proposal to a remote repository.
+
+### Contribution host contract
+
+The stock API has no contribution adapters. The agent remains off by default.
+An embedding host can pass a server-side `Adapters` instance from
+[contribution_adapters.py](backend/preloop/services/contribution_adapters.py)
+to `create_app(contributions=...)` before startup. The old funding and receipt
+key attributes alone confer no authority. The console choice, human session,
+account eligibility, ownership, budget, stop and confirmation checks still
+apply. Missing publication capability leaves an eligible person a private draft.
+
+| Host interface | Required evidence or behavior |
+| --- | --- |
+| `funding(user, model_id)` | Local policy only. Return `Resources` with an explicit Cloud cap or authorized local runner, budget and estimate. Never contact a worker or publisher to price a draft. |
+| Runner | An isolated public checkout, no account context or publishing credentials, local spend and stop enforcement, authenticated results and lookup by opaque key. Only a proven refusal before start releases a reserved slot. A private implementation needs a separate issue review. |
+| Publisher | A separate restricted identity for the fixed repository, bot and fork. Verify secret-free fork checks before admitting pulls, then check the exact head before opening. Publish the exact approved words and scanned replacements once by key. Report definitive rejection with `PermissionError`, uncertainty with `TimeoutError`. |
+| `forge(key)` | Read the authenticated operation journal and actual upstream text, number, repository, bot, fork, branch, head, passing check head and digest of the independently read file replacements. Use `files_digest` in [contribution_publisher.py](backend/preloop/services/contribution_publisher.py). Return a monotonic snapshot with an explicit relationship for an issue's resulting change, merge commit and merge time. |
+| `release(change, merge_sha)` | Read a verified inclusion index for that exact repository, change and commit. Supply the applicable release version, timestamp, immutable artifact SHA-256 and capability. A tag, title match, CLI manifest or image signature alone cannot establish inclusion. |
+| `running(account_id)` | Read the actual serving build, hosting mode, version, artifact digest and rollback state. Advance the deployment generation on replacement or rollback. Self-hosted verification also checks the running server version. |
+| `access(account_id, user_id, capability)` | Read effective access for that membership on the same artifact and deployment generation. Global feature declarations alone cannot establish access. |
+
+The four observation readers must be bounded, local and read-only. They run
+under the journal lock. Keep the operation mapping private. Return `None` for
+missing evidence and use timezone-aware observation times. Running and access
+proof expire after five minutes. A release must follow the verified merge.
+A rollback changes the running build observation and preserves release history.
+
+The existing API execution monitor walks 32 confirmed requests per tick with
+a primary-key cursor. Each replica can revisit a row. Row locks, source
+ordering and stable notice timestamps make repeats safe. Size the local
+observation feed and monitor coverage for the freshness window. The monitor
+cannot start jobs or publish. **Check submission** can recover an admitted
+job by key and resume the reviewed operation. An uncertain publication waits
+for readback. Legacy signal-only records stay unconfirmed until verified.
+A legacy pull missing its original scanned file digest cannot be verified
+automatically. Never recreate the public request to fill that gap.
+
+The existing receipt route accepts a refresh signal only with
+a separate installation key of at least 32 bytes. Its signature is the hex
+HMAC-SHA256 of `b"contribution.v1\0" + delivery.model_dump_json().encode()`.
+The payload cannot attest merge, deployment, installation or access.
+
+Run the fixture with network access denied except to the isolated database.
+It exercises synthetic authority, byte and credit drift, fork readback,
+timeouts, replay, membership loss, release inclusion and rollback. It cannot
+certify sandbox isolation, bot permissions, live fork checks, release provenance,
+tenant rollout or external notification delivery. The host must independently
+verify these capabilities. This repository supplies no such credentials,
+signer, release index or rollout feed.
+
 ### CLI Hook Latency
 
 The CLI suite measures the pre-tool-use hook's p95 with a single-file pin and,
@@ -190,77 +281,137 @@ UI functional tests are written using Playwright. They simulate user actions, su
 
 ### Local console timing
 
-The opt-in Playwright suite uses production assets, a loopback API and a
-disposable PostgreSQL database with pgvector. Use an isolated local instance
-without provider keys, outbound integrations or workers. Use a fresh checkout
-without an instance `.env`, or set `PRELOOP_DISABLE_TELEMETRY=true` there too.
-Run from the repository root with the development virtual environment active.
+Use a fresh, disposable single-user environment with loopback only, no outbound
+route, shared sockets, instance dotenv files, provider keys, workers or extra
+plugins. Pre-stage PostgreSQL with pgvector, the development environment,
+locked frontend dependencies and the matching Chromium. Start with a clean
+environment at the repository root. Set these flags in every terminal.
 
 ```sh
-export PRELOOP_DISABLE_TELEMETRY=true TESTING=true PRELOOP_SERVICE_ROLE=api
-export PYTHONPATH="$PWD/backend" LITELLM_LOCAL_MODEL_COST_MAP=True
-export DATABASE_URL=postgresql+psycopg://127.0.0.1/console_scale_test
+export PRELOOP_DISABLE_TELEMETRY=true TESTING=true TZ=UTC PGTZ=UTC
+export MODEL_PRICE_LIVE_LOOKUP_ENABLED=false LITELLM_LOCAL_MODEL_COST_MAP=true
+export MODEL_PRICE_REFRESH_URL='' MODEL_CATALOG_SYNC_SCHEDULED_ENABLED=false
 export CONSOLE_SEED=3238
-createdb -h 127.0.0.1 console_scale_test
+```
+
+Use a short checkout path for the socket. Verify that ports 55438, 8000 and
+4173 are free. The following trust settings are only for the isolated network.
+Stop on any startup or identity mismatch. In the backend terminal with the
+clone's virtual environment active, use disposable process-local keys.
+
+```sh
+set -eu
+umask 077
+export PYTHONPATH="$PWD/backend" PRELOOP_SERVICE_ROLE=api
+export INIT_DB=false INIT_TEST_DATA=false
+export SECRET_KEY="$(openssl rand -hex 32)"
+export SECURITY__ENCRYPTION_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
+mkdir -p tmp
+run="$(mktemp -d "$PWD/tmp/scale.XXXXXX")"
+mkdir "$run/s"
+export PGDATA="$run/pg" PGHOST=127.0.0.1 PGPORT=55438 PGUSER=scale_owner
+initdb -D "$PGDATA" -U "$PGUSER" --auth-local=trust --auth-host=trust --encoding=UTF8
+pg_ctl -D "$PGDATA" -l "$run/startup" -w start \
+  -o "-h 127.0.0.1 -p $PGPORT -k $run/s -c timezone=UTC"
+verify_scale_cluster() {
+  pg_ctl -D "$PGDATA" status >/dev/null
+  actual="$(psql -XAt -v ON_ERROR_STOP=1 -d postgres -c 'SHOW data_directory')"
+  test "$(cd "$actual" && pwd -P)" = "$(cd "$PGDATA" && pwd -P)"
+  test "$(psql -XAt -v ON_ERROR_STOP=1 -d postgres -c 'SHOW TimeZone')" = UTC
+}
+verify_scale_cluster
+createdb console_scale_test
+export DATABASE_URL="postgresql+psycopg://$PGUSER@127.0.0.1:$PGPORT/console_scale_test"
+verify_scale_cluster
 (cd backend/preloop/models && alembic upgrade head)
-python -m tests.e2e_support.seed_console_scale --seed "$CONSOLE_SEED"
+verify_scale_cluster
+python scripts/init_system_roles.py
+verify_scale_cluster
+clock="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+python -m tests.e2e_support.seed_console_scale --seed "$CONSOLE_SEED" --clock "$clock"
+verify_scale_cluster
 python -m uvicorn preloop.api.app:create_app --factory --host 127.0.0.1 --port 8000
 ```
 
-The assumed profile has 500 flows, 50,000 runs, 20,000 sessions, 300 tools,
-5,000 approvals and 200,000 audit events. The command accepts `--flows`,
-`--runs`, `--sessions`, `--tools`, `--approvals`, `--events`, `--batch-size`
-and `--clock` (ISO 8601 UTC, default `2026-12-16T00:00:00`). To keep the
-data within live date filters, pass a recent fixed UTC instant for both
-comparisons. Runs need at least one flow. The seed checks exact totals and
-leaves an identical profile alone. Change sizes before signing in. If the
-stack adds unrelated rows or seals the audit chain, use a fresh database for
-a different profile. Keep the empty account for the isolation check.
+Keep the same recent UTC clock for both frames. Record it with the commit,
+production asset digest, browser, hardware and verified profile. The defaults
+are 500 flows, 50,000 runs, 20,000 sessions, 300 tools, 5,000 approvals and
+200,000 audit events including setup. The owner selects the team outcome,
+which gives Home six rollout steps. The other owner has no inventory or
+plan. The seed checks both scopes before accepting an identical profile.
+The options `--flows`, `--runs`, `--sessions`, `--tools`, `--approvals`,
+`--events`, `--batch-size` and `--clock` support fixture tests on a fresh
+database. Runs need a flow. Without an explicit clock the fixture uses
+`2026-12-16T00:00:00Z`. Never reseed after login or sealing.
 
-In another terminal, build and serve the frontend with its API proxy.
+Serve the production build in a separate terminal without backend settings.
 
 ```sh
-export PRELOOP_DISABLE_TELEMETRY=true VITE_API_PROXY_TARGET=http://127.0.0.1:8000
+export VITE_API_PROXY_TARGET=http://127.0.0.1:8000
 cd frontend
-npm ci
-npx playwright install chromium
+npm ci --offline --no-audit --no-fund
 npm run build
-npx vite preview --host 127.0.0.1 --port 4173 --strictPort
+./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort
 ```
 
-In a third terminal, use the same seed label and the Chromium version from
-the lockfile. Start with `--grep old` on a build that predates the switch.
-Omit the filter to compare both frames on the integrated build. The new
-frame check requires the person menu switch and fails if it is absent.
+Check both servers and the proxy before measuring. In the third terminal
+use the locked runner with a Node version supporting exact JSON integer
+tokens. List the inventory first. Run the full comparison once on a fixed
+revision, without retries or selection filters.
 
 ```sh
-export PRELOOP_DISABLE_TELEMETRY=true CONSOLE_SEED=3238
-export CONSOLE_URL=http://127.0.0.1:4173
+export CONSOLE_URL=http://127.0.0.1:4173 CONSOLE_KEEP_FRAMES=1 CONSOLE_SAMPLES=30
+unset CONSOLE_GROUP
 cd frontend
-npx playwright test -c playwright.console-timing.config.ts --grep old
+pw=./node_modules/.bin/playwright
+"$pw" test -c playwright.console-timing.config.ts --workers=1 --list
+"$pw" test -c playwright.console-timing.config.ts --workers=1
 ```
 
-Each route runs serially at 390, 820, 1280 and 1440 CSS pixels with 30
-samples per mode. Cold taps use fresh authenticated contexts without hover.
-Warm visits prime the result, leave and return via pointer or keyboard focus
-with reduced motion for keyboard. For a short diagnostic run, prefix the
-command with `CONSOLE_SAMPLES=1 CONSOLE_GROUP='1280 Flows (cold|pointer)'`.
-Use the full sample count for comparisons.
+For a pre-switch build only, `--grep ' old (empty scope|navigation)$'`
+selects the two classic tests. A bare `old` also matches `cold`.
+`--grep ' (old|new) navigation$'` selects just navigation, omitting the
+other checks. Playwright filters test titles. `CONSOLE_GROUP` filters
+inner steps by width, route and mode. A subset or reduced sample count
+is diagnostic only. The default frontend suite excludes this benchmark.
 
-The probe matches input and visible elements to Chromium frame presentations.
-Only real rows, case facts or an actionable Home section count as useful.
-Every paint must be within 100 ms and tap feedback within 50 ms. Nearest-rank
-p95 useful content must be within 1,000 ms cold and 400 ms warm. Missing
-samples, tasks over 200 ms, layout shifts, shell replacement, a first page
-other than 50, missing separate counts and more than two live pages fail the
-suite. Legacy pages can fail these checks. The default tests exclude the
-timing suite.
+Use 30 fresh contexts per frame, route, width (390, 820, 1280 and 1440)
+and mode. Cold uses a tap without hover. Pointer and keyboard visits
+prime the page, leave, then hover or focus for 250 ms before activation.
+Keyboard uses reduced motion. A warm list requires a scoped first-page
+cache hit and an actual refresh. A shared pending refresh can finish
+after activation. Prime, Back and completed hover reads cannot replace it.
+Check 50 per request, matching predicates and independent counts,
+continuation, real sort and cursor reset where supported. The unfiltered
+waiting Inbox count can supply the approvals breakdown. Flows can count
+with a numeric total header at limit zero. Server tools must match the
+selected server. Check Back focus and scroll position on the case links.
 
-Inspect `frontend/test-results/` for group timing JSON and sanitized frame
-timelines on failure. Save these locally before running Playwright again.
-They include the browser, hardware, revision, seed, width and cache mode.
-Keep them out of Git. After stopping both servers, remove only the disposable
-database with `dropdb -h 127.0.0.1 console_scale_test`.
+Every first paint must be within 100 ms and cold feedback within 50 ms.
+Nearest-rank useful p95 per group must be within 1,000 ms cold and 400 ms
+warm. A task above 200 ms, layout shift, more than 100 mounted rows,
+shell replacement, navigation reorder or missing observation fails.
+Legacy gaps stay failures. Home requires all eight presentations, including
+the classic Next steps card or the new team plan. Below-fold facts are
+scrolled into view after the initial useful mark. Keep section times
+separate. Start and the no-plan fallback cannot substitute for a plan.
+
+Preserve only the synthetic inventory, timing JSON and projected frame
+arrays under `frontend/test-results/` before any other Playwright run.
+Keep them private and outside Git. Check both frame inventories and all
+408 unique groups (180 classic, 228 new), each with 30 indexed visits and
+30 corresponding frame slots. Reconcile each stream independently with
+12,240 paints and useful observations, 4,080 cold feedback observations
+and 5,760 Home section observations. Check `verified`, `raw` and the union
+of issues. Completeness alone does not imply a pass. Use the visit index
+for the trace and the explicit sample index for compact measurements.
+Missing, exceptional and unattempted visits, missing groups, duplicate
+keys or truncated files leave evidence incomplete. Keep every failure
+and the runner exit status. Never fill gaps by resampling.
+
+After stopping the preview and API, run `verify_scale_cluster` again in the
+backend shell and use `pg_ctl -D "$PGDATA" -m fast -w stop`. Discard only
+that disposable cluster.
 
 ## Production Smoke Tests
 

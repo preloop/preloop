@@ -4,6 +4,12 @@ export const consoleRouteLoaders = {
   'oauth-consent-view': () => import('../views/authed/oauth-consent-view'),
   'dashboard-view': () =>
     import('../views/authed/dashboard-control-plane-view'),
+  'briefing-view': () => import('../views/authed/briefing-view'),
+  'delivery-definition-view': () =>
+    import('../views/authed/delivery-definition-view'),
+  'home-map': () => import('../views/authed/home-map'),
+  'start-view': () => import('../views/authed/start-view'),
+  'rollout-plan': () => import('../views/authed/rollout-plan'),
   'trackers-view': () => import('../views/authed/trackers-view'),
   'tracker-detail-view': () => import('../views/authed/tracker-detail-view'),
   'tracker-issue-view': () => import('../views/authed/tracker-issue-view'),
@@ -44,10 +50,12 @@ export const consoleRouteLoaders = {
     import('../views/authed/settings/claude-organization-view'),
   'subscriptions-view': () =>
     import('../views/authed/settings/subscriptions-view'),
-  'roles-view': () => import('../views/authed/settings/roles-view'),
+  'classic-roles-view': () => import('../views/authed/settings/roles-view'),
   'user-management-view': () =>
     import('../views/authed/settings/user-management-view'),
   'user-detail-view': () => import('../views/authed/settings/user-detail-view'),
+  'members-view': () => import('../views/authed/members-view'),
+  'roles-view': () => import('../views/authed/roles-view'),
   'team-management-view': () =>
     import('../views/authed/settings/team-management-view'),
   'invitation-management-view': () =>
@@ -60,6 +68,7 @@ export const consoleRouteLoaders = {
   'flow-view': () => import('../views/authed/flow-view'),
   'flow-executions-view': () => import('../views/authed/flow-executions-view'),
   'flow-execution-view': () => import('../views/authed/flow-execution-view'),
+  'agent-conversations-view': () => import('./builtin-agent-settings'),
   'agent-sessions-view': () => import('../views/authed/agent-sessions-view'),
   'runtime-sessions-view': () =>
     import('../views/authed/runtime-sessions-view'),
@@ -75,5 +84,7 @@ export const consoleRouteLoaders = {
   'agents-view': () => import('../views/authed/agents-view'),
   'agent-detail-view': () => import('../views/authed/agent-detail-view'),
   'agent-talk-view': () => import('../views/authed/agent-talk-view'),
+  'session-case-view': () => import('../views/authed/session-case-view'),
   'attention-view': () => import('../views/authed/attention-view'),
+  'inbox-view': () => import('../views/authed/inbox-view'),
 };

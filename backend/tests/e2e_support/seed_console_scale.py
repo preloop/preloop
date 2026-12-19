@@ -16,7 +16,12 @@ os.environ["PRELOOP_DISABLE_TELEMETRY"] = "true"
 
 from preloop.api.auth.jwt import get_password_hash
 from preloop.models import crud, models
-from preloop.models.crud import audit_chain
+from preloop.models.crud import (
+    audit_chain,
+    console_outcome,
+    console_plan,
+    runtime_session_artifact,
+)
 from preloop.models.crud.base import CRUDBase
 from preloop.models.crud.console_inventory import insert_batch, inventory
 from preloop.models.db.session import get_session_factory
@@ -216,6 +221,11 @@ def _accounts(db: Session, clock: datetime) -> None:
             crud.crud_user_role.create_many(
                 db, rows=[dict(user_id=user.id, role_id=role.id)]
             )
+        if account == ACCOUNT:
+            # Follow Start's team selection. Progress is derived from real setup.
+            console_outcome.merge(db, user, ["team"])
+            console_plan.ensure_steps(db, ACCOUNT, OWNER, {"outcomes": ["team"]})
+            _date_plan(db, clock)
     crud.crud_mcp_server.create_many(
         db,
         rows=[
@@ -254,6 +264,59 @@ def _accounts(db: Session, clock: datetime) -> None:
             )
         ],
     )
+
+
+def _date_plan(db: Session, clock: datetime) -> None:
+    """Replace the creation defaults with the synthetic clock and stable keys."""
+    (choice,) = console_outcome.list_outcomes(db, ACCOUNT)
+    instant = clock.replace(tzinfo=UTC)
+    CRUDBase(models.ConsoleOutcome).update(
+        db,
+        db_obj=choice,
+        commit=False,
+        obj_in={"id": fixture_id("outcome"), "chosen_at": instant},
+    )
+    steps = console_plan.list_steps(db, ACCOUNT)
+    for i, key in enumerate(console_plan.STEP_KEYS):
+        step = steps[key]
+        CRUDBase(models.ConsolePlanStep).update(
+            db,
+            db_obj=step,
+            commit=False,
+            obj_in={
+                "id": fixture_id("step", i),
+                "history": [{**step.history[0], "at": instant.isoformat()}],
+            },
+        )
+
+
+def _verify_plan(db: Session, clock: datetime) -> None:
+    """Reject missing or edited selections before accepting or resizing a seed."""
+    choices = console_outcome.list_outcomes(db, ACCOUNT)
+    steps = console_plan.list_steps(db, ACCOUNT)
+    instant = clock.replace(tzinfo=UTC)
+    if (
+        len(choices) != 1
+        or choices[0].id != fixture_id("outcome")
+        or choices[0].choice != "team"
+        or choices[0].chosen_by_id != OWNER
+        or choices[0].chosen_at != instant
+        or choices[0].revision != 1
+        or choices[0].targets
+        or console_outcome.list_outcomes(db, OTHER)
+        or console_plan.list_steps(db, OTHER)
+        or set(steps) != set(console_plan.STEP_KEYS)
+        or any(
+            steps[key].id != fixture_id("step", i)
+            or steps[key].owner_id != OWNER
+            or steps[key].revision != 1
+            or steps[key].scope != {"outcomes": ["team"]}
+            or steps[key].history
+            != [{"action": "created", "actor": str(OWNER), "at": instant.isoformat()}]
+            for i, key in enumerate(console_plan.STEP_KEYS)
+        )
+    ):
+        raise ValueError("Refusing non-fixture plan")
 
 
 COLLECTIONS: dict[str, CRUDBase[Any]] = {
@@ -317,10 +380,13 @@ def seed(db: Session, profile: Profile, batch_size: int = BATCH) -> Profile:
         ):
             raise ValueError("Refusing non-fixture data")
         _verify(db, previous["counts"], setup_events)
+        _verify_plan(db, datetime.fromisoformat(previous["clock"]))
         if previous == spec:
             return profile
         if audit_chain.get_state(db, account_id=ACCOUNT, create=False):
             raise ValueError("Use a fresh database for sealed history")
+        if previous["clock"] != spec["clock"]:
+            _date_plan(db, profile.clock)
         for kind, reader in reversed(COLLECTIONS.items()):
             total = previous["counts"][kind] - (setup_events if kind == "events" else 0)
             for start in range(0, total, batch_size):
@@ -344,7 +410,29 @@ def seed(db: Session, profile: Profile, batch_size: int = BATCH) -> Profile:
             ]
             if insert_batch(db, reader, rows) != len(rows):
                 raise ValueError(f"Incomplete {kind} batch")
+    # Exercise multiple pages of session files with and without retained bytes.
+    for i in range(min(profile.sessions, 120)):
+        file = runtime_session_artifact.store(
+            db,
+            account_id=ACCOUNT,
+            runtime_session_id=fixture_id("sessions", i),
+            kind="document",
+            source="test",
+            source_ref="notes",
+            content_type="text/plain",
+            plaintext=b"Review notes",
+            manifest={},
+            name=f"Review notes {i + 1}.txt",
+            labels={"site": "docs"},
+            expires_at=profile.clock.replace(tzinfo=UTC) + timedelta(days=7),
+            commit=False,
+        )
+        file.created_at = profile.time("sessions", i).replace(tzinfo=UTC)
+        if i % 4 == 0:
+            file.availability = "expired"
+            file.ciphertext = None
     _verify(db, counts, setup_events)
+    _verify_plan(db, profile.clock)
     crud.crud_account.save_metadata(
         db,
         account=account,

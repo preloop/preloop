@@ -1,4 +1,10 @@
+import { setViewport } from '@web/test-runner-commands';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 import { html, fixture, expect } from '@open-wc/testing';
+import sinon from 'sinon';
 
 import './view-header';
 import type { ViewHeader } from './view-header';
@@ -208,6 +214,41 @@ describe('ViewHeader', () => {
     }
   });
 
+  for (const modern of [false, true]) {
+    it(`keeps the phone action order for the selected frame (modern: ${modern})`, async () => {
+      await setViewport({ width: PHONE_WIDTH, height: 844 });
+      setNewConsoleForTest(modern);
+      try {
+        const element = await fixture<ViewHeader>(html`
+          <view-header
+            headerText="Runners"
+            description="See who can accept new work."
+          >
+            <button slot="main-column" id="primary">Add runner</button>
+          </view-header>
+        `);
+        const root = element.shadowRoot!;
+        const title = root.querySelector('h1')!.getBoundingClientRect();
+        const sentence = root
+          .querySelector('.description')!
+          .getBoundingClientRect();
+        const action = element
+          .querySelector('#primary')!
+          .getBoundingClientRect();
+        expect(sentence.top).to.be.at.least(title.bottom - 1);
+        if (modern) {
+          expect(action.top).to.be.at.least(sentence.bottom - 1);
+          expect(action.width).to.be.lessThan(PHONE_WIDTH / 2);
+        } else {
+          expect(action.bottom).to.be.at.most(sentence.top + 1);
+        }
+      } finally {
+        resetConsolePreferencesForTest();
+        await setViewport({ width: 1280, height: 800 });
+      }
+    });
+  }
+
   it('keeps the actions beside the title on a desktop viewport', async () => {
     const { element, frameWindow, cleanup } =
       await renderInPhoneFrame<ViewHeader>({
@@ -272,9 +313,13 @@ describe('ViewHeader', () => {
       'Connections',
     ]);
     expect(tabs[1]!.getAttribute('aria-current')).to.equal('page');
+    tabs[0]!.dispatchEvent(new PointerEvent('pointerdown'));
+    expect(tabs[0]!.classList.contains('pending')).to.equal(true);
+    tabs[0]!.dispatchEvent(new PointerEvent('pointercancel'));
+    expect(tabs[0]!.classList.contains('pending')).to.equal(false);
   });
 
-  it('prints a tab count beside its label', async () => {
+  async function pageTabs(): Promise<HTMLAnchorElement[]> {
     const shell = (await fixture(
       html`<console-shell
         ><light-routed-view
@@ -292,9 +337,102 @@ describe('ViewHeader', () => {
     header.tabCounts = { Servers: 12 };
     shell.dispatchEvent(new Event('console-page-changed'));
     await header.updateComplete;
-    const tabs = [...header.shadowRoot!.querySelectorAll('nav.tabs a')];
+    return [
+      ...header.shadowRoot!.querySelectorAll<HTMLAnchorElement>('nav.tabs a'),
+    ];
+  }
+
+  it('prints a tab count beside its label', async () => {
+    const tabs = await pageTabs();
     expect(tabs[0]!.querySelector('.tab-count')!.textContent).to.equal('12');
     expect(tabs[1]!.querySelector('.tab-count')).to.equal(null);
+  });
+
+  it('spaces short section links like long ones on a desktop', async () => {
+    const shell = (await fixture(
+      html`<console-shell
+        ><light-routed-view
+          ><view-header headerText="Plan"></view-header></light-routed-view
+      ></console-shell>`
+    )) as HTMLElement & { pageNavigation?: unknown };
+    shell.pageNavigation = {
+      tabs: [{ label: 'Account', href: '/console/settings/account' }],
+      current: 'Account',
+      sections: [
+        { label: 'Account', href: '/console/settings/account' },
+        { label: 'Plan', href: '/console/settings/account/plan' },
+        {
+          label: 'Subscriptions',
+          href: '/console/settings/account/subscriptions',
+        },
+      ],
+      section: 'Plan',
+    };
+    const header = shell.querySelector('view-header') as ViewHeader;
+    shell.dispatchEvent(new Event('console-page-changed'));
+    await header.updateComplete;
+    const links = [...header.shadowRoot!.querySelectorAll('nav.sections a')];
+    const box = links.map((a) => a.getBoundingClientRect());
+    const text = links.map((a) => {
+      const range = document.createRange();
+      range.selectNodeContents(a);
+      return range.getBoundingClientRect();
+    });
+    // The visible gap between words is the same after "Plan" as after
+    // "Account": no empty target width trails a short label.
+    const after = (i: number) => text[i + 1].left - text[i].right;
+    expect(after(1)).to.be.closeTo(after(0), 1);
+    expect(box.length).to.equal(3);
+  });
+
+  it('keeps quick presses on a count or a plain tab through the next frame', async () => {
+    const [current, other] = await pageTabs();
+    const count = current.querySelector<HTMLElement>('.tab-count')!;
+    for (const [target, link] of [
+      [count, current],
+      [other, other],
+    ]) {
+      link.style.setProperty('--console-hover-tint', 'rgb(12, 34, 56)');
+      const resting = getComputedStyle(link).backgroundColor;
+      target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+      expect(link.classList.contains('pending')).to.be.true;
+      target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      await new Promise(requestAnimationFrame);
+      expect(link.classList.contains('pending')).to.be.true;
+      expect(getComputedStyle(link).backgroundColor).to.equal(
+        'rgb(12, 34, 56)'
+      );
+      link.dispatchEvent(new PointerEvent('pointercancel'));
+      expect(link.classList.contains('pending')).to.be.false;
+      expect(getComputedStyle(link).backgroundColor).to.equal(resting);
+      expect(current.getAttribute('aria-current')).to.equal('page');
+      expect(other.hasAttribute('aria-current')).to.be.false;
+      expect(count.textContent).to.equal('12');
+    }
+  });
+
+  it('expires the press at 250 ms and ignores modified or secondary clicks', async () => {
+    const [, tab] = await pageTabs();
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      for (const init of [
+        { ctrlKey: true },
+        { metaKey: true },
+        { shiftKey: true },
+        { button: 1 },
+        { button: 2 },
+      ]) {
+        tab.dispatchEvent(new PointerEvent('pointerdown', init));
+        expect(tab.classList.contains('pending')).to.be.false;
+      }
+      tab.dispatchEvent(new PointerEvent('pointerdown'));
+      clock.tick(249);
+      expect(tab.classList.contains('pending')).to.be.true;
+      clock.tick(1);
+      expect(tab.classList.contains('pending')).to.be.false;
+    } finally {
+      clock.restore();
+    }
   });
 
   describe('document title', () => {

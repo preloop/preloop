@@ -146,9 +146,21 @@ export function isSubjectFallback(exec: ExecutionSubjectSource): boolean {
  * are themselves clickable.
  */
 export function renderExecutionSubject(
-  exec: ExecutionSubjectSource
+  exec: ExecutionSubjectSource,
+  caseHref?: string
 ): TemplateResult {
-  const text = executionSubjectText(exec);
+  // A case link and the source or CI links must be independent tab stops.
+  // Time-ordered IDs can share the entire short prefix on the same page.
+  const hasCase = caseHref && isSafeSubjectUrl(caseHref);
+  const label = executionSubjectText(exec);
+  const text =
+    hasCase &&
+    exec.id &&
+    exec.id.length > 8 &&
+    isSubjectFallback(exec) &&
+    label === shortExecutionId(exec.id)
+      ? `Run …${exec.id.slice(-8)}`
+      : label;
   const url = executionSubjectUrl(exec);
   const fallback = isSubjectFallback(exec);
   const className = `execution-subject${fallback ? ' is-fallback' : ''}`;
@@ -169,13 +181,17 @@ export function renderExecutionSubject(
           rel="noopener noreferrer"
           title=${text}
           @click=${(event: Event) => event.stopPropagation()}
-          ><span class="execution-subject-text">${text}</span
-          ><sl-icon
+          aria-label=${hasCase ? `Open source for ${text} in a new tab` : nothing}
+          >${hasCase ? nothing : html`<span class="execution-subject-text">${text}</span>`}<sl-icon
             name="box-arrow-up-right"
             label="Opens in a new tab"
           ></sl-icon
         ></a>`
-      : html`<span class="execution-subject-text" title=${text}>${text}</span>`;
+      : hasCase
+        ? nothing
+        : html`<span class="execution-subject-text" title=${text}
+            >${text}</span
+          >`;
 
   // "via GitHub Actions", linking to the CI run when a safe URL was recorded.
   const hint = ci
@@ -194,7 +210,15 @@ export function renderExecutionSubject(
         >`
     : nothing;
 
-  return html`<span class=${className}>${main}${hint}</span>`;
+  const run = hasCase
+    ? html`<a
+        class="case-link execution-subject-link"
+        href=${caseHref}
+        title=${exec.id || text}
+        ><span class="execution-subject-text">${text}</span></a
+      >`
+    : nothing;
+  return html`<span class=${className}>${run}${main}${hint}</span>`;
 }
 
 /** Shared styling for the two shapes above, as a plain CSS string. */
@@ -255,5 +279,100 @@ export const executionSubjectCss = `
 
 /** True for `http:`, `https:`, and root-relative URLs; false for everything else. */
 export function isSafeSubjectUrl(url: string): boolean {
-  return /^(https?:\/\/|\/(?!\/))/i.test(url.trim());
+  const value = url.trim();
+  if (/[\\\s]/.test(value)) return false;
+  if (/^\/(?!\/)/.test(value)) return true;
+  if (!/^https?:\/\/[^/]/i.test(value)) return false;
+  try {
+    const target = new URL(value);
+    return !target.username && !target.password && target.port !== '0';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The handle a title needs from a subject: the request or issue number when
+ * the subject names one ("#482"), otherwise its first part. Repository,
+ * event and commit stay in the full subject under "Triggered by".
+ */
+export function shortSubject(subject: string): string {
+  const first = subject.split(' · ')[0].trim();
+  const reference = first.match(/(?:^|\s)([#!]\d+)$/);
+  return reference ? reference[1] : first;
+}
+
+/**
+ * The run case title: one sentence naming the flow, what happened and the
+ * subject. "Posted" is said only with a provider receipt; a finished run
+ * without one says it finished.
+ */
+export function executionCaseSentence(
+  exec: ExecutionSubjectSource & { status?: string | null },
+  flowName: string,
+  { verified = false }: { verified?: boolean } = {}
+): string {
+  const subject = shortSubject(subjectOf(exec));
+  const on = subject ? ` on ${subject}` : '';
+  const name = flowName.trim() || 'This run';
+  switch ((exec.status || '').toUpperCase()) {
+    case 'PENDING':
+    case 'STARTING':
+    case 'INITIALIZING':
+    case 'RUNNING':
+      return `${name} is running${on}`;
+    case 'WAITING_FOR_HUMAN':
+    case 'PARKED':
+      return `${name} is waiting${on}`;
+    case 'FAILED':
+    case 'TIMEOUT':
+    case 'TIMED_OUT':
+      return `${name} could not finish${on}`;
+    case 'CANCELLED':
+    case 'STOPPED':
+      return `${name} was stopped${on}`;
+    case 'SUCCEEDED':
+      return verified
+        ? `${name} posted a review${on}`
+        : `${name} finished${on}`;
+    default:
+      return `${name}${on}`;
+  }
+}
+
+/**
+ * A subject already projected by the server (the grouped run reads send
+ * `subject` and `subject_url`). The same rule applies: only http(s) and
+ * console-relative URLs become links, external ones open in a new tab, and
+ * the click never reaches the row around it.
+ */
+export function renderSubjectLink(
+  subject: string | null | undefined,
+  url: string | null | undefined,
+  fallback = 'No subject'
+): TemplateResult {
+  const text = subject?.trim() || fallback;
+  if (!url || !isSafeSubjectUrl(url))
+    return html`<span class="execution-subject${subject ? '' : ' is-fallback'}"
+      ><span class="execution-subject-text" title=${text}>${text}</span></span
+    >`;
+  const external = !url.trim().startsWith('/');
+  return html`<span class="execution-subject"
+    ><a
+      class="execution-subject-link"
+      href=${url}
+      target=${external ? '_blank' : '_self'}
+      rel=${external ? 'noopener noreferrer' : ''}
+      title=${text}
+      @click=${(event: Event) => event.stopPropagation()}
+      ><span class="execution-subject-text">${text}</span>${
+        external
+          ? html`<sl-icon
+              name="box-arrow-up-right"
+              label="Opens in a new tab"
+            ></sl-icon>`
+          : nothing
+      }</a
+    ></span
+  >`;
 }

@@ -1,3 +1,10 @@
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { settingsPager, settingsRows } from './settings/settings-list';
+import type { ConsolePager } from '../../console-paging';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+} from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/view-header';
@@ -451,15 +458,51 @@ export class NotificationPreferencesView extends AuthedElement {
     `,
   ];
 
+  private chatPager?: ConsolePager<ChatConnection>;
+  private generation = 0;
+  @state() private expired = false;
+  private release?: () => void;
+
+  private clearScope = (): void => {
+    this.generation++;
+    this.expired = true;
+    this.isLoading = this.isSaving = false;
+    this.testResult = this.isSendingTest = null;
+    this.testError = this.errorMessage = this.successMessage = '';
+    this.release?.();
+    this.chatPager?.disconnect();
+    this.chatPager = undefined;
+    this.clearChatLink();
+    this.chatAvailable = this.isAdmin = false;
+    this.chatTestResults = {};
+    this.chatError = '';
+    this.handleCloseQRDialog();
+    this.chatTesting = new Set();
+    this.chatConnections = [];
+    this.pending = {};
+    this.preferences = null;
+    this.unsubscribe?.();
+    this.unsubscribeStateChange?.();
+  };
+
   async connectedCallback() {
     super.connectedCallback();
+    const generation = this.generation;
+    const session = await consoleSessionReady();
+    if (!this.isConnected || generation !== this.generation) return;
+    if (session?.enabled)
+      this.release = session.cache.onDispose(this.clearScope);
+    this.expired = false;
     this.pageOpenedAt = Date.now();
     await this.loadPreferences();
+    if (generation !== this.generation) return;
     void this.fetchAdminStatus();
     void loadCapabilities().then((capabilities) => {
+      if (generation !== this.generation) return;
       this.chatAvailable = capabilities.has('chat_connections');
+      if (isNewConsole() && this.chatAvailable) void this.loadChatConnections();
     });
-    void this.loadChatConnections();
+    if (!isNewConsole()) void this.loadChatConnections();
 
     // Connect to WebSocket for real-time device registration updates
     try {
@@ -526,20 +569,18 @@ export class NotificationPreferencesView extends AuthedElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    this.clearChatLink();
+    this.clearScope();
     if (this.qrExpiryInterval) {
       clearInterval(this.qrExpiryInterval);
     }
-
-    // Disconnect from WebSocket
-    this.unsubscribe?.();
-    this.unsubscribeStateChange?.();
   }
 
   /** Test sends are admin-only for now; hide the controls for everyone else. */
   private async fetchAdminStatus() {
     try {
+      const generation = this.generation;
       const user = await getUserProfile();
+      if (generation !== this.generation) return;
       this.isAdmin = user?.is_superuser || false;
     } catch {
       this.isAdmin = false;
@@ -561,6 +602,7 @@ export class NotificationPreferencesView extends AuthedElement {
     this.testResult = null;
     this.testError = '';
 
+    const generation = this.generation;
     try {
       const data = await this.fetchData(
         REST_API_PREFIX + '/notification-preferences/me/test-push',
@@ -571,15 +613,17 @@ export class NotificationPreferencesView extends AuthedElement {
         }
       );
 
+      if (generation !== this.generation) return;
       if (!data) {
         throw new Error('Test send failed');
       }
 
       this.testResult = data as TestPushResult;
     } catch (error: any) {
+      if (generation !== this.generation) return;
       this.testError = error?.message || 'Failed to send test notification';
     } finally {
-      this.isSendingTest = null;
+      if (generation === this.generation) this.isSendingTest = null;
     }
   }
 
@@ -673,7 +717,7 @@ export class NotificationPreferencesView extends AuthedElement {
                 <span class="test-result-meta">
                   ${device.platform === 'ios' ? 'iOS' : 'Android'} &middot;
                   ${device.transport} &middot;
-                  <code>${device.token}</code>
+                  ${isNewConsole() ? 'Device' : html`<code>${device.token}</code>`}
                 </span>
               </div>
               ${
@@ -729,6 +773,7 @@ export class NotificationPreferencesView extends AuthedElement {
    * screen instead of swapping it for the full-page spinner.
    */
   private async loadPreferences(options: { background?: boolean } = {}) {
+    const generation = this.generation;
     try {
       if (!options.background) this.isLoading = true;
       const data = await this.fetchData(
@@ -739,13 +784,15 @@ export class NotificationPreferencesView extends AuthedElement {
         throw new Error('Failed to load preferences');
       }
 
+      if (generation !== this.generation) return;
       this.preferences = data;
       this.errorMessage = '';
     } catch (error: any) {
+      if (generation !== this.generation) return;
       this.errorMessage =
         error.message || 'Failed to load notification preferences';
     } finally {
-      this.isLoading = false;
+      if (generation === this.generation) this.isLoading = false;
     }
   }
 
@@ -757,6 +804,7 @@ export class NotificationPreferencesView extends AuthedElement {
   ) {
     if (!this.preferences) return;
 
+    const generation = this.generation;
     try {
       this.isSaving = true;
       const data = await this.fetchData(
@@ -768,6 +816,7 @@ export class NotificationPreferencesView extends AuthedElement {
         }
       );
 
+      if (generation !== this.generation) return;
       if (!data) {
         throw new Error(`Failed to update ${label}`);
       }
@@ -776,9 +825,10 @@ export class NotificationPreferencesView extends AuthedElement {
       this.successMessage = 'Preference updated successfully';
       setTimeout(() => (this.successMessage = ''), 3000);
     } catch (error: any) {
+      if (generation !== this.generation) return;
       this.errorMessage = error.message || 'Failed to update preference';
     } finally {
-      this.isSaving = false;
+      if (generation === this.generation) this.isSaving = false;
     }
   }
 
@@ -796,6 +846,34 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   private async loadChatConnections() {
+    const session = currentConsoleSession();
+    if (session?.enabled) {
+      this.chatPager ??= settingsPager<
+        ChatConnection,
+        { connections: ChatConnection[] }
+      >(session.cache, {
+        path: '/chat/connections',
+        resource: 'chat',
+        filters: { visibility: 'notifications' },
+        project: (data) => data.connections,
+        changed: () => this.requestUpdate(),
+        missing: () => {
+          this.chatPager?.disconnect();
+          this.chatPager = undefined;
+          this.chatAvailable = false;
+          this.clearChatLink();
+        },
+      });
+      await this.chatPager.refresh();
+      if (
+        this.chatPager?.rows.some(
+          (row) => row.id === this.chatLink?.id && row.linked
+        )
+      )
+        this.clearChatLink();
+      return;
+    }
+    if (isNewConsole()) return;
     try {
       const result = await listChatConnections();
       this.chatConnections = (result.connections || []).filter(
@@ -816,12 +894,14 @@ export class NotificationPreferencesView extends AuthedElement {
     connection: ChatConnection,
     toggle: HTMLInputElement
   ) {
+    const generation = this.generation;
     this.isSaving = true;
     try {
       const result = await setChatApprovalNotifications(
         connection.id,
         toggle.checked
       );
+      if (generation !== this.generation) return;
       this.clearChatLink();
       if (result.link) {
         this.chatLink = { id: connection.id, code: result.link };
@@ -836,8 +916,18 @@ export class NotificationPreferencesView extends AuthedElement {
           : c
       );
       toggle.checked = result.enabled;
+      if (this.chatPager) {
+        currentConsoleSession()?.cache.invalidate(
+          'chat',
+          'chat.count',
+          'settings:Chat',
+          'settings:Notifications'
+        );
+        void this.chatPager.refresh();
+      }
       this.chatError = '';
     } catch (error) {
+      if (generation !== this.generation) return;
       toggle.checked = !!connection.approval_notifications;
       this.chatError =
         error instanceof Error
@@ -849,14 +939,20 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   private async testChatApproval(connection: ChatConnection) {
+    const generation = this.generation;
     const { id } = connection;
     this.chatTesting = new Set([...this.chatTesting, id]);
     let message = 'Test approval queued.';
     try {
       const job = await sendTestChatApproval(id);
+      if (generation !== this.generation) return;
       this.chatTestResults = { ...this.chatTestResults, [id]: message };
       for (let attempt = 0; attempt < 8 && this.isConnected; attempt++) {
-        const { deliveries } = await listChatDeliveries(id);
+        if (generation !== this.generation) return;
+        const { deliveries } = await listChatDeliveries(
+          id,
+          isNewConsole() ? job.id : undefined
+        );
         const delivery = deliveries.find((item) => item.id === job.id);
         if (delivery?.status === 'delivered') {
           message = 'Test approval delivered.';
@@ -871,14 +967,17 @@ export class NotificationPreferencesView extends AuthedElement {
         }
         await new Promise((resolve) => window.setTimeout(resolve, 2000));
       }
-      if (this.isConnected) await this.loadChatConnections();
+      if (this.isConnected && generation === this.generation)
+        await this.loadChatConnections();
     } catch (error) {
+      if (generation !== this.generation) return;
       message =
         error instanceof Error
           ? error.message
           : 'Could not send a test approval.';
     } finally {
-      this.chatTestResults = { ...this.chatTestResults, [id]: message };
+      if (generation === this.generation)
+        this.chatTestResults = { ...this.chatTestResults, [id]: message };
       const testing = new Set(this.chatTesting);
       testing.delete(id);
       this.chatTesting = testing;
@@ -950,7 +1049,9 @@ export class NotificationPreferencesView extends AuthedElement {
                     @click=${() => this.testChatApproval(connection)}
                     >Send a test approval to me</sl-button
                   >
-                  <sl-button size="small" @click=${this.loadChatConnections}
+                  <sl-button
+                    size="small"
+                    @click=${() => this.loadChatConnections()}
                     >Refresh delivery status</sl-button
                   >
                 </div>
@@ -973,7 +1074,9 @@ export class NotificationPreferencesView extends AuthedElement {
                   Keep this code private. It expires at
                   ${parseUTCDate(code.expires_at).toLocaleTimeString()}.
                 </p>
-                <sl-button size="small" @click=${this.loadChatConnections}
+                <sl-button
+                  size="small"
+                  @click=${() => this.loadChatConnections()}
                   >Check link status</sl-button
                 >
               </div>`
@@ -983,7 +1086,48 @@ export class NotificationPreferencesView extends AuthedElement {
     </div>`;
   }
 
+  @state() private pending: Partial<
+    Pick<
+      NotificationPreferences,
+      'enable_email' | 'enable_mobile_push' | 'stagger_email'
+    >
+  > = {};
+
+  private async saveNotifications(): Promise<void> {
+    if (this.isSaving || !this.preferences || !Object.keys(this.pending).length)
+      return;
+    this.isSaving = true;
+    this.errorMessage = this.successMessage = '';
+    const generation = this.generation;
+    try {
+      const data = await this.fetchData(
+        REST_API_PREFIX + '/notification-preferences/me',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.pending),
+        }
+      );
+      if (generation !== this.generation) return;
+      if (!data) throw Error();
+      this.preferences = data;
+      this.pending = {};
+      currentConsoleSession()?.cache.invalidate('settings:Notifications');
+      this.successMessage = 'Notifications saved.';
+    } catch {
+      if (generation !== this.generation) return;
+      this.errorMessage =
+        'Could not save notifications. Review your choices and try again.';
+    } finally {
+      if (generation === this.generation) this.isSaving = false;
+    }
+  }
+
   private async handleToggleEmail(e: any) {
+    if (isNewConsole()) {
+      this.pending = { ...this.pending, enable_email: e.target.checked };
+      return;
+    }
     await this.updatePreference(
       'enable_email',
       e.target.checked,
@@ -992,6 +1136,10 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   private async handleToggleMobilePush(e: any) {
+    if (isNewConsole()) {
+      this.pending = { ...this.pending, enable_mobile_push: e.target.checked };
+      return;
+    }
     await this.updatePreference(
       'enable_mobile_push',
       e.target.checked,
@@ -1000,6 +1148,10 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   private async handleToggleStaggerEmail(e: any) {
+    if (isNewConsole()) {
+      this.pending = { ...this.pending, stagger_email: e.target.checked };
+      return;
+    }
     await this.updatePreference(
       'stagger_email',
       e.target.checked,
@@ -1009,16 +1161,19 @@ export class NotificationPreferencesView extends AuthedElement {
 
   private get showStaggerToggle(): boolean {
     return Boolean(
-      this.preferences?.enable_email && this.preferences?.enable_mobile_push
+      (this.pending.enable_email ?? this.preferences?.enable_email) &&
+      (this.pending.enable_mobile_push ?? this.preferences?.enable_mobile_push)
     );
   }
 
   private async handleShowQRCode() {
+    const generation = this.generation;
     try {
       const data = await this.fetchData(
         REST_API_PREFIX + '/notification-preferences/me/qr-code'
       );
 
+      if (generation !== this.generation) return;
       if (!data) {
         throw new Error('Failed to generate QR code');
       }
@@ -1036,6 +1191,7 @@ export class NotificationPreferencesView extends AuthedElement {
         }
       }, 1000);
     } catch (error: any) {
+      if (generation !== this.generation) return;
       this.errorMessage = error.message || 'Failed to generate QR code';
     }
   }
@@ -1054,6 +1210,7 @@ export class NotificationPreferencesView extends AuthedElement {
       return;
     }
 
+    const generation = this.generation;
     try {
       const data = await this.fetchData(
         `${REST_API_PREFIX}/notification-preferences/me/device/${encodeURIComponent(token)}`,
@@ -1062,6 +1219,7 @@ export class NotificationPreferencesView extends AuthedElement {
         }
       );
 
+      if (generation !== this.generation) return;
       if (!data) {
         throw new Error('Failed to unregister device');
       }
@@ -1070,6 +1228,7 @@ export class NotificationPreferencesView extends AuthedElement {
       this.successMessage = 'Device unregistered successfully';
       setTimeout(() => (this.successMessage = ''), 3000);
     } catch (error: any) {
+      if (generation !== this.generation) return;
       this.errorMessage = error.message || 'Failed to unregister device';
     }
   }
@@ -1081,6 +1240,11 @@ export class NotificationPreferencesView extends AuthedElement {
   }
 
   render() {
+    if (isNewConsole() && this.expired)
+      return html`<p role="alert">Unavailable in this scope.</p>`;
+    if (this.isLoading && isNewConsole())
+      return html`<view-header headerText="Notifications"></view-header
+        ><sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton>`;
     if (this.isLoading) {
       return html`
         <div class="loading">
@@ -1094,19 +1258,20 @@ export class NotificationPreferencesView extends AuthedElement {
         isNewConsole()
           ? html`<view-header headerText="Notifications">
               <p slot="description">
-                Manage how you receive approval request notifications.
-                ${
-                  // Today's page links here; keep the shortcut.
-                  this.chatAvailable
-                    ? html`<a
-                        class="chat-shortcut"
-                        href=${consoleHref('/console/settings/chat')}
-                        >Chat connections</a
-                      >`
-                    : nothing
-                }
+                Choose where to receive approval requests. Chat changes take
+                effect separately.
+                ${this.chatAvailable ? html`<a class="chat-shortcut" href=${consoleHref('/console/settings/chat')}>Chat connections</a>` : nothing}
               </p>
-            </view-header>`
+              <sl-button
+                slot="main-column"
+                size="small"
+                variant="primary"
+                ?loading=${this.isSaving}
+                ?disabled=${!this.preferences || !Object.keys(this.pending).length}
+                @click=${this.saveNotifications}
+                >Save notifications</sl-button
+              ></view-header
+            >`
           : html`<div class="header">
               <h1>Notifications</h1>
               <p>Manage how you receive approval request notifications</p>
@@ -1137,12 +1302,30 @@ export class NotificationPreferencesView extends AuthedElement {
       <div class="content">
         <sl-card>
           <h2 class="section-title">Channels</h2>
+          ${
+            isNewConsole()
+              ? html`
+                  <div class="preference-row">
+                    <div>
+                      <a href="/console/inbox">Inbox</a>
+                      <div class="preference-description">
+                        Check requests and notices here. Choose warning
+                        recipients in
+                        <a href="/console/spend/budgets">Budgets</a>.
+                      </div>
+                    </div>
+                  </div>
+                  ${Object.keys(this.pending).length ? html`<p role="status">Changes pending</p>` : ''}
+                  ${!this.preferences ? html`<sl-button @click=${() => this.loadPreferences()}>Retry</sl-button>` : ''}
+                `
+              : ''
+          }
 
           <div class="preference-row">
             <div class="preference-label">
               <sl-switch
                 class="preference-switch"
-                ?checked=${this.preferences?.enable_email}
+                ?checked=${this.pending.enable_email ?? this.preferences?.enable_email}
                 @sl-change=${this.handleToggleEmail}
                 ?disabled=${this.isSaving}
                 >Email notifications</sl-switch
@@ -1153,6 +1336,16 @@ export class NotificationPreferencesView extends AuthedElement {
             </div>
           </div>
 
+          ${
+            isNewConsole() && this.chatAvailable
+              ? html`<p>
+                    <a href="/console/settings/integrations/chat"
+                      >Link an identity in Chat</a
+                    >
+                  </p>
+                  ${settingsRows(this.chatPager, 'workspaces', 'No chat services are connected.', (connection) => html`<div class="entry-body" tabindex="-1" data-row-focus>${this.renderChatPreference(connection)}</div>`)}`
+              : ''
+          }
           <div
             class="preference-row"
             style="margin-top: var(--sl-spacing-small);"
@@ -1160,7 +1353,7 @@ export class NotificationPreferencesView extends AuthedElement {
             <div class="preference-label">
               <sl-switch
                 class="preference-switch"
-                ?checked=${this.preferences?.enable_mobile_push}
+                ?checked=${this.pending.enable_mobile_push ?? this.preferences?.enable_mobile_push}
                 @sl-change=${this.handleToggleMobilePush}
                 ?disabled=${this.isSaving}
                 >Mobile push notifications</sl-switch
@@ -1171,12 +1364,14 @@ export class NotificationPreferencesView extends AuthedElement {
             </div>
           </div>
 
-          ${this.chatConnections.map((connection) => this.renderChatPreference(connection))}
+          ${isNewConsole() ? '' : this.chatConnections.map((connection) => this.renderChatPreference(connection))}
           ${
             this.chatError
               ? html`<div role="alert">
                   ${this.chatError}
-                  <sl-button size="small" @click=${this.loadChatConnections}
+                  <sl-button
+                    size="small"
+                    @click=${() => this.loadChatConnections()}
                     >Refresh chat connections</sl-button
                   >
                 </div>`
@@ -1193,7 +1388,7 @@ export class NotificationPreferencesView extends AuthedElement {
                     <div class="preference-label">
                       <sl-switch
                         class="preference-switch"
-                        ?checked=${this.preferences?.stagger_email !== false}
+                        ?checked=${(this.pending.stagger_email ?? this.preferences?.stagger_email) !== false}
                         @sl-change=${this.handleToggleStaggerEmail}
                         ?disabled=${this.isSaving}
                         >Quiet duplicate alerts</sl-switch
@@ -1209,7 +1404,20 @@ export class NotificationPreferencesView extends AuthedElement {
           }
         </sl-card>
 
+        ${isNewConsole() ? this.renderTestSendSection() : ''}
         <sl-card>
+          ${
+            isNewConsole()
+              ? html`<details>
+                  <summary>What this allows</summary>
+                  <p>
+                    A paired phone can receive approval alerts. Check lock
+                    screen privacy on your device. Open the request and sign in
+                    to decide. Delivery alone grants no permission.
+                  </p>
+                </details>`
+              : ''
+          }
           <div
             style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--sl-spacing-medium);"
           >
@@ -1246,7 +1454,7 @@ export class NotificationPreferencesView extends AuthedElement {
                             </div>
                             <div class="device-details">
                               <div class="device-token">
-                                ${device.token.substring(0, 20)}...
+                                ${isNewConsole() ? 'Paired' : device.token.substring(0, 20) + '...'}
                               </div>
                               <div class="device-date">
                                 Registered ${relativeTime(device.registered_at)}
@@ -1286,7 +1494,7 @@ export class NotificationPreferencesView extends AuthedElement {
           }
         </sl-card>
 
-        ${this.renderTestSendSection()}
+        ${!isNewConsole() ? this.renderTestSendSection() : ''}
 
         <div class="app-store-links">
           <div class="hint">

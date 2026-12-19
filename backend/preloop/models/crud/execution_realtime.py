@@ -8,7 +8,6 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_flow
 
 
 def allocate_sequence(
@@ -61,9 +60,9 @@ def lifecycle_snapshot(
         .join(models.Flow, execution.flow_id == models.Flow.id)
         .outerjoin(cursor, cursor.id == execution.id)
         .where(
-            ordinary_flow(),
             execution.id == execution_id,
             models.Flow.account_id == account_id,
+            models.Flow.builtin_agent.is_(False),
         )
     ).first()
     if row is None:

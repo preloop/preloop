@@ -3,7 +3,7 @@
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, String, and_, cast, func, or_, select
+from sqlalchemy import ColumnElement, Select, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -30,7 +30,9 @@ def ordinary_flow_ids(account_id: UUID | str) -> Select[Any]:
     )
 
 
-def ordinary_usage(account_id: UUID | str) -> ColumnElement[bool]:
+def ordinary_usage(
+    account_id: UUID | str, *, candidates: Select[tuple[UUID | None]] | None = None
+) -> ColumnElement[bool]:
     """Require every populated resource link to be ordinary in this account.
 
     Legacy rows can have only an execution, a session or a typed principal.
@@ -40,40 +42,14 @@ def ordinary_usage(account_id: UUID | str) -> ColumnElement[bool]:
 
     Args:
         account_id: Account already selected by the report.
+        candidates: Session IDs in the report selection. Only the starting
+            IDs are restricted. Their history is checked at all ages.
 
     Returns:
         A predicate on ApiUsage for projections that can identify work.
     """
-    usage, run, session = models.ApiUsage, models.FlowExecution, models.RuntimeSession
-    flows = ordinary_flow_ids(account_id).cte()
-    flow_ids = select(flows.c.id)
-    runs = select(run.id).where(run.flow_id.in_(flow_ids))
-    sessions = select(session.id).where(session.account_id == account_id)
-    # A gateway principal can outlive the ledger's nullable foreign keys.
-    # Only interpret the UUID prefix for the execution principal type.
-    principal = usage.runtime_principal_id
-    principal_run = func.lower(func.left(principal, 36))
-    return and_(
-        or_(usage.flow_id.is_(None), usage.flow_id.in_(flow_ids)),
-        or_(usage.flow_execution_id.is_(None), usage.flow_execution_id.in_(runs)),
-        or_(
-            usage.runtime_session_id.is_(None),
-            and_(
-                usage.runtime_session_id.in_(sessions),
-                flow_visibility.ordinary_session_id(
-                    usage.runtime_session_id, account_id
-                ),
-            ),
-        ),
-        or_(
-            usage.runtime_principal_type.is_distinct_from("flow_execution"),
-            principal.is_(None),
-            and_(
-                func.substr(principal, 37, 1).in_(("", ":", "-")),
-                or_(
-                    principal_run == cast(usage.flow_execution_id, String),
-                    principal_run.in_(runs.with_only_columns(cast(run.id, String))),
-                ),
-            ),
-        ),
+    from .spend_visibility import ordinary_usage as identifiable_usage
+
+    return identifiable_usage(
+        account_id, models.ApiUsage.account_id == account_id, candidates=candidates
     )

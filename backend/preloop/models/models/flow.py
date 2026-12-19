@@ -5,6 +5,7 @@ from sqlalchemy import (  # Added JSON
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -29,8 +30,13 @@ class Flow(Base):
     __tablename__ = "flow"
     __table_args__ = (
         UniqueConstraint("account_id", "chat_alias", name="uq_flow_chat_alias"),
+        # Default flow lists leave retired flows out (work_37).
+        Index("ix_flow_account_retired", "account_id", "retired_at"),
     )
 
+    builtin_agent = Column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     chat_alias = Column(String(40), nullable=True)
 
     name = Column(String, nullable=False)
@@ -261,6 +267,16 @@ class Flow(Base):
     # writes (preset notices) and has no ordering guarantee between replicas.
     config_revision = Column(
         Integer, nullable=False, default=1, server_default=text("1")
+    )
+    # Retirement (work_37): a retired flow is paused and refused by every
+    # start path; its runs and references are kept. Both columns are
+    # configuration, so retiring or restoring bumps config_revision and a
+    # selection previewed before the change sees it as changed.
+    retired_at = Column(DateTime(timezone=True), nullable=True)
+    retired_by = Column(
+        UUID(as_uuid=True),
+        ForeignKey("user.id", ondelete="SET NULL", name="fk_flow_retired_by"),
+        nullable=True,
     )
 
     ai_model = relationship("AIModel", back_populates="flows")

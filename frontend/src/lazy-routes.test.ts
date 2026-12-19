@@ -1,3 +1,7 @@
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from './utils/console-preferences';
 import { expect, waitUntil } from '@open-wc/testing';
 import { Router, type RouterLocation, type RouterCommands } from './router';
 import { withWeeklyReportRoutes } from './weekly-report-routes';
@@ -21,6 +25,35 @@ describe('lazy route modules', () => {
   afterEach(() => {
     router.unsubscribe();
     outlet.remove();
+  });
+
+  it('offers the support address only where support is on', () => {
+    const paths = (caps: string[]) =>
+      capabilityRoutesFor(new Set(caps))
+        .filter((route) => route.component === 'support-view')
+        .map((route) => route.path);
+    expect(paths([])).to.eql([]);
+    expect(paths(['cloud_support'])).to.include.members([
+      'support',
+      'settings/support',
+    ]);
+    expect(capabilityRouteLoaders['support-view']).to.be.a('function');
+    const routes = capabilityRoutesFor(new Set(['cloud_support']));
+    try {
+      for (const modern of [false, true]) {
+        setNewConsoleForTest(modern);
+        for (const route of routes.filter(
+          (r) => r.component === 'support-view'
+        ))
+          expect(route.matchesSearch!(new URLSearchParams())).to.equal(modern);
+        expect(
+          routes.find((r) => r.component === 'support-conversation-view')!
+            .matchesSearch
+        ).to.equal(undefined);
+      }
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('registers governance list and detail lazily only with the plugin', () => {
@@ -59,6 +92,26 @@ describe('lazy route modules', () => {
     expect(load.called).to.equal(false);
     expect(outlet.querySelector('weekly-report-list')).to.equal(null);
     expect(outlet.querySelector('report-test-login')).to.exist;
+  });
+
+  it('keeps Inbox kind filters on the Inbox and report links on reports', async () => {
+    customElements.get('report-test-inbox') ??
+      customElements.define('report-test-inbox', class extends HTMLElement {});
+    await router.setRoutes(
+      withWeeklyReportRoutes([
+        { path: '/console/inbox', component: 'attention-view' },
+        { path: '/console/attention', component: 'attention-view' },
+      ]),
+      true
+    );
+    await router.render('/console/inbox?kind=failures');
+    expect(outlet.querySelector('weekly-report-list')).to.equal(null);
+    await router.render(
+      '/console/inbox?kind=failures&account_id=a&start_date=2026-01-01'
+    );
+    expect(outlet.querySelector('weekly-report-list')).to.exist;
+    await router.render('/console/attention?kind=failures');
+    expect(outlet.querySelector('weekly-report-list')).to.exist;
   });
 
   it('loads only matching routes and waits for registration before rendering', async () => {

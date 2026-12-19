@@ -1,3 +1,17 @@
+import { readPinOptions, pinControl } from '../../components/pin-view';
+import {
+  getDeliveryReportSubscription,
+  saveDeliveryReportSubscription,
+} from '../../delivery-report-policy-api';
+import {
+  mountReports,
+  reportStyles,
+  day,
+  selectField,
+  warm,
+} from './reports-page';
+import { badge, recordRead } from './record-list';
+import type { ConsoleSession } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import {
   LitElement,
@@ -23,7 +37,8 @@ import {
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
-import { ClassicReportAccess, projectReport } from './delivery-report-access';
+import { ReportAccess, DeliveryPage } from './delivery-report-access';
+import { reportPriceReadable, visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -80,7 +95,10 @@ export function reportSpend(row: DeliveryReportRow): TemplateResult {
  */
 @customElement('delivery-reports-view')
 export class DeliveryReportsView extends LitElement {
+  private access?: ReportAccess;
+  private reports?: DeliveryWeeks;
   static styles = [
+    reportStyles,
     unsafeCSS(consoleStyles),
     css`
       /* A person has to act: one amber line per failing report flow,
@@ -244,30 +262,38 @@ export class DeliveryReportsView extends LitElement {
     this.narrow = Boolean(this.media?.matches);
   };
 
-  private access?: ClassicReportAccess;
-
   connectedCallback(): void {
     super.connectedCallback();
-    if (typeof window.matchMedia === 'function') {
-      this.media = window.matchMedia('(max-width: 640px)');
-      this.narrow = this.media.matches;
-      this.media.addEventListener?.('change', this.onMedia);
-    }
-    this.access = new ClassicReportAccess(
+    mountReports(
       this,
-      () => this.withhold(),
-      (error) => {
-        this.clearReport();
-        this.permissionError = error;
+      (session) => {
+        this.reports = new DeliveryWeeks(this, session);
+      },
+      () => {
+        if (typeof window.matchMedia === 'function') {
+          this.media = window.matchMedia('(max-width: 640px)');
+          this.narrow = this.media.matches;
+          this.media.addEventListener?.('change', this.onMedia);
+        }
+        this.access = new ReportAccess(
+          this,
+          () => this.withhold(),
+          (error) => {
+            this.clearReport();
+            this.permissionError = error;
+          }
+        );
+        void this.load();
       }
     );
-    void this.load();
   }
 
   disconnectedCallback(): void {
     this.access?.disconnect();
     this.access = undefined;
     this.clearReport();
+    this.reports?.disconnect();
+    this.reports = undefined;
     this.media?.removeEventListener?.('change', this.onMedia);
     super.disconnectedCallback();
   }
@@ -279,7 +305,7 @@ export class DeliveryReportsView extends LitElement {
   }
 
   private withhold(): void {
-    this.rows = this.rows.map((row) => projectReport(row, false));
+    this.rows = this.rows.map((row) => visibleDeliveryReport(row, false));
   }
 
   private clearReport(): void {
@@ -307,7 +333,7 @@ export class DeliveryReportsView extends LitElement {
           signal
         ),
       (page, priced) => {
-        this.rows = page.items.map((row) => projectReport(row, priced));
+        this.rows = page.items.map((row) => visibleDeliveryReport(row, priced));
         this.total = page.total;
         this.failing = page.failing_flows ?? [];
         this.loading = false;
@@ -453,8 +479,9 @@ export class DeliveryReportsView extends LitElement {
                 collectionFailed(row)
                   ? this.renderFailure(row)
                   : html`${row.shipped} shipped ·
-                      ${row.closed_unverified}&nbsp;unverified closes ·
-                      ${row.proposals} proposals
+                      ${row.closed_unverified}&nbsp;unverified
+                      ${row.closed_unverified === 1 ? 'close' : 'closes'} ·
+                      ${row.proposals}&nbsp;${row.proposals === 1 ? 'proposal' : 'proposals'}
                       <span class="spend">Spend ${reportSpend(row)}</span>`
               }
             </div>
@@ -464,18 +491,16 @@ export class DeliveryReportsView extends LitElement {
   }
 
   private renderBody() {
-    if (this.access?.needsRetry && !this.rows.length) return nothing;
     if (this.loading && this.rows.length === 0) {
       return html`<div class="empty">Loading…</div>`;
     }
     if (this.error) {
       return html`<div class="empty" role="alert">${this.error}</div>`;
     }
-    const visible = this.visibleRows();
-    const rows =
-      !this.loading && this.access?.can('view_cost')
-        ? visible
-        : visible.map((row) => projectReport(row, false));
+    const priced = !this.loading && !!this.access?.can('view_cost');
+    const rows = this.visibleRows().map((row) =>
+      visibleDeliveryReport(row, priced)
+    );
     if (rows.length === 0) {
       return html`<div class="empty">
         ${
@@ -539,6 +564,10 @@ export class DeliveryReportsView extends LitElement {
   }
 
   render() {
+    if (this.reports)
+      return this.reports.readable
+        ? this.reports.render()
+        : html`<p role="alert">An admin can grant the required access.</p>`;
     if (this.permissionError) {
       return html`<view-header
           headerText="Delivery reports"
@@ -563,20 +592,7 @@ export class DeliveryReportsView extends LitElement {
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
-          ${
-            this.access?.needsRetry
-              ? html`<div role="alert">
-                  Could not verify report access.
-                  <sl-button
-                    size="small"
-                    data-testid="retry-report"
-                    @click=${() => void this.load()}
-                    >Retry</sl-button
-                  >
-                </div>`
-              : nothing
-          }
-          ${this.renderFailing()}
+          ${this.access?.notice} ${this.renderFailing()}
           <div class="filter-bar">
             <sl-input
               size="small"
@@ -654,5 +670,468 @@ export class DeliveryReportsView extends LitElement {
 declare global {
   interface HTMLElementTagNameMap {
     'delivery-reports-view': DeliveryReportsView;
+  }
+}
+
+interface ScheduleStatus {
+  self: string;
+  email: boolean;
+  projects: string[];
+  members: { id: string; name: string }[];
+  schedules: {
+    id: string;
+    revision: number;
+    project: string;
+    recipients?: string[];
+    weekday: number;
+    at: string;
+    zone: string;
+    next_at: string;
+    last_success?: string;
+    email: boolean;
+  }[];
+  receipts: {
+    id: string;
+    recipient: string;
+    at: string;
+    execution_id: string;
+    status: string;
+    email: string;
+    schedule_id: string;
+  }[];
+  failing: DeliveryReportFailingFlow[];
+}
+interface Preview {
+  review: string;
+  id?: string;
+  revision?: number;
+  next_at: string;
+  replaces: boolean;
+  recipients: {
+    id: string;
+    name: string;
+    scope: string;
+    cost?: boolean;
+    samples?: {
+      open: boolean;
+      export: boolean;
+      outside: boolean;
+      custom?: boolean;
+    };
+  }[];
+}
+
+const DAYS = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday',
+];
+const SCHEDULES = '/delivery-reports/schedules';
+function deliveryTime(when: string, zone: string): string {
+  return new Date(when).toLocaleString('en-GB', {
+    timeZone: zone,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'longOffset',
+  });
+}
+
+class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
+  private range = 'all';
+  private preference?: boolean;
+  private undoUntil = 0;
+  constructor(host: LitElement, session: ConsoleSession) {
+    super(host, session, 'Delivery');
+    if (!this.readable) return;
+    const { state, days } = readPinOptions('reports');
+    this.range = days || 'all';
+    this.bind(
+      '/delivery-reports',
+      {
+        ...(state && { state }),
+        ...(days &&
+          days !== 'all' && {
+            since: new Date(Date.now() - Number(days) * 86400000).toISOString(),
+          }),
+      },
+      VIEW_MODE_KEY
+    );
+    void this.read(SCHEDULES);
+  }
+  private schedule = (): void => {
+    const data = this.data;
+    if (!data) return;
+    const project =
+      new URLSearchParams(location.search).get('project') ||
+      data.schedules[0]?.project ||
+      data.projects[0] ||
+      '';
+    const existing = data.schedules.find((s) => s.project === project);
+    const draft = {
+      project,
+      at: existing?.at ?? '09:00',
+      zone: existing?.zone ?? 'UTC',
+      weekday: existing?.weekday ?? 0,
+      recipients: existing?.recipients ?? [data.self],
+      email: existing?.email ?? false,
+      sample_project: '',
+    };
+    const people = new Map(data.members.map((p) => [p.id, p.name]));
+    let choices = data.members;
+    let search = 0;
+    const edit = () =>
+      this.open({
+        title: 'Schedule report',
+        action: 'Review schedule',
+        body: () =>
+          html` <label
+              >Project
+              ${selectField(
+                'Project',
+                draft.project,
+                Object.fromEntries(data.projects.map((p) => [p, p])),
+                (v) => {
+                  const target = data.schedules.find((s) => s.project === v);
+                  Object.assign(draft, {
+                    project: v,
+                    recipients: target?.recipients ?? [data.self],
+                    weekday: target?.weekday ?? 0,
+                    at: target?.at ?? '09:00',
+                    zone: target?.zone ?? 'UTC',
+                    email: target?.email ?? false,
+                  });
+                  this.changed();
+                }
+              )}</label
+            >
+            ${!data.projects.length ? html`<p>Connect a project in <a href="/console/flows/trackers">Trackers</a> first.</p>` : nothing}
+            <div class="record-fields">
+              <label
+                >Weekday
+                ${selectField('Weekday', String(draft.weekday), Object.fromEntries(DAYS.map((d, i) => [i, d])), (v) => (draft.weekday = Number(v)))}</label
+              >
+              <label
+                >Time<input
+                  type="time"
+                  .value=${draft.at}
+                  @input=${(e: Event) => (draft.at = (e.target as HTMLInputElement).value)}
+              /></label>
+            </div>
+            <label
+              >Time zone<input
+                list="report-zones"
+                .value=${draft.zone}
+                @input=${(e: Event) => (draft.zone = (e.target as HTMLInputElement).value)}
+            /></label>
+            <datalist id="report-zones">
+              ${((Intl as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? ['UTC']).map((z) => html`<option value=${z}></option>`)}
+            </datalist>
+            <div>
+              <strong>Inbox recipients</strong>
+              <p>Choose recipients who can read this project.</p>
+              ${
+                this.can('view_users')
+                  ? html`<label
+                      >Find people<input
+                        type="search"
+                        @input=${async (e: Event) => {
+                          const id = ++search;
+                          try {
+                            const response = await recordRead<ScheduleStatus>(
+                              SCHEDULES +
+                                '?search=' +
+                                encodeURIComponent(
+                                  (e.target as HTMLInputElement).value
+                                )
+                            );
+                            if (id === search) {
+                              choices = response.members;
+                              for (const p of choices) people.set(p.id, p.name);
+                              this.changed();
+                            }
+                          } catch {
+                            if (id === search) {
+                              choices = [];
+                              this.changed();
+                            }
+                          }
+                        }}
+                    /></label>`
+                  : nothing
+              }
+              ${[
+                ...new Set([
+                  data.self,
+                  ...draft.recipients,
+                  ...choices.map((p) => p.id),
+                ]),
+              ].map(
+                (id) =>
+                  html` <label
+                    ><input
+                      type="checkbox"
+                      .checked=${draft.recipients.includes(id)}
+                      @change=${(e: Event) => {
+                        draft.recipients = (e.target as HTMLInputElement)
+                          .checked
+                          ? [...draft.recipients, id]
+                          : draft.recipients.filter((x) => x !== id);
+                        this.changed();
+                      }}
+                    />${id === data.self ? 'You' : (people.get(id) ?? 'Unavailable member')}
+                    · ${draft.project}</label
+                  >`
+              )}
+            </div>
+            <details>
+              <summary>More options</summary>
+              <label
+                >Try a report from another repository
+                <input
+                  type="text"
+                  placeholder="Repository"
+                  .value=${draft.sample_project}
+                  @input=${(e: Event) => (draft.sample_project = (e.target as HTMLInputElement).value.trim())}
+                />
+              </label>
+              <p>Preview the scope without sending a report.</p>
+              ${data.email ? html`<label><input type="checkbox" .checked=${draft.email} @change=${(e: Event) => (draft.email = (e.target as HTMLInputElement).checked)} />Also email a link to recipients who opted in</label>` : html`<p>Email is unavailable. Inbox stays on.</p>`}
+            </details>`,
+        submit: async () => {
+          if (!this.can('edit_flows')) throw Error('Report access changed.');
+          if (!draft.project || !draft.recipients.length)
+            throw Error('Choose recipients who can read this project.');
+          if (!draft.at) throw Error('Choose a time.');
+          try {
+            new Intl.DateTimeFormat('en', { timeZone: draft.zone });
+          } catch {
+            throw Error('Choose a known time zone.');
+          }
+          const preview = await recordRead<Preview>(
+            SCHEDULES,
+            undefined,
+            draft
+          );
+          this.open({
+            title: 'Review schedule',
+            action: 'Schedule report',
+            body: () =>
+              html` <p>
+                  ${preview.replaces ? 'Replace this project’s weekly schedule. ' : ''}Send
+                  a weekly report to
+                  Inbox${draft.email ? ' and by email for recipients who opted in' : ''}.
+                </p>
+                <p>
+                  First delivery · ${deliveryTime(preview.next_at, draft.zone)}
+                  (${draft.zone})
+                </p>
+                <h2>What this allows</h2>
+                <p>
+                  Preloop checks signed-in membership, project access and report
+                  access again at delivery. No permissions change.
+                </p>
+                ${preview.recipients.map(
+                  (r) =>
+                    html`<section>
+                      <strong>${r.id === data.self ? 'You' : r.name}</strong> ·
+                      ${r.scope}
+                      ${
+                        r.samples
+                          ? html`<p>
+                              Open report ·
+                              ${r.samples.open ? 'Allowed' : 'Unavailable'}<br />
+                              Download ·
+                              ${r.samples.export ? 'Allowed' : 'Unavailable'} ·
+                              ${r.cost ? 'Cost included' : 'Cost omitted'}<br />
+                              Other projects · Excluded
+                              ${r.samples.custom !== undefined ? html`<br />${draft.sample_project} · ${r.samples.custom ? 'Included' : 'Excluded'}` : nothing}
+                            </p>`
+                          : html`<p>Cannot tell yet.</p>`
+                      }
+                    </section>`
+                )}
+                <button @click=${edit}>Edit schedule</button>`,
+            submit: async () => {
+              if (!this.can('edit_flows'))
+                throw Error('Report access changed.');
+              const saved = await recordRead<Preview>(SCHEDULES, undefined, {
+                ...draft,
+                review: preview.review,
+              });
+              this.invalidate();
+              await this.read(SCHEDULES);
+              if (
+                !this.data?.schedules.some(
+                  (s) => s.id === saved.id && s.revision === saved.revision
+                )
+              )
+                throw Error('Could not verify yet. Check again.');
+              return 'Schedule saved. Check Delivery after the first send for a receipt.';
+            },
+          });
+        },
+      });
+    edit();
+  };
+  private changeMail = async (): Promise<void> => {
+    try {
+      const current = await getDeliveryReportSubscription();
+      const enable = current.opted_out;
+      this.open({
+        title: 'Change delivery',
+        action: enable ? 'Resume email' : 'Stop email',
+        body: () =>
+          html`<p>
+            ${enable ? 'Resume' : 'Stop'} only your report email. The weekly
+            schedule and Inbox stay unchanged.
+          </p>`,
+        submit: async () => {
+          await saveDeliveryReportSubscription(!enable);
+          const confirmed = await getDeliveryReportSubscription();
+          if (confirmed.opted_out === enable)
+            throw Error('Could not verify yet. Check again.');
+          this.preference = enable;
+          this.undoUntil = Date.now() + 600000;
+          return enable
+            ? 'Your report email is on.'
+            : 'Your report email is off.';
+        },
+      });
+    } catch {
+      this.open({
+        title: 'Change delivery',
+        action: 'Retry',
+        body: () => html`Could not load your email setting.`,
+        submit: this.changeMail,
+      });
+    }
+  };
+  render(): unknown {
+    if (this.holdResults)
+      return this.shell(
+        'Checking report access…',
+        nothing,
+        this.access.notice,
+        nothing
+      );
+    const data = this.data,
+      s = data?.schedules[0],
+      receipts = data?.receipts ?? [];
+    const status = s
+      ? 'Weekly on ' + DAYS[s.weekday] + 's at ' + s.at + ' ' + s.zone + '.'
+      : // The empty table carries the pitch; the header states the fact.
+        'No weekly report is scheduled.';
+    const filters = html`${pinControl('reports', { days: this.range, state: this.filters.state, restricted: !!this.filters.project })}${selectField('Delivery', String(this.filters.state ?? ''), { '': 'Any state', Delivered: 'Delivered', SUCCEEDED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timeout', TIMED_OUT: 'Timed out' }, (v) => this.filter('state', v))}
+      <details class="advanced">
+        <summary>Filters</summary>
+        <div class="actions">
+          ${selectField('Repository', String(this.filters.project ?? ''), { '': 'All repositories', ...Object.fromEntries((data?.projects ?? []).map((p) => [p, p])) }, (v) => this.filter('project', v))}
+          ${selectField(
+            'Time range',
+            this.range,
+            Object.fromEntries(RANGES.map((r) => [r.value, r.label])),
+            (v) => {
+              this.range = v;
+              this.filter(
+                'since',
+                v === 'all'
+                  ? ''
+                  : new Date(Date.now() - Number(v) * 86400000).toISOString()
+              );
+            }
+          )}
+        </div>
+      </details>`;
+    return this.shell(
+      status,
+      this.can('edit_flows')
+        ? this.primary('Schedule report', this.schedule, !data)
+        : nothing,
+      html`${this.access.notice}${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
+      ${this.table(
+        'Weekly reports',
+        ['Week', 'Delivery', 'Repository'],
+        (raw) => {
+          const r = visibleDeliveryReport(raw, this.mayReadCost);
+          const priced = this.pageConfirmed && reportPriceReadable(r);
+          const failed = collectionFailed(r),
+            sent =
+              r.delivered ||
+              receipts.some(
+                (x) => x.execution_id === r.id && x.status === 'delivered'
+              );
+          const href = '/console/reports/delivery/' + r.id;
+          return {
+            id: r.id,
+            name: 'Week of ' + day(r.window.from ?? r.started_at),
+            href,
+            warm: () =>
+              warm(this.session, '/delivery-reports/' + r.id + '/summary'),
+            facts: [
+              badge(
+                failed ? 'Failed' : sent ? 'Delivered' : 'Generated',
+                failed ? 'danger' : sent ? 'success' : 'neutral'
+              ),
+              html`<span style="white-space: normal; overflow-wrap: anywhere"
+                >${r.projects.join(', ') || r.flow_name || 'No repository'}${
+                  !failed && this.pageConfirmed
+                    ? html` ·
+                      ${
+                        priced && Number.isFinite(r.cost_per_pr)
+                          ? spendLabel(r.cost_per_pr) + ' per pull request'
+                          : html`Report run · ${reportSpend(r)}`
+                      }`
+                    : nothing
+                }</span
+              >`,
+            ],
+            actions: html`<p>
+                ${periodLabel(r.window)} · ${r.flow_name} ·
+                ${r.shipped}&nbsp;${r.shipped === 1 ? 'pull request' : 'pull requests'}
+                · ${r.closed}&nbsp;closed ·
+                ${r.closed_unverified}&nbsp;unverified ·
+                ${r.proposals}&nbsp;${r.proposals === 1 ? 'proposal' : 'proposals'}
+              </p>
+              ${priced && !failed ? html`<p>Per pull request · ${Number.isFinite(r.cost_per_pr) ? spendLabel(r.cost_per_pr) : r.cost_withheld === false ? 'Unknown' : 'Unavailable'} · Report run · ${reportSpend(r)}</p>` : nothing}
+              <a href=${href}
+                >${failed && this.can('execute_flows') ? 'Review and run again' : 'Open delivery report'}</a
+              >`,
+          };
+        },
+        'A weekly report brings delivery and cost together.',
+        filters
+      )}`,
+      html`<h2>In this account</h2>
+        ${data?.schedules.map(
+          (schedule) =>
+            html`<div>
+              <strong>${schedule.project}</strong>
+              <p>
+                Next delivery · ${deliveryTime(schedule.next_at, schedule.zone)}
+                ${schedule.zone}
+              </p>
+              ${schedule.last_success ? html`<p>Last delivered · ${day(schedule.last_success)}</p>` : nothing}
+              ${schedule.recipients ? html`<p>${schedule.recipients.map((id) => (id === data.self ? 'You' : (data.members.find((m) => m.id === id)?.name ?? 'Member'))).join(', ')}</p>` : nothing}
+              ${new Date(schedule.next_at).getTime() < Date.now() - 60000 ? html`<p role="alert">Delivery is overdue.</p>` : nothing}
+            </div>`
+        )}
+        ${receipts.map((r) => html`<p>${r.recipient === data?.self ? 'You' : (data?.members.find((m) => m.id === r.recipient)?.name ?? 'Member')} · ${day(r.at)} · ${r.status === 'delivered' ? html`<a href=${'/console/reports/delivery/' + r.execution_id}>Delivered to Inbox</a>` : r.status === 'access_lost' ? 'Skipped after access changed' : 'Delivery failed'} ${r.email === 'failed' ? '· Email failed' : ''}</p>`)}
+        <p>Only people with current project access receive the report.</p>
+        <p>Weekly reports cover repository changes and closed issues.</p>
+        <a href="/console/delivery">What counts as delivery on Home?</a>
+        ${this.pageConfirmed && this.mayReadCost && this.list?.pager?.rows.some(reportPriceReadable) ? html`<a href="/console/spend">Spend</a>` : nothing}
+        <details>
+          <summary>More</summary>
+          <button @click=${this.changeMail}>Change delivery</button>
+          ${this.preference !== undefined && Date.now() < this.undoUntil ? html`<button @click=${this.changeMail}>Undo email change</button>` : nothing}
+        </details>`
+    );
   }
 }

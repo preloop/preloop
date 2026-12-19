@@ -405,7 +405,7 @@ def test_access_and_restore(
         ("view_agents", "reports", ["compliance"]),
         ("view_teams", "people", ["teams"]),
         ("invite_users", "people", ["invitations"]),
-        ("view_users", "people", ["members", "invitations"]),
+        ("view_users", "people", ["members", "invitations", "grants"]),
         ("manage_users", "people", ["grants"]),
         ("view_trackers", "flows", ["trackers"]),
         ("view_flows", "flows", ["flows", "runners"]),
@@ -497,3 +497,208 @@ def test_other_members_work(
     assert not bits["runs"] and not bits["reports"] and not bits["sessions"]
     bits, _ = crud.existence(db_session, member, children, member.id)
     assert bits["runs"] and bits["reports"] and bits["sessions"]
+
+
+def test_find_names(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Search only visible names, even on a role change or stale scope."""
+    from preloop.models.crud import crud_account
+
+    for kind in ("agent", "model", "server", "flow"):
+        row = _seed(db_session, test_user, kind)
+        if kind == "agent":
+            row.display_name = "Sample"
+        else:
+            row.name = "Sample"
+    other = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+    db_session.add(
+        models.Flow(
+            account_id=other.id, name="Sample", agent_config={}, prompt_template="x"
+        )
+    )
+    db_session.flush()
+    scope = client.get(NAV).json()["scope"]
+
+    def find(query: str) -> list[dict[str, str]]:
+        result = client.post(
+            "/api/v1/console/search", json={"query": query, "scope": scope}
+        )
+        assert result.status_code == 200
+        assert "no-store" in result.headers["cache-control"]
+        rows: list[dict[str, str]] = result.json()
+        return rows
+
+    rows = find("sample")
+    assert sorted(row["kind"] for row in rows) == ["agent", "flow", "model", "server"]
+    assert all(set(row) == {"kind", "id", "label", "detail"} for row in rows)
+    assert find("%") == []
+    assert find("testuser")[0]["id"] == str(test_user.id)
+    assert find("example.com") == []
+    assert (
+        client.post(
+            "/api/v1/console/search", json={"query": "s", "scope": "0" * 64}
+        ).status_code
+        == 403
+    )
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(
+        api, "get_user_permissions", lambda *_: ["view_flows", "view_tools"]
+    )
+    assert [row["kind"] for row in find("Sample")] == ["flow"]
+    assert find("testuser") == []
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if action == account_hooks.ACTION_RESOURCE_VIEW:
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
+    assert find("Sample") == []
+
+
+def test_find_access_preview(
+    client: TestClient, features: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Find uses the same administrator check as the Connections preview."""
+    monkeypatch.setattr(api.tool_sets, "can_manage", lambda *_: True)
+    full = client.get(NAV).json()
+    assert full["preview_access"]
+    monkeypatch.setattr(api.tool_sets, "can_manage", lambda *_: False)
+    member = client.get(NAV).json()
+    assert not member["preview_access"]
+    assert full["permission_revision"] != member["permission_revision"]
+
+
+def test_find_matches_the_visible_flow_list(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Search the same account presets and shares as the default list."""
+    from preloop.models.crud import crud_account, crud_flow
+
+    other = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+    preset = _seed(db_session, test_user, "flow")
+    preset.name = "Review package"
+    preset.is_preset = True
+    hidden = _seed(db_session, test_user, "flow")
+    hidden.name = "Review internal"
+    hidden.builtin_agent = True
+    retired = _seed(db_session, test_user, "flow")
+    retired.name = "Review archived"
+    retired.retired_at = datetime.now(UTC)
+    shared = _seed(db_session, test_user, "flow")
+    shared.name = "Review shared"
+    shared.account_id = other.id
+    denied = _seed(db_session, test_user, "flow")
+    denied.name = "Review private"
+    denied.account_id = other.id
+    db_session.flush()
+
+    def shares(db: Session, account_id: Any, resource_type: str) -> list[Any]:
+        if (
+            str(account_id) == str(test_user.account_id)
+            and resource_type == account_hooks.VISIBLE_FLOW
+        ):
+            return [shared.id]
+        return []
+
+    monkeypatch.setattr(account_hooks, "extra_visible_ids", shares)
+    listed = crud_flow.get_multi(
+        db_session,
+        account_id=str(test_user.account_id),
+        include_shared=True,
+        include_retired=False,
+        name_query="Review",
+    )
+    assert {row.id for row in listed} == {preset.id, shared.id}
+    scope = client.get(NAV).json()["scope"]
+
+    def find(query: str) -> list[str]:
+        response = client.post(
+            "/api/v1/console/search",
+            json={"scope": scope, "query": query, "kinds": ["flow"]},
+        )
+        assert response.status_code == 200
+        return [row["id"] for row in response.json()]
+
+    assert set(find("Review")) == {str(row.id) for row in listed}
+    for row in listed:
+        assert find(str(row.name)) == [str(row.id)]
+    monkeypatch.setattr(account_hooks, "extra_visible_ids", lambda *_: [])
+    assert find(shared.name) == []
+
+
+def test_find_exact_and_authorized_page(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rank before paging, and keep looking past a page of denied names."""
+    for index in range(20):
+        row = _seed(db_session, test_user, "flow")
+        row.name = f"Example {index:02}"
+    exact = _seed(db_session, test_user, "flow")
+    exact.name = "Example"
+    db_session.flush()
+    scope = client.get(NAV).json()["scope"]
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if action == account_hooks.ACTION_RESOURCE_VIEW and resource.name.startswith(
+            "Example 0"
+        ):
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
+    result = client.post(
+        "/api/v1/console/search",
+        json={"scope": scope, "query": "example", "kinds": ["flow"]},
+    )
+    assert result.status_code == 200
+    assert [row["label"] for row in result.json()] == [
+        "Example",
+        *(f"Example {index}" for index in range(10, 17)),
+    ]
+
+
+def test_find_normalized_full_name_before_limit(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+) -> None:
+    """Compatibility characters and spacing do not demote an exact label."""
+    for index in range(12):
+        _seed(db_session, test_user, "flow").name = f"Review release notes {index}"
+    exact = _seed(db_session, test_user, "flow")
+    exact.name = "Review  Ｒelease Notes"
+    db_session.flush()
+    scope = client.get(NAV).json()["scope"]
+    data = client.post(
+        "/api/v1/console/search",
+        json={"scope": scope, "query": "review release notes", "kinds": ["flow"]},
+    ).json()
+    assert data[0]["id"] == str(exact.id)
+    _seed(db_session, test_user, "flow").name = "Processor review"
+    target = _seed(db_session, test_user, "flow")
+    target.name = "Review-SSO"
+    db_session.flush()
+    results = client.post(
+        "/api/v1/console/search",
+        json={"scope": scope, "query": "sso", "kinds": ["flow"]},
+    ).json()
+    assert [row["id"] for row in results] == [str(target.id)]

@@ -33,6 +33,16 @@ export function hasPermission(
   return permissions!.includes(permission);
 }
 
+/** Session list, managed control, runner picker and runner start. */
+export function canStartRunnerSession(permissions: UserPermissions): boolean {
+  return [
+    'view_runtime_sessions',
+    'control_managed_agent',
+    'view_flows',
+    'execute_flows',
+  ].every((name) => hasPermission(permissions, name));
+}
+
 export function hasAnyPermission(
   permissions: UserPermissions,
   required: string[]

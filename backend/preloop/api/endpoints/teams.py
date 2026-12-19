@@ -1,7 +1,7 @@
 """Team management endpoints."""
 
 import logging
-from typing import Any, Annotated
+from typing import Any, Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
@@ -20,7 +20,7 @@ from preloop.schemas.team import (
     TeamUpdate,
 )
 from preloop.models.crud.identity_directory import identity_directory
-from preloop.models.crud import crud_team
+from preloop.models.crud import access_directory, access_request, crud_team, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.models import models
 
@@ -314,6 +314,7 @@ def delete_team(
     team_id: UUID,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Session = Depends(get_db_session),
+    revision: str | None = None,
 ) -> Response:
     """Delete a team.
 
@@ -325,6 +326,8 @@ def delete_team(
     Raises:
         HTTPException: If team not found or not in same account
     """
+    if revision is not None:
+        _check_team_review(db, current_user, team_id, "delete", None, revision)
     team = crud_team.get(db=db, id=team_id)
 
     if not team:
@@ -355,6 +358,7 @@ def add_team_member(
     member_data: TeamMemberAdd,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Session = Depends(get_db_session),
+    revision: str | None = None,
 ) -> Any:
     """Add a member to a team.
 
@@ -370,6 +374,10 @@ def add_team_member(
     Raises:
         HTTPException: If team not found, user not found, or not in same account
     """
+    if revision is not None:
+        _check_team_review(
+            db, current_user, team_id, "add", member_data.user_id, revision
+        )
     team = crud_team.get(db=db, id=team_id)
 
     if not team:
@@ -450,6 +458,7 @@ def remove_team_member(
     user_id: UUID,
     current_user: Annotated[User, Depends(get_current_active_user)],
     db: Session = Depends(get_db_session),
+    revision: str | None = None,
 ) -> Response:
     """Remove a member from a team.
 
@@ -462,6 +471,8 @@ def remove_team_member(
     Raises:
         HTTPException: If team not found or not in same account
     """
+    if revision is not None:
+        _check_team_review(db, current_user, team_id, "remove", user_id, revision)
     team = crud_team.get(db=db, id=team_id)
 
     if not team:
@@ -617,3 +628,57 @@ def update_team_member(
         email=profile.email if profile else "",
         full_name=profile.full_name if profile else None,
     )
+
+
+@router.get("/teams/{team_id}/review")
+@require_permission("view_teams")
+def review_team(
+    team_id: UUID,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db_session),
+    action: Literal["inspect", "add", "remove", "delete"] = "inspect",
+    user_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Read affected members and remaining restrictions before confirmation."""
+    from preloop.api.endpoints.tool_sets import _translate_errors
+
+    with _translate_errors(db):
+        from preloop.services import multiuser
+        from preloop.utils.permissions import user_holds_permission
+
+        if action in ("add", "remove") and not user_holds_permission(
+            db, current_user, "manage_teams"
+        ):
+            raise HTTPException(403, "Cannot manage team membership")
+        if action == "delete" and not user_holds_permission(
+            db, current_user, "delete_teams"
+        ):
+            raise HTTPException(403, "Cannot delete teams")
+        result = access_directory.team_review(
+            db, current_user.account_id, team_id, action, user_id
+        )
+        result.update(
+            can_manage=tool_sets.can_manage(db, current_user),
+            controls=multiuser.access_control() is not None,
+        )
+        return result
+
+
+def _check_team_review(
+    db: Session,
+    user: User,
+    team_id: UUID,
+    action: str,
+    member_id: UUID | None,
+    revision: str,
+) -> None:
+    """Lock and re-read all reviewed assignments before a membership change."""
+    from preloop.api.endpoints.tool_sets import _translate_errors
+
+    with _translate_errors(db):
+        access_request.lock_account(db, user.account_id)
+        review = access_directory.team_review(
+            db, user.account_id, team_id, action, member_id, lock=True
+        )
+        if review["revision"] != revision:
+            raise ValueError("Team access changed. Review the members again.")

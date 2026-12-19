@@ -11,6 +11,7 @@ import {
   consoleSwitchState,
   getConsolePreferences,
   getNavigation,
+  invalidateConsoleFrame,
   isNewConsole,
   loadConsolePreferences,
   loadNavigation,
@@ -87,6 +88,177 @@ describe('console preferences', () => {
     localStorage.removeItem('preloop.console.changed');
   });
 
+  describe('frame bootstrap', () => {
+    const me = '/api/v1/console/me';
+    const mask = '/api/v1/console/navigation';
+    const account = '/api/v1/account/details';
+    const profile = '/api/v1/auth/users/me';
+    beforeEach(() => {
+      invalidateApiCaches();
+      fetch
+        .withArgs(profile)
+        .callsFake(async () =>
+          json({ id: 'member', account_id: 'current', permissions: [] })
+        );
+      fetch
+        .withArgs('/api/v1/features')
+        .callsFake(async () => json({ features: {} }));
+    });
+    afterEach(() => invalidateApiCaches());
+
+    for (const [reason, reply] of [
+      ['missing choice', () => json({ scope: 'one', revision: '1' })],
+      ['unknown choice', () => json({ ...initial(), new_console: 'true' })],
+      ['missing scope', () => json({ revision: '1', new_console: true })],
+      ['missing revision', () => json({ scope: 'one', new_console: true })],
+      [
+        'invalid revision',
+        () => json({ ...initial(), revision: ' ', new_console: true }),
+      ],
+      [
+        'invalid scope',
+        () => json({ ...initial(), scope: 1, new_console: true }),
+      ],
+      ['denied', () => json({}, 403)],
+      ['older server', () => json({}, 404)],
+      ['unsupported', () => json({}, 405)],
+      ['unavailable', () => json({}, 503)],
+      ['offline', () => Promise.reject(new TypeError('Offline'))],
+    ] as const) {
+      it(`boots Classic with no new frame reads on ${reason}`, async () => {
+        fetch.withArgs(me).callsFake(reply);
+        const [frame, shared] = await Promise.all([
+          prepareConsoleFrame(),
+          prepareConsoleFrame(),
+        ]);
+        expect(frame?.profile?.id).to.equal('member');
+        expect(shared).to.equal(frame);
+        expect(isNewConsole()).to.be.false;
+        expect(await loadNavigation()).to.equal(null);
+        expect(fetch.withArgs(me).calledOnce).to.be.true;
+        expect(fetch.calledWith(mask)).to.be.false;
+        expect(fetch.calledWith(account)).to.be.false;
+      });
+    }
+
+    it('does not start private reads for an enrollment-only profile', async () => {
+      fetch.withArgs(profile).resolves(json({ enroll_only: true }));
+      const frame = await prepareConsoleFrame();
+      expect(frame?.profile?.enroll_only).to.be.true;
+      expect(fetch.calledWith(me)).to.be.false;
+      expect(fetch.calledWith(mask)).to.be.false;
+      expect(fetch.calledWith(account)).to.be.false;
+    });
+
+    it('falls back to Classic and ignores an opt-in after the boot deadline', async () => {
+      const held = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      const request = fetch.withArgs(me).callsFake(() => {
+        started.resolve();
+        return held.promise;
+      });
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const ready = sinon.spy();
+        void prepareConsoleFrame().then(ready);
+        await started.promise;
+        await clock.tickAsync(999);
+        expect(ready.called).to.be.false;
+        await clock.tickAsync(1);
+        expect(request.calledOnce).to.be.true;
+        expect(ready.calledOnce).to.be.true;
+        expect(ready.firstCall.args[0].profile.id).to.equal('member');
+        expect(request.firstCall.args[1].signal.aborted).to.be.true;
+        held.resolve(json({ ...initial(), new_console: true }));
+        await clock.tickAsync(0);
+        expect(consoleSwitchState()).to.equal('hidden');
+        expect(isNewConsole()).to.be.false;
+        expect(fetch.calledWith(mask)).to.be.false;
+        expect(fetch.calledWith(account)).to.be.false;
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('shares one mask even when it finishes before the account label', async () => {
+      const held = Promise.withResolvers<Response>();
+      fetch.withArgs(account).returns(held.promise);
+      server.new_console = true;
+      const frame = prepareConsoleFrame();
+      await waitUntil(() => fetch.calledWith(account));
+      expect(fetch.withArgs(mask).calledOnce).to.be.true;
+      held.resolve(json({ id: 'other', organization_name: 'Other' }));
+      expect((await frame)?.accountName).to.equal('Account');
+      const [first, second] = await Promise.all([
+        loadNavigation(),
+        loadNavigation(),
+      ]);
+      expect(first?.scope).to.equal('one');
+      expect(second).to.equal(first);
+      expect(fetch.withArgs(mask).calledOnce).to.be.true;
+    });
+
+    it('never uses a previous opt-in when a fresh boot cannot verify it', async () => {
+      server.new_console = true;
+      await prepareConsoleFrame();
+      await loadNavigation();
+      invalidateConsoleFrame();
+      fetch.withArgs(me).resolves(json({}, 503));
+      await prepareConsoleFrame();
+      expect(isNewConsole()).to.be.false;
+      expect(getNavigation()).to.equal(null);
+      expect(fetch.withArgs(mask).calledOnce).to.be.true;
+      expect(fetch.withArgs(account).calledOnce).to.be.true;
+    });
+
+    for (const status of [403, 404]) {
+      it(`handles an early navigation ${status} once through the shell read`, async () => {
+        server.new_console = true;
+        fetch.withArgs(mask).resolves(json({}, status));
+        await prepareConsoleFrame();
+        await loadNavigation().catch(() => null);
+        expect(fetch.withArgs(mask).calledOnce).to.be.true;
+        expect(getNavigation()).to.equal(null);
+        expect(isNewConsole()).to.be.false;
+      });
+    }
+
+    it('discards a late mask even if the person switches off and back on', async () => {
+      const held = Promise.withResolvers<Response>();
+      fetch.withArgs(mask).onFirstCall().returns(held.promise);
+      server.new_console = true;
+      await prepareConsoleFrame();
+      const old = loadNavigation();
+      await setNewConsole(false);
+      await setNewConsole(true);
+      const current = loadNavigation();
+      held.resolve(json({}, 403));
+      expect(await old.catch(() => false)).to.equal(null);
+      expect((await current)?.scope).to.equal('one');
+      expect(isNewConsole()).to.be.true;
+      expect(fetch.withArgs(mask).callCount).to.equal(2);
+    });
+
+    it('ignores a late mask after an account change even if abort is ignored', async () => {
+      const held = Promise.withResolvers<Response>();
+      fetch.withArgs(mask).onFirstCall().returns(held.promise);
+      server.new_console = true;
+      await prepareConsoleFrame();
+      const old = loadNavigation();
+      window.dispatchEvent(new Event('auth-change'));
+      server.scope = 'other';
+      await prepareConsoleFrame();
+      const current = await loadNavigation();
+      held.resolve(json({ scope: 'one', permission_revision: 'old' }));
+      expect(await old).to.equal(null);
+      expect(current?.scope).to.equal('other');
+      expect(getNavigation()).to.equal(current);
+      expect(fetch.withArgs(mask).callCount).to.equal(2);
+    });
+  });
+
   it('starts old, coalesces startup and restores an explicit choice on reload', async () => {
     expect(isNewConsole()).to.be.false;
     expect(consoleSwitchState()).to.equal('hidden');
@@ -131,34 +303,6 @@ describe('console preferences', () => {
       .callsFake(async () => json({ features: {} }));
   }
 
-  it('settles once on Classic if the preference stalls and ignores even a late opt-in', async () => {
-    stubIdentity();
-    const timer = sinon.useFakeTimers({
-      toFake: ['setTimeout', 'clearTimeout'],
-    });
-    let release!: (response: Response) => void;
-    const read = fetch
-      .withArgs(sinon.match(/console\/me$/))
-      .returns(new Promise<Response>((resolve) => (release = resolve)));
-    const boot = prepareConsoleFrame();
-    let settled = false;
-    void boot.then(() => (settled = true));
-    await timer.tickAsync(300);
-    expect(settled).to.be.false;
-    await timer.tickAsync(700);
-    expect(settled).to.be.true;
-    expect(read.firstCall.args[1].signal.aborted).to.be.true;
-    release(json({ ...server, new_console: true }));
-    await timer.tickAsync(1);
-    expect((await prepareConsoleFrame())?.profile?.id).to.equal('member');
-    expect(read.callCount).to.equal(1);
-    expect(consoleSwitchState()).to.equal('hidden');
-    expect(isNewConsole()).to.be.false;
-    expect(getConsolePreferences().scope).to.equal('');
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
   it('does not activate or request a label or mask for an unavailable profile', async () => {
     stubIdentity();
     server.new_console = true;
@@ -170,95 +314,32 @@ describe('console preferences', () => {
       .to.be.false;
   });
 
-  it('keeps enrollment ahead of an explicit opt-in', async () => {
+  it('uses the verified membership label while sharing the pending account read', async () => {
     stubIdentity();
     server.new_console = true;
     fetch
-      .withArgs(sinon.match(/auth\/users\/me$/))
-      .resolves(
-        json({ id: 'member', account_id: 'account', enroll_only: true })
-      );
-    expect((await prepareConsoleFrame())?.profile?.enroll_only).to.be.true;
-    expect(isNewConsole()).to.be.false;
-    expect(getConsolePreferences().scope).to.equal('');
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('rejects a passive challenge and malformed choices without activating', async () => {
-    stubIdentity();
-    const read = fetch.withArgs(sinon.match(/console\/me$/));
-    for (const response of [
-      json({ detail: { code: 'step_up_required' } }, 401),
-      json({ ...server, new_console: 'true' }),
-      json({ ...server, new_console: true, revision: '' }),
-      json({ ...server, new_console: true, scope: '' }),
-    ]) {
-      read.resolves(response);
-      await prepareConsoleFrame();
-      expect(consoleSwitchState()).to.equal('hidden');
-      expect(isNewConsole()).to.be.false;
-      expect(getConsolePreferences().scope).to.equal('');
-      expect(localStorage.getItem('accessToken')).to.equal('synthetic');
-      await setConsoleFramesAvailable(false);
-    }
-    expect(read.callCount).to.equal(4);
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('lets only the replacement identity choose a frame after an interrupted boot', async () => {
-    stubIdentity();
+      .withArgs(sinon.match(/\/features$/))
+      .resolves(json({ features: { multi_account: true } }));
+    fetch.withArgs(sinon.match(/me\/memberships$/)).resolves(
+      json({
+        items: [
+          {
+            account_id: 'account',
+            account_name: 'Selected membership',
+          },
+        ],
+      })
+    );
     let release!: (response: Response) => void;
-    const read = fetch.withArgs(sinon.match(/console\/me$/));
-    read
-      .onFirstCall()
+    const account = fetch
+      .withArgs(sinon.match(/account\/details$/))
       .returns(new Promise<Response>((resolve) => (release = resolve)));
-    read
-      .onSecondCall()
-      .resolves(json({ ...server, scope: 'second', new_console: false }));
-    const first = prepareConsoleFrame();
-    localStorage.setItem('accessToken', 'replacement');
-    window.dispatchEvent(new Event('auth-change'));
-    fetch
-      .withArgs(sinon.match(/auth\/users\/me$/))
-      .resolves(json({ id: 'other', account_id: 'second', permissions: [] }));
-    release(json({ ...server, new_console: true }));
-    expect(await first).to.equal(null);
-    expect((await prepareConsoleFrame())?.profile?.id).to.equal('other');
-    expect(read.callCount).to.equal(2);
-    expect(getConsolePreferences().scope).to.equal('second');
-    expect(isNewConsole()).to.be.false;
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('does not accept an opt-in under a different scope on refresh', async () => {
-    stubIdentity();
-    await prepareConsoleFrame();
-    server = { ...server, scope: 'other', new_console: true };
-    await loadConsolePreferences();
-    expect(getConsolePreferences().scope).to.equal('');
-    expect(isNewConsole()).to.be.false;
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('drops the old mask after switching off and back on before it arrives', async () => {
-    server.new_console = true;
-    await setConsoleFramesAvailable(true);
-    let release!: (response: Response) => void;
-    fetch
-      .onSecondCall()
-      .returns(new Promise<Response>((resolve) => (release = resolve)));
-    const previous = loadNavigation();
-    await setNewConsole(false);
-    await setNewConsole(true);
-    const current = loadNavigation();
-    release(json({ scope: 'one', permission_revision: 'old', children: {} }));
-    expect(await previous).to.equal(null);
-    expect((await current)?.permission_revision).to.equal('p1');
-    expect(getNavigation()?.permission_revision).to.equal('p1');
+    const frame = await prepareConsoleFrame();
+    expect(frame?.accountName).to.equal('Selected membership');
+    const page = getAccountDetails();
+    release(json({ id: 'account', organization_name: 'Organization' }));
+    expect((await page).organization_name).to.equal('Organization');
+    expect(account.callCount).to.equal(1);
   });
 
   it('shares the verified account once with the opening page only', async () => {
@@ -357,6 +438,43 @@ describe('console preferences', () => {
     expect(await revealEntry('audit')).to.be.false;
   });
 
+  it('drops stale and queued reveals when a conflict returns Classic', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await loadNavigation();
+    server = { ...server, revision: '1', new_console: false };
+    expect(
+      await Promise.all([revealEntry('flows'), revealEntry('models')])
+    ).to.deep.equal([false, false]);
+    expect(patches).to.deep.equal([{ revision: '0', revealed: ['flows'] }]);
+    expect(getConsolePreferences().revealed).to.deep.equal([]);
+    expect(isNewConsole()).to.be.true;
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await waitUntil(() => !isNewConsole());
+  });
+
+  it('never replays a switch back against a newer opt-in', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    server = { ...server, revision: '2', revealed: ['flows'] };
+    expect(await setNewConsole(false).catch(() => false)).to.be.false;
+    expect(patches).to.deep.equal([{ revision: '0', new_console: false }]);
+    expect(isNewConsole()).to.be.true;
+    expect(await setNewConsole(false)).to.be.true;
+    expect(patches[1]).to.deep.equal({ revision: '2', new_console: false });
+    expect(server.revealed).to.deep.equal(['flows']);
+  });
+
+  it('accepts a sibling’s confirmed Classic choice without another write', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    server = { ...server, revision: '1', new_console: false };
+    expect(await setNewConsole(false)).to.be.true;
+    expect(patches).to.deep.equal([{ revision: '0', new_console: false }]);
+    expect(isNewConsole()).to.be.false;
+    expect(localStorage.getItem('preloop.console.changed')).to.be.null;
+  });
+
   it('does not retry a write across an account boundary or after a second conflict', async () => {
     await setConsoleFramesAvailable(true);
     server = { ...server, scope: 'other', revision: '1' };
@@ -427,6 +545,71 @@ describe('console preferences', () => {
     await waitUntil(isNewConsole);
   });
 
+  it('rereads the choice when a newer scope’s mask overtakes a stale read', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await loadNavigation();
+    const seen: string[] = [];
+    subscribeConsolePreferences(() => seen.push(getConsolePreferences().scope));
+    // Another tab moved this person to a new scope. The stale read is slow;
+    // the navigation mask of the new scope answers first.
+    server = { ...server, scope: 'other', revision: '5' };
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    fetch.callsFake(async (url) => {
+      if (String(url).endsWith('/navigation'))
+        return json({
+          scope: server.scope,
+          permission_revision: 'p2',
+          children: allowed,
+          exists: {},
+          sections: [],
+        });
+      await held;
+      return json(server);
+    });
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await loadNavigation();
+    // The old scope is masked at once, before any new read lands.
+    expect(getConsolePreferences().scope).to.equal('');
+    expect(getNavigation()).to.equal(null);
+    finish();
+    await waitUntil(() => getConsolePreferences().scope === 'other');
+    expect(seen).to.include('');
+    expect(seen.indexOf('')).to.be.below(seen.indexOf('other'));
+  });
+
+  it('does not reread forever when the mask keeps naming another scope', async () => {
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    await loadNavigation();
+    const reads = () =>
+      fetch
+        .getCalls()
+        .filter((call) => String(call.args[0]).endsWith('/console/me')).length;
+    fetch.callsFake(async (url) =>
+      String(url).endsWith('/navigation')
+        ? json({
+            scope: 'elsewhere',
+            permission_revision: 'p2',
+            children: allowed,
+            exists: {},
+            sections: [],
+          })
+        : json(server)
+    );
+    const before = reads();
+    await loadNavigation();
+    await waitUntil(() => getConsolePreferences().scope === 'one');
+    await loadNavigation();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(reads() - before).to.equal(1);
+    expect(getConsolePreferences().scope).to.equal('');
+  });
+
   it('waits for the draft guard, replaces a new-only URL and keeps only a safe return path', async () => {
     const outlet = document.createElement('div');
     let stay = true;
@@ -474,7 +657,13 @@ describe('console preferences', () => {
     ['start', '/console'],
     ['inbox', '/console/attention'],
     ['inbox?filter=approvals', '/console/approvals'],
-    ['inbox?kind=approvals', '/console/approvals'],
+    ['inbox?kind=approvals', '/console/inbox/approvals'],
+    ['inbox?kind=failures', '/console/inbox'],
+    ['inbox?state=decided', '/console/approvals'],
+    ['inbox?state=decided&kind=questions', '/console/inbox/approvals'],
+    ['inbox?state=decided&kind=access', '/console/inbox'],
+    ['inbox?kind=approvals&account_id=one', '/console/inbox'],
+    ['inbox?state=decided&classic=1', '/console/inbox'],
     ['inbox/approvals', '/console/approvals'],
   ]) {
     it('returns from ' + path + ' to ' + target, async () => {
@@ -489,6 +678,30 @@ describe('console preferences', () => {
       router.setOutlet(null);
     });
   }
+
+  it('maps a Decided Inbox tab to the classic history status', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/inbox/approvals?state=decided&tool=export&q=review'
+    );
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    router.setOutlet(document.createElement('div'));
+    try {
+      await router.setRoutes(
+        [{ path: '/console/approvals', component: 'div' }],
+        true
+      );
+      expect(await setNewConsole(false)).to.be.true;
+      expect(location.pathname + location.search).to.equal(
+        '/console/approvals?status=decided&tool=export&q=review'
+      );
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
 
   it('keeps approval filters in both frames without retaining unrelated URL data', async () => {
     const filters = '?status=decided&tool=review&q=a%26b';
@@ -512,6 +725,10 @@ describe('console preferences', () => {
       expect(location.pathname + location.search + location.hash).to.equal(
         '/console/approvals' + filters
       );
+      // The shell replaces the routed leaf after the frame changes.
+      await router.render(location.pathname + location.search, {
+        history: 'replace',
+      });
       history.replaceState(null, '', '?status=denied');
       expect(await setNewConsole(true)).to.be.true;
       expect(location.pathname + location.search).to.equal(
@@ -522,6 +739,69 @@ describe('console preferences', () => {
       router.setOutlet(null);
     }
   });
+  for (const [from, to, suffix] of [
+    ['/console/delivery', '/console', '?range=7d#preview'],
+    ['/console/delivery', '/console', '?token=example#part'],
+    ['/console/map', '/console', '?view=table#node'],
+    ['/console/start', '/console', '?via=guide#step'],
+    ['/console/plan', '/console', '?via=guide#step'],
+    [
+      '/console/inbox/approvals',
+      '/console/approvals',
+      '?state=decided&q=two%20words#history',
+    ],
+    ['/console/inbox', '/console/attention', '?range=7d#item-failure'],
+    ['/console/inbox', '/console/attention', '?access_token=example#part'],
+    [
+      '/console/inbox',
+      '/console/attention',
+      '?range=30d#refresh_token=example',
+    ],
+  ]) {
+    it(
+      'returns to ' +
+        from +
+        ' after the choice resolves and keeps only safe filters ' +
+        suffix,
+      async () => {
+        history.replaceState(null, '', from + suffix);
+        server.new_console = true;
+        await setConsoleFramesAvailable(true);
+        router.setOutlet(document.createElement('div'));
+        try {
+          await router.setRoutes([
+            {
+              path: from,
+              component: 'section',
+              action: (_, commands) =>
+                isNewConsole() ? undefined : commands.redirect(to),
+            },
+            { path: to, component: 'div' },
+          ]);
+          const expected = suffix.includes('token')
+            ? ''
+            : from === '/console/inbox/approvals'
+              ? '?status=decided&q=two+words#history'
+              : suffix;
+          const length = history.length;
+          expect(await setNewConsole(false)).to.be.true;
+          expect(location.pathname + location.search + location.hash).to.equal(
+            to + expected
+          );
+          // The shell announces the new leaf once the frame is mounted.
+          await router.render(to + expected, { history: 'replace' });
+          expect(await setNewConsole(true)).to.be.true;
+          expect(location.pathname + location.search + location.hash).to.equal(
+            from + expected
+          );
+          expect(history.length).to.equal(length);
+        } finally {
+          router.unsubscribe();
+          router.setOutlet(null);
+        }
+      }
+    );
+  }
 
   it('restores a new-only page if the frame write fails after the guard', async () => {
     history.replaceState(null, '', '/console/map');

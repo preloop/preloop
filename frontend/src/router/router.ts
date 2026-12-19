@@ -31,6 +31,8 @@ export interface RouterLocation {
   route: Route;
   /** Every route from the root of the match down to `route`. */
   routes: Route[];
+  /** Document timeline time of the outlet's entrance, if already started. */
+  transitionStart?: number;
 }
 
 /** Result markers an action or guard can return. */
@@ -80,6 +82,8 @@ export interface Route {
 /** Element hooks a routed view may implement. */
 interface RoutedElement extends HTMLElement {
   location?: RouterLocation;
+  /** A parent may need to show its own error without connecting a hidden child. */
+  canRenderChildren?: () => boolean;
   onBeforeEnter?: (
     location: RouterLocation,
     commands: RouterCommands,
@@ -114,6 +118,13 @@ export interface LoadingSlot {
   isCurrent?: () => boolean;
   /** The path being loaded, so a renderer can draw that page's skeleton. */
   pathname?: string;
+  /** Destination parameters before the router commits history. */
+  search?: string;
+  hash?: string;
+  /** A previous load of this route has already succeeded. */
+  moduleReady?: boolean;
+  /** Let the arriving page continue this navigation's pending transition. */
+  onTransitionStart?: (time: number) => void;
 }
 
 /** How the router should render a pending or failed `Route.load()`. */
@@ -330,7 +341,7 @@ export class Router {
   #restoringHistoryUrl: string | null = null;
   #listening = false;
   #loading: LoadingRenderer | null = null;
-  #loaded = new WeakMap<Route, Promise<unknown>>();
+  #loaded = new WeakMap<Route, { pending: Promise<unknown>; ready: boolean }>();
   /** Teardown for the in-flight pending renderer, if one is armed. */
   #pendingStop: (() => void) | null = null;
 
@@ -624,6 +635,9 @@ export class Router {
           {
             parent: slotParent,
             atOutlet: slotParent === this.#outlet,
+            onTransitionStart: (time) => {
+              context.transitionStart = time;
+            },
           },
           renderId
         );
@@ -658,6 +672,7 @@ export class Router {
       }
       next.push(element);
       parent = element;
+      if (element.canRenderChildren?.() === false) break;
     }
 
     const rendered = deepestElement(next);
@@ -703,26 +718,31 @@ export class Router {
     renderId: number
   ): Promise<'ok' | 'failed'> {
     if (!route.load) return 'ok';
-    const pending = this.#loaded.get(route) ?? route.load();
-    this.#loaded.set(route, pending);
+    const chunk = this.#loaded.get(route) ?? {
+      pending: route.load(),
+      ready: false,
+    };
+    this.#loaded.set(route, chunk);
     const stopPending =
       renderId === this.#renderId
         ? this.#loading?.pending({
             ...slot,
-            pathname: target.pathname,
+            ...target,
+            moduleReady: chunk.ready,
             isCurrent: () => renderId === this.#renderId,
           })
         : undefined;
     if (stopPending) this.#pendingStop = stopPending;
     try {
-      await pending;
+      await chunk.pending;
+      chunk.ready = true;
       return 'ok';
     } catch (error) {
       // A failed chunk is usually a stale asset hash against a build that has
       // since been redeployed. Offer the retry in place: a blank outlet reads
       // as a broken app. The rejected promise must not stay cached, or the
       // retry would replay the same failure without asking the network.
-      this.#loaded.delete(route);
+      if (this.#loaded.get(route) === chunk) this.#loaded.delete(route);
       console.error('Failed to load route module', target.pathname, error);
       // Without a renderer there is nothing to show, so the caller gets the
       // error instead of a silently empty outlet. A navigation that has
@@ -730,7 +750,7 @@ export class Router {
       if (renderId !== this.#renderId) return 'failed';
       if (!this.#loading) throw error;
       stopPending?.();
-      this.#loading.failed({ ...slot, pathname: target.pathname }, error);
+      this.#loading.failed({ ...slot, ...target }, error);
       return 'failed';
     } finally {
       stopPending?.();

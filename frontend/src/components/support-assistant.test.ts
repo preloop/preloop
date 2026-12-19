@@ -1,5 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 import './support-assistant';
 import type { SupportAssistant } from './support-assistant';
 
@@ -91,6 +95,43 @@ describe('Cloud support widget', () => {
       (item) => item.textContent!.trim() === label
     )!;
   }
+  it('offers Find a live target only after configuration succeeds', async () => {
+    const ready = await view();
+    expect(ready.available).to.equal(true);
+    ready.remove();
+    expect(ready.available).to.equal(false);
+    stub.resolves(json({}, 503));
+    const failed = await fixture<SupportAssistant>(
+      html`<support-assistant></support-assistant>`
+    );
+    await failed.updateComplete;
+    expect(failed.available).to.equal(false);
+  });
+
+  it('reserves the phone navigation area on console pages only in the new frame', async () => {
+    const original = location.href;
+    try {
+      history.replaceState(null, '', '/console/settings/account');
+      setNewConsoleForTest(true);
+      const el = await view();
+      expect(el.hasAttribute('above-navigation')).to.equal(true);
+      const launcher = el.shadowRoot!.querySelector('.launcher')!;
+      expect(launcher.getClientRects().length).to.equal(0);
+      window.dispatchEvent(new Event('preloop-open-support'));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('sl-drawer')!.open).to.equal(true);
+      expect(
+        stub.getCalls().some((call) => call.args[1]?.method === 'POST')
+      ).to.equal(false);
+      setNewConsoleForTest(false);
+      await el.updateComplete;
+      expect(el.hasAttribute('above-navigation')).to.equal(false);
+      expect(launcher.getClientRects().length).to.equal(1);
+    } finally {
+      history.replaceState(null, '', original);
+      resetConsolePreferencesForTest();
+    }
+  });
   const messageCalls = () =>
     stub
       .getCalls()

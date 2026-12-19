@@ -135,6 +135,7 @@ describe('AgentDetailView', () => {
                   total_tokens: 420,
                 },
                 estimated_cost: 0.57,
+                unpriced_request_count: 0,
               },
             ],
             activity_by_server: [
@@ -475,6 +476,58 @@ describe('AgentDetailView', () => {
     expect(new URL(window.location.href).searchParams.get('tab')).to.equal(tab);
   }
 
+  for (const admin of [true, false]) {
+    it(`opens the key's agent access link and gates the preview (admin ${admin})`, async () => {
+      setNewConsoleForTest(true);
+      setConsoleSession({
+        enabled: true,
+        permissions: admin ? ['manage_account'] : ['view_agents'],
+        cache: new ConsoleReadCache({
+          account: 'one',
+          scope: 'own',
+          person: 'one',
+          effectivePerson: 'one',
+          accessRevision: '1',
+        }),
+      });
+      try {
+        const element = document.createElement(
+          'agent-detail-view'
+        ) as AgentDetailView;
+        element.onBeforeEnter({
+          params: { agentId: 'agent-1' },
+          search: '?tab=access',
+        });
+        await fixture(element);
+        // The key's link opens Access: What this allows, then connections.
+        await waitUntil(
+          () => element.shadowRoot!.querySelector('[data-credentials-tab]'),
+          'Access tab',
+          { timeout: 4000 }
+        );
+        expect(
+          element
+            .shadowRoot!.querySelector('[role="tab"][aria-selected="true"]')
+            ?.textContent?.trim()
+        ).to.equal('Access');
+        const block = element.shadowRoot!.querySelector(
+          'effective-access-preview'
+        );
+        expect(!!block).to.equal(admin);
+        if (admin) {
+          expect(block!.subject).to.deep.equal({
+            kind: 'agent',
+            id: 'agent-1',
+          });
+          expect(block!.collapsed).to.equal(true);
+        }
+      } finally {
+        setConsoleSession(null);
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
   it('honors a pinned session deep link and clears it when the next agent has no session parameter', async () => {
     window.history.replaceState(
       null,
@@ -796,16 +849,35 @@ describe('AgentDetailView', () => {
             ) as AgentDetailView;
             element.onBeforeEnter({ params: { agentId: 'agent-1' }, search });
             await fixture(element);
-            await waitUntil(() => !(element as any).loading);
+            // Tools mounts assignments after the editor load settles, even
+            // when governance is refused. Credentials only needs identity.
+            await waitUntil(
+              () =>
+                !element['loading'] &&
+                (tab !== 'tools' ||
+                  element['editorContextReady'] ||
+                  !!element['editorContextError']),
+              `agent and ${tab} to finish loading`
+            );
             await element.updateComplete;
             const root = element.shadowRoot!;
-            const selected = root.querySelector(`sl-tab[panel="${tab}"]`);
-            expect(selected?.hasAttribute('active')).to.equal(true);
+            if (frame) {
+              const active = root.querySelector(
+                '[role="tab"][aria-selected="true"]'
+              );
+              expect(active?.getAttribute('data-tab')).to.equal(
+                tab === 'tools' ? 'rules' : 'access'
+              );
+            } else {
+              const selected = root.querySelector(`sl-tab[panel="${tab}"]`);
+              expect(selected?.hasAttribute('active')).to.equal(true);
+            }
             const connections = root.querySelectorAll<UpstreamConnections>(
               'upstream-connections'
             );
             expect(connections.length).to.equal(1);
             expect(connections[0].principalId).to.equal('agent-1');
+            expect(connections[0].focusServer).to.equal('records');
             expect(!!connections[0].closest('[data-credentials-tab]')).to.equal(
               tab === 'credentials'
             );
@@ -1253,10 +1325,15 @@ describe('AgentDetailView', () => {
     const el = await fixture<any>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
     );
-    await waitUntil(() => el.agent, 'agent loaded');
+    await waitUntil(
+      () =>
+        el.aggregate && !el.spendLoading && el.classicPermission('view_cost'),
+      'authorized spend loaded'
+    );
     el.aggregate = {
       ...el.aggregate,
       estimated_cost: 0.16,
+      unpriced_requests: 0,
       subscription_usage: {
         request_count: 3,
         prompt_tokens: 3000,
@@ -1279,6 +1356,58 @@ describe('AgentDetailView', () => {
       'Without subscriptions: $1.91 (estimate)'
     );
     expect(line.getAttribute('title')).to.contain('Estimate, not a bill');
+    for (const unpriced_requests of [1, null]) {
+      el.aggregate = { ...el.aggregate, unpriced_requests };
+      await el.updateComplete;
+      expect(
+        el.shadowRoot.querySelector(
+          '[data-testid="agent-without-subscriptions"]'
+        )
+      ).to.be.null;
+    }
+  });
+
+  it('says unpriced or a lower bound instead of a false zero', async () => {
+    const el = await fixture<any>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    await waitUntil(() => el.agent, 'agent loaded');
+    const strip = async (patch: Record<string, unknown>) => {
+      el.aggregate = { ...el.aggregate, ...patch };
+      el.requestUpdate();
+      await el.updateComplete;
+      return el.shadowRoot.querySelector('[data-testid="agent-spend"]');
+    };
+    let spend = await strip({ estimated_cost: 0, unpriced_requests: 2 });
+    expect(spend.textContent.trim()).to.equal('Unpriced');
+    expect(spend.getAttribute('title')).to.equal('2 requests have no price');
+    spend = await strip({ estimated_cost: 0.16, unpriced_requests: 1 });
+    expect(spend.textContent.trim()).to.equal('≥ $0.16');
+    expect(spend.getAttribute('title')).to.contain('1 unpriced request');
+    spend = await strip({ estimated_cost: 0, unpriced_requests: 0 });
+    expect(spend.textContent.trim()).to.equal('$0.00');
+    // A live call without a price is counted, not added as zero.
+    el.aggregate = { ...el.aggregate, estimated_cost: 0, unpriced_requests: 0 };
+    el.handleGatewayActivity({
+      type: 'model_gateway_call',
+      payload: {
+        managed_agent_id: el.agent.id,
+        estimated_cost: null,
+        total_tokens: 30,
+      },
+    });
+    // A payload masked for a reader without view_cost is not a missing price.
+    el.handleGatewayActivity({
+      type: 'model_gateway_call',
+      payload: { managed_agent_id: el.agent.id, total_tokens: 30 },
+    });
+    await el.updateComplete;
+    expect(el.aggregate.unpriced_requests).to.equal(1);
+    expect(
+      el.shadowRoot
+        .querySelector('[data-testid="agent-spend"]')
+        .textContent.trim()
+    ).to.equal('Unpriced');
   });
 
   it('defers all editor catalogs on the sessions tab and shares a single load across editors', async () => {
@@ -1744,8 +1873,14 @@ describe('AgentDetailView', () => {
     await waitUntil(() => flowCalls === 1);
     try {
       invalidateApiCaches();
-      (el as any).onBeforeEnter({ params: { agentId: 'agent-2' } });
+      history.replaceState(history.state, '', '?tab=sessions');
+      (el as any).onBeforeEnter({
+        params: { agentId: 'agent-2' },
+        search: '?tab=associated-flows',
+      });
       await (el as any).loadInFlight;
+      expect(el.agentId).to.equal('agent-2');
+      expect((el as any).activeTab).to.equal('associated-flows');
       await waitUntil(() => flowCalls === 2);
       releaseOld();
       await stale;
@@ -2084,9 +2219,16 @@ describe('AgentDetailView', () => {
         expect(draft.isConnected && draft.value).to.equal('pending');
         expect(element['selectedSessionId']).to.equal('runtime-session-2');
         await publish(false);
-        await waitUntil(() =>
-          element.shadowRoot!.textContent!.includes('Withheld')
+        await waitUntil(
+          () => element['spendWithheld'] && !element['spendLoading']
         );
+        await element.updateComplete;
+        expect(
+          element.shadowRoot!.querySelector('.strip-value')!.textContent
+        ).to.contain('—');
+        expect(element['aggregate']).to.equal(null);
+        expect((observer as HTMLElement & { hideCost: boolean }).hideCost).to.be
+          .true;
         expect(element.shadowRoot!.textContent).not.to.contain('$0.57');
         expect(element['selectedSessionId']).to.equal('runtime-session-2');
         expect(draft.isConnected).to.be.true;
@@ -2137,7 +2279,7 @@ describe('AgentDetailView', () => {
       await element['loadUsageByModel'](true);
       gatewayCall(element, 7);
       await element.updateComplete;
-      expect(element.shadowRoot!.textContent).to.contain('Withheld');
+      expect(element['spendWithheld']).to.equal(true);
       expect(element['aggregate']).to.equal(null);
       expect(element['usageByModel']).to.be.empty;
       expect(element['agent']?.estimated_cost).to.equal(null);
@@ -2187,8 +2329,8 @@ describe('AgentDetailView', () => {
 
       for (const [amount, coverage, price, expected, estimate] of [
         [null, 1, 1, 'Unpriced', null],
-        [null, null, 0, 'Unchecked', null],
-        [0, null, 0, 'Unchecked', null],
+        [null, null, 0, 'Unpriced', null],
+        [0, null, 0, 'Unpriced', null],
         [0.25, null, 1, '≥ $1.25', null],
         [0.25, 1, 1, '≥ $1.25', null],
         [0, 0, 0, '$0.00', '$2.00'],
@@ -2233,13 +2375,47 @@ describe('AgentDetailView', () => {
       const text = () =>
         element.shadowRoot!.querySelector('.stat-card')!.textContent!;
       for (const [properties, expected] of [
-        [{ estimated_cost: null, unpriced_request_count: 0 }, '—'],
+        [
+          {
+            estimated_cost: 0,
+            unpriced_request_count: 0,
+            subscription_request_count: 0,
+          },
+          '$0.00',
+        ],
+        [
+          {
+            estimated_cost: 0,
+            unpriced_request_count: 1,
+            subscription_request_count: 0,
+          },
+          'Unpriced',
+        ],
+        [
+          { estimated_cost: 0, subscription_request_count: null },
+          'Spend unknown',
+        ],
+        [
+          {
+            estimated_cost: 0.25,
+            unpriced_request_count: 1,
+            subscription_request_count: 0,
+          },
+          '≥ $0.25',
+        ],
+        [{ estimated_cost: null, unpriced_request_count: 0 }, 'Spend unknown'],
         [{ estimated_cost: null, unpriced_request_count: 1 }, 'Unpriced'],
-        [{ estimated_cost: 0 }, '$0.00'],
+        [
+          { estimated_cost: 0, unpriced_request_count: undefined },
+          'Spend unknown',
+        ],
         [{ estimated_cost: 0, unpriced_request_count: 0 }, '$0.00'],
         [{ estimated_cost: 0, unpriced_request_count: 1 }, 'Unpriced'],
-        [{ estimated_cost: 0, unpriced_request_count: null }, 'Unchecked'],
-        [{ estimated_cost: 0, subscription_request_count: null }, 'Unchecked'],
+        [{ estimated_cost: 0, unpriced_request_count: null }, 'Spend unknown'],
+        [
+          { estimated_cost: 0, subscription_request_count: null },
+          'Spend unknown',
+        ],
         [{ estimated_cost: 0.25, unpriced_request_count: null }, '≥ $0.25'],
         [{ estimated_cost: 0.25, unpriced_request_count: 1 }, '≥ $0.25'],
       ] as const) {
@@ -2304,8 +2480,8 @@ describe('AgentDetailView', () => {
         [0, 0, false, '$0.00'],
         [0.25, 1, false, '≥ $0.25'],
         [0, 2, false, 'Unpriced'],
-        [0, null, false, 'Unchecked'],
-        [7, 0, true, 'Withheld'],
+        [0, null, false, 'Unpriced'],
+        [7, 0, true, '—'],
       ];
       for (const [cost, count, denied, expected] of cases) {
         amount = cost;
@@ -2722,7 +2898,7 @@ describe('AgentDetailView', () => {
         expect(element['usageByModel']).to.be.empty;
         expect(
           element.shadowRoot!.querySelector('.strip-value')!.textContent
-        ).to.contain('Withheld');
+        ).to.contain('—');
       });
     }
 
@@ -3019,6 +3195,15 @@ describe('AgentDetailView', () => {
       fetchStub.callsFake(
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
+          // The classic page reads spend for a profile with view_cost.
+          if (url === '/api/v1/auth/users/me')
+            return new Response(
+              JSON.stringify({
+                id: 'user-1',
+                account_id: 'one',
+                permissions: ['view_agents', 'view_cost'],
+              })
+            );
           if (url.includes('include=usage_by_model')) await gate;
           return defaultFetch(input, init);
         }
@@ -4445,6 +4630,103 @@ describe('AgentDetailView', () => {
       }
     });
   });
+  for (const enabled of [false, true])
+    it(
+      (enabled ? 'New' : 'Classic') +
+        ' keeps one current provider assignment without remounting key reveal',
+      async () => {
+        setNewConsoleForTest(enabled);
+        const cache = new ConsoleReadCache({
+          person: 'user-1',
+          effectivePerson: 'user-1',
+          scope: 'account',
+          account: 'demo',
+          accessRevision: 'one',
+        });
+        setConsoleSession({
+          enabled,
+          cache,
+          permissions: ['view_agents', 'manage_account'],
+        });
+        const route = (tab: string) => ({
+          params: { agentId: 'agent-1' },
+          search:
+            '?tab=' +
+            tab +
+            (['tools', 'credentials'].includes(tab) ? '&assign=reports' : ''),
+        });
+        try {
+          const el = document.createElement(
+            'agent-detail-view'
+          ) as AgentDetailView;
+          el.onBeforeEnter(route(enabled ? 'connections' : 'credentials'));
+          await fixture(el);
+          const root = el.shadowRoot!;
+          const panels = () => root.querySelectorAll('upstream-connections');
+          await waitUntil(() => panels().length === 1);
+          const card = root.querySelector('agent-credentials-card');
+          expect(card).to.exist;
+          for (const tab of enabled
+            ? ['rules', 'access', 'tools', 'credentials']
+            : ['tools', 'credentials']) {
+            el.onBeforeEnter(route(tab));
+            await el.updateComplete;
+            await waitUntil(() => panels().length === 1);
+            expect(panels()[0]).to.have.property('principalId', 'agent-1');
+            expect(panels()[0]).to.have.property(
+              'focusServer',
+              ['tools', 'credentials'].includes(tab) ? 'reports' : ''
+            );
+            expect(root.querySelector('agent-credentials-card')).to.equal(card);
+          }
+          if (enabled) {
+            Object.assign(el, { pageIdentity: true });
+            await el.updateComplete;
+            expect(panels()).to.have.length(0);
+            Object.assign(el, { pageIdentity: false });
+            await el.updateComplete;
+          }
+          Object.assign(el, {
+            agent: { ...(el as any).agent, lifecycle_state: 'decommissioned' },
+          });
+          await el.updateComplete;
+          expect(panels()).to.have.length(0);
+          cache.dispose();
+          await el.updateComplete;
+          expect(root.querySelector('agent-credentials-card')).to.be.null;
+        } finally {
+          setConsoleSession(null);
+          resetConsolePreferencesForTest();
+        }
+      }
+    );
+
+  it('keeps the assignment independent of denied governance and drops it on failed identity refresh', async () => {
+    fetchStub
+      .withArgs('/api/v1/agents/agent-1/governance')
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    const el = await fixture<AgentDetailView>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    await waitUntil(() => !!(el as any).agent);
+    Object.assign(el, { activeTab: 'tools' });
+    await waitUntil(() => !!(el as any).editorContextError);
+    const root = el.shadowRoot!;
+    expect(root.querySelector('tools-editor-component')).to.be.null;
+    expect(root.querySelector('upstream-connections')).to.have.property(
+      'principalId',
+      'agent-1'
+    );
+    fetchStub
+      .withArgs(sinon.match(/agents\/agent-1\?include=&lightweight/))
+      .callsFake(async () => Response.json({}, { status: 403 }));
+    await (el as any).loadData(true);
+    await waitUntil(() =>
+      root.textContent?.includes('Provider assignments unavailable')
+    );
+    expect(root.querySelector('upstream-connections')).to.be.null;
+  });
+
   it('exposes the shared credential create action and hides keys for shared agents', async () => {
     const el = await fixture<AgentDetailView>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
@@ -4466,6 +4748,392 @@ describe('AgentDetailView', () => {
       null
     );
     expect(await el.openCreateCredential()).to.equal(null);
+  });
+
+  describe('Models tab spend follows access and price coverage', () => {
+    type Row = Record<string, unknown>;
+    const row = (alias: string, extra: Row): Row => ({
+      ai_model_id: null,
+      model_alias: alias,
+      provider_name: 'provider-a',
+      request_count: 2,
+      token_usage: {
+        prompt_tokens: 10,
+        completion_tokens: 0,
+        total_tokens: 10,
+      },
+      last_request_at: '2026-03-10T09:58:00Z',
+      ...extra,
+    });
+    const checked = { unpriced_request_count: 0, zero_priced_request_count: 0 };
+    /**
+     * The classic page's profile: null permissions is a server without roles
+     * (everything allowed); 'fail' answers the profile read with a 500.
+     */
+    let profile: string[] | null | 'fail' = null;
+    beforeEach(() => {
+      profile = null;
+      invalidateApiCaches();
+    });
+    afterEach(() => invalidateApiCaches());
+
+    /** Answer the per-model read with these rows and withheld mark. */
+    function answerModels(
+      rows: Row[],
+      withheld = false,
+      gate?: Promise<void>
+    ): void {
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (url === '/api/v1/auth/users/me') {
+            if (profile === 'fail') return new Response('{}', { status: 500 });
+            return new Response(
+              JSON.stringify({
+                id: 'one',
+                account_id: 'one',
+                username: 'reader',
+                email: 'reader@example.com',
+                permissions: profile,
+              })
+            );
+          }
+          if (!url.includes('include=usage_by_model'))
+            return defaultFetch(input, init);
+          if (gate) await gate;
+          const base = await (await defaultFetch(input, init)).json();
+          return new Response(
+            JSON.stringify({
+              ...base,
+              agent: { ...base.agent, cost_withheld: withheld || undefined },
+              usage_by_model: rows,
+            })
+          );
+        }
+      );
+    }
+
+    async function openModels(aliases: string[]): Promise<AgentDetailView> {
+      const element = await fixture<AgentDetailView>(
+        html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+      );
+      await waitUntil(
+        () => !(element as any).loading && (element as any).agent !== null,
+        'Agent detail view did not finish loading'
+      );
+      (element as any).activeTab = 'models';
+      await waitUntil(() => (element as any).editorContextReady);
+      (element as any).governance = {
+        ...(element as any).governance,
+        allowed_models: aliases,
+      };
+      await (element as any).loadUsageByModel(true);
+      await element.updateComplete;
+      return element;
+    }
+
+    const spendOf = (element: AgentDetailView, alias: string): string =>
+      (
+        element.shadowRoot!.querySelector(`[data-model-row="${alias}"]`)
+          ?.textContent ?? ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    it('tells unpriced, partial, subscription, real zero and unchecked apart', async () => {
+      answerModels([
+        row('m/unpriced', {
+          ...checked,
+          estimated_cost: 0,
+          unpriced_request_count: 2,
+          subscription_request_count: 0,
+        }),
+        row('m/partial', {
+          ...checked,
+          estimated_cost: 0.1,
+          unpriced_request_count: 1,
+          subscription_request_count: 0,
+        }),
+        row('m/zero', {
+          ...checked,
+          estimated_cost: 0,
+          zero_priced_request_count: 2,
+          subscription_request_count: 0,
+        }),
+        row('m/covered', {
+          ...checked,
+          estimated_cost: 0,
+          subscription_request_count: 2,
+        }),
+        row('m/unchecked', { estimated_cost: 0 }),
+        row('m/unchecked-amount', { estimated_cost: 0.3 }),
+      ]);
+      const element = await openModels([
+        'm/unpriced',
+        'm/partial',
+        'm/zero',
+        'm/covered',
+        'm/unchecked',
+        'm/unchecked-amount',
+      ]);
+      expect(spendOf(element, 'm/unpriced')).to.contain('Unpriced');
+      expect(spendOf(element, 'm/unpriced')).to.contain(
+        '2 requests with no price'
+      );
+      expect(spendOf(element, 'm/unpriced')).to.not.contain('$0.00');
+      expect(spendOf(element, 'm/partial')).to.contain('≥ $0.10 spent');
+      expect(spendOf(element, 'm/partial')).to.contain(
+        'leaves out 1 request with no price'
+      );
+      expect(spendOf(element, 'm/zero')).to.contain('$0.00 spent');
+      expect(spendOf(element, 'm/covered')).to.contain(
+        'Covered by subscription'
+      );
+      expect(spendOf(element, 'm/covered')).to.not.contain('$');
+      // Coverage the server did not check is neither known unpriced nor free.
+      expect(spendOf(element, 'm/unchecked')).to.contain('Spend unknown');
+      expect(spendOf(element, 'm/unchecked')).to.not.contain('Unpriced');
+      expect(spendOf(element, 'm/unchecked')).to.not.contain('$0.00');
+      expect(spendOf(element, 'm/unchecked-amount')).to.contain(
+        'price coverage not checked'
+      );
+      // The configured model without usage has no use, not "$0.00 spent".
+      expect(spendOf(element, 'openai/gpt-5')).to.contain('No use');
+      expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$0.00 spent');
+    });
+
+    it('shows no amount, zero or budget when the server withheld cost', async () => {
+      // An older or misbehaving server still sends figures with the mark.
+      profile = ['view_agents'];
+      answerModels(
+        [
+          row('openai/gpt-5', { estimated_cost: 4.2 }),
+          row('m/zero', {
+            ...checked,
+            estimated_cost: 0,
+            subscription_request_count: 0,
+          }),
+        ],
+        true
+      );
+      const element = await openModels(['openai/gpt-5', 'm/zero']);
+      const text = getDeepText(element).replace(/\s+/g, ' ');
+      expect(
+        element.shadowRoot!.querySelector('[data-testid="model-cost-withheld"]')
+      ).to.exist;
+      expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$');
+      expect(spendOf(element, 'm/zero')).to.not.contain('$');
+      expect(text).to.not.contain('$4.20');
+      expect(text).to.not.contain('$0.00 spent');
+      expect(text).to.not.contain('No use');
+      // The fixture's $25 budget is spend data too.
+      expect(spendOf(element, 'openai/gpt-5')).to.not.contain('budget');
+    });
+
+    describe('in the classic console', () => {
+      const priced = (): Row[] => [
+        row('openai/gpt-5', {
+          ...checked,
+          estimated_cost: 4.2,
+          subscription_request_count: 0,
+        }),
+      ];
+
+      it('hides a positive amount from a profile without view_cost, with no withheld mark', async () => {
+        profile = ['view_agents', 'manage_agents'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$');
+        expect(getDeepText(element)).to.not.contain('$4.20');
+        expect(
+          element.shadowRoot!.querySelector(
+            '[data-testid="model-cost-withheld"]'
+          )
+        ).to.exist;
+      });
+
+      it('shows spend to a profile with view_cost', async () => {
+        profile = ['view_agents', 'view_cost'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$25.00 budget');
+      });
+
+      it('keeps showing spend on a server without roles', async () => {
+        profile = null;
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+      });
+
+      it('shows no spend while the profile cannot be read', async () => {
+        profile = 'fail';
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(getDeepText(element)).to.not.contain('$4.20');
+      });
+
+      it('keeps the budget for a budget manager without view_cost', async () => {
+        profile = ['view_agents', 'manage_budgets'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        const text = spendOf(element, 'openai/gpt-5');
+        expect(text).to.contain('$25.00 budget');
+        expect(text).to.not.contain('$4.20');
+        expect(text).to.not.contain('spent');
+      });
+
+      it('drops a stale reply after the profile lost view_cost', async () => {
+        profile = ['view_agents', 'view_cost'];
+        answerModels(priced());
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+        // The role changes; the next read still carries an old amount.
+        profile = ['view_agents'];
+        invalidateApiCaches();
+        answerModels(priced());
+        await (element as any).loadUsageByModel(true);
+        await element.updateComplete;
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(getDeepText(element)).to.not.contain('$4.20');
+      });
+
+      it('follows a live session in the classic frame over the profile', async () => {
+        profile = ['view_agents', 'view_cost'];
+        setConsoleSession({
+          enabled: false,
+          permissions: ['view_agents'],
+          cache: new ConsoleReadCache({
+            account: 'one',
+            scope: 'own',
+            person: 'one',
+            effectivePerson: 'one',
+            accessRevision: '1',
+          }),
+        });
+        try {
+          answerModels(priced());
+          const element = await openModels(['openai/gpt-5']);
+          expect(getDeepText(element)).to.not.contain('$4.20');
+        } finally {
+          setConsoleSession(null);
+        }
+      });
+    });
+
+    describe('in the new console', () => {
+      function session(permissions: string[], revision = '1'): void {
+        profile = permissions;
+        setConsoleSession({
+          enabled: true,
+          permissions,
+          cache: new ConsoleReadCache({
+            account: 'one',
+            scope: 'own',
+            person: 'one',
+            effectivePerson: 'one',
+            accessRevision: revision,
+          }),
+        });
+      }
+      beforeEach(() => setNewConsoleForTest(true));
+      afterEach(() => {
+        setConsoleSession(null);
+        resetConsolePreferencesForTest();
+      });
+
+      it('shows no figure to a reader without view_cost, whatever the reply holds', async () => {
+        session(['view_agents', 'manage_account']);
+        answerModels([
+          row('openai/gpt-5', {
+            ...checked,
+            estimated_cost: 4.2,
+            subscription_request_count: 0,
+          }),
+          row('m/zero', {
+            ...checked,
+            estimated_cost: 0,
+            subscription_request_count: 0,
+          }),
+        ]);
+        const element = await openModels(['openai/gpt-5', 'm/zero']);
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$');
+        expect(spendOf(element, 'm/zero')).to.not.contain('$');
+        expect(
+          element.shadowRoot!.querySelector(
+            '[data-testid="model-cost-withheld"]'
+          )
+        ).to.exist;
+      });
+
+      it('keeps budget management for a budget manager without view_cost', async () => {
+        session(['view_agents', 'manage_budgets']);
+        answerModels([
+          row('openai/gpt-5', {
+            ...checked,
+            estimated_cost: 4.2,
+            subscription_request_count: 0,
+          }),
+        ]);
+        const element = await openModels(['openai/gpt-5']);
+        const text = spendOf(element, 'openai/gpt-5');
+        expect(text).to.contain('$25.00 budget');
+        expect(text).to.not.contain('$4.20');
+        expect(text).to.not.contain('spent');
+      });
+
+      it('drops a reply that lands after view_cost was lost', async () => {
+        session(['view_agents', 'view_cost']);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        answerModels([]);
+        const element = await openModels(['openai/gpt-5']);
+        answerModels(
+          [
+            row('openai/gpt-5', {
+              ...checked,
+              estimated_cost: 4.2,
+              subscription_request_count: 0,
+            }),
+          ],
+          false,
+          gate
+        );
+        const pending = (element as any).loadUsageByModel(true);
+        // Rights change while the read is in flight.
+        const { currentConsoleSession } = await import('../../console-session');
+        currentConsoleSession()!.cache.dispose();
+        session(['view_agents'], '2');
+        release();
+        await pending;
+        await element.updateComplete;
+        expect((element as any).usageByModel).to.deep.equal([]);
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$4.20');
+        expect(getDeepText(element)).to.not.contain('$4.20');
+      });
+
+      it('hides figures already on screen when view_cost is lost', async () => {
+        session(['view_agents', 'view_cost']);
+        answerModels([
+          row('openai/gpt-5', {
+            ...checked,
+            estimated_cost: 4.2,
+            subscription_request_count: 0,
+          }),
+        ]);
+        const element = await openModels(['openai/gpt-5']);
+        expect(spendOf(element, 'openai/gpt-5')).to.contain('$4.20 spent');
+        const { currentConsoleSession } = await import('../../console-session');
+        currentConsoleSession()!.cache.dispose();
+        session(['view_agents'], '2');
+        await element.updateComplete;
+        expect(spendOf(element, 'openai/gpt-5')).to.not.contain('$4.20');
+        expect((element as any).usageByModel).to.deep.equal([]);
+      });
+    });
   });
 });
 

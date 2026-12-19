@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import flows
 from preloop.models import crud, models
+from preloop.models.crud import flow_state
 from preloop.plugins import account_hooks
 from preloop.services import ci_execution
 from preloop.utils import permissions
@@ -29,20 +30,28 @@ def _reader(
 
 
 @pytest.mark.parametrize(
-    ("member", "policy"), [(False, True), (True, False), (True, True)]
+    ("member", "policy", "own"),
+    [(False, True, True), (True, False, True), (True, True, True), (True, True, False)],
 )
 def test_flow_detail_usage(
-    monkeypatch: pytest.MonkeyPatch, member: bool, policy: bool
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    member: bool,
+    policy: bool,
+    own: bool,
 ) -> None:
     """Require both cost decisions for the scan and for the returned values."""
-    db = Mock(spec=Session)
-    user = models.User(id=uuid4(), account_id=uuid4(), is_active=True)
+    db = db_session
+    user = test_user if member else test_viewer_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
     seen = datetime(2026, 1, 1, tzinfo=UTC)
     flow = models.Flow(
         id=uuid4(),
         name="Example",
         account_id=user.account_id,
-        created_by_user_id=user.id,
+        created_by_user_id=user.id if own else uuid4(),
         config_revision=7,
         created_at=seen,
         updated_at=seen,
@@ -56,17 +65,18 @@ def test_flow_detail_usage(
     skips = Mock(return_value=[])
     monkeypatch.setattr(crud.crud_event, "recent_flow_commit_skips", skips)
     monkeypatch.setattr(
-        permissions,
-        "user_holds_permission",
-        lambda db, user, action: action != "view_cost" or member,
-    )
-    monkeypatch.setattr(
         account_hooks,
         "_authorizer",
         lambda ctx, action, resource: account_hooks.Decision(
             "deny" if action == "view_cost" and not policy else "allow"
         ),
     )
+    # Exercise the creator boundary even when the member has the cost role.
+    monkeypatch.setattr(flows, "own_work_user_id", lambda db, reader: reader.id)
+    health = Mock(return_value=True)
+    first = Mock(return_value=str(uuid4()))
+    monkeypatch.setattr(flow_state, "has_state", health)
+    monkeypatch.setattr(flows.crud_flow_execution, "first_run_id", first)
     allowed = member and policy
     usage = {"total_tokens": 15, "prompt_tokens": 10, "completion_tokens": 5}
     stats = Mock()
@@ -74,6 +84,15 @@ def test_flow_detail_usage(
         flows.crud_flow_execution, "get_execution_stats_for_flows", stats
     )
     client = _reader(db, user)
+    if not own:
+        response = client.get(f"/flows/{flow.id}")
+        assert response.status_code == 200
+        assert response.json()["execution_stats"] is None
+        stats.assert_not_called()
+        health.assert_not_called()
+        first.assert_not_called()
+        return
+
     for idle, cost in ((False, 1.25), (False, 0.0), (False, None), (True, None)):
         # Even a populated aggregate must not override a withholding decision.
         stats.return_value = (
@@ -84,8 +103,11 @@ def test_flow_detail_usage(
                     total_execs=3,
                     running_execs=1,
                     last_seen_at=seen,
-                    estimated_cost=cost,
-                    unpriced_requests=2,
+                    lifetime_runs=2,
+                    lifetime_failed=1,
+                    has_priced_usage=cost is not None,
+                    lifetime_unpriced=int(cost is None),
+                    estimated_cost=cost if cost is not None else 0.0,
                     token_usage=usage,
                 )
             ]
@@ -102,8 +124,12 @@ def test_flow_detail_usage(
             "total_execs": 0 if idle else 3,
             "running_execs": 0 if idle else 1,
             "last_seen_at": None if idle else seen.isoformat(),
+            "runs": 0 if idle else 2,
+            "failed": 0 if idle else 1,
+            "has_ci_health": True,
+            "first_execution_id": None if idle else first.return_value,
             "estimated_cost": cost if allowed else None,
-            "unpriced_requests": 2 if allowed and not idle else None,
+            "unpriced_requests": int(cost is None) if allowed and not idle else None,
             "token_usage": usage if allowed and not idle else None,
         }
         lookup.assert_called_with(db=db, id=flow.id, account_id=user.account_id)
@@ -119,7 +145,7 @@ def test_ci_flow_preflight_skips_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ci_execution, "_review_flow", Mock(return_value=flow))
     cost = Mock()
     stats = Mock()
-    monkeypatch.setattr(flows, "can_view_execution_cost", cost)
+    monkeypatch.setattr(flows.work_selection, "holds_permission", cost)
     monkeypatch.setattr(
         flows.crud_flow_execution, "get_execution_stats_for_flows", stats
     )

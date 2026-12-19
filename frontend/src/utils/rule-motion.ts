@@ -106,7 +106,12 @@ export function openRuleEditor(
   origin: HTMLElement,
   tool?: { name: string; source: string; source_id: string | null },
   rule?: string,
-  options: { server?: string; model?: string; back?: string } = {}
+  options: {
+    server?: string;
+    model?: string;
+    back?: string;
+    editor?: 'advanced' | 'proposal';
+  } = {}
 ): void {
   const params = new URLSearchParams({
     draft: crypto.randomUUID(),
@@ -119,6 +124,8 @@ export function openRuleEditor(
   }
   if (options.server) params.set('server', options.server);
   if (options.model) params.set('model', options.model);
+  if (options.editor) params.set('editor', 'advanced');
+  if (options.editor === 'proposal') params.set('intent', 'propose');
   if (rule) params.set('rule', rule);
   void transitionRules(
     { page: origin },

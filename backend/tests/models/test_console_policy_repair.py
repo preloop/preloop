@@ -1,19 +1,25 @@
 """Upgrade an existing console without losing preferences or policy reviews."""
 
 from datetime import UTC, datetime, timedelta
+from types import ModuleType
 
+import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.alembic.versions import console_policy_repair as repair
+from preloop.models.alembic.versions import (
+    console_policy_repair,
+    console_proposal_backfill,
+)
 from preloop.models.crud import console_preference, policy_proposal
 
 
+@pytest.mark.parametrize("repair", [console_policy_repair, console_proposal_backfill])
 def test_repair_missing_proposals_once(
-    db_session: Session, test_user: models.User
+    db_session: Session, test_user: models.User, repair: ModuleType
 ) -> None:
     """Restore the skipped table and keep existing rows through repeat upgrades."""
     original_revision = console_preference.update(

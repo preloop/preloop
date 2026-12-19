@@ -43,6 +43,15 @@ export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
   );
 }
 
+/**
+ * A refused optional section, such as the waiting-work summary. It carries
+ * no status, so the cache keeps the scope: the page stays usable and only the
+ * section is left out. The section's earlier answer is forgotten, so it is
+ * never painted again for a person who may no longer see it. A 401 still ends
+ * the scope.
+ */
+export class SectionRefused extends Error {}
+
 export function readStatus(error: unknown): number | undefined {
   return (error as { status?: number } | null)?.status;
 }
@@ -54,6 +63,9 @@ export function readStatus(error: unknown): number | undefined {
  */
 export class ConsoleReadCache {
   readonly scope: ConsoleScope;
+  /** A changed navigation mask can retire this cache before the next
+   * membership is known. Completion alone never grants access. */
+  permissionCheck?: Promise<ConsoleReadCache | undefined>;
   private readonly entries = new Map<string, Entry>();
   private readonly lifetime = new AbortController();
   private readonly unsubscribe: () => void;
@@ -109,6 +121,16 @@ export class ConsoleReadCache {
       if (entry.pending) entry.saved = undefined;
       else this.entries.delete(key);
     }
+  }
+
+  /** A direct shortcut starts with new pages and counts in this resource family. */
+  invalidateList(resource: string): void {
+    const matching = new Set(
+      [...this.entries.values()]
+        .map((entry) => entry.resource)
+        .filter((id) => id === resource || id.startsWith(resource + '.'))
+    );
+    if (matching.size) this.invalidate(...matching);
   }
 
   /** Invalidate the affected list, count, detail and Home resources together. */
@@ -210,6 +232,7 @@ export class ConsoleReadCache {
       } catch (error) {
         controller.signal.throwIfAborted();
         if ([401, 403].includes(readStatus(error) ?? 0)) this.dispose();
+        if (error instanceof SectionRefused) entry.saved = undefined;
         throw error;
       } finally {
         if (entry.controller === controller) {

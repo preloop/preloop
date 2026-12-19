@@ -235,6 +235,10 @@ async def test_delete_ai_model(
         id=model_id, account_id=test_user.account_id, model_identifier="example"
     )
 
+    from preloop.models.crud import crud_flow
+
+    dependency = mocker.spy(crud_flow, "has_unsupported_dependency")
+
     # Act
     response = await maybe_await(
         ai_models.delete_ai_model(
@@ -243,6 +247,15 @@ async def test_delete_ai_model(
     )
 
     # Assert
+    dependency.assert_any_call(
+        db_session,
+        account_id=test_user.account_id,
+        model_ids={str(model_id)},
+        fallback_keys={str(model_id)},
+    )
+    dependency.assert_any_call(
+        db_session, account_id=test_user.account_id, fallback_keys={"example"}
+    )
     assert response.status_code == 204
     mock_crud_ai_model.get.assert_called_once_with(db=db_session, id=model_id)
     mock_crud_ai_model.remove.assert_called_once_with(db=db_session, id=model_id)

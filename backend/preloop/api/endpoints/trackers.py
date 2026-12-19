@@ -1,62 +1,70 @@
 """Trackers router for registering and managing issue trackers."""
 
+import hashlib
+import json
 import logging
 import os
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Dict, List, Optional
-from uuid import uuid4
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
+import jwt
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    status,
+)
 from pydantic import UUID4, BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.auth.permissions import has_permission
+from preloop.api.common import get_tracker_client
 from preloop.api.loop_safety import run_db_off_loop
-from preloop.schemas.auth import AuthUserResponse
-from preloop.schemas.tracker import (
-    BitbucketDCConnectionDetails,
-    JiraManualWebhook,
-    TrackerResponse,
-    TrackerSyncResponse,
-    TrackerUpdate,
-    TrackerTestResponse,
-    TrackerTestRequest,
-)
-from preloop.schemas.tracker import (
-    ProjectIdentifier,
-)  # Corrected import location
-
-
-from preloop.sync.exceptions import (
-    TrackerAuthenticationError,
-    TrackerConnectionError,
-    TrackerPermissionError,
-)
-from preloop.sync.trackers import create_tracker_client
-from preloop.utils.email import send_tracker_registered_email
-from preloop.sync.services.event_bus import event_bus_service
-from preloop.models.db.session import get_db_session
-
-
+from preloop.config import settings
 from preloop.models import models
-
-
 from preloop.models.crud import (
     crud_account,
     crud_managed_oauth,
     crud_oauth_app_installation,
     crud_organization,
+    crud_tool_configuration,
     crud_tracker,
     crud_tracker_scope_rule,
-    crud_tool_configuration,
 )
-from preloop.sync.trackers.jira import (
-    MANUAL_JIRA_WEBHOOK_EVENTS,
-    WEBHOOK_STATUS_MANUAL_REQUIRED,
+from preloop.models.crud.tracker import (
+    scope_summary,
+    tracker_context,
+    tracker_work,
+    visible_project,
 )
-
+from preloop.models.crud.tracker_hook_receipt import (
+    MissingHookTarget,
+    claim_missing_hook,
+    missing_hook_projects,
+    record_subscription,
+)
+from preloop.models.db.session import get_db_session
 from preloop.plugins.base import get_plugin_manager
+from preloop.schemas.auth import AuthUserResponse
+from preloop.schemas.tracker import (
+    BitbucketDCConnectionDetails,
+    JiraManualWebhook,
+    ProjectIdentifier,
+    TrackerResponse,
+    TrackerSyncResponse,
+    TrackerTestRequest,
+    TrackerTestResponse,
+    TrackerUpdate,
+    classify_token_expiry,
+)  # Corrected import location
 from preloop.services.dynamic_mcp_server import get_tracker_types, has_tracker
 from preloop.services.managed_credentials import (
     MANAGED_AUTH_TYPE,
@@ -64,11 +72,17 @@ from preloop.services.managed_credentials import (
     managed_feature_flag,
     tracker_credential_source,
 )
-from preloop.services.tracker_tool_unlock import (
-    enabled_map_from_configs,
-    unlocked_tool_names_after_tracker,
-)
 from preloop.services.rate_limit import enforce_async
+from preloop.services.tracker_hooks import reconcile_project
+from preloop.services.tracker_preview import (
+    PresetDraft,
+    PresetPreview,
+    TrackerDraft,
+    TrackerPreview,
+    hook_revision,
+    preset_preview,
+    tracker_preview,
+)
 from preloop.services.tracker_probe import (
     PROBE_BUSY_RETRY_AFTER_S,
     PROBE_DEADLINE_S,
@@ -77,6 +91,22 @@ from preloop.services.tracker_probe import (
     TrackerProbeError,
     TrackerTargetRefusedError,
     run_tracker_probe,
+)
+from preloop.services.tracker_tool_unlock import (
+    enabled_map_from_configs,
+    unlocked_tool_names_after_tracker,
+)
+from preloop.services.work_selection import SELECTION_TTL, holds_permission
+from preloop.sync.exceptions import (
+    TrackerAuthenticationError,
+    TrackerConnectionError,
+    TrackerPermissionError,
+)
+from preloop.sync.services.event_bus import event_bus_service
+from preloop.sync.trackers import create_tracker_client
+from preloop.sync.trackers.jira import (
+    MANUAL_JIRA_WEBHOOK_EVENTS,
+    WEBHOOK_STATUS_MANUAL_REQUIRED,
 )
 from preloop.utils.audit import log_config_change
 from preloop.utils.azure_devops import (
@@ -90,8 +120,8 @@ from preloop.utils.bitbucket_dc import (
     BitbucketDCConfigError,
     validate_bitbucket_dc_config,
 )
+from preloop.utils.email import send_tracker_registered_email
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
-
 
 Tracker = models.Tracker
 TrackerType = models.TrackerType
@@ -645,6 +675,27 @@ def _unique_tracker_name(db: Session, *, base_name: str, account_id: str) -> str
     return candidate
 
 
+class TrackerRegistrationBody(BaseModel):
+    """Document the JSON parsed by register_tracker, including legacy config."""
+
+    name: str
+    type: str
+    url: str | None = None
+    auth_type: str = "api_token"
+    api_key: str | None = Field(
+        None,
+        description="Required for API tokens",
+        json_schema_extra={"writeOnly": True},
+    )
+    github_installation_id: int | str | None = Field(
+        None, description="Required for GitHub App and OAuth App connections"
+    )
+    connection_details: dict[str, Any] | None = None
+    config: dict[str, Any] | None = None
+    scope_rules: list[dict[str, Any]] | None = None
+    repository_hooks: bool = False
+
+
 class TrackerCreateResponse(BaseModel):
     """Response model for tracker creation."""
 
@@ -659,6 +710,16 @@ class TrackerCreateResponse(BaseModel):
     "/trackers",
     status_code=status.HTTP_201_CREATED,
     response_model=TrackerCreateResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": TrackerRegistrationBody.model_json_schema()
+                }
+            },
+        }
+    },
 )
 @require_permission("create_trackers")
 async def register_tracker(
@@ -1074,7 +1135,9 @@ async def register_tracker(
                 "connection_details": config or {},
                 "account_id": account.id,
                 "is_active": True,
-                "meta_data": {},
+                "meta_data": {"repository_hooks": True}
+                if data.get("repository_hooks") is True
+                else {},
                 "auth_type": auth_type,
                 "oauth_installation_id": oauth_installation_uuid,
             },
@@ -1163,51 +1226,52 @@ async def register_tracker(
         )
 
 
+def _managed_states(
+    db: Session, account_id: UUID, trackers: list[Any]
+) -> dict[UUID, str]:
+    """Project saved grants once per page independently of sync validation."""
+    managed = [tracker for tracker in trackers if is_managed_tracker(tracker)]
+    if not managed:
+        return {}
+    grants = crud_managed_oauth.grant_statuses(
+        db, account_id=account_id, tracker_ids=[tracker.id for tracker in managed]
+    )
+    features = get_plugin_manager().get_enabled_features().get("features", {})
+    states = {}
+    for tracker in managed:
+        provider = tracker.tracker_type
+        grant = grants.get(tracker.id)
+        if isinstance(tracker, models.Tracker):
+            details = tracker.connection_details or {}
+            bound = details.get("cloud_id" if provider == "jira" else "workspace")
+            disconnected = details.get("managed_state") == "disconnected"
+        else:
+            bound = tracker.managed_bound
+            disconnected = tracker.managed_disconnected
+        if not features.get(managed_feature_flag(provider), False):
+            state = "unavailable"
+        elif grant == "active":
+            state = (
+                "connected"
+                if bound
+                else ("site_required" if provider == "jira" else "workspace_required")
+            )
+        elif grant != "invalidated" and disconnected:
+            state = "disconnected"
+        else:
+            state = "reconnect_required"
+        states[tracker.id] = state
+    return states
+
+
 def _tracker_responses(db: Session, trackers: List[Tracker]) -> List[TrackerResponse]:
     """Project authorization separately from validation without provider requests."""
-    managed = [tracker for tracker in trackers if is_managed_tracker(tracker)]
-    states = (
-        crud_managed_oauth.grant_statuses(
-            db,
-            account_id=managed[0].account_id,
-            tracker_ids=[tracker.id for tracker in managed],
-        )
-        if managed
-        else {}
-    )
-    features = (
-        get_plugin_manager().get_enabled_features().get("features", {})
-        if managed
-        else {}
-    )
+    states = _managed_states(db, trackers[0].account_id, trackers) if trackers else {}
     result = []
     for tracker in trackers:
         payload = TrackerResponse.model_validate(tracker)
-        if is_managed_tracker(tracker):
-            details = tracker.connection_details or {}
-            grant = states.get(tracker.id)
-            if not features.get(managed_feature_flag(tracker.tracker_type), False):
-                state = "unavailable"
-            elif grant == "active":
-                binding = "cloud_id" if tracker.tracker_type == "jira" else "workspace"
-                state = (
-                    "connected"
-                    if details.get(binding)
-                    else (
-                        "site_required"
-                        if binding == "cloud_id"
-                        else "workspace_required"
-                    )
-                )
-            elif grant == "invalidated":
-                state = "reconnect_required"
-            else:
-                state = (
-                    "disconnected"
-                    if details.get("managed_state") == "disconnected"
-                    else "reconnect_required"
-                )
-            payload.authorization_state = state
+        if tracker.id in states:
+            payload.authorization_state = states[tracker.id]
         result.append(payload)
     return result
 
@@ -1294,6 +1358,11 @@ async def update_tracker(
             detail="Tracker not found or access denied",
         )
     update_data = tracker_update.model_dump(exclude_unset=True)
+    if (update_data.get("meta_data") or {}).get("repository_hooks") is True:
+        update_data["meta_data"] = {
+            **(tracker.meta_data or {}),
+            "repository_hooks": True,
+        }
 
     # Validate before scope or credential mutations; do not send a stored PAT
     # to a changed destination merely because its instance is also approved.
@@ -1737,6 +1806,8 @@ async def test_connection_and_list_orgs(
                     key=p.get("key"),
                     type="project",
                     group=p.get("group"),
+                    can_register_hook=p.get("can_register_hook"),
+                    can_post_review=p.get("can_post_review"),
                 )
                 for p in projects
             ]
@@ -1901,3 +1972,389 @@ async def list_projects_for_org(
 def _first_line(error: Exception) -> str:
     """A short, single-line error reason for API responses."""
     return (str(error).splitlines() or [type(error).__name__])[0][:200]
+
+
+@router.post("/work/trackers/preview")
+@require_permission("view_trackers")
+def preview_tracker_scope(
+    draft: TrackerDraft,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> TrackerPreview:
+    """Compare proposed and saved project rules without contacting the provider."""
+    ensure_permission_in_oss(db, current_user, "view_trackers")
+    return tracker_preview(db, current_user, draft)
+
+
+@router.post("/work/trackers/preset-preview")
+@require_permission("execute_flows")
+def preview_tracker_preset(
+    draft: PresetDraft,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> PresetPreview:
+    """Evaluate the bound preset without creating a flow, key or execution."""
+    ensure_permission_in_oss(db, current_user, "execute_flows")
+    return preset_preview(db, current_user, draft)
+
+
+@router.get("/work/trackers")
+@require_permission("view_trackers")
+def tracker_inventory(
+    tracker_id: UUID | None = None,
+    projects: bool = False,
+    preferred: str = "",
+    provider: str = "",
+    search: str = "",
+    state: str = "",
+    since: datetime | None = None,
+    sort: str = "name",
+    count: bool = False,
+    hook_preview: bool = False,
+    cursor: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=50),
+    db: Session = Depends(get_db_session),
+    current_user: AuthUserResponse = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Read the scoped list or its count without credential-bearing fields.
+
+    Use hook_preview with a single tracker's pending project count for a
+    short-lived continuation. No hook is attempted during this read.
+    """
+    if hook_preview:
+        if not (tracker_id and projects and count and state == "pending") or (
+            search or since or preferred or provider
+        ):
+            raise HTTPException(422, "Preview missing hooks for one tracker.")
+        batch = _missing_hook_batch(db, current_user, tracker_id)
+        return {
+            "tracker_id": tracker_id,
+            "tracker_type": batch.tracker.tracker_type,
+            "name": batch.tracker.name,
+            "matched": batch.count,
+            "continuation": batch.continuation,
+        }
+    result = tracker_work(
+        db,
+        current_user.account_id,
+        tracker_id=tracker_id,
+        projects=projects,
+        preferred=preferred,
+        search=search,
+        state=state,
+        since=since,
+        count=count,
+        cursor=cursor,
+        limit=limit,
+        sort=sort,
+        provider=provider,
+    )
+    if count:
+        return result
+    items = []
+    states = (
+        {}
+        if projects
+        else _managed_states(db, current_user.account_id, result["items"])
+    )
+    hide_counts = projects and not has_permission(current_user, "view_issues", db)
+    for row in result["items"]:
+        item = dict(row._mapping)
+        url = item.pop("url", None)
+        if url:
+            try:
+                item["host"] = urlsplit(url).hostname
+            except ValueError:
+                item["host"] = None
+        if not projects:
+            item.pop("managed_bound", None)
+            item.pop("managed_disconnected", None)
+            if row.id in states:
+                item["authorization_state"] = states[row.id]
+                item.pop("token_expires_at", None)
+            expiry = classify_token_expiry(item.get("token_expires_at"))
+            if expiry:
+                item["token_expiry_status"] = expiry
+        if hide_counts:
+            item.pop("open_issues", None)
+        items.append(item)
+    result["items"] = items
+    if tracker_id and not projects:
+        if not items:
+            raise HTTPException(404, "Tracker unavailable.")
+        items[0]["scope"] = scope_summary(db, current_user.account_id, tracker_id)
+        if has_permission(current_user, "view_flows", db):
+            items[0].update(tracker_context(db, current_user.account_id, tracker_id))
+    return result
+
+
+def _check_hook(
+    db: Session,
+    current_user: AuthUserResponse,
+    tracker_id: UUID,
+    project: models.Project,
+) -> str:
+    """Reconcile one visible repository and record only its subscription.
+
+    Args:
+        db: Database session.
+        current_user: Caller, already checked for ``edit_trackers``.
+        tracker_id: Tracker that owns the repository.
+        project: Visible repository of that tracker.
+
+    Returns:
+        The recorded subscription state. Registration never proves delivery.
+    """
+    from preloop.tools.utils import run_async
+
+    provider = project.organization.tracker.tracker_type
+    if provider in {"bitbucket_dc", "azure_devops"}:
+        from .azure_devops_webhooks import (
+            AzureDevOpsWebhookRegisterRequest,
+            register_azure_devops_webhook,
+        )
+        from .bitbucket_dc_webhooks import (
+            BitbucketDCWebhookRegisterRequest,
+            register_bitbucket_dc_webhook,
+        )
+
+        try:
+            if provider == "azure_devops":
+                register_azure_devops_webhook(
+                    tracker_id=tracker_id,
+                    body=AzureDevOpsWebhookRegisterRequest(repository=project.slug),
+                    db=db,
+                    current_user=current_user,
+                )
+            else:
+                register_bitbucket_dc_webhook(
+                    tracker_id=tracker_id,
+                    body=BitbucketDCWebhookRegisterRequest(repository=project.slug),
+                    db=db,
+                    current_user=current_user,
+                )
+            status = "registered"
+        except HTTPException as exc:
+            if exc.status_code not in (403, 409):
+                raise
+            status = "manual"
+        record_subscription(db, tracker_id, project.id, status)
+        return status
+    client = run_async(
+        get_tracker_client(project.organization_id, project.id, db, current_user)
+    )
+    state: str = run_async(reconcile_project(db, client, project))
+    return state
+
+
+@router.post("/work/trackers/{tracker_id}/hooks/{project_id}")
+@require_permission("edit_trackers")
+def check_project_hook(
+    tracker_id: UUID,
+    project_id: UUID,
+    db: Session = Depends(get_db_session),
+    current_user: AuthUserResponse = Depends(get_current_active_user),
+) -> dict[str, str]:
+    """Reconcile a single visible target. Registration never proves delivery."""
+    ensure_permission_in_oss(db, current_user, "edit_trackers")
+    project = visible_project(db, current_user.account_id, tracker_id, project_id)
+    if not project:
+        raise HTTPException(404, "Project unavailable.")
+    return {"subscription": _check_hook(db, current_user, tracker_id, project)}
+
+
+MISSING_HOOK_BATCH = 10
+
+
+class MissingHookCheck(BaseModel, extra="forbid"):
+    """Consent from the pending count or the last completed batch."""
+
+    continuation: str = Field(min_length=1, max_length=1024)
+
+
+@dataclass(frozen=True)
+class _HookBatch:
+    tracker: models.Tracker
+    count: int
+    targets: list[MissingHookTarget]
+    continuation: str | None
+
+
+def _missing_hook_batch(
+    db: Session,
+    user: AuthUserResponse,
+    tracker_id: UUID,
+    continuation: str | None = None,
+) -> _HookBatch:
+    """Bind the pending count and each continuation to one authorized snapshot.
+
+    Args:
+        db: Database session.
+        user: Current account member.
+        tracker_id: Tracker being reviewed.
+        continuation: Signed scope of all unprocessed targets, absent at preview.
+
+    Returns:
+        The first ten frozen identities and a signed digest. At preview the
+        digest covers all rows. At apply it covers only the untouched suffix
+        of the very same read, before any provider calls.
+
+    Raises:
+        HTTPException: Access, grant, expiry or membership check failed.
+    """
+    if not all(
+        holds_permission(db, user, p) for p in ("view_trackers", "edit_trackers")
+    ):
+        raise HTTPException(403, "Tracker access required.")
+    tracker = crud_tracker.get_by_id_and_account(
+        db,
+        id=str(tracker_id),
+        account_id=str(user.account_id),
+        include_deleted=False,
+    )
+    if not tracker:
+        raise HTTPException(404, "Tracker unavailable.")
+    audience = "missing-hooks/" + hook_revision(db, tracker, user.account_id, user.id)
+    after = None
+    expires = int((datetime.now(UTC) + SELECTION_TTL).timestamp())
+    if continuation:
+        try:
+            claims = jwt.decode(
+                continuation,
+                settings.security.secret_key,
+                algorithms=["HS256"],
+                audience=audience,
+                options={"require": ["aud", "exp", "scope", "after"]},
+            )
+            after = UUID(claims["after"]) if claims["after"] else None
+            expires = claims["exp"]
+        except (jwt.PyJWTError, ValueError, TypeError) as exc:
+            raise HTTPException(409, "Review missing hooks again.") from exc
+
+    targets: list[MissingHookTarget] = []
+    whole, remaining = hashlib.sha256(), hashlib.sha256()
+    count = 0
+    for target in missing_hook_projects(db, user.account_id, tracker_id, after=after):
+        # These adapters fall back to a configured default without an address.
+        if tracker.tracker_type in {"bitbucket_dc", "azure_devops"} and not target.slug:
+            raise HTTPException(409, "Missing repository address.")
+        row = json.dumps(target, default=str).encode()
+        whole.update(row)
+        count += 1
+        if count <= MISSING_HOOK_BATCH:
+            targets.append(target)
+        else:
+            remaining.update(row)
+    if continuation and claims["scope"] != whole.hexdigest():
+        raise HTTPException(
+            409, "The repositories changed. Review missing hooks again."
+        )
+    token = None
+    if count and (not continuation or count > len(targets)):
+        token = jwt.encode(
+            {
+                "aud": audience,
+                "exp": expires,
+                "after": str(targets[-1].id) if continuation else "",
+                "scope": (remaining if continuation else whole).hexdigest(),
+            },
+            settings.security.secret_key,
+            algorithm="HS256",
+        )
+    return _HookBatch(tracker, count, targets, token)
+
+
+@router.post("/work/trackers/{tracker_id}/hooks")
+@require_permission("edit_trackers")
+def check_missing_hooks(
+    tracker_id: UUID,
+    body: MissingHookCheck,
+    db: Session = Depends(get_db_session),
+    current_user: AuthUserResponse = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Attempt registration for up to ten repositories in the confirmed scope.
+
+    Only a pending count preview or the last successful batch can authorize
+    the next page. A changed scope or uncertain result ends this pass.
+    Registration alone never verifies delivery.
+    """
+    ensure_permission_in_oss(db, current_user, "edit_trackers")
+    batch = _missing_hook_batch(db, current_user, tracker_id, body.continuation)
+    tracker_revision = batch.tracker.last_updated
+    outcomes: dict[str, int] = {}
+    failed = changed = False
+    for target in batch.targets:
+        try:
+            project = claim_missing_hook(
+                db, current_user.account_id, tracker_id, target, tracker_revision
+            )
+            if project is None:
+                changed = True
+                break
+            state = _check_hook(db, current_user, tracker_id, project)
+        except Exception as exc:  # Never retry a provider request of unknown outcome.
+            logger.warning(
+                "Missing hook check stopped for tracker %s: %s",
+                tracker_id,
+                type(exc).__name__,
+            )
+            failed = True
+            break
+        outcomes[state] = outcomes.get(state, 0) + 1
+    checked = sum(outcomes.values())
+    return {
+        "checked": checked,
+        "outcomes": outcomes,
+        "continuation": None if failed or changed else batch.continuation,
+        "remaining": batch.count - checked,
+        "failed": failed or changed,
+        **({"changed": True} if changed else {}),
+    }
+
+
+@router.get(
+    "/work/installations/{installation_id}/projects",
+    response_model=list[ProjectIdentifier],
+)
+@require_permission("manage_trackers")
+def installation_projects(
+    installation_id: int,
+    db: Session = Depends(get_db_session),
+    current_user: AuthUserResponse = Depends(get_current_active_user),
+) -> list[ProjectIdentifier]:
+    """Preview repositories for the selected, account-bound GitHub installation."""
+    from anyio import from_thread
+
+    from preloop.sync.exceptions import TrackerError
+    from preloop.sync.trackers.github import GitHubTracker
+
+    from_thread.run(_limit_connection_tests, current_user)
+    installation = crud_oauth_app_installation.get_by_provider_and_external_id(
+        db,
+        provider="github",
+        external_id=installation_id,
+        account_id=current_user.account_id,
+    )
+    if not installation or installation.is_suspended:
+        raise HTTPException(404, "Installation unavailable.")
+    client = GitHubTracker(
+        tracker_id="scope-preview",
+        api_key="",
+        connection_details={},
+        auth_type="github_app",
+        github_installation_id=installation.external_id,
+    )
+    try:
+        projects = from_thread.run(client.get_projects, str(installation.target_id))
+    except TrackerError as exc:
+        raise HTTPException(502, "Check this installation and retry.") from exc
+    return [
+        ProjectIdentifier(
+            id=str(p["id"]),
+            identifier=str(p["id"]),
+            name=p["name"],
+            can_post_review=(installation.permissions or {}).get("pull_requests")
+            == "write",
+        )
+        for p in projects
+    ]

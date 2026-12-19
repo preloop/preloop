@@ -1,354 +1,153 @@
-"""Per-recipient cost visibility for execution updates and account notices."""
+"""Resolve execution routing once and authorize each live reader at delivery."""
 
 import logging
-import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum, auto
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from preloop.api.auth.permissions import has_permission
 from preloop.models import crud, models
-from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.plugins import account_hooks
 from preloop.schemas.auth import TokenData
-from preloop.services import db_executor
+from preloop.services import db_executor, work_selection
 from preloop.services.account_realtime import (
     ACCOUNT_TOPIC_BUDGET_HEALTH,
+    ACCOUNT_TOPIC_FLOW_EXECUTIONS,
     ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
 )
-from preloop.services.delivery_report import REPORT_SCHEMA
 from preloop.services.execution_realtime import LIFECYCLE_TYPES
 from preloop.services.member_scope import can_view_others_work
-from preloop.services.realtime_visibility import shareable_event_links
+from preloop.services.realtime_visibility import (
+    event_links,
+    ordinary_session,
+    routing_fields,
+)
 
 logger = logging.getLogger(__name__)
 
 _ACCOUNT_COPIES = {
-    "model_gateway_request_started": ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
     "model_gateway_call": ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
+    "model_gateway_request_started": ACCOUNT_TOPIC_GATEWAY_ACTIVITY,
     "budget_health_updated": ACCOUNT_TOPIC_BUDGET_HEALTH,
 }
-_COST_EVENTS = LIFECYCLE_TYPES | {
+_RUN_EVENTS = LIFECYCLE_TYPES | {
     *_ACCOUNT_COPIES,
     "token_usage_update",
     "budget_update",
     "milestone",
-}
-_COST_FIELDS = {
-    "estimated_cost",
-    "total_estimated_cost",
-    "cost",
-    "cost_details",
-    "api_equivalent_cost",
-    "pricing_available",
-    "has_pricing",
-    "cost_priced_at",
-    "cost_is_partial",
-    "unpriced_requests",
-    "unpriced_tokens",
-    "budget_used",
-    "budget_limit",
-    "budget_remaining",
-    "budget",
-}
-_USAGE_FIELDS = {
-    "token_usage",
-    "usage",
-    "usage_details",
-    "usage_metadata",
-    "usageMetadata",
-    "resume_totals",
-    "execution_limits",
-}
-_GATEWAY_FIELDS = _USAGE_FIELDS | {
-    "response",
-    "stream_events",
-    "result",
-    "message",
-    "delta",
-    "data",
-    "choices",
-}
-_TOKEN_DETAILS = {
-    "prompt_tokens_details",
-    "completion_tokens_details",
-    "input_tokens_details",
-    "output_tokens_details",
-}
-_GATEWAY_EVENT_FIELDS = _GATEWAY_FIELDS | _TOKEN_DETAILS | {"meta_data"}
-_TOKEN_FIELDS = _TOKEN_DETAILS | {
-    "input_tokens",
-    "output_tokens",
-    "prompt_tokens",
-    "completion_tokens",
-    "total_tokens",
-    "promptTokenCount",
-    "candidatesTokenCount",
-    "totalTokenCount",
-}
-
-# An agent artifact can mix application fields with a provider response.
-# Unlike a gateway event, neither a USD suffix nor a budget identifies a meter.
-_RESULT_COST_FIELDS = (_COST_FIELDS - {"budget"}) | {
-    "cost_usd",
-    "total_cost_usd",
-    "estimated_cost_usd",
-    "total_estimated_cost_usd",
-    "api_equivalent_cost_usd",
-    "own_cost_usd",
-    "tree_cost_usd",
-    "preloop.ai/cost",
-}
-_BUDGET_AMOUNTS = {
-    "max_usd",
-    "limit_usd",
-    "max_cost_usd",
-    "spent_usd",
-    "estimated_request_cost_usd",
-    "account_current_spend_usd",
-    "account_estimated_total_usd",
-    "account_limit_usd",
-    "account_soft_limit_usd",
-    "flow_current_spend_usd",
-    "flow_estimated_total_usd",
-    "flow_limit_usd",
-    "flow_soft_limit_usd",
-    "trial_hosted_model_limit_usd",
-    "trial_hosted_model_current_spend_usd",
-    "trial_hosted_model_estimated_total_usd",
+    "agent_log_line",
+    "tool_call",
+    "tool_calls_update",
+    "model_output",
 }
 
 
-def _result_value(value: Any, field: str) -> Any:
-    """Follow provider envelopes, never request settings, tools or arbitrary keys."""
-    if isinstance(value, list):
-        return [_result_value(item, field) for item in value]
-    if not isinstance(value, dict):
-        return value
-    # Keep provider-specific amount filtering inside actual token usage.
-    metered = field in _USAGE_FIELDS and not _TOKEN_FIELDS.isdisjoint(value)
-    public: dict[str, Any] = {}
-    for key, item in value.items():
-        if key == "cost" and not field and isinstance(item, str):
-            public[key] = item
-        elif key in _RESULT_COST_FIELDS:
-            continue
-        elif metered and (key.endswith("_usd") or key == "budget"):
-            continue
-        elif metered and key in _TOKEN_DETAILS:
-            public[key] = _without_amounts(item, _GATEWAY_EVENT_FIELDS)
-        elif field in {"budget", "execution_limits"} and key in _BUDGET_AMOUNTS:
-            continue
-        elif key in _GATEWAY_FIELDS or key == "budget":
-            public[key] = _result_value(item, key)
-        else:
-            public[key] = item
-    return public
-
-
-def _without_report_cost(report: dict[str, Any]) -> None:
-    """Remove the Delivery Report's structured and rendered spend."""
-    spend = report.get("spend")
-    if isinstance(spend, dict):
-        report["spend"] = {
-            k: v for k, v in spend.items() if k not in {"cost_usd", "limit_usd"}
-        }
-    # The finalizer renders the price and ceiling into this derived copy.
-    report.pop("report_markdown", None)
-    delta = report.get("delta")
-    if isinstance(delta, dict) and isinstance(delta.get("previous_report"), dict):
-        previous = delta["previous_report"].copy()
-        previous.pop("spend_usd", None)
-        report["delta"] = {**delta, "previous_report": previous}
-    shipped = report.get("shipped")
-    if isinstance(shipped, list):
-        report["shipped"] = [
-            {k: v for k, v in change.items() if k != "cost_usd"}
-            if isinstance(change, dict)
-            else change
-            for change in shipped
-        ]
-
-
-def _without_portfolio_cost(report: dict[str, Any]) -> None:
-    """Omit delegated spend and ceilings, including the declared input limits."""
-    for section, amounts in (
-        ("inputs_declared", {"max_cost_usd", "max_cost_usd_per_child"}),
-        ("fan_out", {"max_cost_usd_per_child"}),
-        ("rollup", {"children_cost_usd"}),
-    ):
-        fields = report.get(section)
-        if isinstance(fields, dict):
-            report[section] = {k: v for k, v in fields.items() if k not in amounts}
-
-    projects = report.get("projects")
-    if not isinstance(projects, list):
-        return
-    report["projects"] = projects.copy()
-    for index, project in enumerate(projects):
-        if not isinstance(project, dict):
-            continue
-        row = project.copy()
-        row.pop("cost_usd", None)
-        report["projects"][index] = row
-        lenses = project.get("lenses")
-        if not isinstance(lenses, list):
-            continue
-        row["lenses"] = lenses.copy()
-        for position, lens in enumerate(lenses):
-            if isinstance(lens, dict) and isinstance(lens.get("child"), dict):
-                child = lens["child"].copy()
-                child.pop("cost_usd", None)
-                row["lenses"][position] = {**lens, "child": child}
-
-
-def _without_amounts(value: Any, envelopes: set[str]) -> Any:
-    """Follow structured usage only, leaving requests and tool arguments alone."""
-    if isinstance(value, list):
-        return [_without_amounts(item, envelopes) for item in value]
-    if not isinstance(value, dict):
-        return value
-    return _project_fields(value, envelopes)
-
-
-def _project_fields(
-    value: dict[str, Any],
-    envelopes: set[str],
-    *,
-    source: Literal["status", "result"] | None = None,
-) -> dict[str, Any]:
-    """Only the immediate result of an orchestrator update is an agent artifact."""
-    public: dict[str, Any] = {}
-    for key, item in value.items():
-        if source == "status" and key == "result" and isinstance(item, dict):
-            public[key] = without_result_cost(item)
-        elif source == "result" and key == "cost" and isinstance(item, str):
-            public[key] = item
-        elif key not in _COST_FIELDS and not key.endswith("_usd"):
-            public[key] = (
-                _without_amounts(item, envelopes) if key in envelopes else item
-            )
-    return public
-
-
-def without_result_cost(
-    result: dict[str, Any], *, delivery_report: bool = False
-) -> dict[str, Any]:
-    """Project provider metering embedded in an agent's result artifact.
-
-    The artifact can have its own text label called cost. Inside a provider
-    usage envelope the same key is a charge, even when encoded as a string.
-
-    Args:
-        result: Stored result to project for the reader.
-        delivery_report: The dedicated reader verified the flow's report kind.
-            Ordinary artifacts still require both finalizer markers.
-
-    Returns:
-        A copy without the reader's restricted amounts.
-    """
-    public: dict[str, Any] = _result_value(result, "")
-    # Flow feedback writes this snapshot on the publisher as well as repairs.
-    # Only the complete top-level shape distinguishes it from application data.
-    continuation = result.get("continuation")
-    if (
-        isinstance(continuation, dict)
-        and type(continuation.get("estimated_cost")) in (int, float)
-        and isinstance(continuation.get("thread_id"), str)
-        and isinstance(continuation.get("state"), str)
-        and "stop_reason" in continuation
-        and type(continuation.get("repair_turns")) is int
-        and type(continuation.get("max_turns")) is int
-        and type(continuation.get("pending_feedback")) is int
-        and "head_sha" in continuation
-        and isinstance(continuation.get("expires_at"), str)
-    ):
-        public["continuation"] = continuation.copy()
-        del public["continuation"]["estimated_cost"]
-    spend = result.get("spend")
-    if delivery_report or (
-        result.get("schema") == REPORT_SCHEMA
-        and isinstance(spend, dict)
-        and spend.get("source") == "gateway"
-    ):
-        _without_report_cost(public)
-    if result.get("schema") == "preloop.review.portfolio/v1":
-        _without_portfolio_cost(public)
-    return public
-
-
-@dataclass(frozen=True)
-class CostEventScope:
-    """Verified routing information shared by the recipients of a priced event."""
-
-    execution_id: str | None
-    session_ids: frozenset[str] = frozenset()
-
-
-class EventAccess(Enum):
-    """A missing read grant suppresses even the nonmonetary copy."""
+class Delivery(Enum):
+    """A projected copy requires permission to read the underlying content."""
 
     DROP = auto()
-    MASKED = auto()
+    PROJECT = auto()
     FULL = auto()
 
 
-async def cost_event_scope(
+@dataclass(frozen=True)
+class EventScope:
+    """Verified routing context, independent of any recipient's permissions."""
+
+    execution_id: UUID | None = None
+    flow_id: UUID | None = None
+    session_id: UUID | None = None
+    account_notice: bool = False
+    related_sessions: frozenset[UUID] = frozenset()
+
+
+async def delivery_scope(
     event: dict[str, Any], account_id: str | None
-) -> CostEventScope | None:
-    """Validate a priced event once before choosing any recipient's copy.
+) -> EventScope | None:
+    """Check all ordinary associations before classifying a shared or direct frame.
 
     Returns:
-        The proven scope, or None to suppress delivery. Only gateway and
-        budget account notices can pass without an execution.
+        None for unsafe routing. An account-only gateway or budget copy must
+        have neither an execution cursor nor a direct or stored run link.
     """
+    refs = await event_links(event, account_id)
+    if refs is None:
+        return None
+    kind = event.get("type")
+    topic = event.get("topic")
+    if not isinstance(kind, str) and kind is not None:
+        return None
+    if topic is not None and not isinstance(topic, str):
+        return None
+    if (
+        kind not in _RUN_EVENTS
+        and topic != ACCOUNT_TOPIC_FLOW_EXECUTIONS
+        and event.get("sequence_domain") != "execution"
+        and (
+            topic not in (None, ACCOUNT_TOPIC_GATEWAY_ACTIVITY)
+            or "execution_id" not in refs.ids
+        )
+    ):
+        return EventScope()
     if not account_id or event.get("account_id", account_id) != account_id:
         return None
-    links = await shareable_event_links(event, account_id)
-    if links is None:
+    payload = event.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    if payload.get("account_id", account_id) != account_id:
         return None
-    fields = [event]
-    if isinstance(payload := event.get("payload"), dict):
-        if payload.get("account_id", account_id) != account_id:
-            return None
-        fields.append(payload)
     ids = [
         row[key]
-        for row in fields
+        for row in (event, payload)
         for key in ("execution_id", "flow_execution_id")
         if key in row
     ]
-    kind = event.get("type")
+    run = refs.ids.get("execution_id")
+    flow = refs.ids.get("flow_id")
+    session = refs.ids.get("runtime_session_id")
+    if any(
+        key in fields and fields[key] is None
+        for fields in routing_fields(event, payload)
+        for key in (
+            "execution_id",
+            "flow_execution_id",
+            "current_execution_id",
+            "api_usage_id",
+        )
+    ):
+        return None
     if not ids:
-        # A compact usage or runtime reference can identify an execution
-        # even when its id was omitted from the wire envelope.
         if (
-            kind not in _ACCOUNT_COPIES
-            or event.get("topic") != _ACCOUNT_COPIES[kind]
-            or links.executions
-            or links.flows
-            or any(
+            kind in _ACCOUNT_COPIES
+            and topic == _ACCOUNT_COPIES[kind]
+            and run is None
+            and flow is None
+            and not refs.runs
+            and not refs.flows
+            and not any(
                 "seq" in row
                 or "lifecycle_seq" in row
                 or row.get("sequence_domain") in ("execution", "lifecycle")
-                or ("api_usage_id" in row and row["api_usage_id"] is None)
-                for row in fields
+                for row in (event, payload)
             )
         ):
-            return None
-        return CostEventScope(None, frozenset(map(str, links.sessions)))
-    if not all(isinstance(value, str) and value == ids[0] for value in ids):
+            return EventScope(
+                session_id=session,
+                account_notice=True,
+                related_sessions=frozenset(refs.sessions),
+            )
         return None
-    if len(links.executions) != 1:
-        # A lifecycle update can name related runs in its fleet metadata.
-        # Those links are lineage, never alternative owners of the amount.
-        fleet = payload.get("fleet_context") if isinstance(payload, dict) else None
+    if not run or not flow or any(value != str(run) for value in ids):
+        return None
+    # Related attempts are permitted only as checked lifecycle lineage.
+    if refs.runs:
+        fleet = payload.get("fleet_context")
         if kind not in LIFECYCLE_TYPES or not isinstance(fleet, dict):
             return None
-        lineage = {
+        lineage = [
             fleet.get(key)
             for key in (
                 "parent_execution_id",
@@ -358,59 +157,10 @@ async def cost_event_scope(
                 "resume_from_execution_id",
                 "resume_root_execution_id",
             )
-        }
-        if any(
-            str(run) != ids[0] and str(run) not in lineage for run in links.executions
-        ):
+        ]
+        if any(str(other) not in lineage for other in refs.runs):
             return None
-    return CostEventScope(ids[0])
-
-
-def without_execution_cost(event: dict[str, Any]) -> dict[str, Any]:
-    """Return a cost-free wire copy or the original when no projection is needed.
-
-    Args:
-        event: A shared update, also used for persistence and authorized readers.
-
-    Returns:
-        An event with its original cursor, status, counts and ordinary content.
-    """
-    kind = event.get("type")
-    if not isinstance(kind, str) or kind not in _COST_EVENTS:
-        return event
-    fields = _GATEWAY_FIELDS
-    if kind in _ACCOUNT_COPIES:
-        fields = _GATEWAY_EVENT_FIELDS
-    elif kind in LIFECYCLE_TYPES or kind == "milestone":
-        fields = _USAGE_FIELDS
-    public: dict[str, Any] = _without_amounts(event, fields)
-    payload = event.get("payload")
-    if isinstance(payload, dict):
-        body = (
-            _project_fields(payload, _GATEWAY_FIELDS, source="status")
-            if kind == "status_update"
-            else _without_amounts(payload, fields)
-        )
-        if kind == "milestone" and body.get("milestone") == "tree_stopped":
-            coverage = models.flow_execution.STOP_COVERAGE_KEY
-            if coverage in body:
-                body[coverage] = _without_amounts(body[coverage], {"children"})
-            message = body.get("message")
-            if isinstance(message, str):
-                body["message"] = message.partition("; tree cost ")[0]
-        public["payload"] = body
-    if public != event:
-        return public
-    if kind == "status_update" and isinstance(payload, dict):
-        result = payload.get("result")
-        # Both relays use object identity to trigger fresh membership, scope
-        # and credential checks. Keep that boundary even when a formerly
-        # masked application field now survives in both copies.
-        if isinstance(result, dict) and result != _project_fields(
-            result, _GATEWAY_FIELDS, source="result"
-        ):
-            return public
-    return event
+    return EventScope(run, flow, session)
 
 
 @dataclass(frozen=True)
@@ -423,25 +173,45 @@ class ExecutionRecipient:
     claims: TokenData | None = field(repr=False)
     key_id: UUID | None
     key_hash: str | None = field(repr=False)
+    binding: tuple[str, ...] = field(repr=False)
+
+    @staticmethod
+    def _binding(key: models.ApiKey | None) -> tuple[str, ...]:
+        """A reissued or rebound key cannot resume an existing connection."""
+        if key is None:
+            return ()
+        data = key.context_data or {}
+        return tuple(
+            str(data.get(name))
+            for name in (
+                "flow_execution_id",
+                "runtime_session_id",
+                "managed_agent_id",
+                "credential_kind",
+                "runtime_principal",
+                "shared_agent_owner_account_id",
+            )
+        )
 
     @classmethod
     def from_user(cls, user: models.User) -> "ExecutionRecipient":
         """Capture the authenticated membership separately for each connection."""
         key = getattr(user, "_auth_api_key", None)
+        claims = getattr(user, "_auth_token_data", None)
         return cls(
             user.id,
             user.account_id,
             getattr(user, "person_id", None),
-            getattr(user, "_auth_token_data", None),
+            claims.model_copy(deep=True) if isinstance(claims, TokenData) else None,
             key.id if key is not None else None,
             getattr(key, "key_hash", None),
+            cls._binding(key),
         )
 
     def _current_key(self, db: Session) -> models.ApiKey | None:
         """Check the original credential without recording a new login or use."""
         from preloop.api.auth.jwt import (
             _managed_agent_for_api_key,
-            _reject_finished_flow_execution_key,
             _runtime_session_id_from_api_key,
         )
         from preloop.api.auth.key_scopes import (
@@ -457,7 +227,8 @@ class ExecutionRecipient:
             or key.user_id != self.user_id
             or not self.key_hash
             or key.key_hash != self.key_hash
-            or not key.is_valid()
+            or self._binding(key) != self.binding
+            or key.is_valid() is not True
             or key.requires_machine_authorization
             or key.tool_set_id is not None
             or is_read_only_review_api_key(key)
@@ -467,13 +238,27 @@ class ExecutionRecipient:
         context = key.context_data or {}
         if context.get("credential_kind") == "managed_agent_durable":
             return None
-        _reject_finished_flow_execution_key(db, key)
+        if run := context.get("flow_execution_id"):
+            state = crud.crud_flow_execution.get_status(
+                db, execution_id=run, account_id=self.account_id
+            )
+            if (
+                not state
+                or state.upper() in crud.crud_flow_execution.TERMINAL_EXECUTION_STATUSES
+            ):
+                return None
         runtime = None
         if (session_id := _runtime_session_id_from_api_key(key)) is not None:
             runtime = crud.crud_runtime_session.get_account_session(
                 db, account_id=str(self.account_id), runtime_session_id=str(session_id)
             )
-            if runtime is None or runtime.ended_at is not None:
+            if (
+                runtime is None
+                or runtime.id != session_id
+                or runtime.account_id != self.account_id
+                or runtime.ended_at is not None
+                or not ordinary_session(db, self.account_id, session_id)
+            ):
                 return None
         agent = _managed_agent_for_api_key(db, key, runtime_session=runtime)
         if agent is None and context.get("managed_agent_id"):
@@ -483,7 +268,7 @@ class ExecutionRecipient:
         return key
 
     def _current_user(self, db: Session) -> models.User | None:
-        """Revalidate the membership, person and original socket credential."""
+        """Revalidate the original credential, person, account and membership."""
         from preloop.api.auth.identity import require_active_identity
         from preloop.api.auth.jwt import reject_revoked_token
         from preloop.services.authentication_policy import enforce_enrollment_session
@@ -496,17 +281,27 @@ class ExecutionRecipient:
             or user.person_id != self.person_id
         ):
             return None
-        if self.claims is not None:
-            if self.claims.sub != str(user.id) or (
-                self.claims.exp is not None
-                and self.claims.exp.timestamp() <= time.time()
+        # If both credentials were bound at authentication, neither can
+        # substitute for the other after revocation.
+        claims = self.claims
+        if claims is not None:
+            if (
+                claims.sub != str(user.id)
+                or claims.refresh
+                or claims.claims.get("purpose")
+                or (
+                    claims.exp is not None
+                    and claims.exp <= datetime.now(claims.exp.tzinfo)
+                )
             ):
                 return None
-            context = reject_revoked_token(db, user, self.claims)
+            context = reject_revoked_token(db, user, claims)
             enforce_enrollment_session(context, None)
-            user._auth_token_data = self.claims  # type: ignore[attr-defined]
-        else:
+            user._auth_token_data = claims  # type: ignore[attr-defined]
+        elif self.key_id is not None:
             require_active_identity(db, user)
+        else:
+            return None
         if self.key_id is not None:
             key = self._current_key(db)
             if key is None:
@@ -514,61 +309,120 @@ class ExecutionRecipient:
             user._auth_api_key = key  # type: ignore[attr-defined]
         return user
 
-    def _access(
-        self, db: Session, scope: CostEventScope, session_id: str | None
-    ) -> EventAccess:
-        """Check ordinary read access before choosing either wire copy."""
-        user = self._current_user(db)
-        if user is None:
-            return EventAccess.DROP
-        auth = AuthorizationContext(account_id=user.account_id, user=user, db=db)
-
-        def permitted(action: str) -> bool:
-            """Require both the current role and the account authorizer."""
-            return (
-                has_permission(user, action, db) is True
-                and authorize(auth, action).allowed is True
-            )
-
-        # A previous send may have delayed this one. Missing resources cannot
-        # establish scope, even for an otherwise unrestricted member.
-        own = True
-        if scope.execution_id is not None:
+    def _can_read_run(self, db: Session, user: models.User, scope: EventScope) -> bool:
+        """Check current ownership and the flow resource hook on the stored parent."""
+        if work_selection.holds_permission(db, user, "view_flows") is not True:
+            return False
+        if account_hooks.get_authorizer() is None:
             exists, owner = crud.crud_flow_execution.owner_user_id_for(
                 db, account_id=user.account_id, execution_id=scope.execution_id
             )
-            if not exists or not permitted("view_flows"):
-                return EventAccess.DROP
-            own = owner == user.id
-        sessions = scope.session_ids
-        if session_id is not None:
-            sessions = sessions.union({session_id})
-        if sessions:
-            owners = crud.crud_runtime_session.owner_user_ids_for(
-                db, account_id=user.account_id, session_ids=sessions
+            if not exists:
+                return False
+        else:
+            flow = crud.crud_flow_execution.get_flow_for_execution(
+                db, execution_id=str(scope.execution_id), flow_id=str(scope.flow_id)
             )
-            if owners.keys() != sessions or not permitted("view_runtime_sessions"):
-                return EventAccess.DROP
-            own = own and all(owner == user.id for owner in owners.values())
-        if not own and not can_view_others_work(db, user):
-            return EventAccess.DROP
-        try:
-            return EventAccess.FULL if permitted("view_cost") else EventAccess.MASKED
-        except Exception:
-            # The ordinary read was proven independently of the price lookup.
-            logger.warning("Event cost authorization unavailable")
-            return EventAccess.MASKED
+            if (
+                flow is None
+                or flow.account_id != user.account_id
+                or flow.builtin_agent is not False
+                or not account_hooks.filter_viewable(
+                    db, user, account_hooks.VISIBLE_FLOW, [flow]
+                )
+            ):
+                return False
+            owner = flow.created_by_user_id
+        return owner == user.id or can_view_others_work(db, user)
 
-    async def event_access(
-        self, scope: CostEventScope, session_id: str | None = None
-    ) -> EventAccess:
-        """Check immediately before sending, suppressing unverified reads."""
+    def _can_read_session(
+        self, db: Session, user: models.User, session_id: UUID
+    ) -> bool:
+        """Recheck the actual runtime and its owner, including attached sessions."""
+        if not ordinary_session(db, user.account_id, session_id):
+            return False
+        exists, owner = crud.crud_runtime_session.owner_user_id_for(
+            db, account_id=user.account_id, session_id=session_id
+        )
+        if not exists or (owner != user.id and not can_view_others_work(db, user)):
+            return False
+        if account_hooks.get_authorizer() is not None:
+            from preloop.services.agent_control_dispatch import session_managed_agent
+
+            session = crud.crud_runtime_session.get_account_session(
+                db, account_id=str(user.account_id), runtime_session_id=str(session_id)
+            )
+            if session is None:
+                return False
+            agent = session_managed_agent(
+                db, account_id=str(user.account_id), session=session
+            )
+            agents = [agent] if agent is not None else []
+            # Either identity can name an agent directly, independently of
+            # the source lookup. Neither may override a denied identity.
+            for kind, identifier in (
+                (session.session_source_type, session.session_source_id),
+                (session.runtime_principal_type, session.runtime_principal_id),
+            ):
+                if kind != "managed_agent":
+                    continue
+                if not identifier:
+                    return False
+                bound = crud.crud_managed_agent.get_for_account(
+                    db, account_id=str(user.account_id), agent_id=identifier
+                )
+                if bound is None:
+                    return False
+                if bound not in agents:
+                    agents.append(bound)
+            if agents and not all(
+                account_hooks.filter_viewable(
+                    db, user, account_hooks.VISIBLE_MANAGED_AGENT, [item]
+                )
+                for item in agents
+            ):
+                return False
+        return True
+
+    def _decision(
+        self, db: Session, scope: EventScope, attached: str | None, metered: bool
+    ) -> Delivery:
+        """Keep cost refusal distinct from any failure to authorize the content."""
+        user = self._current_user(db)
+        if user is None:
+            return Delivery.DROP
+        if scope.execution_id and not self._can_read_run(db, user, scope):
+            return Delivery.DROP
+        sessions = set(scope.related_sessions)
+        if scope.session_id:
+            sessions.add(scope.session_id)
+        if attached is not None:
+            sessions.add(UUID(attached))
+        if sessions and (
+            work_selection.holds_permission(db, user, "view_runtime_sessions")
+            is not True
+            or not all(self._can_read_session(db, user, sid) for sid in sessions)
+        ):
+            return Delivery.DROP
+        if metered:
+            try:
+                if work_selection.holds_permission(db, user, "view_cost") is not True:
+                    return Delivery.PROJECT
+            except Exception:
+                logger.warning("Execution cost authorization unavailable")
+                return Delivery.PROJECT
+        return Delivery.FULL
+
+    async def delivery(
+        self, scope: EventScope, *, attached: str | None = None, metered: bool = False
+    ) -> Delivery:
+        """Check the recipient off-loop immediately before this copy is sent."""
         try:
             return await db_executor.run_db_async(
-                lambda db: self._access(db, scope, session_id)
+                lambda db: self._decision(db, scope, attached, metered)
             )
         except HTTPException:
-            return EventAccess.DROP
+            return Delivery.DROP
         except Exception:
-            logger.warning("Event read authorization unavailable")
-            return EventAccess.DROP
+            logger.warning("Execution reader authorization unavailable")
+            return Delivery.DROP

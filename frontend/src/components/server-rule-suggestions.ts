@@ -1,3 +1,4 @@
+import type { EditorSession } from '../utils/editor-session';
 import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
 import './code-rule-presets';
 import { LitElement, html, css, nothing } from 'lit';
@@ -34,6 +35,15 @@ const OUTCOME_TEXT: Record<ExampleOutcome, string> = {
   require_approval: 'waits for approval',
   deny: 'is blocked',
 };
+
+/** Optional transport for a single, scoped plan review. */
+export interface PlanSuggestionReview {
+  request: typeof suggestServerRules;
+  save: (
+    data: RuleSuggestions,
+    chosen: SuggestedRule[]
+  ) => Promise<SavedSuggestedRule[]>;
+}
 
 /** Detail of `suggestions-loaded`. */
 export interface SuggestionsLoadedDetail {
@@ -81,6 +91,9 @@ export class ServerRuleSuggestions extends LitElement {
 
   /** Keep authoring available when a server has no starter suggestions. */
   @property({ type: Boolean }) authoring = false;
+
+  @property({ attribute: false }) editorSession?: EditorSession;
+  @property({ attribute: false }) planReview?: PlanSuggestionReview;
 
   @state() private _filter = '';
   @state() private _showYaml = false;
@@ -285,6 +298,10 @@ export class ServerRuleSuggestions extends LitElement {
     );
   }
 
+  private get requestSuggestions(): typeof suggestServerRules {
+    return this.planReview?.request ?? suggestServerRules;
+  }
+
   /** Ask for suggestions for the current server. */
   private async _load(): Promise<void> {
     this._review?.controller.abort();
@@ -306,7 +323,7 @@ export class ServerRuleSuggestions extends LitElement {
     if (!this._loading) return;
     let data: RuleSuggestions | null = null;
     try {
-      const result = await suggestServerRules(review.serverId, {
+      const result = await this.requestSuggestions(review.serverId, {
         waitSeconds: this.waitSeconds,
         signal: review.controller.signal,
       });
@@ -315,8 +332,9 @@ export class ServerRuleSuggestions extends LitElement {
       data = result;
     } catch {
       if (!this._current(review)) return;
-      this._error =
-        'Suggestions could not be loaded. Choose tools to add a rule manually.';
+      this._error = this.planReview
+        ? 'Could not verify suggestions for this server. Try again or return to the preset.'
+        : 'Suggestions could not be loaded. Choose tools to add a rule manually.';
     }
     if (!this._current(review)) return;
     this._loading = false;
@@ -391,7 +409,7 @@ export class ServerRuleSuggestions extends LitElement {
         signal: review.controller.signal,
       };
       this._revisionNote = 'Checking tools…';
-      const data = await suggestServerRules(review.serverId, options);
+      const data = await this.requestSuggestions(review.serverId, options);
       if (!this._current(review)) return;
       if (data.server_id !== review.serverId)
         throw new Error('Suggestions belong to a different server.');
@@ -402,7 +420,7 @@ export class ServerRuleSuggestions extends LitElement {
           throw new Error('The inventory changed. Try again.');
         seen.add(cursor);
         this._revisionNote = `Checked ${data.checked_tools} of ${data.total_tools} tools…`;
-        const page = await suggestServerRules(review.serverId, {
+        const page = await this.requestSuggestions(review.serverId, {
           ...options,
           startTool: cursor,
         });
@@ -446,7 +464,13 @@ export class ServerRuleSuggestions extends LitElement {
 
   private async _save(): Promise<void> {
     const review = this._review;
-    if (!review || !this._current(review) || this._saving || this._revising)
+    if (
+      !review ||
+      !this._current(review) ||
+      this._saving ||
+      this._revising ||
+      (this.planReview && !this._data)
+    )
       return;
     const chosen = this._ticked();
     if (chosen.length === 0) {
@@ -455,17 +479,28 @@ export class ServerRuleSuggestions extends LitElement {
     }
     this._saving = true;
     this._error = null;
+    const session = this.editorSession;
+    const verified = async (): Promise<boolean> =>
+      (!session || (await session.verified())) &&
+      session === this.editorSession &&
+      this._current(review);
     try {
-      const results = await saveSuggestedRules(
-        review.serverId,
-        chosen.map(({ tool, expression, action, description }) => ({
-          tool,
-          expression,
-          action,
-          description,
-        }))
-      );
-      if (this._current(review)) this._finish(results);
+      if (!(await verified())) return;
+      const results = this.planReview
+        ? await this.planReview.save(this._data!, chosen)
+        : await saveSuggestedRules(
+            review.serverId,
+            chosen.map(({ tool, expression, action, description }) => ({
+              tool,
+              expression,
+              action,
+              description,
+            })),
+            undefined,
+            undefined,
+            { retryAuth: false }
+          );
+      if (await verified()) this._finish(results);
     } catch (err: any) {
       if (!this._current(review)) return;
       this._error = err?.message || 'The rules could not be saved.';
@@ -601,9 +636,13 @@ export class ServerRuleSuggestions extends LitElement {
         </div>
         <div class="actions">
           <slot name="pick-tools"></slot>
-          <sl-button size="small" @click=${() => this._finish([])}
-            >${this.skipLabel}</sl-button
-          >
+          ${
+            this.planReview
+              ? nothing
+              : html`<sl-button size="small" @click=${() => this._finish([])}
+                  >${this.skipLabel}</sl-button
+                >`
+          }
         </div>
       `;
     }
@@ -617,13 +656,15 @@ export class ServerRuleSuggestions extends LitElement {
           <slot name="pick-tools"></slot>
         </div>`;
     }
-    const presets = data?.code_presets?.length
-      ? html`<code-rule-presets
-          .serverId=${this.serverId}
-          .presets=${data.code_presets}
-          @code-rules-added=${(e: CustomEvent) => this._finish(e.detail.results)}
-        ></code-rule-presets>`
-      : nothing;
+    const presets =
+      !this.planReview && data?.code_presets?.length
+        ? html`<code-rule-presets
+            .editorSession=${this.editorSession}
+            .serverId=${this.serverId}
+            .presets=${data.code_presets}
+            @code-rules-added=${(e: CustomEvent) => this._finish(e.detail.results)}
+          ></code-rule-presets>`
+        : nothing;
     if (presets !== nothing && !this._rules.length) {
       return html`${presets}<slot name="pick-tools"></slot>`;
     }
@@ -690,7 +731,10 @@ export class ServerRuleSuggestions extends LitElement {
       </div>
     </div>`;
     if (this.authoring && !data.tool_class && !this._rules.length) {
-      return html`<section data-testid="rule-suggestions">${revise}</section>`;
+      return html`<section data-testid="rule-suggestions">
+        ${this.planReview ? html`<p class="note">${data.code_presets?.length ? 'Open the server in Tools to review inspection presets.' : data.message || 'No suggestions for this server. You can describe a rule below.'}</p>` : nothing}
+        ${revise}
+      </section>`;
     }
     const ticked = this._ticked().length;
     const server = this.serverName || data.server_label;
@@ -745,13 +789,17 @@ export class ServerRuleSuggestions extends LitElement {
             : nothing
         }
         <div class=${data.tool_class ? 'actions class-actions' : 'actions'}>
-          <sl-button
-            size="small"
-            data-testid="suggestions-skip"
-            ?disabled=${this._saving}
-            @click=${() => this._finish([])}
-            >${this.skipLabel}</sl-button
-          >
+          ${
+            this.planReview
+              ? nothing
+              : html`<sl-button
+                  size="small"
+                  data-testid="suggestions-skip"
+                  ?disabled=${this._saving}
+                  @click=${() => this._finish([])}
+                  >${this.skipLabel}</sl-button
+                >`
+          }
           <sl-button
             size="small"
             variant="primary"

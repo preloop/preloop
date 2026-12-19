@@ -26,7 +26,10 @@ function humaniseToken(token: string): string {
  * a UUID would.
  */
 export function flowTriggerSummary(
-  flow: Flow,
+  flow: Pick<
+    Flow,
+    'trigger_event_source' | 'trigger_event_types' | 'schedule_state'
+  >,
   trackerNames: Record<string, string> = {}
 ): { label: string; title: string } {
   const source = flow.trigger_event_source;
@@ -51,7 +54,8 @@ export function flowTriggerSummary(
     const label = types.length ? `Webhook · ${types.join(', ')}` : 'Webhook';
     return { label, title: label };
   }
-  if (!source) {
+  if (source === 'chat') return { label: 'Chat', title: 'A question in chat.' };
+  if (!source || source === 'manual') {
     return {
       label: 'Manual',
       title: 'No trigger configured. This flow runs when someone starts it.',

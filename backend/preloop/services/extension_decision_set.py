@@ -5,8 +5,9 @@ SlashCommand, Agent, Task and MCP calls up in a cached set built here from
 the account's extension approvals, their pins and the account's
 ``EnforcementOptions``:
 
-* ``deny_unapproved_at_runtime`` off: the set is empty and unknown
-  extensions are allowed. Nothing is denied.
+* With the runtime option off, an enabled discovery rule can still refuse
+  supported definitions reported by this device. Unreported names stay
+  allowed. Without scoped refusals the set is empty.
 * Otherwise one entry per ``claude_code`` approval. Unapproved is ``deny``.
   Approved with no content condition is ``allow``. Approved with pins (or an
   exact content scope) is ``allow`` in the tab-separated form only when every
@@ -45,8 +46,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy.orm import Session
-
 from preloop.models import models
 from preloop.models.crud import (
     crud_discovered_extension,
@@ -60,6 +59,7 @@ from preloop.services.extension_runtime_deny import (
     undecided_reason,
     with_review_hint,
 )
+from sqlalchemy.orm import Session
 
 #: Agent kind the plugin layer reports and decides for.
 AGENT_KIND = "claude_code"
@@ -204,7 +204,40 @@ def build(
     policy = policies.get(db, account_id=device.account_id, agent_kind=AGENT_KIND)
     options = EnforcementOptions.model_validate(policy.options if policy else {})
     if not options.deny_unapproved_at_runtime:
-        return empty()
+        from preloop.models.crud import discovery_rule
+        from preloop.services.extension_runtime_deny import discovery_url
+
+        pending = discovery_rule.refusals(db, device.account_id)
+        if not pending:
+            return empty()
+        reported_keys = {
+            (r.extension_kind, r.extension_id) for r in _reported_rows(db, device)
+        }
+        entries_scoped = []
+        for item in pending:
+            if (item.kind, item.subject) not in reported_keys:
+                continue
+            url = (
+                discovery_url(base_url, AGENT_KIND, item.kind, item.subject)
+                if base_url
+                else None
+            )
+            reason = with_review_hint(
+                "Not approved for this account"
+                if item.state == "decided"
+                else undecided_reason(item.kind, item.subject),
+                url,
+            )
+            entries_scoped.append(
+                Entry(item.kind, item.subject, "deny", _clean(reason))
+            )
+        entries_scoped.sort(key=lambda e: (e.kind, e.extension_id))
+        cut = len(entries_scoped) > MAX_LINES
+        scoped = entries_scoped[:MAX_LINES]
+        # Never enable undecided_local for a scoped rule.
+        return DecisionSet(
+            scoped, UNKNOWN_POLICY, cut, _revision(scoped, UNKNOWN_POLICY, cut)
+        )
 
     org = _clean(org_name) or "your organization"
     approvals = [

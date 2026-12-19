@@ -1,4 +1,6 @@
 import { consoleHref } from '../console-route-aliases';
+import { currentConsoleSession } from '../console-session';
+import { openSessionWindow, sessionHref } from '../utils/session-window';
 import { terminalLocation, terminalPlace } from '../utils/terminal-location';
 import { cleanSessionSubject } from '../utils/session-subject';
 import type { RuntimeSessionSummary } from '../types';
@@ -114,6 +116,21 @@ export class SessionListPanel extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     css`
+      .session-window-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 32px;
+        min-height: 32px;
+        color: var(--console-meta-color);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .session-window-link {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+
       :host {
         display: block;
         min-height: 0;
@@ -650,6 +667,29 @@ export class SessionListPanel extends LitElement {
     return id === current ? 0 : -1;
   }
 
+  /**
+   * The new console's separate Open in window link beside a row title. It
+   * opens even a read-only or ended session and never takes control.
+   */
+  private renderWindowLink(session: ObservedSession) {
+    const frame = currentConsoleSession();
+    if (
+      !frame?.enabled ||
+      !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(session.id)
+    )
+      return nothing;
+    return html`<a
+      class="session-window-link"
+      data-session-window
+      href=${sessionHref(session.id, null, true)}
+      aria-label=${'Open ' + session.title + ' in window'}
+      title="Open in window"
+      @click=${(event: MouseEvent) =>
+        openSessionWindow(event, frame.cache.scope.account, session.id)}
+      ><sl-icon name="window-plus" aria-hidden="true"></sl-icon
+    ></a>`;
+  }
+
   /** Native links retain the page filters but drop another session's turn. */
   private sessionHref(id: string): string {
     const url = new URL(window.location.href);
@@ -838,6 +878,7 @@ export class SessionListPanel extends LitElement {
                         ${this.renderNoteIndicator(session)}`
                 }
               </a>
+              ${this.renderWindowLink(session)}
               ${
                 session.parentSessionId
                   ? html` <div class="meta session-lineage">

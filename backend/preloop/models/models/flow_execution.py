@@ -179,6 +179,12 @@ class FlowExecution(Base):
         Index("ix_flow_execution_start_time_id", "start_time", "id"),
         # Account-scoped retention looks up old executions through their flows.
         Index("ix_flow_execution_flow_created", "flow_id", "created_at"),
+        # Grouped run reads (work_09): by cause and by flow inside a start
+        # window, members newest first.
+        Index(
+            "ix_flow_execution_cause_start_id", "failure_category", "start_time", "id"
+        ),
+        Index("ix_flow_execution_flow_start_id", "flow_id", "start_time", "id"),
         # Failure monitoring orders by completion and counts recent endings.
         # PostgreSQL needs the explicit NULLS LAST order to avoid a sort.
         Index(
@@ -530,6 +536,7 @@ class FlowExecution(Base):
     # Parked execution this run continued after approval or child completion.
     park_resume_of: Mapped[Optional[str]] = query_expression()
     repair_stop_reason: Mapped[Optional[str]] = query_expression()
+    retry_kind: Mapped[Optional[str]] = query_expression()
 
     # Flow pre-check facts for list rows (#2541), projected out of
     # trigger_event_details.payload.precheck so the list never loads the

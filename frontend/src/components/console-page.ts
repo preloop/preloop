@@ -4,6 +4,7 @@ import {
   navigationTree,
   navOwner,
   type NavAccess,
+  type NavEntry,
   type NavLink,
 } from './console-navigation';
 
@@ -25,13 +26,14 @@ function link(label: string, path: string): NavLink {
 export function consolePage(
   pathname: string,
   search: string,
-  access: NavAccess
+  access: NavAccess,
+  tree: readonly NavEntry[] = navigationTree(access),
+  foot?: readonly NavEntry[]
 ): ConsolePage {
   const owner = navOwner(pathname, search);
   const legacy = legacyConsolePath(pathname).slice('/console/'.length);
   const params = new URLSearchParams(search);
   const panel = consolePanel(pathname, params);
-  const tree = navigationTree(access);
   const links = tree.find((entry) => entry.id === owner)?.links ?? [];
   const page: ConsolePage = { tabs: [] };
   const allowed = (id: string): boolean =>
@@ -39,6 +41,7 @@ export function consolePage(
   switch (owner) {
     case 'home':
       if (legacy === '') page.title = 'Home';
+      if (legacy === 'delivery') page.title = 'What counts as delivery?';
       break;
     case 'inbox':
       if (legacy === 'attention') page.title = 'Inbox';
@@ -79,19 +82,20 @@ export function consolePage(
       const invitations = links.find((item) => item.label === 'Invitations');
       if (members || invitations)
         page.tabs.push({ ...(members ?? invitations)!, label: 'Members' });
-      page.tabs.push(
-        ...links.filter((item) =>
-          ['Roles', 'Teams', 'Access'].includes(item.label)
-        )
-      );
+      const teams = links.find((item) => item.label === 'Teams');
+      if (teams) page.tabs.push(teams);
+      const roles = links.find((item) => item.label === 'Roles');
+      if (roles) page.tabs.push(roles);
+      page.tabs.push(...links.filter((item) => item.label === 'Access'));
       page.current =
-        legacy === 'settings/roles'
-          ? 'Roles'
-          : legacy === 'settings/teams'
-            ? 'Teams'
-            : legacy === 'settings/access-grants'
-              ? 'Access'
+        legacy === 'settings/teams'
+          ? 'Teams'
+          : legacy === 'settings/access-grants'
+            ? 'Access'
+            : legacy === 'settings/roles'
+              ? 'Roles'
               : 'Members';
+      if (page.current === 'Roles') page.title = 'Roles';
       if (legacy === 'settings/users') page.title = 'People';
       if (page.current === 'Access') page.title = 'Access';
       if (page.current === 'Members' && members && invitations) {
@@ -141,15 +145,13 @@ export function consolePage(
       if (allowed('rules')) {
         const more: NavLink[] = [];
         if (access.capability('abac_rules'))
-          more.push(link('Access rules', 'rules?tab=access-rules'));
+          more.push(link('Access rules', 'rules/access-rules'));
         if (access.capability('governance_review'))
-          more.push(link('AI usage policy', 'rules?tab=governance'));
-        more.push(link('Tools seen', 'rules?tab=tools-seen'));
+          more.push(link('AI usage policy', 'rules/governance'));
+        more.push(link('Tools seen', 'rules/tools-seen'));
         page.more = more;
         if (page.current === 'Rules') {
-          const selected = more.find((item) =>
-            item.href.endsWith('?tab=' + panel)
-          );
+          const selected = more.find((item) => item.href.endsWith('/' + panel));
           page.section = selected?.label ?? 'All rules';
           if (selected) page.sections = [link('All rules', 'rules'), selected];
         }
@@ -229,16 +231,25 @@ export function consolePage(
       if (legacy === 'delivery-reports') page.title = 'Delivery';
       break;
     case 'settings': {
-      const settings = navigationFoot(access).find(
+      const settings = (foot ?? navigationFoot(access)).find(
         (entry) => entry.id === 'settings'
-      )!;
+      );
+      if (!settings) break;
       for (const name of ['Account', 'Integrations', 'Personal']) {
         const prefix = '/console/settings/' + name.toLowerCase();
         const sections = settings.links.filter(
           (item) => item.href === prefix || item.href.startsWith(prefix + '/')
         );
         if (!sections.length) continue;
-        page.tabs.push({ label: name, href: sections[0]!.href });
+        page.tabs.push({
+          label: name,
+          href: name === 'Account' ? sections[0]!.href : prefix,
+        });
+        if (name !== 'Account' && pathname.replace(/\/$/, '') === prefix) {
+          page.title = page.current = name;
+          page.sections = sections;
+          continue;
+        }
         const active = sections.find((item) => {
           const section = legacyConsolePath(item.href).slice(
             '/console/'.length
@@ -252,7 +263,7 @@ export function consolePage(
         if (name === 'Account' && access.can(['manage_account'])) {
           sections.push(link('Single sign-on', 'settings/account?tab=sso'));
           if (legacy === 'settings/account' && panel === 'sso')
-            page.section = 'Single sign-on';
+            page.title = page.section = 'Single sign-on';
         }
         if (legacy === 'settings/subaccounts') page.title = 'Sub-accounts';
       }

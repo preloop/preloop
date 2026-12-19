@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.api.loop_safety import run_db_off_loop
@@ -24,6 +25,7 @@ from preloop.models.crud import (
     crud_webhook,
 )
 from preloop.models.crud.project import find_repository_projects, repository_host
+from preloop.models.crud.tracker_hook_receipt import record_task_delivery
 from preloop.models.db.session import _safe_close_db_session, get_db_session
 from preloop.services.issue_intake import IssuePayloadError, issue_values_from_payload
 from preloop.services.managed_credentials import (
@@ -357,6 +359,30 @@ async def receive_webhook(
     if plan.db_processed:
 
         def update_timestamp() -> None:
+            # A project receipt can fail after the broker has acknowledged
+            # the event. Keep that transaction separate from the organization
+            # timestamp so a failed insert cannot suppress the acknowledgement.
+            for name, _, task in plan.tasks:
+                if name != "process_webhook_event":
+                    continue
+                try:
+                    record_task_delivery(db, task)
+                except (
+                    SQLAlchemyError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                ) as exc:
+                    logger.error(
+                        "Webhook project receipt unavailable",
+                        extra={
+                            "tracker_id": str(plan.tracker_id),
+                            "error_type": type(exc).__name__,
+                        },
+                    )
+                finally:
+                    _safe_close_db_session(db)
             try:
                 for received_id in plan.received_organization_ids or [
                     plan.organization_id

@@ -34,7 +34,9 @@ def test_only_owner_can_change_runner_consent(monkeypatch, mode) -> None:
         account_id=account,
         flow_execution_consent="ask_me",
     )
-    monkeypatch.setattr(runners.crud_flow_runner, "get", lambda *a, **k: row)
+    monkeypatch.setattr(
+        runners.crud_flow_runner, "lock_for_change", lambda *a, **k: row
+    )
     update = MagicMock(side_effect=lambda db, **k: row)
     monkeypatch.setattr(runners.crud_flow_runner, "update", update)
     audit = MagicMock()

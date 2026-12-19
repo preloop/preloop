@@ -6,7 +6,6 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from preloop.schemas.extension_capabilities import ExtensionCapability
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -16,6 +15,8 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+
+from preloop.schemas.extension_capabilities import ExtensionCapability
 
 ExtensionKind = Literal["plugin", "skill", "hook", "command", "mcp_server", "subagent"]
 ApprovalState = Literal["approved", "unapproved", "unknown"]
@@ -393,6 +394,43 @@ class ExtensionApprovalUpdate(ExtensionApprovalFields):
     pin: ExtensionPinCreate | None = None
     content_scope: ContentScope | None = None
     keep_existing_pins: bool = False
+    expected_revision: int | None = Field(default=None, ge=0)
+    evidence_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    hashes: list[Annotated[str, Field(pattern=HASH_PATTERN)]] | None = Field(
+        default=None, max_length=50
+    )
+    idempotency_key: UUID | None = None
+    review_id: UUID | None = None
+    remove_pin: str | None = Field(default=None, pattern=HASH_PATTERN)
+
+    @model_validator(mode="after")
+    def reviewed_scope(self) -> "ExtensionApprovalUpdate":
+        """Reject partial review envelopes instead of falling back to classic."""
+        parts = (
+            self.expected_revision,
+            self.evidence_revision,
+            self.hashes,
+            self.idempotency_key,
+        )
+        if (
+            all(v is None for v in parts)
+            and self.remove_pin is None
+            and self.review_id is None
+        ):
+            return self
+        if any(v is None for v in parts) or self.pin:
+            raise ValueError("Provide the complete reviewed decision")
+        if self.content_scope == "any" and not (self.note or "").strip():
+            raise ValueError("Give a reason to include future versions")
+        if self.approval_state != "approved" or self.content_scope == "any":
+            if self.hashes or self.keep_existing_pins or self.remove_pin:
+                raise ValueError("Only exact approvals can name or retain pins")
+        elif self.remove_pin:
+            if self.keep_existing_pins:
+                raise ValueError("List only the remaining pins")
+        elif not self.hashes or len(set(self.hashes)) != len(self.hashes):
+            raise ValueError("Select distinct reviewed content hashes")
+        return self
 
     @model_validator(mode="after")
     def pin_requires_approval(self) -> "ExtensionApprovalUpdate":
@@ -416,6 +454,8 @@ class ExtensionApprovalSummary(ExtensionApprovalFields):
     agent_kind: str
     extension_kind: ExtensionKind
     extension_id: str
+    revision: int = 1
+    previous_hashes: list[str] | None = None
     decided_by_user_id: UUID | None
     decided_at: datetime | None
     pins: list[ExtensionPinSummary] = Field(default_factory=list)
@@ -666,3 +706,74 @@ class ExtensionDecisionList(BaseModel):
     """Recent decisions, newest first."""
 
     items: list[ExtensionDecisionEvent]
+
+
+class ExtensionReportIdentity(ExtensionIdentity):
+    """Read names from telemetry even when discovery cannot collect the id."""
+
+    extension_id: str = Field(pattern=r"^[^\x00-\x1f\x7f\\]{1,128}$")
+
+
+class ReviewedItem(ExtensionIdentity):
+    """One explicit, immutable member of a reviewed selection."""
+
+    decision: ExtensionApprovalUpdate
+
+
+class ReviewedBulk(BaseModel):
+    """Never infer selected identities or hashes from filters at write time."""
+
+    model_config = ConfigDict(extra="forbid")
+    decisions: list[ReviewedItem] = Field(min_length=1, max_length=500)
+
+    @model_validator(mode="after")
+    def unique_items(self) -> "ReviewedBulk":
+        """Legacy and reviewed writes cannot share a batch."""
+        keys = {
+            (item.agent_kind, item.extension_kind, item.extension_id)
+            for item in self.decisions
+        }
+        requests = {i.decision.idempotency_key for i in self.decisions}
+        if (
+            len(keys) != len(self.decisions)
+            or len(requests) != len(keys)
+            or None in requests
+        ):
+            raise ValueError("Require one reviewed request per identity")
+        return self
+
+
+class ExtensionDirectoryQuery(BaseModel):
+    """A stable discovery, installation, event or saved-decision cursor."""
+
+    review_id: UUID | None = None
+    view: Literal[
+        "definitions",
+        "decisions",
+        "review",
+        "installations",
+        "history",
+        "loads",
+        "coverage",
+    ] = "definitions"
+    query: str = Field(default="", max_length=300)
+    sort: str = Field(
+        default="name", pattern="^-?(name|kind|devices|loaded|seen|decision)$"
+    )
+    agent_kind: str | None = Field(default=None, max_length=64)
+    extension_kind: ExtensionKind | None = None
+    extension_id: str | None = Field(default=None, max_length=128)
+    scope: Literal["user", "project", "managed"] | None = None
+    source_kind: SourceKind | None = None
+    state: EffectiveState | Literal["waiting", "legacy", "reported"] | None = None
+    capability: str | None = Field(default=None, max_length=64)
+    person_id: UUID | None = None
+    fingerprint: str | None = Field(default=None, max_length=128)
+    content_hash: str | None = Field(default=None, pattern=HASH_PATTERN)
+    agent_id: UUID | None = None
+    attribution: Literal["direct", "device", "type"] | None = None
+    group: Literal["kind"] | None = None
+    freeze: bool = False
+    count: bool = False
+    cursor: str | None = Field(default=None, max_length=8192)
+    limit: int = Field(default=50, ge=1, le=50)

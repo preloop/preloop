@@ -1,0 +1,2064 @@
+# Reviewed core operations. Keep method, template and operation ID together.
+# R read, W ordinary write, P protected, H human only.
+- H POST /api/v1/contribution/drafts
+  propose_contribution_api_v1_contribution_drafts_post
+- H PUT /api/v1/contribution/drafts/{request_id}
+  edit_contribution_api_v1_contribution_drafts__request_id__put
+- H POST /api/v1/contribution/drafts/{request_id}/cancel
+  cancel_contribution_api_v1_contribution_drafts__request_id__cancel_post
+- H POST /api/v1/contribution/drafts/{request_id}/confirm
+  confirm_contribution_api_v1_contribution_drafts__request_id__confirm_post
+- H GET /api/v1/contribution/{request_id}
+  read_contribution_api_v1_contribution__request_id__get
+- H POST /api/v1/contribution/{request_id}/check
+  check_contribution_api_v1_contribution__request_id__check_post
+- H POST /api/v1/contribution/receipts
+  contribution_receipt_api_v1_contribution_receipts_post
+- H GET /api/v1/agent/holds/{request_id}
+  read_agent_hold_api_v1_agent_holds__request_id__get
+- H POST /api/v1/agent/holds/{request_id}
+  decide_agent_hold_api_v1_agent_holds__request_id__post
+- H POST /api/v1/agent/holds/{request_id}/preview
+  preview_agent_hold_api_v1_agent_holds__request_id__preview_post
+- H GET /api/v1/agent/access-request
+  agent_access_status_api_v1_agent_access_request_get
+- H POST /api/v1/agent/access-request
+  ask_agent_access_api_v1_agent_access_request_post
+- H GET /api/v1/agent/plans/{plan_id}
+  read_action_plan_api_v1_agent_plans__plan_id__get
+- H POST /api/v1/agent/plans/{plan_id}
+  decide_action_plan_api_v1_agent_plans__plan_id__post
+- H POST /api/v1/agent/plans/{plan_id}/preview
+  preview_plan_access_api_v1_agent_plans__plan_id__preview_post
+- H GET /api/v1/agent/eligibility
+  agent_eligibility_api_v1_agent_eligibility_get
+- H GET /api/v1/agent/conversations/{conversation_id}/events
+  conversation_events_api_v1_agent_conversations__conversation_id__events_get
+- H POST /api/v1/agent/changes/{change_id}/undo/preview
+  preview_undo_api_v1_agent_changes__change_id__undo_preview_post
+- H POST /api/v1/agent/changes/{change_id}/undo
+  apply_undo_api_v1_agent_changes__change_id__undo_post
+- H PUT /api/v1/agent/settings
+  save_agent_settings_api_v1_agent_settings_put
+- H PUT /api/v1/agent/rule
+  save_agent_rule_api_v1_agent_rule_put
+- P PUT /api/v1/access-bindings
+  change_binding_api_v1_access_bindings_put
+- R POST /api/v1/access-bindings/preview
+  preview_binding_api_v1_access_bindings_preview_post
+- R GET /api/v1/access-directory
+  assignments_api_v1_access_directory_get
+- W POST /api/v1/access-requests
+  ask_api_v1_access_requests_post
+- R GET /api/v1/access-requests/{request_id}
+  status_api_v1_access_requests__request_id__get
+- P POST /api/v1/access-requests/{request_id}/decision
+  decide_api_v1_access_requests__request_id__decision_post
+- R GET /api/v1/access-requests/{request_id}/preview
+  compare_api_v1_access_requests__request_id__preview_get
+- W POST /api/v1/access-requests/{request_id}/withdraw
+  withdraw_api_v1_access_requests__request_id__withdraw_post
+- P DELETE /api/v1/access-rules/{rule_id}
+  delete_access_rule_api_v1_access_rules__rule_id__delete
+- P PUT /api/v1/access-rules/{rule_id}
+  update_access_rule_api_v1_access_rules__rule_id__put
+- R GET /api/v1/account/approval-readiness
+  get_native_approval_readiness_api_v1_account_approval_readiness_get
+- R GET /api/v1/account/claude-org-connections
+  list_claude_org_connections_api_v1_account_claude_org_connections_get
+- P POST /api/v1/account/claude-org-connections
+  create_claude_org_connection_api_v1_account_claude_org_connections_post
+- P DELETE /api/v1/account/claude-org-connections/{connection_id}
+  delete_claude_org_connection_api_v1_account_claude_org_connections__connection_id__delete
+- P PATCH /api/v1/account/claude-org-connections/{connection_id}
+  update_claude_org_connection_api_v1_account_claude_org_connections__connection_id__patch
+- R GET /api/v1/account/claude-org-connections/{connection_id}/devices
+  list_claude_org_devices_api_v1_account_claude_org_connections__connection_id__devices_get
+- P POST /api/v1/account/claude-org-connections/{connection_id}/devices/{device_id}/offboard
+  offboard_claude_org_device_api_v1_account_claude_org_connections__connection_id__devices__device_id__offboard_post
+- P POST /api/v1/account/claude-org-connections/{connection_id}/devices/{device_id}/reject
+  reject_claude_org_device_api_v1_account_claude_org_connections__connection_id__devices__device_id__reject_post
+- P POST /api/v1/account/claude-org-connections/{connection_id}/devices/{device_id}/verify
+  verify_claude_org_device_api_v1_account_claude_org_connections__connection_id__devices__device_id__verify_post
+- P POST /api/v1/account/claude-org-connections/{connection_id}/devices/offboard-all
+  offboard_all_claude_org_devices_api_v1_account_claude_org_connections__connection_id__devices_offboard_all_post
+- P POST /api/v1/account/claude-org-connections/{connection_id}/enrollment-key/revoke
+  revoke_claude_org_enrollment_key_api_v1_account_claude_org_connections__connection_id__enrollment_key_revoke_post
+- P POST /api/v1/account/claude-org-connections/{connection_id}/enrollment-key/rotate
+  rotate_claude_org_enrollment_key_api_v1_account_claude_org_connections__connection_id__enrollment_key_rotate_post
+- R GET /api/v1/account/claude-org-connections/{connection_id}/managed-settings
+  get_claude_org_managed_settings_api_v1_account_claude_org_connections__connection_id__managed_settings_get
+- R GET /api/v1/account/claude-org-connections/{connection_id}/seat-invitations
+  pending_seat_invitations_api_v1_account_claude_org_connections__connection_id__seat_invitations_get
+- P POST /api/v1/account/claude-org-connections/{connection_id}/seat-invitations
+  invite_claude_org_seat_api_v1_account_claude_org_connections__connection_id__seat_invitations_post
+- R GET /api/v1/account/claude-org-connections/{connection_id}/seats
+  list_claude_org_seats_api_v1_account_claude_org_connections__connection_id__seats_get
+- H POST /api/v1/account/deletion-request
+  request_account_deletion_api_v1_account_deletion_request_post
+- H POST /api/v1/account/deletion-request/confirm
+  confirm_account_deletion_api_v1_account_deletion_request_confirm_post
+- R GET /api/v1/account/details
+  get_account_details_api_v1_account_details_get
+- P PATCH /api/v1/account/details
+  update_account_details_api_v1_account_details_patch
+- R GET /api/v1/account/extension-content/settings
+  get_content_settings_api_v1_account_extension_content_settings_get
+- P PUT /api/v1/account/extension-content/settings
+  update_content_settings_api_v1_account_extension_content_settings_put
+- R GET /api/v1/account/extension-inventory/settings
+  get_extension_inventory_settings_api_v1_account_extension_inventory_settings_get
+- P PUT /api/v1/account/extension-inventory/settings
+  update_extension_inventory_settings_api_v1_account_extension_inventory_settings_put
+- R GET /api/v1/account/flow-artifacts/usage
+  get_flow_artifact_usage_api_v1_account_flow_artifacts_usage_get
+- H GET /api/v1/account/gateway-identity-providers
+  list_gateway_identity_providers_api_v1_account_gateway_identity_providers_get
+- H POST /api/v1/account/gateway-identity-providers
+  create_gateway_identity_provider_api_v1_account_gateway_identity_providers_post
+- H DELETE /api/v1/account/gateway-identity-providers/{provider_id}
+  delete_gateway_identity_provider_api_v1_account_gateway_identity_providers__provider_id__delete
+- H PATCH /api/v1/account/gateway-identity-providers/{provider_id}
+  update_gateway_identity_provider_api_v1_account_gateway_identity_providers__provider_id__patch
+- H POST /api/v1/account/gateway-identity-providers/{provider_id}/test
+  test_gateway_identity_provider_api_v1_account_gateway_identity_providers__provider_id__test_post
+- R GET /api/v1/account/gateway-usage/coverage
+  get_account_gateway_coverage_api_v1_account_gateway_usage_coverage_get
+- R GET /api/v1/account/gateway-usage/export
+  export_account_gateway_usage_api_v1_account_gateway_usage_export_get
+- R GET /api/v1/account/gateway-usage/rate-limits
+  get_account_rate_limit_report_api_v1_account_gateway_usage_rate_limits_get
+- R GET /api/v1/account/gateway-usage/requests
+  list_account_gateway_requests_api_v1_account_gateway_usage_requests_get
+- R GET /api/v1/account/gateway-usage/requests/count
+  count_account_gateway_requests_api_v1_account_gateway_usage_requests_count_get
+- R GET /api/v1/account/gateway-usage/search
+  search_account_gateway_usage_api_v1_account_gateway_usage_search_get
+- R GET /api/v1/account/gateway-usage/summary
+  get_account_gateway_usage_summary_api_v1_account_gateway_usage_summary_get
+- R GET /api/v1/account/governance-defaults
+  get_account_governance_defaults_endpoint_api_v1_account_governance_defaults_get
+- P PUT /api/v1/account/governance-defaults
+  update_account_governance_defaults_endpoint_api_v1_account_governance_defaults_put
+- P DELETE /api/v1/account/governance/flows/{flow_id}
+  reset_account_flow_governance_api_v1_account_governance_flows__flow_id__delete
+- R GET /api/v1/account/governance/flows/{flow_id}
+  get_account_flow_governance_api_v1_account_governance_flows__flow_id__get
+- P PUT /api/v1/account/governance/flows/{flow_id}
+  update_account_flow_governance_api_v1_account_governance_flows__flow_id__put
+- W POST /api/v1/account/kill-switch/activate
+  activate_kill_switch_api_v1_account_kill_switch_activate_post
+- H POST /api/v1/account/kill-switch/deactivate
+  deactivate_kill_switch_api_v1_account_kill_switch_deactivate_post
+- H POST /api/v1/account/kill-switch/preview
+  preview_recovery_api_v1_account_kill_switch_preview_post
+- R GET /api/v1/account/kill-switch/status
+  get_kill_switch_status_api_v1_account_kill_switch_status_get
+- R GET /api/v1/account/member-visibility
+  get_member_visibility_api_v1_account_member_visibility_get
+- P PUT /api/v1/account/member-visibility
+  update_member_visibility_api_v1_account_member_visibility_put
+- R GET /api/v1/account/runner-discovery
+  get_runner_discovery_policy_api_v1_account_runner_discovery_get
+- P PUT /api/v1/account/runner-discovery
+  update_runner_discovery_policy_api_v1_account_runner_discovery_put
+- R GET /api/v1/account/session-artifacts/settings
+  get_session_artifact_settings_api_v1_account_session_artifacts_settings_get
+- P PUT /api/v1/account/session-artifacts/settings
+  update_session_artifact_settings_api_v1_account_session_artifacts_settings_put
+- R GET /api/v1/account/session-artifacts/usage
+  get_session_artifact_usage_api_v1_account_session_artifacts_usage_get
+- R GET /api/v1/account/subscriptions
+  list_subscriptions_api_v1_account_subscriptions_get
+- R GET /api/v1/account/subscriptions/logins/{secret_id}/identity
+  get_login_identity_api_v1_account_subscriptions_logins__secret_id__identity_get
+- P POST /api/v1/account/subscriptions/seats/{seat_id}/merge-logins
+  merge_seat_logins_api_v1_account_subscriptions_seats__seat_id__merge_logins_post
+- R GET /api/v1/account/telemetry/dashboard
+  get_dashboard_telemetry_api_v1_account_telemetry_dashboard_get
+- R GET /api/v1/actions
+  get_actions_api_v1_actions_get
+- P POST /api/v1/agent-deployments
+  deploy_agent_api_v1_agent_deployments_post
+- R GET /api/v1/agent-deployments/capabilities
+  capabilities_api_v1_agent_deployments_capabilities_get
+- R GET /api/v1/agent-sessions
+  list_agent_sessions_api_v1_agent_sessions_get
+- R GET /api/v1/agents
+  list_account_managed_agents_api_v1_agents_get
+- W POST /api/v1/agents
+  create_account_managed_agent_api_v1_agents_post
+- P DELETE /api/v1/agents/{agent_id}
+  delete_account_managed_agent_api_v1_agents__agent_id__delete
+- R GET /api/v1/agents/{agent_id}
+  get_account_managed_agent_api_v1_agents__agent_id__get
+- W PATCH /api/v1/agents/{agent_id}
+  update_account_managed_agent_api_v1_agents__agent_id__patch
+- H POST /api/v1/account/agents/with-access/preview
+  preview_agent_access_api_v1_account_agents_with_access_preview_post
+- H POST /api/v1/account/agents/with-access
+  create_agent_with_access_api_v1_account_agents_with_access_post
+- H GET /api/v1/account/agents/with-access/{operation_id}
+  agent_access_receipt_api_v1_account_agents_with_access__operation_id__get
+- H DELETE /api/v1/account/agents/with-access/{operation_id}
+  cancel_agent_access_api_v1_account_agents_with_access__operation_id__delete
+- H POST /api/v1/account/agents/with-access/{operation_id}/replace
+  replace_pending_key_api_v1_account_agents_with_access__operation_id__replace_post
+- H GET /api/v1/agents/{agent_id}/access
+  read_agent_access_api_v1_agents__agent_id__access_get
+- H POST /api/v1/agents/{agent_id}/access/preview
+  preview_saved_agent_api_v1_agents__agent_id__access_preview_post
+- H GET /api/v1/agents/{agent_id}/activity/sessions
+  agent_sessions_api_v1_agents__agent_id__activity_sessions_get
+- R GET /api/v1/agents/{agent_id}/activity
+  read_agent_activity_api_v1_agents__agent_id__activity_get
+- R GET /api/v1/agents/{agent_id}/approval-grants
+  list_approval_scope_grants_api_v1_agents__agent_id__approval_grants_get
+- P DELETE /api/v1/agents/{agent_id}/approval-grants/{grant_id}
+  revoke_approval_scope_grant_api_v1_agents__agent_id__approval_grants__grant_id__delete
+- W POST /api/v1/agents/{agent_id}/control/attachments
+  upload_agent_control_attachment_api_v1_agents__agent_id__control_attachments_post
+- R GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/content
+  download_agent_control_attachment_api_v1_agents__agent_id__control_attachments__attachment_id__content_get
+- R GET /api/v1/agents/{agent_id}/control/attachments/{attachment_id}/preview
+  preview_agent_control_attachment_api_v1_agents__agent_id__control_attachments__attachment_id__preview_get
+- W POST /api/v1/agents/{agent_id}/control/commands
+  send_managed_agent_command_api_v1_agents__agent_id__control_commands_post
+- R GET /api/v1/agents/{agent_id}/control/commands/{command_id}
+  get_managed_agent_command_status_api_v1_agents__agent_id__control_commands__command_id__get
+- R GET /api/v1/agents/{agent_id}/control/directories
+  get_agent_directories_api_v1_agents__agent_id__control_directories_get
+- W POST /api/v1/agents/{agent_id}/control/prompts
+  send_managed_agent_prompt_api_v1_agents__agent_id__control_prompts_post
+- R GET /api/v1/agents/{agent_id}/control/queue
+  list_queued_prompts_api_v1_agents__agent_id__control_queue_get
+- W DELETE /api/v1/agents/{agent_id}/control/queue/{command_id}
+  cancel_queued_prompt_api_v1_agents__agent_id__control_queue__command_id__delete
+- W POST /api/v1/agents/{agent_id}/control/release
+  release_managed_agent_session_api_v1_agents__agent_id__control_release_post
+- R GET /api/v1/agents/{agent_id}/control/start-options
+  get_agent_start_options_api_v1_agents__agent_id__control_start_options_get
+- W POST /api/v1/agents/{agent_id}/control/takeover
+  request_managed_agent_takeover_api_v1_agents__agent_id__control_takeover_post
+- W POST /api/v1/agents/{agent_id}/control/voice-transcripts
+  send_managed_agent_voice_transcript_api_v1_agents__agent_id__control_voice_transcripts_post
+- R GET /api/v1/agents/{agent_id}/credentials
+  list_account_managed_agent_credentials_api_v1_agents__agent_id__credentials_get
+- P POST /api/v1/agents/{agent_id}/credentials
+  create_account_managed_agent_credential_api_v1_agents__agent_id__credentials_post
+- P DELETE /api/v1/agents/{agent_id}/credentials/{credential_id}
+  revoke_account_managed_agent_credential_api_v1_agents__agent_id__credentials__credential_id__delete
+- H GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use
+  get_managed_agent_credential_first_use_api_v1_agents__agent_id__credentials__credential_id__first_use_get
+- P POST /api/v1/agents/{agent_id}/desktop-views
+  create_agent_desktop_view_api_v1_agents__agent_id__desktop_views_post
+- P DELETE /api/v1/agents/{agent_id}/desktop-views/{view_id}
+  delete_agent_desktop_view_api_v1_agents__agent_id__desktop_views__view_id__delete
+- R GET /api/v1/agents/{agent_id}/desktop-views/{view_id}
+  get_agent_desktop_view_api_v1_agents__agent_id__desktop_views__view_id__get
+- P POST /api/v1/agents/{agent_id}/desktop-views/{view_id}/control
+  request_agent_desktop_control_api_v1_agents__agent_id__desktop_views__view_id__control_post
+- P POST /api/v1/agents/{agent_id}/desktop-views/{view_id}/control/release
+  release_agent_desktop_control_api_v1_agents__agent_id__desktop_views__view_id__control_release_post
+- P POST /api/v1/agents/{agent_id}/desktop/install
+  request_agent_desktop_install_api_v1_agents__agent_id__desktop_install_post
+- R GET /api/v1/agents/{agent_id}/desktop/install/{request_id}
+  get_agent_desktop_install_api_v1_agents__agent_id__desktop_install__request_id__get
+- R GET /api/v1/agents/{agent_id}/enrollments
+  list_account_managed_agent_enrollments_api_v1_agents__agent_id__enrollments_get
+- P POST /api/v1/agents/{agent_id}/enrollments
+  create_account_managed_agent_enrollment_api_v1_agents__agent_id__enrollments_post
+- P POST /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/cancel
+  cancel_account_managed_agent_enrollment_api_v1_agents__agent_id__enrollments__enrollment_id__cancel_post
+- P POST /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/restore
+  restore_account_managed_agent_enrollment_api_v1_agents__agent_id__enrollments__enrollment_id__restore_post
+- P POST /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/validate
+  validate_account_managed_agent_enrollment_api_v1_agents__agent_id__enrollments__enrollment_id__validate_post
+- R GET /api/v1/agents/{agent_id}/governance
+  get_account_managed_agent_governance_api_v1_agents__agent_id__governance_get
+- P PUT /api/v1/agents/{agent_id}/governance
+  update_account_managed_agent_governance_api_v1_agents__agent_id__governance_put
+- R GET /api/v1/agents/{agent_id}/manual-setup
+  get_account_managed_agent_manual_setup_api_v1_agents__agent_id__manual_setup_get
+- R GET /api/v1/agents/{agent_id}/model-bindings
+  list_account_managed_agent_model_bindings_api_v1_agents__agent_id__model_bindings_get
+- P PUT /api/v1/agents/{agent_id}/model-bindings
+  replace_account_managed_agent_model_bindings_api_v1_agents__agent_id__model_bindings_put
+- R GET /api/v1/agents/{agent_id}/offboard-flows
+  preview_agent_offboard_flows_api_v1_agents__agent_id__offboard_flows_get
+- P POST /api/v1/agents/{agent_id}/onboarding-rollback
+  rollback_account_managed_agent_onboarding_api_v1_agents__agent_id__onboarding_rollback_post
+- P POST /api/v1/agents/{agent_id}/rekey
+  rekey_account_managed_agent_api_v1_agents__agent_id__rekey_post
+- R GET /api/v1/agents/{agent_id}/shared-sessions
+  list_owned_agent_shared_sessions_api_v1_agents__agent_id__shared_sessions_get
+- P POST /api/v1/agents/{survivor_id}/merge
+  merge_account_managed_agents_api_v1_agents__survivor_id__merge_post
+- P PUT /api/v1/agents/agent-approvals/{agent_kind}
+  set_agent_approval_api_v1_agents_agent_approvals__agent_kind__put
+- R GET /api/v1/agents/agent-decisions
+  list_agent_decisions_api_v1_agents_agent_decisions_get
+- R GET /api/v1/agents/agent-inventory
+  get_agent_inventory_api_v1_agents_agent_inventory_get
+- R GET /api/v1/agents/connections
+  list_agent_connections_api_v1_agents_connections_get
+- R GET /api/v1/agents/connections/setup
+  connection_setup_api_v1_agents_connections_setup_get
+- R GET /api/v1/agents/control
+  list_account_controllable_agents_api_v1_agents_control_get
+- R GET /api/v1/agents/directory
+  agent_directory_page_api_v1_agents_directory_get
+- R GET /api/v1/agents/discovery-candidates
+  list_discovery_candidates_api_v1_agents_discovery_candidates_get
+- W PATCH /api/v1/agents/discovery-candidates/{candidate_id}
+  update_discovery_candidate_api_v1_agents_discovery_candidates__candidate_id__patch
+- R GET /api/v1/agents/discovery-devices
+  list_discovery_devices_api_v1_agents_discovery_devices_get
+- P DELETE /api/v1/agents/discovery-devices/{fingerprint}
+  delete_discovery_device_api_v1_agents_discovery_devices__fingerprint__delete
+- R GET /api/v1/agents/discovery-devices/{fingerprint}
+  get_discovery_device_api_v1_agents_discovery_devices__fingerprint__get
+- W PUT /api/v1/agents/discovery-devices/{fingerprint}/label
+  set_discovery_device_label_api_v1_agents_discovery_devices__fingerprint__label_put
+- R GET /api/v1/agents/discovery-extensions
+  list_extensions_api_v1_agents_discovery_extensions_get
+- R GET /api/v1/agents/discovery-extensions/count
+  count_extensions_api_v1_agents_discovery_extensions_count_get
+- R GET /api/v1/agents/discovery-extensions/device-counts
+  count_extensions_by_device_api_v1_agents_discovery_extensions_device_counts_get
+- R GET /api/v1/agents/discovery-extensions/directory
+  extension_directory_page_api_v1_agents_discovery_extensions_directory_get
+- R GET /api/v1/agents/discovery-extensions/state-counts
+  count_extensions_by_state_api_v1_agents_discovery_extensions_state_counts_get
+- P POST /api/v1/agents/discovery-reports
+  create_discovery_report_api_v1_agents_discovery_reports_post
+- P GET /api/v1/agents/discovery-salt
+  get_discovery_salt_api_v1_agents_discovery_salt_get
+- R GET /api/v1/agents/discovery-progress
+  read_discovery_progress_api_v1_agents_discovery_progress_get
+- R GET /api/v1/agents/discovery-setup
+  discovery_setup_api_v1_agents_discovery_setup_get
+- R GET /api/v1/agents/discovery-devices/{fingerprint}/summary
+  discovery_device_summary_api_v1_agents_discovery_devices__fingerprint__summary_get
+- R GET /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/setup
+  pending_setup_preflight_api_v1_agents__agent_id__enrollments__enrollment_id__setup_get
+- P POST /api/v1/agents/{agent_id}/enrollments/{enrollment_id}/setup
+  change_pending_key_api_v1_agents__agent_id__enrollments__enrollment_id__setup_post
+- R GET /api/v1/agents/discovery-summary
+  discovery_summary_api_v1_agents_discovery_summary_get
+- P POST /api/v1/agents/enrollment/applied
+  applied_api_v1_agents_enrollment_applied_post
+- P POST /api/v1/agents/enrollment/authorities
+  create_authority_api_v1_agents_enrollment_authorities_post
+- P POST /api/v1/agents/enrollment/exchange
+  exchange_api_v1_agents_enrollment_exchange_post
+- R GET /api/v1/agents/enrollment/identity
+  enrollment_identity_api_v1_agents_enrollment_identity_get
+- R GET /api/v1/agents/discovery-types/{agent_kind}
+  discovery_type_api_v1_agents_discovery_types__agent_kind__get
+- R GET /api/v1/agents/discovery-rule
+  read_discovery_rule_api_v1_agents_discovery_rule_get
+- R POST /api/v1/agents/discovery-rule/preview
+  preview_discovery_rule_api_v1_agents_discovery_rule_preview_post
+- P PUT /api/v1/agents/discovery-rule
+  save_discovery_rule_api_v1_agents_discovery_rule_put
+- R GET /api/v1/agents/discovery-devices/{fingerprint}/evidence
+  device_proof_api_v1_agents_discovery_devices__fingerprint__evidence_get
+- P PUT /api/v1/agents/discovery-devices/{fingerprint}/follow-up
+  assign_device_api_v1_agents_discovery_devices__fingerprint__follow_up_put
+- R GET /api/v1/agents/extension-approvals
+  list_approvals_api_v1_agents_extension_approvals_get
+- R GET /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}
+  get_approval_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__get
+- P PUT /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}
+  set_approval_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__put
+- R GET /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}/current-hashes
+  current_hashes_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__current_hashes_get
+- P POST /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}/pins
+  add_pin_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__pins_post
+- P DELETE /api/v1/agents/extension-approvals/{agent_kind}/{extension_kind}/{extension_id}/pins/{pin_id}
+  delete_pin_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__pins__pin_id__delete
+- P POST /api/v1/agents/extension-approvals/bulk
+  bulk_set_approvals_api_v1_agents_extension_approvals_bulk_post
+- R GET /api/v1/agents/extension-approvals/export
+  export_approvals_api_v1_agents_extension_approvals_export_get
+- P POST /api/v1/agents/extension-content
+  upload_content_api_v1_agents_extension_content_post
+- R GET /api/v1/agents/extension-content/{extension_kind}/{content_hash}
+  read_content_api_v1_agents_extension_content__extension_kind___content_hash__get
+- P POST /api/v1/agents/extension-content/missing
+  query_missing_content_api_v1_agents_extension_content_missing_post
+- R GET /api/v1/agents/extension-decisions
+  list_extension_decisions_api_v1_agents_extension_decisions_get
+- R GET /api/v1/agents/extension-policy/{agent_kind}
+  get_policy_api_v1_agents_extension_policy__agent_kind__get
+- P PUT /api/v1/agents/extension-policy/{agent_kind}
+  put_policy_api_v1_agents_extension_policy__agent_kind__put
+- R GET /api/v1/agents/extension-policy/{agent_kind}/deliveries
+  delivery_summary_api_v1_agents_extension_policy__agent_kind__deliveries_get
+- R GET /api/v1/agents/extension-policy/{agent_kind}/receipts
+  receipt_page_api_v1_agents_extension_policy__agent_kind__receipts_get
+- P POST /api/v1/agents/extension-policy/{agent_kind}/deliveries
+  report_delivery_api_v1_agents_extension_policy__agent_kind__deliveries_post
+- R GET /api/v1/agents/extension-policy/{agent_kind}/device-overlay
+  device_overlay_api_v1_agents_extension_policy__agent_kind__device_overlay_get
+- R GET /api/v1/agents/extension-policy/{agent_kind}/managed-settings
+  preview_policy_api_v1_agents_extension_policy__agent_kind__managed_settings_get
+- P POST /api/v1/agents/extension-policy/status
+  extension_statuses_api_v1_agents_extension_policy_status_post
+- P POST /api/v1/agents/extract-name
+  extract_agent_name_api_v1_agents_extract_name_post
+- R GET /api/v1/agents/items
+  list_items_api_v1_agents_items_get
+- W POST /api/v1/agents/items
+  file_item_api_v1_agents_items_post
+- R GET /api/v1/agents/items/{item_id}
+  get_item_api_v1_agents_items__item_id__get
+- W POST /api/v1/agents/items/{item_id}/ack
+  ack_item_api_v1_agents_items__item_id__ack_post
+- H POST /api/v1/agents/items/{item_id}/terminal-answer
+  terminal_answer_api_v1_agents_items__item_id__terminal_answer_post
+- P POST /api/v1/agents/items/expire
+  expire_items_api_v1_agents_items_expire_post
+- R GET /api/v1/agents/managed-config/bundles
+  list_bundles_api_v1_agents_managed_config_bundles_get
+- P POST /api/v1/agents/managed-config/bundles
+  register_bundle_api_v1_agents_managed_config_bundles_post
+- P POST /api/v1/agents/notes/ack
+  acknowledge_operator_notes_api_v1_agents_notes_ack_post
+- P POST /api/v1/agents/notes/pending
+  pending_operator_notes_api_v1_agents_notes_pending_post
+- P POST /api/v1/agents/permission-check
+  agent_permission_check_api_v1_agents_permission_check_post
+- P POST /api/v1/agents/session-end
+  agent_session_end_api_v1_agents_session_end_post
+- P POST /api/v1/agents/session-event
+  agent_session_event_api_v1_agents_session_event_post
+- P POST /api/v1/agents/session-outcome
+  declare_outcome_api_v1_agents_session_outcome_post
+- P POST /api/v1/agents/session-spawns
+  create_spawn_api_v1_agents_session_spawns_post
+- P POST /api/v1/agents/session-spawns/{spawn_id}/exit
+  report_exit_api_v1_agents_session_spawns__spawn_id__exit_post
+- P POST /api/v1/agents/session-spawns/{spawn_id}/heartbeat
+  heartbeat_api_v1_agents_session_spawns__spawn_id__heartbeat_post
+- P POST /api/v1/agents/session-spawns/handoff
+  handoff_spawn_api_v1_agents_session_spawns_handoff_post
+- P POST /api/v1/agents/session-start
+  agent_session_start_api_v1_agents_session_start_post
+- R GET /api/v1/ai-models
+  list_ai_models_api_v1_ai_models_get
+- P POST /api/v1/ai-models
+  create_ai_model_api_v1_ai_models_post
+- P DELETE /api/v1/ai-models/{model_id}
+  delete_ai_model_api_v1_ai_models__model_id__delete
+- R GET /api/v1/ai-models/{model_id}
+  get_ai_model_api_v1_ai_models__model_id__get
+- P PUT /api/v1/ai-models/{model_id}
+  update_ai_model_api_v1_ai_models__model_id__put
+- P DELETE /api/v1/ai-models/{model_id}/credentials
+  remove_ai_model_credential_api_v1_ai_models__model_id__credentials_delete
+- P POST /api/v1/ai-models/{model_id}/credentials/export
+  export_ai_model_credentials_api_v1_ai_models__model_id__credentials_export_post
+- P POST /api/v1/ai-models/{model_id}/credentials/hand-back
+  confirm_subscription_handback_api_v1_ai_models__model_id__credentials_hand_back_post
+- R GET /api/v1/ai-models/{model_id}/credentials/marker
+  read_ai_model_credential_marker_api_v1_ai_models__model_id__credentials_marker_get
+- P POST /api/v1/ai-models/{model_id}/credentials/prepare-hand-back
+  prepare_subscription_handback_api_v1_ai_models__model_id__credentials_prepare_hand_back_post
+- P POST /api/v1/ai-models/{model_id}/credentials/rotate
+  rotate_ai_model_credential_api_v1_ai_models__model_id__credentials_rotate_post
+- R GET /api/v1/ai-models/{model_id}/interactions
+  list_ai_model_interactions_api_v1_ai_models__model_id__interactions_get
+- R GET /api/v1/ai-models/{model_id}/owner-flow-use
+  get_ai_model_owner_flow_use_api_v1_ai_models__model_id__owner_flow_use_get
+- P PUT /api/v1/ai-models/{model_id}/owner-flow-use
+  set_ai_model_owner_flow_use_api_v1_ai_models__model_id__owner_flow_use_put
+- R GET /api/v1/ai-models/{model_id}/pricing
+  get_ai_model_pricing_api_v1_ai_models__model_id__pricing_get
+- R POST /api/v1/ai-models/{model_id}/pricing/fetch
+  fetch_ai_model_pricing_api_v1_ai_models__model_id__pricing_fetch_post
+- R GET /api/v1/ai-models/{model_id}/runtime-sessions
+  list_ai_model_runtime_sessions_api_v1_ai_models__model_id__runtime_sessions_get
+- R GET /api/v1/ai-models/{model_id}/summary
+  get_ai_model_usage_summary_api_v1_ai_models__model_id__summary_get
+- R GET /api/v1/ai-models/{model_id}/used-by
+  get_ai_model_used_by_api_v1_ai_models__model_id__used_by_get
+- R GET /api/v1/ai-models/overview
+  get_ai_models_overview_api_v1_ai_models_overview_get
+- R GET /api/v1/ai-models/overview/failure-counts
+  get_ai_models_failure_counts_api_v1_ai_models_overview_failure_counts_get
+- R GET /api/v1/ai-models/overview/usage
+  get_ai_models_usage_overview_api_v1_ai_models_overview_usage_get
+- R GET /api/v1/ai-models/providers/{provider}/available-models
+  get_provider_available_models_api_v1_ai_models_providers__provider__available_models_get
+- P POST /api/v1/ai-models/providers/{provider}/available-models
+  list_provider_available_models_api_v1_ai_models_providers__provider__available_models_post
+- P POST /api/v1/ai-models/sync
+  sync_ai_model_catalog_api_v1_ai_models_sync_post
+- R GET /api/v1/anthropic-usage
+  get_anthropic_usage_api_v1_anthropic_usage_get
+- P DELETE /api/v1/anthropic-usage/connection
+  delete_anthropic_connection_api_v1_anthropic_usage_connection_delete
+- P PUT /api/v1/anthropic-usage/connection
+  upsert_anthropic_connection_api_v1_anthropic_usage_connection_put
+- P POST /api/v1/anthropic-usage/connection/test
+  test_anthropic_connection_api_v1_anthropic_usage_connection_test_post
+- R GET /api/v1/anthropic-usage/mappings
+  list_anthropic_user_mappings_api_v1_anthropic_usage_mappings_get
+- P PUT /api/v1/anthropic-usage/mappings
+  upsert_anthropic_user_mapping_api_v1_anthropic_usage_mappings_put
+- P DELETE /api/v1/anthropic-usage/mappings/{actor}
+  delete_anthropic_user_mapping_api_v1_anthropic_usage_mappings__actor__delete
+- P POST /api/v1/anthropic-usage/sync
+  sync_anthropic_usage_api_v1_anthropic_usage_sync_post
+- R GET /api/v1/approval-bypasses
+  list_bypasses_api_v1_approval_bypasses_get
+- P POST /api/v1/approval-bypasses
+  create_bypass_api_v1_approval_bypasses_post
+- P DELETE /api/v1/approval-bypasses/{bypass_id}
+  revoke_bypass_api_v1_approval_bypasses__bypass_id__delete
+- P POST /api/v1/approval-bypasses/revoke-all
+  revoke_all_bypasses_api_v1_approval_bypasses_revoke_all_post
+- R GET /api/v1/approval-bypasses/status
+  get_bypass_status_api_v1_approval_bypasses_status_get
+- R GET /api/v1/approval-requests
+  list_approval_requests_api_v1_approval_requests_get
+- R GET /api/v1/approval-requests/{request_id}
+  get_approval_request_api_v1_approval_requests__request_id__get
+- H POST /api/v1/approval-requests/{request_id}/approve
+  approve_request_api_v1_approval_requests__request_id__approve_post
+- R GET /api/v1/approval-requests/{request_id}/consent-status
+  get_owner_consent_status_api_v1_approval_requests__request_id__consent_status_get
+- H POST /api/v1/approval-requests/{request_id}/decide
+  decide_request_api_v1_approval_requests__request_id__decide_post
+- H POST /api/v1/approval-requests/{request_id}/decline
+  decline_request_api_v1_approval_requests__request_id__decline_post
+- R GET /api/v1/approval-requests/{request_id}/history
+  get_approval_request_history_api_v1_approval_requests__request_id__history_get
+- R GET /api/v1/approval-requests/{request_id}/original-args
+  get_approval_original_args_api_v1_approval_requests__request_id__original_args_get
+- R GET /api/v1/approval-requests/{request_id}/readiness
+  get_pending_approval_route_api_v1_approval_requests__request_id__readiness_get
+- H POST /api/v1/approval-requests/decide-batch
+  decide_requests_batch_api_v1_approval_requests_decide_batch_post
+- R GET /api/v1/approval-requests/stats
+  get_approval_request_stats_api_v1_approval_requests_stats_get
+- R GET /api/v1/approval-workflows
+  list_approval_workflows_api_v1_approval_workflows_get
+- P POST /api/v1/approval-workflows
+  create_approval_workflow_api_v1_approval_workflows_post
+- P DELETE /api/v1/approval-workflows/{workflow_id}
+  delete_approval_workflow_api_v1_approval_workflows__workflow_id__delete
+- R GET /api/v1/approval-workflows/{workflow_id}
+  get_approval_workflow_api_v1_approval_workflows__workflow_id__get
+- P PUT /api/v1/approval-workflows/{workflow_id}
+  update_approval_workflow_api_v1_approval_workflows__workflow_id__put
+- P POST /api/v1/approval-workflows/{workflow_id}/webhook-secret/rotate
+  rotate_approval_workflow_webhook_secret_api_v1_approval_workflows__workflow_id__webhook_secret_rotate_post
+- P POST /api/v1/approval-workflows/slack-test
+  send_slack_test_message_api_v1_approval_workflows_slack_test_post
+- H POST /api/v1/approvals/{approval_id}/expire
+  expire_approval_by_hook_api_v1_approvals__approval_id__expire_post
+- R GET /api/v1/artifacts
+  search_artifacts_api_v1_artifacts_get
+- R POST /api/v1/artifacts/records/{mode}
+  file_records_api_v1_artifacts_records__mode__post
+- R GET /api/v1/attention/dismissals
+  list_attention_dismissals_api_v1_attention_dismissals_get
+- W DELETE /api/v1/attention/dismissals/{item_id}
+  delete_attention_dismissal_api_v1_attention_dismissals__item_id__delete
+- W PUT /api/v1/attention/dismissals/{item_id}
+  upsert_attention_dismissal_api_v1_attention_dismissals__item_id__put
+- R GET /api/v1/attention/extension-items
+  list_extension_attention_items_api_v1_attention_extension_items_get
+- R GET /api/v1/attention/spend-outliers
+  list_spend_outliers_api_v1_attention_spend_outliers_get
+- R GET /api/v1/attention/spend-outliers/settings
+  get_spend_outlier_settings_api_v1_attention_spend_outliers_settings_get
+- P PUT /api/v1/attention/spend-outliers/settings
+  update_spend_outlier_settings_api_v1_attention_spend_outliers_settings_put
+- W POST /api/v1/audio/speech
+  synthesize_speech_api_v1_audio_speech_post
+- W POST /api/v1/audio/transcriptions
+  transcribe_audio_api_v1_audio_transcriptions_post
+- R GET /api/v1/audit-logs
+  list_audit_logs_api_v1_audit_logs_get
+- R POST /api/v1/audit-logs/events/count
+  count_events_api_v1_audit_logs_events_count_post
+- R GET /api/v1/audit-logs/events/group
+  resolve_event_api_v1_audit_logs_events_group_get
+- R POST /api/v1/audit-logs/events/page
+  read_events_api_v1_audit_logs_events_page_post
+- R GET /api/v1/audit-logs/{entry_id}
+  get_audit_entry_api_v1_audit_logs__entry_id__get
+- R GET /api/v1/audit-logs/actors
+  list_audit_actors_api_v1_audit_logs_actors_get
+- R GET /api/v1/audit-logs/denials
+  get_permission_denials_api_v1_audit_logs_denials_get
+- R GET /api/v1/audit-logs/grouped
+  list_grouped_audit_logs_api_v1_audit_logs_grouped_get
+- R GET /api/v1/audit-logs/overview
+  get_audit_overview_api_v1_audit_logs_overview_get
+- R GET /api/v1/audit-logs/stats
+  get_audit_stats_api_v1_audit_logs_stats_get
+- R GET /api/v1/audit-logs/user/{user_id}
+  get_user_audit_logs_api_v1_audit_logs_user__user_id__get
+- R GET /api/v1/audit/chain/checkpoints
+  list_chain_checkpoints_api_v1_audit_chain_checkpoints_get
+- R GET /api/v1/audit/chain/last-verification
+  last_verification_api_v1_audit_chain_last_verification_get
+- R GET /api/v1/audit/chain/segment
+  get_chain_segment_api_v1_audit_chain_segment_get
+- R GET /api/v1/audit/chain/status
+  get_chain_status_api_v1_audit_chain_status_get
+- R GET /api/v1/audit/chain/verify
+  verify_chain_api_v1_audit_chain_verify_get
+- R GET /api/v1/auth/api-keys
+  list_api_keys_api_v1_auth_api_keys_get
+- P POST /api/v1/auth/api-keys
+  create_api_key_api_v1_auth_api_keys_post
+- P DELETE /api/v1/auth/api-keys/{key_id}
+  delete_api_key_api_v1_auth_api_keys__key_id__delete
+- R GET /api/v1/auth/api-keys/{key_id}
+  get_api_key_api_v1_auth_api_keys__key_id__get
+- R GET /api/v1/auth/api-keys/{key_id}/activity
+  get_api_key_activity_api_v1_auth_api_keys__key_id__activity_get
+- R GET /api/v1/auth/api-keys/{key_id}/gateway-usage/summary
+  get_api_key_gateway_usage_summary_api_v1_auth_api_keys__key_id__gateway_usage_summary_get
+- R GET /api/v1/auth/api-keys/{key_id}/governance
+  get_api_key_governance_api_v1_auth_api_keys__key_id__governance_get
+- P PUT /api/v1/auth/api-keys/{key_id}/governance
+  update_api_key_governance_api_v1_auth_api_keys__key_id__governance_put
+- R GET /api/v1/auth/api-keys/count
+  count_api_keys_api_v1_auth_api_keys_count_get
+- R GET /api/v1/auth/api-usage
+  get_api_usage_api_v1_auth_api_usage_get
+- P POST /api/v1/auth/complete-onboarding
+  complete_onboarding_api_v1_auth_complete_onboarding_post
+- P POST /api/v1/auth/forgot-password
+  forgot_password_api_v1_auth_forgot_password_post
+- P POST /api/v1/auth/logout
+  logout_api_v1_auth_logout_post
+- H POST /api/v1/auth/mfa/disable
+  disable_api_v1_auth_mfa_disable_post
+- H POST /api/v1/auth/mfa/enroll
+  enroll_api_v1_auth_mfa_enroll_post
+- H POST /api/v1/auth/mfa/enroll/confirm
+  confirm_api_v1_auth_mfa_enroll_confirm_post
+- H POST /api/v1/auth/mfa/recovery-codes
+  regenerate_api_v1_auth_mfa_recovery_codes_post
+- H GET /api/v1/auth/mfa/status
+  status_api_v1_auth_mfa_status_get
+- H POST /api/v1/auth/mfa/step-up
+  step_up_api_v1_auth_mfa_step_up_post
+- H POST /api/v1/auth/mfa/verify
+  verify_api_v1_auth_mfa_verify_post
+- P POST /api/v1/auth/refresh
+  refresh_token_api_v1_auth_refresh_post
+- P POST /api/v1/auth/register
+  register_api_v1_auth_register_post
+- P GET /api/v1/auth/register/challenge
+  registration_challenge_api_v1_auth_register_challenge_get
+- P POST /api/v1/auth/resend-verification
+  resend_verification_api_v1_auth_resend_verification_post
+- P POST /api/v1/auth/reset-password
+  reset_password_api_v1_auth_reset_password_post
+- P POST /api/v1/auth/runtime-sessions/token
+  create_runtime_session_token_api_v1_auth_runtime_sessions_token_post
+- R GET /api/v1/auth/sessions/cli
+  list_cli_sessions_api_v1_auth_sessions_cli_get
+- P DELETE /api/v1/auth/sessions/cli/{session_id}
+  revoke_cli_session_api_v1_auth_sessions_cli__session_id__delete
+- P POST /api/v1/auth/sessions/revoke-all
+  revoke_all_sessions_api_v1_auth_sessions_revoke_all_post
+- P POST /api/v1/auth/token
+  login_form_api_v1_auth_token_post
+- P POST /api/v1/auth/token/json
+  login_json_api_v1_auth_token_json_post
+- R GET /api/v1/auth/users/me
+  read_users_me_api_v1_auth_users_me_get
+- P PUT /api/v1/auth/users/me
+  update_user_me_api_v1_auth_users_me_put
+- P PUT /api/v1/auth/users/me/password
+  change_current_user_password_api_v1_auth_users_me_password_put
+- P POST /api/v1/auth/verify-email
+  verify_email_api_v1_auth_verify_email_post
+- H POST /api/v1/auth/webauthn/authenticate/options
+  authentication_options_api_v1_auth_webauthn_authenticate_options_post
+- H POST /api/v1/auth/webauthn/authenticate/verify
+  authentication_verify_api_v1_auth_webauthn_authenticate_verify_post
+- H GET /api/v1/auth/webauthn/credentials
+  list_credentials_api_v1_auth_webauthn_credentials_get
+- H DELETE /api/v1/auth/webauthn/credentials/{credential_id}
+  delete_credential_api_v1_auth_webauthn_credentials__credential_id__delete
+- H GET /api/v1/auth/webauthn/passkey-only
+  get_passkey_only_api_v1_auth_webauthn_passkey_only_get
+- H PUT /api/v1/auth/webauthn/passkey-only
+  put_passkey_only_api_v1_auth_webauthn_passkey_only_put
+- H POST /api/v1/auth/webauthn/register/options
+  registration_options_api_v1_auth_webauthn_register_options_post
+- H POST /api/v1/auth/webauthn/register/verify
+  registration_verify_api_v1_auth_webauthn_register_verify_post
+- W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations
+  optimize_account_runtime_session_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_post
+- R GET /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/actions
+  list_account_runtime_session_optimization_actions_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_actions_get
+- P POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/apply
+  apply_account_runtime_session_optimization_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_apply_post
+- W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/jobs
+  submit_account_runtime_session_optimization_job_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_jobs_post
+- R GET /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/jobs/{job_id}
+  get_account_runtime_session_optimization_job_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_jobs__job_id__get
+- P POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/confirm
+  confirm_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_confirm_post
+- W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/generate
+  generate_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_generate_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/history
+  selection_history_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_history_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/preview
+  preview_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_preview_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/scope
+  optimization_scope_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_scope_post
+- W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/replay
+  replay_account_runtime_session_api_v1_billing_cost_runtime_sessions__runtime_session_id__replay_post
+- R GET /api/v1/billing/cost/runtime-sessions/example/optimization
+  get_example_runtime_session_optimization_api_v1_billing_cost_runtime_sessions_example_optimization_get
+- R GET /api/v1/budget/policies
+  get_budget_policies_api_v1_budget_policies_get
+- P POST /api/v1/budget/policies
+  create_budget_policy_api_v1_budget_policies_post
+- P DELETE /api/v1/budget/policies/{policy_id}
+  delete_budget_policy_api_v1_budget_policies__policy_id__delete
+- P PUT /api/v1/budget/policies/{policy_id}
+  update_budget_policy_api_v1_budget_policies__policy_id__put
+- R GET /api/v1/cases/approval/{request_id}
+  read_approval_case_api_v1_cases_approval__request_id__get
+- R GET /api/v1/cases/run/{execution_id}
+  read_run_case_api_v1_cases_run__execution_id__get
+- R GET /api/v1/cases/session/{session_id}
+  read_session_case_api_v1_cases_session__session_id__get
+- R GET /api/v1/cases/{kind}/{case_id}/record
+  read_case_record_api_v1_cases__kind___case_id__record_get
+- R GET /api/v1/chat/connections
+  list_connections_api_v1_chat_connections_get
+- P POST /api/v1/chat/connections
+  create_connection_api_v1_chat_connections_post
+- P PATCH /api/v1/chat/connections/{connection_id}
+  update_connection_api_v1_chat_connections__connection_id__patch
+- P PUT /api/v1/chat/connections/{connection_id}/approval-notifications
+  set_approval_notifications_api_v1_chat_connections__connection_id__approval_notifications_put
+- R GET /api/v1/chat/connections/{connection_id}/deliveries
+  list_deliveries_api_v1_chat_connections__connection_id__deliveries_get
+- P DELETE /api/v1/chat/connections/{connection_id}/identity
+  unlink_identity_api_v1_chat_connections__connection_id__identity_delete
+- P POST /api/v1/chat/connections/{connection_id}/link-code
+  create_link_code_api_v1_chat_connections__connection_id__link_code_post
+- R GET /api/v1/chat/connections/{connection_id}/slack-channels
+  slack_channels_api_v1_chat_connections__connection_id__slack_channels_get
+- P POST /api/v1/chat/connections/{connection_id}/slack-link
+  accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+- P POST /api/v1/chat/connections/{connection_id}/test-approval
+  send_test_approval_api_v1_chat_connections__connection_id__test_approval_post
+- P POST /api/v1/chat/ingress/{connection_id}
+  ingest_api_v1_chat_ingress__connection_id__post
+- P POST /api/v1/chat/setup
+  start_setup_api_v1_chat_setup_post
+- R GET /api/v1/chat/setup/{draft_id}
+  read_setup_api_v1_chat_setup__draft_id__get
+- P POST /api/v1/chat/setup/{draft_id}/finish
+  finish_setup_api_v1_chat_setup__draft_id__finish_post
+- P POST /api/v1/chat/setup/{draft_id}/refresh
+  refresh_setup_api_v1_chat_setup__draft_id__refresh_post
+- P PUT /api/v1/chat/setup/{draft_id}/signing-secret
+  signing_secret_api_v1_chat_setup__draft_id__signing_secret_put
+- R GET /api/v1/chat/setup/{draft_id}/teams-package
+  download_teams_package_api_v1_chat_setup__draft_id__teams_package_get
+- R GET /api/v1/chat/setup/options
+  setup_options_api_v1_chat_setup_options_get
+- P POST /api/v1/chat/setup/slack/{connection_id}/test
+  test_slack_delivery_api_v1_chat_setup_slack__connection_id__test_post
+- H GET /api/v1/chat/setup/slack/callback
+  slack_callback_api_v1_chat_setup_slack_callback_get
+- P POST /api/v1/chat/setup/slack/manifest
+  reserve_slack_manifest_api_v1_chat_setup_slack_manifest_post
+- P POST /api/v1/chat/setup/slack/oauth
+  slack_oauth_api_v1_chat_setup_slack_oauth_post
+- P POST /api/v1/chat/slack/events
+  slack_app_ingress_api_v1_chat_slack_events_post
+- R GET /api/v1/ci-identities
+  list_identities_api_v1_ci_identities_get
+- P POST /api/v1/ci-identities
+  create_identity_api_v1_ci_identities_post
+- R GET /api/v1/ci-identities/{principal_id}
+  get_identity_api_v1_ci_identities__principal_id__get
+- P PATCH /api/v1/ci-identities/{principal_id}
+  update_identity_api_v1_ci_identities__principal_id__patch
+- R GET /api/v1/ci-identities/{principal_id}/github-dispatch-subscriptions
+  list_github_dispatch_subscriptions_api_v1_ci_identities__principal_id__github_dispatch_subscriptions_get
+- P POST /api/v1/ci-identities/{principal_id}/github-dispatch-subscriptions
+  create_github_dispatch_subscription_api_v1_ci_identities__principal_id__github_dispatch_subscriptions_post
+- P PUT /api/v1/ci-identities/{principal_id}/github-dispatch-subscriptions/{endpoint_id}/token
+  replace_github_dispatch_token_api_v1_ci_identities__principal_id__github_dispatch_subscriptions__endpoint_id__token_put
+- P POST /api/v1/ci-identities/{principal_id}/keys
+  issue_key_api_v1_ci_identities__principal_id__keys_post
+- P DELETE /api/v1/ci-identities/{principal_id}/keys/{key_id}
+  revoke_key_api_v1_ci_identities__principal_id__keys__key_id__delete
+- P POST /api/v1/ci-identities/{principal_id}/keys/{key_id}/rotate
+  rotate_key_api_v1_ci_identities__principal_id__keys__key_id__rotate_post
+- P POST /api/v1/ci-identities/{principal_id}/retire
+  retire_identity_api_v1_ci_identities__principal_id__retire_post
+- P POST /api/v1/ci-identities/{principal_id}/subscriptions
+  create_subscription_api_v1_ci_identities__principal_id__subscriptions_post
+- R GET /api/v1/ci-identities/capabilities
+  capabilities_api_v1_ci_identities_capabilities_get
+- R GET /api/v1/ci-identities/directory
+  list_ci_directory_api_v1_ci_identities_directory_get
+- P POST /api/v1/ci-identities/directory
+  create_ci_binding_api_v1_ci_identities_directory_post
+- R POST /api/v1/ci-identities/preview
+  preview_api_v1_ci_identities_preview_post
+- R GET /api/v1/ci-identities/shared-flows/{flow_id}
+  get_shared_flow_api_v1_ci_identities_shared_flows__flow_id__get
+- P PUT /api/v1/ci-identities/shared-flows/{flow_id}
+  put_shared_flow_api_v1_ci_identities_shared_flows__flow_id__put
+- R GET /api/v1/claude-org/devices/bootstrap
+  get_bootstrap_policy_api_v1_claude_org_devices_bootstrap_get
+- P POST /api/v1/claude-org/devices/bootstrap
+  post_bootstrap_exchange_api_v1_claude_org_devices_bootstrap_post
+- P POST /api/v1/claude-org/devices/claim
+  claim_device_api_v1_claude_org_devices_claim_post
+- R GET /api/v1/claude-org/devices/cli-manifest
+  get_cli_manifest_api_v1_claude_org_devices_cli_manifest_get
+- R GET /api/v1/claude-org/devices/decisions
+  get_decisions_api_v1_claude_org_devices_decisions_get
+- P POST /api/v1/claude-org/devices/plugin-missing
+  post_plugin_missing_api_v1_claude_org_devices_plugin_missing_post
+- P POST /api/v1/claude-org/devices/report
+  post_plugin_report_api_v1_claude_org_devices_report_post
+- P POST /api/v1/claude-org/devices/status
+  post_device_status_api_v1_claude_org_devices_status_post
+- R GET /api/v1/comments/search
+  search_comments_api_v1_comments_search_get
+- R GET /api/v1/connected-mcp-clients
+  list_clients_api_v1_connected_mcp_clients_get
+- P DELETE /api/v1/connected-mcp-clients/{user_id}/{client_id}
+  revoke_client_api_v1_connected_mcp_clients__user_id___client_id__delete
+- R GET /api/v1/console/briefing/activity
+  briefing_activity_page_api_v1_console_briefing_activity_get
+- R GET /api/v1/console/briefing/compliance
+  briefing_compliance_api_v1_console_briefing_compliance_get
+- R GET /api/v1/console/briefing/delivery
+  briefing_delivery_page_api_v1_console_briefing_delivery_get
+- R GET /api/v1/console/briefing/delivery/definition
+  delivery_definition_api_v1_console_briefing_delivery_definition_get
+- H PUT /api/v1/console/briefing/delivery/definition
+  save_delivery_api_v1_console_briefing_delivery_definition_put
+- R GET /api/v1/console/briefing/delivery/options
+  delivery_options_api_v1_console_briefing_delivery_options_get
+- R GET /api/v1/console/briefing/delivery/options/count
+  count_delivery_options_api_v1_console_briefing_delivery_options_count_get
+- R POST /api/v1/console/briefing/delivery/preview
+  preview_delivery_api_v1_console_briefing_delivery_preview_post
+- R GET /api/v1/console/briefing/gateway
+  briefing_gateway_api_v1_console_briefing_gateway_get
+- R GET /api/v1/console/briefing/inventory
+  briefing_inventory_counts_api_v1_console_briefing_inventory_get
+- R GET /api/v1/console/briefing/inventory/page
+  briefing_inventory_page_api_v1_console_briefing_inventory_page_get
+- R GET /api/v1/console/briefing/usage
+  briefing_usage_api_v1_console_briefing_usage_get
+- R GET /api/v1/console/inbox
+  read_inbox_api_v1_console_inbox_get
+- R GET /api/v1/console/inbox/count
+  read_inbox_count_api_v1_console_inbox_count_get
+- R GET /api/v1/console/inbox/dismissed
+  read_inbox_dismissed_api_v1_console_inbox_dismissed_get
+- R GET /api/v1/console/me
+  read_preferences_api_v1_console_me_get
+- H PATCH /api/v1/console/me
+  update_preferences_api_v1_console_me_patch
+- R GET /api/v1/console/navigation
+  read_navigation_api_v1_console_navigation_get
+- R GET /api/v1/cost/by-issue
+  list_issue_costs_api_v1_cost_by_issue_get
+- R GET /api/v1/cost/by-issue/{rollup_id}/executions
+  list_issue_cost_executions_api_v1_cost_by_issue__rollup_id__executions_get
+- R GET /api/v1/cost/by-issue/export
+  export_issue_costs_api_v1_cost_by_issue_export_get
+- R GET /api/v1/cost/by-issue/readiness-observations/{observation_id}
+  get_readiness_observation_api_v1_cost_by_issue_readiness_observations__observation_id__get
+- W POST /api/v1/cost/by-issue/rebuild
+  rebuild_issue_costs_api_v1_cost_by_issue_rebuild_post
+- R GET /api/v1/cost/by-issue/unassigned/executions
+  list_unassigned_issue_cost_executions_api_v1_cost_by_issue_unassigned_executions_get
+- R GET /api/v1/cost/copilot
+  get_copilot_usage_api_v1_cost_copilot_get
+- P DELETE /api/v1/cost/copilot/connection
+  delete_copilot_connection_api_v1_cost_copilot_connection_delete
+- P PUT /api/v1/cost/copilot/connection
+  upsert_copilot_connection_api_v1_cost_copilot_connection_put
+- P POST /api/v1/cost/copilot/connection/sync
+  sync_copilot_connection_api_v1_cost_copilot_connection_sync_post
+- R GET /api/v1/cost/copilot/mappings
+  list_copilot_user_mappings_api_v1_cost_copilot_mappings_get
+- P PUT /api/v1/cost/copilot/mappings
+  upsert_copilot_user_mapping_api_v1_cost_copilot_mappings_put
+- P DELETE /api/v1/cost/copilot/mappings/{github_login}
+  delete_copilot_user_mapping_api_v1_cost_copilot_mappings__github_login__delete
+- R GET /api/v1/cost/copilot/spend-coverage
+  get_copilot_spend_coverage_api_v1_cost_copilot_spend_coverage_get
+- R GET /api/v1/cost/health
+  get_cost_health_api_v1_cost_health_get
+- W POST /api/v1/cost/ledger-backfill/csv
+  backfill_from_provider_ledger_csv_api_v1_cost_ledger_backfill_csv_post
+- R GET /api/v1/cost/report-items
+  get_weekly_report_items_api_v1_cost_report_items_get
+- W POST /api/v1/cost/reprice
+  reprice_account_gateway_usage_api_v1_cost_reprice_post
+- H POST /api/v1/cost/reprice/reviewed
+  reprice_reviewed_usage_api_v1_cost_reprice_reviewed_post
+- R GET /api/v1/cost/spend/attention
+  get_spend_attention_api_v1_cost_spend_attention_get
+- R GET /api/v1/cost/spend/groups
+  get_spend_groups_api_v1_cost_spend_groups_get
+- R GET /api/v1/cost/spend/groups/count
+  count_spend_groups_api_v1_cost_spend_groups_count_get
+- R GET /api/v1/cost/spend/series
+  get_spend_series_api_v1_cost_spend_series_get
+- R GET /api/v1/cost/spend/work
+  get_spend_work_api_v1_cost_spend_work_get
+- R GET /api/v1/cost/summary
+  get_cost_summary_api_v1_cost_summary_get
+- R GET /api/v1/cost/timeseries
+  get_cost_timeseries_api_v1_cost_timeseries_get
+- R GET /api/v1/cost/work-items
+  get_work_item_costs_api_v1_cost_work_items_get
+- R GET /api/v1/delivery-report/policy
+  read_delivery_report_policy_api_v1_delivery_report_policy_get
+- P PUT /api/v1/delivery-report/policy
+  update_delivery_report_policy_api_v1_delivery_report_policy_put
+- P DELETE /api/v1/delivery-report/policy/projects/{project_id}
+  delete_project_delivery_report_policy_api_v1_delivery_report_policy_projects__project_id__delete
+- R GET /api/v1/delivery-report/policy/projects/{project_id}
+  read_project_delivery_report_policy_api_v1_delivery_report_policy_projects__project_id__get
+- P PUT /api/v1/delivery-report/policy/projects/{project_id}
+  update_project_delivery_report_policy_api_v1_delivery_report_policy_projects__project_id__put
+- R GET /api/v1/delivery-report/subscription
+  read_delivery_report_subscription_api_v1_delivery_report_subscription_get
+- W PUT /api/v1/delivery-report/subscription
+  update_delivery_report_subscription_api_v1_delivery_report_subscription_put
+- R GET /api/v1/delivery-reports
+  list_delivery_reports_api_v1_delivery_reports_get
+- R GET /api/v1/delivery-reports/{execution_id}
+  get_delivery_report_api_v1_delivery_reports__execution_id__get
+- P POST /api/v1/delivery-reports/{execution_id}/actions
+  act_on_delivery_report_api_v1_delivery_reports__execution_id__actions_post
+- R GET /api/v1/delivery-reports/attention
+  delivery_report_attention_api_v1_delivery_reports_attention_get
+- R GET /api/v1/desktop/endpoints
+  list_desktop_endpoints_api_v1_desktop_endpoints_get
+- W POST /api/v1/desktop/endpoints/{endpoint_id}/views
+  create_desktop_view_api_v1_desktop_endpoints__endpoint_id__views_post
+- W DELETE /api/v1/desktop/views/{view_id}
+  delete_desktop_view_api_v1_desktop_views__view_id__delete
+- R GET /api/v1/desktop/views/{view_id}
+  get_desktop_view_api_v1_desktop_views__view_id__get
+- W POST /api/v1/desktop/views/{view_id}/control
+  request_desktop_control_api_v1_desktop_views__view_id__control_post
+- W POST /api/v1/desktop/views/{view_id}/control/release
+  release_desktop_control_api_v1_desktop_views__view_id__control_release_post
+- R GET /api/v1/effective-access/choices
+  choices_api_v1_effective_access_choices_get
+- R POST /api/v1/effective-access/preview
+  preview_api_v1_effective_access_preview_post
+- R POST /api/v1/effective-access/samples
+  samples_api_v1_effective_access_samples_post
+- R GET /api/v1/effective-access/schema
+  sample_schema_api_v1_effective_access_schema_get
+- R GET /api/v1/embeddings
+  get_raw_embeddings_api_v1_embeddings_get
+- P POST /api/v1/employee-events/{flow_id}
+  receive_employee_event_api_v1_employee_events__flow_id__post
+- R GET /api/v1/event-webhooks/catalogue
+  get_webhook_catalogue_api_v1_event_webhooks_catalogue_get
+- R GET /api/v1/event-webhooks/deliveries
+  list_webhook_deliveries_api_v1_event_webhooks_deliveries_get
+- P POST /api/v1/event-webhooks/deliveries/{event_id}/replay
+  replay_webhook_event_api_v1_event_webhooks_deliveries__event_id__replay_post
+- R GET /api/v1/event-webhooks/deliveries/dead-letter
+  list_dead_letter_deliveries_api_v1_event_webhooks_deliveries_dead_letter_get
+- R GET /api/v1/event-webhooks/endpoints
+  list_webhook_endpoints_api_v1_event_webhooks_endpoints_get
+- P POST /api/v1/event-webhooks/endpoints
+  create_webhook_endpoint_api_v1_event_webhooks_endpoints_post
+- P DELETE /api/v1/event-webhooks/endpoints/{endpoint_id}
+  delete_webhook_endpoint_api_v1_event_webhooks_endpoints__endpoint_id__delete
+- R GET /api/v1/event-webhooks/endpoints/{endpoint_id}
+  get_webhook_endpoint_api_v1_event_webhooks_endpoints__endpoint_id__get
+- P PATCH /api/v1/event-webhooks/endpoints/{endpoint_id}
+  update_webhook_endpoint_api_v1_event_webhooks_endpoints__endpoint_id__patch
+- P POST /api/v1/event-webhooks/endpoints/{endpoint_id}/secret/rotate
+  rotate_webhook_endpoint_secret_api_v1_event_webhooks_endpoints__endpoint_id__secret_rotate_post
+- P POST /api/v1/event-webhooks/endpoints/{endpoint_id}/test
+  test_webhook_endpoint_api_v1_event_webhooks_endpoints__endpoint_id__test_post
+- R GET /api/v1/exports/asset-register
+  export_asset_register_api_v1_exports_asset_register_get
+- R GET /api/v1/exports/incident-candidates
+  export_incident_candidates_api_v1_exports_incident_candidates_get
+- R GET /api/v1/fleet/code-activity
+  read_fleet_code_activity_api_v1_fleet_code_activity_get
+- P POST /api/v1/fleet/identities
+  read_fleet_identities_api_v1_fleet_identities_post
+- R GET /api/v1/fleet/map
+  read_fleet_map_api_v1_fleet_map_get
+- R GET /api/v1/fleet/usage
+  read_fleet_usage_api_v1_fleet_usage_get
+- H GET /api/v1/flow-change-proposals
+  list_proposals_api_v1_flow_change_proposals_get
+- H GET /api/v1/flow-change-proposals/count
+  count_proposals_api_v1_flow_change_proposals_count_get
+- H GET /api/v1/flow-change-proposals/summaries
+  proposal_summaries_api_v1_flow_change_proposals_summaries_get
+- H GET /api/v1/flow-change-proposals/targets
+  proposal_targets_api_v1_flow_change_proposals_targets_get
+- H GET /api/v1/flow-change-proposals/{digest}
+  get_proposal_api_v1_flow_change_proposals__digest__get
+- H POST /api/v1/flow-change-proposals/{digest}/decision
+  decide_proposal_api_v1_flow_change_proposals__digest__decision_post
+- R GET /api/v1/flow-conversations
+  list_conversations_api_v1_flow_conversations_get
+- R GET /api/v1/flow-conversations/{conversation_id}
+  get_conversation_api_v1_flow_conversations__conversation_id__get
+- W POST /api/v1/flow-conversations/{conversation_id}/end
+  end_conversation_api_v1_flow_conversations__conversation_id__end_post
+- W POST /api/v1/flow-conversations/{conversation_id}/messages
+  send_message_api_v1_flow_conversations__conversation_id__messages_post
+- R GET /api/v1/flow-conversations/{conversation_id}/runtime
+  runtime_poll_api_v1_flow_conversations__conversation_id__runtime_get
+- W POST /api/v1/flow-conversations/{conversation_id}/runtime
+  runtime_update_api_v1_flow_conversations__conversation_id__runtime_post
+- R GET /api/v1/flow-conversations/{conversation_id}/turns
+  conversation_turns_api_v1_flow_conversations__conversation_id__turns_get
+- R GET /api/v1/flow-executions/{execution_id}/lifecycle
+  get_execution_lifecycle_api_v1_flow_executions__execution_id__lifecycle_get
+- R GET /api/v1/flow-governor
+  read_flow_governor_api_v1_flow_governor_get
+- P PUT /api/v1/flow-governor
+  replace_flow_governor_api_v1_flow_governor_put
+- R POST /api/v1/flow-governor/evaluate
+  evaluate_flow_governor_api_v1_flow_governor_evaluate_post
+- R GET /api/v1/flow-governor/flows
+  list_participants_api_v1_flow_governor_flows_get
+- R GET /api/v1/flow-governor/flows/count
+  count_participants_api_v1_flow_governor_flows_count_get
+- R GET /api/v1/flows
+  read_flows_api_v1_flows_get
+- R GET /api/v1/flows/new/choices
+  flow_creation_choices_api_v1_flows_new_choices_get
+- R GET /api/v1/flows/creation/{request_id}
+  read_flow_creation_api_v1_flows_creation__request_id__get
+- R POST /api/v1/flows/creation/preview
+  preview_flow_creation_api_v1_flows_creation_preview_post
+- W POST /api/v1/flows/creation
+  confirm_flow_creation_api_v1_flows_creation_post
+- W POST /api/v1/flows
+  create_flow_api_v1_flows_post
+- W DELETE /api/v1/flows/{flow_id}
+  delete_flow_api_v1_flows__flow_id__delete
+- R GET /api/v1/flows/{flow_id}
+  read_flow_api_v1_flows__flow_id__get
+- W PUT /api/v1/flows/{flow_id}
+  update_flow_api_v1_flows__flow_id__put
+- W POST /api/v1/flows/{flow_id}/apply-preset
+  apply_preset_to_flow_api_v1_flows__flow_id__apply_preset_post
+- W POST /api/v1/flows/{flow_id}/apply-preset-update
+  apply_preset_update_api_v1_flows__flow_id__apply_preset_update_post
+- R GET /api/v1/flows/{flow_id}/ci-health
+  get_flow_ci_health_api_v1_flows__flow_id__ci_health_get
+- W POST /api/v1/flows/{flow_id}/conversations
+  start_conversation_api_v1_flows__flow_id__conversations_post
+- W POST /api/v1/flows/{flow_id}/dismiss-preset-update
+  dismiss_preset_update_api_v1_flows__flow_id__dismiss_preset_update_post
+- R POST /api/v1/flows/{flow_id}/edit-preview
+  preview_flow_edit_api_v1_flows__flow_id__edit_preview_post
+- R GET /api/v1/flows/{flow_id}/gateway-usage/summary
+  get_flow_gateway_usage_summary_api_v1_flows__flow_id__gateway_usage_summary_get
+- R POST /api/v1/flows/{flow_id}/precheck/evaluate
+  evaluate_flow_precheck_api_v1_flows__flow_id__precheck_evaluate_post
+- H GET /api/v1/flows/{flow_id}/review-grant
+  get_review_grant_api_v1_flows__flow_id__review_grant_get
+- H PUT /api/v1/flows/{flow_id}/review-grant
+  set_review_grant_api_v1_flows__flow_id__review_grant_put
+- R GET /api/v1/flows/{flow_id}/state
+  list_flow_state_api_v1_flows__flow_id__state_get
+- W DELETE /api/v1/flows/{flow_id}/state/{key}
+  delete_flow_state_api_v1_flows__flow_id__state__key__delete
+- R GET /api/v1/flows/{flow_id}/state/{key}
+  get_flow_state_api_v1_flows__flow_id__state__key__get
+- W PUT /api/v1/flows/{flow_id}/state/{key}
+  put_flow_state_api_v1_flows__flow_id__state__key__put
+- W POST /api/v1/flows/{flow_id}/trigger
+  trigger_flow_execution_api_v1_flows__flow_id__trigger_post
+- P POST /api/v1/flows/{flow_id}/webhook-secret/rotate
+  rotate_flow_webhook_secret_api_v1_flows__flow_id__webhook_secret_rotate_post
+- R GET /api/v1/flows/batches/{batch_id}/executions
+  read_batch_executions_api_v1_flows_batches__batch_id__executions_get
+- R GET /api/v1/flows/executions
+  read_flow_executions_api_v1_flows_executions_get
+- R GET /api/v1/flows/executions/{execution_id}
+  read_flow_execution_api_v1_flows_executions__execution_id__get
+- W POST /api/v1/flows/executions/{execution_id}/cleanup
+  cleanup_flow_execution_api_v1_flows_executions__execution_id__cleanup_post
+- W POST /api/v1/flows/executions/{execution_id}/command
+  send_execution_command_api_v1_flows_executions__execution_id__command_post
+- R GET /api/v1/flows/executions/{execution_id}/continuation
+  preview_execution_continuation_api_v1_flows_executions__execution_id__continuation_get
+- W POST /api/v1/flows/executions/{execution_id}/continuation
+  adopt_execution_continuation_api_v1_flows_executions__execution_id__continuation_post
+- R GET /api/v1/flows/executions/{execution_id}/evidence
+  get_flow_execution_evidence_api_v1_flows_executions__execution_id__evidence_get
+- R GET /api/v1/flows/executions/{execution_id}/evidence-status
+  get_flow_execution_evidence_status_api_v1_flows_executions__execution_id__evidence_status_get
+- R GET /api/v1/flows/executions/{execution_id}/evidence/members
+  get_flow_execution_evidence_members_api_v1_flows_executions__execution_id__evidence_members_get
+- R GET /api/v1/flows/executions/{execution_id}/gateway-events
+  get_flow_execution_gateway_events_api_v1_flows_executions__execution_id__gateway_events_get
+- R GET /api/v1/flows/executions/{execution_id}/gateway-events/{event_id}
+  get_flow_execution_gateway_event_api_v1_flows_executions__execution_id__gateway_events__event_id__get
+- R GET /api/v1/flows/executions/{execution_id}/host-sessions
+  get_flow_execution_host_sessions_api_v1_flows_executions__execution_id__host_sessions_get
+- R GET /api/v1/flows/executions/{execution_id}/logs
+  get_flow_execution_logs_api_v1_flows_executions__execution_id__logs_get
+- R GET /api/v1/flows/executions/{execution_id}/metrics
+  get_flow_execution_metrics_api_v1_flows_executions__execution_id__metrics_get
+- R GET /api/v1/flows/executions/{execution_id}/outcome
+  get_execution_outcome_api_v1_flows_executions__execution_id__outcome_get
+- R GET /api/v1/flows/executions/{execution_id}/outcome/configurations/{revision}
+  get_execution_definition_api_v1_flows_executions__execution_id__outcome_configurations__revision__get
+- W POST /api/v1/flows/executions/{execution_id}/platform-review
+  publish_execution_platform_review_api_v1_flows_executions__execution_id__platform_review_post
+- W POST /api/v1/flows/executions/{execution_id}/recover-native-review
+  recover_native_review_execution_api_v1_flows_executions__execution_id__recover_native_review_post
+- W POST /api/v1/flows/executions/{execution_id}/refinalize
+  refinalize_flow_execution_api_v1_flows_executions__execution_id__refinalize_post
+- R GET /api/v1/flows/executions/{execution_id}/result
+  get_flow_execution_result_api_v1_flows_executions__execution_id__result_get
+- P POST /api/v1/flows/executions/{execution_id}/result-export
+  grant_execution_result_export_api_v1_flows_executions__execution_id__result_export_post
+- P DELETE /api/v1/flows/executions/{execution_id}/result-export/{grant_id}
+  revoke_execution_result_export_api_v1_flows_executions__execution_id__result_export__grant_id__delete
+- R GET /api/v1/flows/executions/{execution_id}/result-export/{grant_id}
+  get_execution_result_export_api_v1_flows_executions__execution_id__result_export__grant_id__get
+- W POST /api/v1/flows/executions/{execution_id}/retry
+  retry_flow_execution_api_v1_flows_executions__execution_id__retry_post
+- R GET /api/v1/flows/executions/{execution_id}/routing-receipt
+  get_execution_routing_receipt_api_v1_flows_executions__execution_id__routing_receipt_get
+- R GET /api/v1/flows/executions/{execution_id}/tool-evidence
+  get_execution_tool_evidence_api_v1_flows_executions__execution_id__tool_evidence_get
+- R GET /api/v1/flows/executions/{execution_id}/tree
+  read_execution_tree_api_v1_flows_executions__execution_id__tree_get
+- R GET /api/v1/flows/executions/{execution_id}/workspace
+  get_flow_execution_workspace_api_v1_flows_executions__execution_id__workspace_get
+- R GET /api/v1/flows/harness-options
+  get_flow_harness_options_api_v1_flows_harness_options_get
+- R GET /api/v1/flows/lookup
+  read_flow_choices_api_v1_flows_lookup_get
+- R GET /api/v1/flows/presets
+  read_presets_api_v1_flows_presets_get
+- W POST /api/v1/flows/presets/{flow_id}/clone
+  clone_preset_api_v1_flows_presets__flow_id__clone_post
+- R GET /api/v1/flows/presets/{preset_id}
+  read_preset_api_v1_flows_presets__preset_id__get
+- R GET /api/v1/flows/presets/summary
+  read_preset_summaries_api_v1_flows_presets_summary_get
+- W POST /api/v1/flows/run-preset
+  run_preset_api_v1_flows_run_preset_post
+- R POST /api/v1/flows/schedule/preview
+  preview_flow_schedule_api_v1_flows_schedule_preview_post
+- R GET /api/v1/flows/summary
+  read_flow_summaries_api_v1_flows_summary_get
+- R GET /api/v1/flows/count
+  read_flow_count_api_v1_flows_count_get
+- R GET /api/v1/flows/groups
+  read_flow_groups_api_v1_flows_groups_get
+- R GET /api/v1/flows/groups/{by}/{key}/flows
+  read_flow_group_members_api_v1_flows_groups__by___key__flows_get
+- P POST /api/v1/flows/{flow_id}/restore
+  restore_flow_api_v1_flows__flow_id__restore_post
+- P POST /api/v1/flows/{flow_id}/retire
+  retire_flow_api_v1_flows__flow_id__retire_post
+- R GET /api/v1/guide/me
+  read_guide_preference_api_v1_guide_me_get
+- W PATCH /api/v1/guide/me
+  update_guide_preference_api_v1_guide_me_patch
+- R GET /api/v1/invitations
+  list_invitations_api_v1_invitations_get
+- P POST /api/v1/invitations
+  create_invitation_api_v1_invitations_post
+- P DELETE /api/v1/invitations/{invitation_id}
+  cancel_invitation_api_v1_invitations__invitation_id__delete
+- R GET /api/v1/invitations/{invitation_id}
+  get_invitation_api_v1_invitations__invitation_id__get
+- P POST /api/v1/invitations/{invitation_id}/resend
+  resend_invitation_api_v1_invitations__invitation_id__resend_post
+- P POST /api/v1/invitations/accept
+  accept_invitation_api_v1_invitations_accept_post
+- H POST /api/v1/invitations/accept/existing
+  join_with_existing_account_api_v1_invitations_accept_existing_post
+- H POST /api/v1/invitations/accept/sso
+  accept_sso_invitation_api_v1_invitations_accept_sso_post
+- R GET /api/v1/invitations/public/{token}
+  get_invitation_info_api_v1_invitations_public__token__get
+- H POST /api/v1/invitations/reviewed/create
+  create_reviewed_invitation_api_v1_invitations_reviewed_create_post
+- R GET /api/v1/issues
+  list_issues_api_v1_issues_get
+- W POST /api/v1/issues
+  create_issue_api_v1_issues_post
+- R GET /api/v1/issues-count
+  get_issue_count_api_v1_issues_count_get
+- R GET /api/v1/issues/{issue_id}
+  get_issue_api_v1_issues__issue_id__get
+- W PUT /api/v1/issues/{issue_id}
+  update_issue_api_v1_issues__issue_id__put
+- R GET /api/v1/issues/{issue_id}/comments
+  list_issue_comments_api_v1_issues__issue_id__comments_get
+- W POST /api/v1/issues/{issue_id}/comments
+  add_issue_comment_api_v1_issues__issue_id__comments_post
+- R GET /api/v1/issues/{issue_id}/lifecycle
+  lifecycle_status_api_v1_issues__issue_id__lifecycle_get
+- W POST /api/v1/issues/{issue_id}/lifecycle/audit/reconcile
+  reconcile_audit_api_v1_issues__issue_id__lifecycle_audit_reconcile_post
+- W POST /api/v1/issues/{issue_id}/lifecycle/deployment/verify
+  verify_deployment_api_v1_issues__issue_id__lifecycle_deployment_verify_post
+- W POST /api/v1/issues/{issue_id}/lifecycle/pickup/reconcile
+  reconcile_pickup_api_v1_issues__issue_id__lifecycle_pickup_reconcile_post
+- W POST /api/v1/issues/{issue_id}/lifecycle/ready
+  ready_issue_api_v1_issues__issue_id__lifecycle_ready_post
+- W POST /api/v1/issues/{issue_id}/lifecycle/refine
+  refine_issue_api_v1_issues__issue_id__lifecycle_refine_post
+- R GET /api/v1/issues/search
+  search_issues_api_v1_issues_search_get
+- R GET /api/v1/mcp-servers
+  list_mcp_servers_api_v1_mcp_servers_get
+- P POST /api/v1/mcp-servers
+  create_mcp_server_api_v1_mcp_servers_post
+- P DELETE /api/v1/mcp-servers/{server_id}
+  delete_mcp_server_api_v1_mcp_servers__server_id__delete
+- R GET /api/v1/mcp-servers/{server_id}
+  get_mcp_server_api_v1_mcp_servers__server_id__get
+- P PUT /api/v1/mcp-servers/{server_id}
+  update_mcp_server_api_v1_mcp_servers__server_id__put
+- R GET /api/v1/mcp-servers/{server_id}/cases
+  read_server_cases_api_v1_mcp_servers__server_id__cases_get
+- P POST /api/v1/mcp-servers/{server_id}/impact
+  preview_server_change_api_v1_mcp_servers__server_id__impact_post
+- R GET /api/v1/mcp-servers/{server_id}/catalog-entry
+  get_mcp_server_catalog_entry_api_v1_mcp_servers__server_id__catalog_entry_get
+- H GET /api/v1/mcp-servers/{server_id}/oauth/authorize
+  mcp_server_oauth_authorize_api_v1_mcp_servers__server_id__oauth_authorize_get
+- P POST /api/v1/mcp-servers/{server_id}/oauth/authorize-token
+  create_mcp_oauth_authorize_token_api_v1_mcp_servers__server_id__oauth_authorize_token_post
+- P POST /api/v1/mcp-servers/{server_id}/oauth/disconnect
+  disconnect_mcp_oauth_api_v1_mcp_servers__server_id__oauth_disconnect_post
+- H PUT /api/v1/mcp-servers/{server_id}/reviewed
+  update_reviewed_mcp_server_api_v1_mcp_servers__server_id__reviewed_put
+- P POST /api/v1/mcp-servers/{server_id}/rule-suggestions
+  suggest_mcp_server_rules_api_v1_mcp_servers__server_id__rule_suggestions_post
+- P POST /api/v1/mcp-servers/{server_id}/rule-suggestions/save
+  save_mcp_server_suggested_rules_api_v1_mcp_servers__server_id__rule_suggestions_save_post
+- W POST /api/v1/mcp-servers/{server_id}/scan
+  scan_mcp_server_api_v1_mcp_servers__server_id__scan_post
+- P POST /api/v1/mcp-servers/{server_id}/starter-rules
+  apply_mcp_server_starter_rules_api_v1_mcp_servers__server_id__starter_rules_post
+- R GET /api/v1/mcp-servers/{server_id}/tools
+  list_mcp_server_tools_api_v1_mcp_servers__server_id__tools_get
+- R GET /api/v1/mcp-servers/catalog
+  list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
+- P POST /api/v1/mcp-servers/check
+  check_server_api_v1_mcp_servers_check_post
+- R GET /api/v1/mcp-servers/inventory
+  read_inventory_api_v1_mcp_servers_inventory_get
+- R GET /api/v1/mcp-servers/inventory/{tool_id}
+  read_tool_detail_api_v1_mcp_servers_inventory__tool_id__get
+- H GET /api/v1/mcp-servers/oauth/callback
+  mcp_server_oauth_callback_api_v1_mcp_servers_oauth_callback_get
+- R GET /api/v1/mcp-servers/oauth/client.json
+  mcp_oauth_client_metadata_api_v1_mcp_servers_oauth_client_json_get
+- P POST /api/v1/mcp-servers/probe-auth
+  probe_auth_api_v1_mcp_servers_probe_auth_post
+- H POST /api/v1/mcp-servers/reviewed/create
+  create_reviewed_mcp_server_api_v1_mcp_servers_reviewed_create_post
+- R GET /api/v1/me/effective-access
+  own_access_api_v1_me_effective_access_get
+- R GET /api/v1/notification-preferences/me
+  get_my_notification_preferences_api_v1_notification_preferences_me_get
+- W PUT /api/v1/notification-preferences/me
+  update_my_notification_preferences_api_v1_notification_preferences_me_put
+- P DELETE /api/v1/notification-preferences/me/device/{token}
+  unregister_mobile_device_api_v1_notification_preferences_me_device__token__delete
+- P GET /api/v1/notification-preferences/me/qr-code
+  get_registration_qr_code_api_v1_notification_preferences_me_qr_code_get
+- P POST /api/v1/notification-preferences/me/register-device
+  register_mobile_device_api_v1_notification_preferences_me_register_device_post
+- W POST /api/v1/notification-preferences/me/test-push
+  send_test_push_notification_api_v1_notification_preferences_me_test_push_post
+- P POST /api/v1/notification-preferences/register-via-token
+  register_device_via_token_api_v1_notification_preferences_register_via_token_post
+- R GET /api/v1/operator-notes
+  list_operator_notes_api_v1_operator_notes_get
+- W POST /api/v1/operator-notes
+  create_operator_note_api_v1_operator_notes_post
+- R GET /api/v1/operator-notes/{note_id}
+  get_operator_note_api_v1_operator_notes__note_id__get
+- W POST /api/v1/operator-notes/{note_id}/cancel
+  cancel_operator_note_api_v1_operator_notes__note_id__cancel_post
+- R GET /api/v1/operator-notes/session-targets
+  list_operator_note_session_targets_api_v1_operator_notes_session_targets_get
+- R GET /api/v1/operator/accounts/{account_id}/health
+  get_account_health_api_v1_operator_accounts__account_id__health_get
+- R GET /api/v1/organizations
+  list_organizations_api_v1_organizations_get
+- P POST /api/v1/organizations
+  create_organization_api_v1_organizations_post
+- P DELETE /api/v1/organizations/{organization_id}
+  delete_organization_api_v1_organizations__organization_id__delete
+- R GET /api/v1/organizations/{organization_id}
+  get_organization_api_v1_organizations__organization_id__get
+- P PUT /api/v1/organizations/{organization_id}
+  update_organization_api_v1_organizations__organization_id__put
+- R GET /api/v1/organizations/{organization_id}/projects
+  list_organization_projects_api_v1_organizations__organization_id__projects_get
+- R GET /api/v1/organizations/{organization_id}/projects/{identifier}
+  get_project_by_identifier_api_v1_organizations__organization_id__projects__identifier__get
+- R GET /api/v1/organizations/by-identifier/{identifier}
+  get_organization_by_identifier_api_v1_organizations_by_identifier__identifier__get
+- R GET /api/v1/outcomes/definitions
+  list_outcome_definitions_api_v1_outcomes_definitions_get
+- W POST /api/v1/outcomes/definitions
+  create_outcome_definition_api_v1_outcomes_definitions_post
+- W DELETE /api/v1/outcomes/definitions/{definition_id}
+  delete_outcome_definition_api_v1_outcomes_definitions__definition_id__delete
+- W PATCH /api/v1/outcomes/definitions/{definition_id}
+  update_outcome_definition_api_v1_outcomes_definitions__definition_id__patch
+- R GET /api/v1/outcomes/definitions/draft
+  draft_outcome_definition_api_v1_outcomes_definitions_draft_get
+- R GET /api/v1/overview/bootstrap
+  overview_bootstrap_api_v1_overview_bootstrap_get
+- R GET /api/v1/overview/pulse
+  read_overview_pulse_api_v1_overview_pulse_get
+- R GET /api/v1/overview/shell
+  overview_shell_api_v1_overview_shell_get
+- R GET /api/v1/people
+  list_people_api_v1_people_get
+- R GET /api/v1/person-access/{member_id}
+  person_api_v1_person_access__member_id__get
+- R GET /api/v1/person-access/{member_id}/activity
+  activity_api_v1_person_access__member_id__activity_get
+- R GET /api/v1/policies/access-directory
+  access_directory_api_v1_policies_access_directory_get
+- R POST /api/v1/policies/access-preview
+  preview_access_rule_api_v1_policies_access_preview_post
+- P POST /api/v1/policies/apply-reviewed
+  apply_reviewed_api_v1_policies_apply_reviewed_post
+- P POST /api/v1/policies/classifiers/{name}/test
+  test_policy_classifier_api_v1_policies_classifiers__name__test_post
+- P POST /api/v1/policies/classifiers/eval/report
+  classifier_eval_report_api_v1_policies_classifiers_eval_report_post
+- R GET /api/v1/policies/classifiers/status
+  get_classifier_status_api_v1_policies_classifiers_status_get
+- R GET /api/v1/policies/current
+  current_file_api_v1_policies_current_get
+- R POST /api/v1/policies/diff
+  diff_policy_api_v1_policies_diff_post
+- R POST /api/v1/policies/evaluate
+  evaluate_policy_sample_api_v1_policies_evaluate_post
+- R GET /api/v1/policies/export
+  export_policy_api_v1_policies_export_get
+- P POST /api/v1/policies/generate
+  generate_policy_api_v1_policies_generate_post
+- P POST /api/v1/policies/generate-from-audit
+  generate_policy_from_audit_api_v1_policies_generate_from_audit_post
+- R GET /api/v1/policies/history
+  history_directory_api_v1_policies_history_get
+- R GET /api/v1/policies/model-io-rules
+  list_model_io_rules_api_v1_policies_model_io_rules_get
+- P POST /api/v1/policies/model-io-rules
+  create_model_io_rule_api_v1_policies_model_io_rules_post
+- P DELETE /api/v1/policies/model-io-rules/{rule_id}
+  remove_model_io_rule_api_v1_policies_model_io_rules__rule_id__delete
+- P PATCH /api/v1/policies/model-io-rules/{rule_id}
+  patch_model_io_rule_api_v1_policies_model_io_rules__rule_id__patch
+- P PUT /api/v1/policies/model-io-rules/{rule_id}
+  update_model_io_rule_api_v1_policies_model_io_rules__rule_id__put
+- R GET /api/v1/policies/notices/blocks
+  get_policy_blocks_api_v1_policies_notices_blocks_get
+- R GET /api/v1/policies/notices/summary
+  get_policy_notice_summary_api_v1_policies_notices_summary_get
+- H GET /api/v1/policies/proposals
+  pending_api_v1_policies_proposals_get
+- H POST /api/v1/policies/proposals
+  propose_api_v1_policies_proposals_post
+- H POST /api/v1/policies/proposals/{pid}/apply
+  apply_api_v1_policies_proposals__pid__apply_post
+- H POST /api/v1/policies/proposals/{pid}/decline
+  decline_api_v1_policies_proposals__pid__decline_post
+- P POST /api/v1/policies/prune-plan
+  preview_pruning_api_v1_policies_prune_plan_post
+- R POST /api/v1/policies/review
+  review_policy_api_v1_policies_review_post
+- R GET /api/v1/policies/schema
+  get_policy_schema_api_v1_policies_schema_get
+- P POST /api/v1/policies/sensitive-data/apply-to-stored
+  sensitive_data_apply_to_stored_api_v1_policies_sensitive_data_apply_to_stored_post
+- R GET /api/v1/policies/sensitive-data/directory
+  data_directory_api_v1_policies_sensitive_data_directory_get
+- R POST /api/v1/policies/sensitive-data/hash-check
+  sensitive_data_hash_check_api_v1_policies_sensitive_data_hash_check_post
+- R POST /api/v1/policies/sensitive-data/test
+  test_sensitive_data_detectors_api_v1_policies_sensitive_data_test_post
+- R GET /api/v1/policies/sensitive-data/types
+  list_sensitive_data_types_api_v1_policies_sensitive_data_types_get
+- P POST /api/v1/policies/upload
+  upload_policy_api_v1_policies_upload_post
+- R POST /api/v1/policies/validate
+  validate_policy_api_v1_policies_validate_post
+- R GET /api/v1/policies/versions
+  list_policy_versions_api_v1_policies_versions_get
+- P POST /api/v1/policies/versions
+  create_policy_version_api_v1_policies_versions_post
+- P DELETE /api/v1/policies/versions/{version_id}
+  delete_policy_version_api_v1_policies_versions__version_id__delete
+- R GET /api/v1/policies/versions/{version_id}
+  get_policy_version_api_v1_policies_versions__version_id__get
+- P POST /api/v1/policies/versions/{version_id}/rollback
+  rollback_to_version_api_v1_policies_versions__version_id__rollback_post
+- P DELETE /api/v1/policies/versions/{version_id}/tag
+  remove_version_tag_api_v1_policies_versions__version_id__tag_delete
+- P PUT /api/v1/policies/versions/{version_id}/tag
+  update_version_tag_api_v1_policies_versions__version_id__tag_put
+- P POST /api/v1/policies/versions/prune
+  prune_policy_versions_api_v1_policies_versions_prune_post
+- P POST /api/v1/private/webhooks/{tracker_type}/{organization_id}
+  receive_webhook_api_v1_private_webhooks__tracker_type___organization_id__post
+- R GET /api/v1/projects
+  list_projects_api_v1_projects_get
+- P POST /api/v1/projects
+  create_project_api_v1_projects_post
+- P DELETE /api/v1/projects/{project_id}
+  delete_project_api_v1_projects__project_id__delete
+- R GET /api/v1/projects/{project_id}
+  get_project_api_v1_projects__project_id__get
+- P PUT /api/v1/projects/{project_id}
+  update_project_api_v1_projects__project_id__put
+- R GET /api/v1/projects/{project_id}/pull-requests
+  list_project_pull_requests_api_v1_projects__project_id__pull_requests_get
+- P DELETE /api/v1/projects/{project_id}/readiness-policy
+  disable_readiness_policy_api_v1_projects__project_id__readiness_policy_delete
+- R GET /api/v1/projects/{project_id}/readiness-policy
+  get_readiness_policy_api_v1_projects__project_id__readiness_policy_get
+- P PUT /api/v1/projects/{project_id}/readiness-policy
+  put_readiness_policy_api_v1_projects__project_id__readiness_policy_put
+- P POST /api/v1/projects/{project_id}/refresh
+  refresh_project_repository_api_v1_projects__project_id__refresh_post
+- R GET /api/v1/projects/{project_id}/reviewer-week
+  get_reviewer_week_api_v1_projects__project_id__reviewer_week_get
+- H POST /api/v1/projects/{project_id}/transfer
+  transfer_project_api_v1_projects__project_id__transfer_post
+- R GET /api/v1/projects/discovery
+  get_project_discovery_api_v1_projects_discovery_get
+- P POST /api/v1/projects/test-connection
+  test_project_connection_api_v1_projects_test_connection_post
+- H POST /api/v1/retention/evidence/jobs
+  create_evidence_api_v1_retention_evidence_jobs_post
+- H DELETE /api/v1/retention/evidence/jobs/{job_id}
+  cancel_evidence_api_v1_retention_evidence_jobs__job_id__delete
+- H POST /api/v1/retention/evidence/jobs/{job_id}/download
+  download_evidence_api_v1_retention_evidence_jobs__job_id__download_post
+- R POST /api/v1/retention/evidence/preview
+  preview_evidence_api_v1_retention_evidence_preview_post
+- W POST /api/v1/retention/exports
+  create_period_export_api_v1_retention_exports_post
+- R GET /api/v1/retention/holds/count
+  hold_count_api_v1_retention_holds_count_get
+- R GET /api/v1/retention/holds
+  list_legal_holds_api_v1_retention_holds_get
+- P POST /api/v1/retention/holds
+  create_legal_hold_api_v1_retention_holds_post
+- P POST /api/v1/retention/holds/{hold_id}/release
+  release_legal_hold_api_v1_retention_holds__hold_id__release_post
+- R GET /api/v1/retention/purge-preview
+  preview_retention_purge_api_v1_retention_purge_preview_get
+- R POST /api/v1/retention/purge-preview
+  preview_proposed_retention_api_v1_retention_purge_preview_post
+- R GET /api/v1/retention/settings
+  get_retention_settings_api_v1_retention_settings_get
+- P PUT /api/v1/retention/settings
+  update_retention_settings_api_v1_retention_settings_put
+- R GET /api/v1/runner-flow-grants
+  list_my_runner_flow_grants_api_v1_runner_flow_grants_get
+- P DELETE /api/v1/runner-flow-grants/{grant_id}
+  revoke_runner_flow_grant_api_v1_runner_flow_grants__grant_id__delete
+- R GET /api/v1/runner-notices
+  runner_owner_notices_api_v1_runner_notices_get
+- W POST /api/v1/runner-sessions/{session_id}/stop
+  stop_runner_session_api_v1_runner_sessions__session_id__stop_post
+- W POST /api/v1/runner-sessions/{session_id}/turns
+  send_runner_session_turn_api_v1_runner_sessions__session_id__turns_post
+- R GET /api/v1/runners
+  list_runners_api_v1_runners_get
+- P DELETE /api/v1/runners/{runner_id}
+  delete_runner_api_v1_runners__runner_id__delete
+- R GET /api/v1/runners/{runner_id}
+  get_runner_api_v1_runners__runner_id__get
+- P PATCH /api/v1/runners/{runner_id}/concurrency
+  update_runner_concurrency_api_v1_runners__runner_id__concurrency_patch
+- P PATCH /api/v1/runners/{runner_id}/consent
+  update_runner_consent_api_v1_runners__runner_id__consent_patch
+- R GET /api/v1/runners/{runner_id}/discovery-policy
+  get_runner_discovery_configuration_api_v1_runners__runner_id__discovery_policy_get
+- P POST /api/v1/runners/{runner_id}/discovery-reports
+  create_runner_discovery_report_api_v1_runners__runner_id__discovery_reports_post
+- P POST /api/v1/runners/{runner_id}/extension-content
+  upload_runner_content_api_v1_runners__runner_id__extension_content_post
+- P POST /api/v1/runners/{runner_id}/extension-content/missing
+  query_runner_content_api_v1_runners__runner_id__extension_content_missing_post
+- P POST /api/v1/runners/{runner_id}/extension-enforcement/deliveries
+  report_runner_delivery_api_v1_runners__runner_id__extension_enforcement_deliveries_post
+- R GET /api/v1/runners/{runner_id}/extension-enforcement/device-overlay
+  runner_device_overlay_api_v1_runners__runner_id__extension_enforcement_device_overlay_get
+- R GET /api/v1/runners/{runner_id}/flow-grants
+  list_runner_flow_grants_api_v1_runners__runner_id__flow_grants_get
+- P POST /api/v1/runners/{runner_id}/flow-grants
+  create_runner_flow_grant_api_v1_runners__runner_id__flow_grants_post
+- P POST /api/v1/runners/{runner_id}/models
+  register_runner_model_api_v1_runners__runner_id__models_post
+- W PATCH /api/v1/runners/{runner_id}/scheduling
+  update_runner_scheduling_api_v1_runners__runner_id__scheduling_patch
+- R GET /api/v1/runners/{runner_id}/session-options
+  get_runner_session_options_api_v1_runners__runner_id__session_options_get
+- R GET /api/v1/runners/{runner_id}/sessions
+  list_runner_sessions_api_v1_runners__runner_id__sessions_get
+- W POST /api/v1/runners/{runner_id}/sessions
+  start_runner_session_api_v1_runners__runner_id__sessions_post
+- P POST /api/v1/runners/{runner_id}/token
+  rotate_runner_token_api_v1_runners__runner_id__token_post
+- R GET /api/v1/runners/fleet-summary
+  runner_fleet_summary_api_v1_runners_fleet_summary_get
+- P POST /api/v1/runners/register
+  register_runner_api_v1_runners_register_post
+- R GET /api/v1/runners/count
+  read_runner_count_api_v1_runners_count_get
+- R GET /api/v1/runners/groups
+  read_runner_groups_api_v1_runners_groups_get
+- R GET /api/v1/runners/groups/{by}/{key}/runners
+  read_runner_group_members_api_v1_runners_groups__by___key__runners_get
+- R GET /api/v1/runners/{runner_id}/impact
+  read_runner_impact_api_v1_runners__runner_id__impact_get
+- P POST /api/v1/runners/{runner_id}/retire
+  retire_runner_api_v1_runners__runner_id__retire_post
+- R GET /api/v1/runs/count
+  read_run_count_api_v1_runs_count_get
+- R GET /api/v1/runs/groups
+  read_run_groups_api_v1_runs_groups_get
+- R GET /api/v1/runs/groups/{by}/{key}/count
+  read_run_group_count_api_v1_runs_groups__by___key__count_get
+- R GET /api/v1/runs/groups/{by}/{key}/runs
+  read_run_group_members_api_v1_runs_groups__by___key__runs_get
+- R GET /api/v1/runtime-sessions
+  list_account_runtime_sessions_api_v1_runtime_sessions_get
+- R POST /api/v1/runtime-sessions
+  search_account_runtime_session_identity_api_v1_runtime_sessions_post
+- R GET /api/v1/runtime-sessions/{runtime_session_id}
+  get_account_runtime_session_detail_api_v1_runtime_sessions__runtime_session_id__get
+- W PATCH /api/v1/runtime-sessions/{runtime_session_id}
+  update_account_runtime_session_api_v1_runtime_sessions__runtime_session_id__patch
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/activity
+  get_account_session_activity_timeline_api_v1_runtime_sessions__runtime_session_id__activity_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/artifacts
+  list_runtime_session_artifacts_api_v1_runtime_sessions__runtime_session_id__artifacts_get
+- W POST /api/v1/runtime-sessions/{runtime_session_id}/artifacts
+  deposit_runtime_session_artifact_api_v1_runtime_sessions__runtime_session_id__artifacts_post
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}
+  get_account_session_artifact_api_v1_runtime_sessions__runtime_session_id__artifacts__artifact_id__get
+- H POST /api/v1/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}/download
+  download_record_file_api_v1_runtime_sessions__runtime_session_id__artifacts__artifact_id__download_post
+- W PATCH /api/v1/runtime-sessions/{runtime_session_id}/artifacts/{artifact_id}/media-timing
+  update_artifact_media_timing_api_v1_runtime_sessions__runtime_session_id__artifacts__artifact_id__media_timing_patch
+- W POST /api/v1/runtime-sessions/{runtime_session_id}/browser-steps
+  ingest_runtime_session_browser_steps_api_v1_runtime_sessions__runtime_session_id__browser_steps_post
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/control
+  get_runtime_session_control_mode_api_v1_runtime_sessions__runtime_session_id__control_get
+- P PUT /api/v1/runtime-sessions/{runtime_session_id}/desktop-endpoint
+  set_runtime_session_desktop_endpoint_api_v1_runtime_sessions__runtime_session_id__desktop_endpoint_put
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/gateway-events
+  get_account_runtime_session_gateway_events_api_v1_runtime_sessions__runtime_session_id__gateway_events_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/gateway-events/{activity_id}
+  get_account_runtime_session_gateway_event_detail_api_v1_runtime_sessions__runtime_session_id__gateway_events__activity_id__get
+- W POST /api/v1/runtime-sessions/{runtime_session_id}/gateway-events/{activity_id}/summary
+  summarize_account_runtime_session_gateway_event_api_v1_runtime_sessions__runtime_session_id__gateway_events__activity_id__summary_post
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/interactions
+  get_account_session_interactions_api_v1_runtime_sessions__runtime_session_id__interactions_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/media-sync
+  get_session_media_sync_api_v1_runtime_sessions__runtime_session_id__media_sync_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/progress
+  get_session_progress_api_v1_runtime_sessions__runtime_session_id__progress_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/requests
+  list_account_runtime_session_requests_api_v1_runtime_sessions__runtime_session_id__requests_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/similar
+  similar_runtime_sessions_api_v1_runtime_sessions__runtime_session_id__similar_get
+- W POST /api/v1/runtime-sessions/{runtime_session_id}/summaries
+  summarize_account_runtime_session_api_v1_runtime_sessions__runtime_session_id__summaries_post
+- W POST /api/v1/runtime-sessions/{session_id}/stop
+  stop_spawn_api_v1_runtime_sessions__session_id__stop_post
+- R GET /api/v1/runtime-sessions/{session_id}/tree
+  read_tree_api_v1_runtime_sessions__session_id__tree_get
+- R GET /api/v1/runtime-sessions/{runtime_session_id}/turns
+  runtime_turns_api_v1_runtime_sessions__runtime_session_id__turns_get
+- R POST /api/v1/runtime-sessions/find
+  find_runtime_sessions_api_v1_runtime_sessions_find_post
+- P GET /api/v1/runtime-sessions/resolve
+  resolve_runtime_session_api_v1_runtime_sessions_resolve_get
+- R POST /api/v1/runtime-sessions/search
+  search_runtime_sessions_api_v1_runtime_sessions_search_post
+- R GET /api/v1/runtime-sessions/search/saved
+  list_saved_session_searches_api_v1_runtime_sessions_search_saved_get
+- W POST /api/v1/runtime-sessions/search/saved
+  create_saved_session_search_api_v1_runtime_sessions_search_saved_post
+- W DELETE /api/v1/runtime-sessions/search/saved/{saved_search_id}
+  delete_saved_session_search_api_v1_runtime_sessions_search_saved__saved_search_id__delete
+- R GET /api/v1/runtime-sessions/search/saved/{saved_search_id}
+  get_saved_session_search_api_v1_runtime_sessions_search_saved__saved_search_id__get
+- W PATCH /api/v1/runtime-sessions/search/saved/{saved_search_id}
+  update_saved_session_search_api_v1_runtime_sessions_search_saved__saved_search_id__patch
+- R POST /api/v1/runtime-sessions/search/saved/{saved_search_id}/run
+  run_saved_session_search_api_v1_runtime_sessions_search_saved__saved_search_id__run_post
+- P GET /api/v1/runtime-sessions/settings/embedding
+  read_session_embedding_setting_api_v1_runtime_sessions_settings_embedding_get
+- P PUT /api/v1/runtime-sessions/settings/embedding
+  update_session_embedding_setting_api_v1_runtime_sessions_settings_embedding_put
+- R GET /api/v1/runtime-sessions/workers/results
+  list_worker_results_api_v1_runtime_sessions_workers_results_get
+- R GET /api/v1/search
+  search_all_api_v1_search_get
+- R GET /api/v1/security-maintenance/items
+  list_items_api_v1_security_maintenance_items_get
+- R GET /api/v1/security-maintenance/items/{item_id}
+  get_item_api_v1_security_maintenance_items__item_id__get
+- H POST /api/v1/security-maintenance/items/{item_id}/approve
+  approve_item_api_v1_security_maintenance_items__item_id__approve_post
+- W POST /api/v1/security-maintenance/items/{item_id}/build
+  submit_rebuilt_inputs_api_v1_security_maintenance_items__item_id__build_post
+- R GET /api/v1/security-maintenance/items/{item_id}/decisions
+  list_decisions_api_v1_security_maintenance_items__item_id__decisions_get
+- H POST /api/v1/security-maintenance/items/{item_id}/deny
+  deny_item_api_v1_security_maintenance_items__item_id__deny_post
+- W POST /api/v1/security-maintenance/items/{item_id}/escalate
+  escalate_item_api_v1_security_maintenance_items__item_id__escalate_post
+- W POST /api/v1/security-maintenance/items/{item_id}/resume
+  resume_item_api_v1_security_maintenance_items__item_id__resume_post
+- R GET /api/v1/security-maintenance/releases
+  list_releases_api_v1_security_maintenance_releases_get
+- W POST /api/v1/security-maintenance/releases
+  create_release_api_v1_security_maintenance_releases_post
+- R GET /api/v1/security-maintenance/releases/{release_id}
+  get_release_api_v1_security_maintenance_releases__release_id__get
+- W PATCH /api/v1/security-maintenance/releases/{release_id}
+  update_release_api_v1_security_maintenance_releases__release_id__patch
+- P POST /api/v1/security-maintenance/releases/{release_id}/baseline
+  accept_baseline_api_v1_security_maintenance_releases__release_id__baseline_post
+- W POST /api/v1/security-maintenance/releases/{release_id}/baseline/audit
+  schedule_baseline_audit_api_v1_security_maintenance_releases__release_id__baseline_audit_post
+- W POST /api/v1/security-maintenance/scans
+  ingest_scan_api_v1_security_maintenance_scans_post
+- P POST /api/v1/security-screen/score
+  score_screened_content_api_v1_security_screen_score_post
+- R POST /api/v1/sessions/query
+  query_sessions_api_v1_sessions_query_post
+- R GET /api/v1/sessions/resolve
+  resolve_session_api_v1_sessions_resolve_get
+- R GET /api/v1/signing/keys
+  list_signing_keys_api_v1_signing_keys_get
+- P POST /api/v1/signing/keys/rotate
+  rotate_signing_key_api_v1_signing_keys_rotate_post
+- R GET /api/v1/team-directory
+  teams_api_v1_team_directory_get
+- R GET /api/v1/teams
+  list_teams_api_v1_teams_get
+- P POST /api/v1/teams
+  create_team_api_v1_teams_post
+- P DELETE /api/v1/teams/{team_id}
+  delete_team_api_v1_teams__team_id__delete
+- R GET /api/v1/teams/{team_id}
+  get_team_api_v1_teams__team_id__get
+- P PATCH /api/v1/teams/{team_id}
+  update_team_api_v1_teams__team_id__patch
+- R GET /api/v1/teams/{team_id}/members
+  get_team_members_api_v1_teams__team_id__members_get
+- P POST /api/v1/teams/{team_id}/members
+  add_team_member_api_v1_teams__team_id__members_post
+- P DELETE /api/v1/teams/{team_id}/members/{user_id}
+  remove_team_member_api_v1_teams__team_id__members__user_id__delete
+- P PATCH /api/v1/teams/{team_id}/members/{user_id}
+  update_team_member_api_v1_teams__team_id__members__user_id__patch
+- R GET /api/v1/teams/{team_id}/review
+  review_team_api_v1_teams__team_id__review_get
+- P POST /api/v1/telemetry/otlp/v1/logs
+  export_logs_api_v1_telemetry_otlp_v1_logs_post
+- P POST /api/v1/telemetry/otlp/v1/metrics
+  export_metrics_api_v1_telemetry_otlp_v1_metrics_post
+- P POST /api/v1/telemetry/otlp/v1/traces
+  export_traces_api_v1_telemetry_otlp_v1_traces_post
+- P POST /api/v1/tool-configurations
+  create_tool_configuration_api_v1_tool_configurations_post
+- P DELETE /api/v1/tool-configurations/{config_id}
+  delete_tool_configuration_api_v1_tool_configurations__config_id__delete
+- R GET /api/v1/tool-configurations/{config_id}
+  get_tool_configuration_api_v1_tool_configurations__config_id__get
+- P PUT /api/v1/tool-configurations/{config_id}
+  update_tool_configuration_api_v1_tool_configurations__config_id__put
+- R GET /api/v1/tool-configurations/{config_id}/access-rules
+  list_access_rules_api_v1_tool_configurations__config_id__access_rules_get
+- P POST /api/v1/tool-configurations/{config_id}/access-rules
+  create_access_rule_api_v1_tool_configurations__config_id__access_rules_post
+- P PUT /api/v1/tool-configurations/{config_id}/access-rules/order
+  reorder_access_rules_api_v1_tool_configurations__config_id__access_rules_order_put
+- P DELETE /api/v1/tool-configurations/{config_id}/approval-condition
+  delete_tool_approval_condition_api_v1_tool_configurations__config_id__approval_condition_delete
+- R GET /api/v1/tool-configurations/{config_id}/approval-condition
+  get_tool_approval_condition_api_v1_tool_configurations__config_id__approval_condition_get
+- P PUT /api/v1/tool-configurations/{config_id}/approval-condition
+  create_or_update_tool_approval_condition_api_v1_tool_configurations__config_id__approval_condition_put
+- R POST /api/v1/tool-configurations/{config_id}/approval-condition/test
+  test_approval_condition_api_v1_tool_configurations__config_id__approval_condition_test_post
+- P PUT /api/v1/tool-configurations/{config_id}/condition
+  update_tool_approval_condition_api_v1_tool_configurations__config_id__condition_put
+- R GET /api/v1/tool-sets
+  list_sets_api_v1_tool_sets_get
+- P POST /api/v1/tool-sets
+  create_set_api_v1_tool_sets_post
+- P DELETE /api/v1/tool-sets/{set_id}
+  delete_set_api_v1_tool_sets__set_id__delete
+- P PUT /api/v1/tool-sets/{set_id}
+  replace_set_api_v1_tool_sets__set_id__put
+- R GET /api/v1/tool-sets/builtins
+  builtin_choices_api_v1_tool_sets_builtins_get
+- R GET /api/v1/tool-sets/directory
+  directory_api_v1_tool_sets_directory_get
+- R POST /api/v1/tool-sets/projection
+  projection_api_v1_tool_sets_projection_post
+- R POST /api/v1/tool-sets/review
+  review_api_v1_tool_sets_review_post
+- R GET /api/v1/tool-sets/mine
+  member_access_api_v1_tool_sets_mine_get
+- R GET /api/v1/tool-sets/selection/{set_id}
+  selection_api_v1_tool_sets_selection__set_id__get
+- R GET /api/v1/tool-sets/callers
+  list_callers_api_v1_tool_sets_callers_get
+- P PUT /api/v1/tool-sets/clients/{user_id}/{client_id}
+  bind_client_api_v1_tool_sets_clients__user_id___client_id__put
+- P PUT /api/v1/tool-sets/keys/{key_id}
+  bind_key_api_v1_tool_sets_keys__key_id__put
+- P PUT /api/v1/tool-sets/principals/{kind}/{subject_id}
+  bind_principal_api_v1_tool_sets_principals__kind___subject_id__put
+- R GET /api/v1/tools
+  list_all_tools_api_v1_tools_get
+- P POST /api/v1/tools/{tool_name}/exec
+  execute_tool_api_v1_tools__tool_name__exec_post
+- R GET /api/v1/tools/presets/destructive-shell
+  get_destructive_shell_preset_api_v1_tools_presets_destructive_shell_get
+- P POST /api/v1/tools/presets/destructive-shell
+  apply_destructive_shell_preset_api_v1_tools_presets_destructive_shell_post
+- R GET /api/v1/tools/recent-calls
+  list_recent_tool_calls_api_v1_tools_recent_calls_get
+- R GET /api/v1/tools/registry
+  list_registry_api_v1_tools_registry_get
+- R GET /api/v1/tools/registry/directory
+  registry_directory_api_v1_tools_registry_directory_get
+- H POST /api/v1/tools/registry/{entry_id}/decision
+  decide_registry_api_v1_tools_registry__entry_id__decision_post
+- R GET /api/v1/tools/rules
+  list_tool_rules_api_v1_tools_rules_get
+- R GET /api/v1/tools/stats
+  get_tool_usage_stats_api_v1_tools_stats_get
+- R GET /api/v1/tools/summary
+  list_tool_summaries_api_v1_tools_summary_get
+- R GET /api/v1/trackers
+  list_trackers_api_v1_trackers_get
+- P POST /api/v1/trackers
+  register_tracker_api_v1_trackers_post
+- P DELETE /api/v1/trackers/{tracker_id}
+  delete_tracker_api_v1_trackers__tracker_id__delete
+- R GET /api/v1/trackers/{tracker_id}
+  get_tracker_api_v1_trackers__tracker_id__get
+- P PUT /api/v1/trackers/{tracker_id}
+  update_tracker_api_v1_trackers__tracker_id__put
+- R GET /api/v1/trackers/{tracker_id}/azure-devops/webhook
+  get_azure_devops_webhook_status_api_v1_trackers__tracker_id__azure_devops_webhook_get
+- P POST /api/v1/trackers/{tracker_id}/azure-devops/webhook/register
+  register_azure_devops_webhook_api_v1_trackers__tracker_id__azure_devops_webhook_register_post
+- P POST /api/v1/trackers/{tracker_id}/azure-devops/webhook/secret
+  rotate_azure_devops_webhook_secret_api_v1_trackers__tracker_id__azure_devops_webhook_secret_post
+- R GET /api/v1/trackers/{tracker_id}/bitbucket-dc/webhook
+  get_bitbucket_dc_webhook_status_api_v1_trackers__tracker_id__bitbucket_dc_webhook_get
+- P POST /api/v1/trackers/{tracker_id}/bitbucket-dc/webhook/register
+  register_bitbucket_dc_webhook_api_v1_trackers__tracker_id__bitbucket_dc_webhook_register_post
+- P POST /api/v1/trackers/{tracker_id}/bitbucket-dc/webhook/secret
+  rotate_bitbucket_dc_webhook_secret_api_v1_trackers__tracker_id__bitbucket_dc_webhook_secret_post
+- W POST /api/v1/trackers/{tracker_id}/sync
+  sync_tracker_api_v1_trackers__tracker_id__sync_post
+- P POST /api/v1/trackers/list-projects-for-org
+  list_projects_for_org_api_v1_trackers_list_projects_for_org_post
+- P POST /api/v1/trackers/test-and-list-orgs
+  test_connection_and_list_orgs_api_v1_trackers_test_and_list_orgs_post
+- R GET /api/v1/upstream-connections
+  list_connections_api_v1_upstream_connections_get
+- P DELETE /api/v1/upstream-connections/{server_id}
+  disconnect_api_v1_upstream_connections__server_id__delete
+- R GET /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}
+  get_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__get
+- P PUT /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}
+  set_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__put
+- P POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/authorize-token
+  authorize_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__authorize_token_post
+- H POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm
+  confirm_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__confirm_post
+- H PUT /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed
+  set_reviewed_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_put
+- H POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed/authorize-token
+  authorize_reviewed_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_authorize_token_post
+- P POST /api/v1/upstream-connections/{server_id}/authorize-token
+  authorize_member_api_v1_upstream_connections__server_id__authorize_token_post
+- P POST /api/v1/upstream-connections/{server_id}/consent/{assignment_id}
+  record_consent_api_v1_upstream_connections__server_id__consent__assignment_id__post
+- H GET /api/v1/upstream-connections/{server_id}/machines
+  list_machines_api_v1_upstream_connections__server_id__machines_get
+- R GET /api/v1/upstream-connections/{server_id}/members
+  list_members_api_v1_upstream_connections__server_id__members_get
+- P DELETE /api/v1/upstream-connections/{server_id}/members/{user_id}
+  revoke_member_api_v1_upstream_connections__server_id__members__user_id__delete
+- H GET /api/v1/upstream-connections/{server_id}/mode-change
+  preview_mode_change_api_v1_upstream_connections__server_id__mode_change_get
+- P POST /api/v1/upstream-connections/{server_id}/shared-authorize-token
+  authorize_shared_api_v1_upstream_connections__server_id__shared_authorize_token_post
+- P PUT /api/v1/upstream-connections/{server_id}/token
+  connect_token_api_v1_upstream_connections__server_id__token_put
+- W POST /api/v1/usage/import
+  import_usage_events_api_v1_usage_import_post
+- W POST /api/v1/usage/import/csv
+  import_usage_csv_api_v1_usage_import_csv_post
+- W POST /api/v1/usage/ingest
+  ingest_usage_records_api_v1_usage_ingest_post
+- R GET /api/v1/users
+  list_users_api_v1_users_get
+- P POST /api/v1/users
+  create_user_api_v1_users_post
+- R GET /api/v1/users/{user_id}
+  get_user_api_v1_users__user_id__get
+- P PATCH /api/v1/users/{user_id}
+  update_user_api_v1_users__user_id__patch
+- P POST /api/v1/users/{user_id}/deactivate
+  deactivate_user_api_v1_users__user_id__deactivate_post
+- R GET /api/v1/users/{user_id}/machine-credentials
+  list_user_machine_credentials_api_v1_users__user_id__machine_credentials_get
+- P POST /api/v1/users/{user_id}/sessions/revoke-all
+  revoke_member_sessions_api_v1_users__user_id__sessions_revoke_all_post
+- P POST /api/v1/users/bulk-delete
+  bulk_delete_users_api_v1_users_bulk_delete_post
+- R GET /api/v1/users/me
+  get_current_user_info_api_v1_users_me_get
+- P PATCH /api/v1/users/me
+  update_current_user_api_v1_users_me_patch
+- W DELETE /api/v1/users/me/avatar
+  delete_avatar_api_v1_users_me_avatar_delete
+- W PUT /api/v1/users/me/avatar
+  upload_avatar_api_v1_users_me_avatar_put
+- P POST /api/v1/users/me/change-password
+  change_password_api_v1_users_me_change_password_post
+- R GET /api/v1/users/search/{username}
+  search_users_by_username_api_v1_users_search__username__get
+- P POST /api/v1/webhooks/flows/{flow_id}/{webhook_secret}
+  trigger_flow_via_webhook_api_v1_webhooks_flows__flow_id___webhook_secret__post
+- W POST /api/v1/weekly-report/deliveries/{delivery_id}/acknowledge/{exception_key}
+  acknowledge_weekly_exception_api_v1_weekly_report_deliveries__delivery_id__acknowledge__exception_key__post
+- R GET /api/v1/weekly-report/preferences
+  get_weekly_report_preferences_api_v1_weekly_report_preferences_get
+- W PUT /api/v1/weekly-report/preferences
+  put_weekly_report_preferences_api_v1_weekly_report_preferences_put
+- P POST /api/v1/work-selections/preview
+  preview_work_selection_api_v1_work_selections_preview_post
+- R GET /api/v1/work-selections/{selection_id}
+  read_work_selection_api_v1_work_selections__selection_id__get
+- P POST /api/v1/work-selections/{selection_id}/apply
+  apply_work_selection_api_v1_work_selections__selection_id__apply_post
+- R GET /api/v1/work-selections/{selection_id}/items
+  read_work_selection_items_api_v1_work_selections__selection_id__items_get
+- P PATCH /api/v1/work/compliance/{issue_id}
+  apply_wording_api_v1_work_compliance__issue_id__patch
+- R GET /api/v1/work/installations/{installation_id}/projects
+  installation_projects_api_v1_work_installations__installation_id__projects_get
+- R GET /api/v1/work/issues
+  issue_inventory_api_v1_work_issues_get
+- P POST /api/v1/work/link
+  commit_reviewed_link_api_v1_work_link_post
+- R GET /api/v1/work/requirements
+  requirements_api_v1_work_requirements_get
+- P POST /api/v1/work/resolve
+  resolve_reviewed_pair_api_v1_work_resolve_post
+- R GET /api/v1/work/trackers
+  tracker_inventory_api_v1_work_trackers_get
+- R POST /api/v1/work/trackers/preset-preview
+  preview_tracker_preset_api_v1_work_trackers_preset_preview_post
+- R POST /api/v1/work/trackers/preview
+  preview_tracker_scope_api_v1_work_trackers_preview_post
+- P POST /api/v1/work/trackers/{tracker_id}/hooks
+  check_missing_hooks_api_v1_work_trackers__tracker_id__hooks_post
+- P POST /api/v1/work/trackers/{tracker_id}/hooks/{project_id}
+  check_project_hook_api_v1_work_trackers__tracker_id__hooks__project_id__post
+- R GET /api/v1/work/trackers/{tracker_id}/issues/{issue_id}
+  issue_detail_api_v1_work_trackers__tracker_id__issues__issue_id__get
+- H POST /api/v1/auth/api-keys/review
+  review_key_api_v1_auth_api_keys_review_post
+- H POST /api/v1/auth/api-keys/reveal
+  reveal_key_api_v1_auth_api_keys_reveal_post
+- R GET /api/v1/auth/api-keys/inventory/count
+  inventory_counts_api_v1_auth_api_keys_inventory_count_get
+- R GET /api/v1/auth/api-keys/inventory
+  inventory_api_v1_auth_api_keys_inventory_get
+- R GET /api/v1/account/subscriptions/seats/count
+  count_seats_api_v1_account_subscriptions_seats_count_get
+- R GET /api/v1/account/subscriptions/seats
+  page_seats_api_v1_account_subscriptions_seats_get
+- H GET /api/v1/agent/conversations/{conversation_id}/{section}
+  conversation_activity_api_v1_agent_conversations__conversation_id___section__get
+- R GET /api/v1/console/outcomes
+  read_outcomes_api_v1_console_outcomes_get
+- P PUT /api/v1/console/outcomes
+  merge_outcomes_api_v1_console_outcomes_put
+- H POST /api/v1/console/outcomes/dismiss
+  look_around_first_api_v1_console_outcomes_dismiss_post
+- R GET /api/v1/console/price-gaps
+  list_price_gaps_api_v1_console_price_gaps_get
+- H PUT /api/v1/console/price-gaps/dismissals/{item_id}
+  dismiss_price_gap_api_v1_console_price_gaps_dismissals__item_id__put
+- H DELETE /api/v1/console/price-gaps/dismissals/{item_id}
+  restore_price_gap_api_v1_console_price_gaps_dismissals__item_id__delete
+- R GET /api/v1/console/plan
+  read_plan_api_v1_console_plan_get
+- P PATCH /api/v1/console/plan/steps/{key}
+  change_step_api_v1_console_plan_steps__key__patch
+- R GET /api/v1/console/plan/people
+  find_people_api_v1_console_plan_people_get
+- R GET /api/v1/console/plan/targets/{choice}
+  find_targets_api_v1_console_plan_targets__choice__get
+- R POST /api/v1/console/search
+  search_names_api_v1_console_search_post
+- R POST /api/v1/ai-models/catalog-price
+  preview_catalog_price_api_v1_ai_models_catalog_price_post
+- R GET /api/v1/ai-models/directory
+  get_model_directory_api_v1_ai_models_directory_get
+- R GET /api/v1/budget/directory
+  budget_directory_api_v1_budget_directory_get
+- R GET /api/v1/runners/default-pool/impact
+  read_default_pool_impact_api_v1_runners_default_pool_impact_get
+- R GET /api/v1/flows/review-setup/coverage
+  read_review_coverage_api_v1_flows_review_setup_coverage_get
+- P POST /api/v1/flows/review-setup/enable
+  enable_review_api_v1_flows_review_setup_enable_post
+- R GET /api/v1/flows/review-setup/receipts
+  read_review_receipts_api_v1_flows_review_setup_receipts_get
+- R POST /api/v1/flows/executions/{execution_id}/repair-preview
+  preview_run_repair_api_v1_flows_executions__execution_id__repair_preview_post
+- R GET /api/v1/flows/executions/{execution_id}/repairs/{request_id}
+  read_run_repair_api_v1_flows_executions__execution_id__repairs__request_id__get
+- P POST /api/v1/flows/executions/{execution_id}/repair
+  apply_run_repair_api_v1_flows_executions__execution_id__repair_post
+- R GET /api/v1/flows/{flow_id}/review-cost
+  read_flow_review_cost_api_v1_flows__flow_id__review_cost_get
+- R GET /api/v1/runtime-sessions/workers/results/counts
+  count_worker_results_api_v1_runtime_sessions_workers_results_counts_get
+- R GET /api/v1/runtime-sessions/workers/spawns/{spawn_id}
+  read_worker_spawn_api_v1_runtime_sessions_workers_spawns__spawn_id__get
+- R GET /api/v1/agents/{agent_id}/control/receipts/{client_request_id}
+  get_control_receipt_api_v1_agents__agent_id__control_receipts__client_request_id__get
+- P POST /api/v1/budget/policies/{policy_id}/delivery
+  send_budget_test_api_v1_budget_policies__policy_id__delivery_post
+- R GET /api/v1/budget/count
+  count_budgets_api_v1_budget_count_get
+- R GET /api/v1/budget/page
+  page_budgets_api_v1_budget_page_get
+- R GET /api/v1/budget/subjects
+  list_subjects_api_v1_budget_subjects_get
+- P POST /api/v1/budget/review
+  review_budget_api_v1_budget_review_post
+- P POST /api/v1/compliance-checks
+  run_check_api_v1_compliance_checks_post
+- P POST /api/v1/delivery-reports/schedules
+  schedule_report_api_v1_delivery_reports_schedules_post
+- P POST /api/v1/weekly-findings/{finding_id}/decisions
+  decide_finding_api_v1_weekly_findings__finding_id__decisions_post
+- R GET /api/v1/compliance-checks
+  current_check_api_v1_compliance_checks_get
+- R GET /api/v1/compliance-checks/{check}/export
+  export_check_api_v1_compliance_checks__check__export_get
+- R GET /api/v1/delivery-reports/schedules
+  schedule_status_api_v1_delivery_reports_schedules_get
+- R GET /api/v1/delivery-reports/{execution_id}/summary
+  week_summary_api_v1_delivery_reports__execution_id__summary_get
+- R GET /api/v1/weekly-findings/owners
+  finding_owners_api_v1_weekly_findings_owners_get
+- R GET /api/v1/weekly-findings/{finding_id}
+  finding_detail_api_v1_weekly_findings__finding_id__get
+- R POST /api/v1/compliance-checks/count
+  control_count_api_v1_compliance_checks_count_post
+- R POST /api/v1/compliance-checks/page
+  control_page_api_v1_compliance_checks_page_post
+- R POST /api/v1/delivery-reports/count
+  week_count_api_v1_delivery_reports_count_post
+- R POST /api/v1/delivery-reports/page
+  week_page_api_v1_delivery_reports_page_post
+- R POST /api/v1/delivery-reports/{execution_id}/work/count
+  work_count_api_v1_delivery_reports__execution_id__work_count_post
+- R POST /api/v1/delivery-reports/{execution_id}/work/page
+  work_page_api_v1_delivery_reports__execution_id__work_page_post
+- R POST /api/v1/weekly-findings/count
+  count_findings_api_v1_weekly_findings_count_post
+- R POST /api/v1/weekly-findings/page
+  findings_api_v1_weekly_findings_page_post
+- R GET /api/v1/runtime-sessions/search/saved/preview/members
+  session_view_preview_members_api_v1_runtime_sessions_search_saved_preview_members_get
+- R POST /api/v1/runtime-sessions/search/saved/preview
+  preview_session_view_api_v1_runtime_sessions_search_saved_preview_post
+- R GET /api/v1/console/map
+  read_map_api_v1_console_map_get
+- R GET /api/v1/console/map/kinds/{kind}
+  read_map_kind_api_v1_console_map_kinds__kind__get
+- R GET /api/v1/console/map/edges
+  read_map_edges_api_v1_console_map_edges_get
+- R GET /api/v1/console/map/nodes/{node}
+  read_map_node_api_v1_console_map_nodes__node__get
+- H GET /api/v1/console/rules/index
+  rule_index_api_v1_console_rules_index_get
+- H GET /api/v1/console/rules/directory
+  rule_directory_api_v1_console_rules_directory_get
+- H GET /api/v1/console/rules/detail
+  rule_detail_api_v1_console_rules_detail_get
+- H GET /api/v1/console/rules/case/{case_id}
+  rule_source_api_v1_console_rules_case__case_id__get
+- H POST /api/v1/console/rules/case/{case_id}/proposal
+  propose_rule_api_v1_console_rules_case__case_id__proposal_post
+- H POST /api/v1/console/rules/proposal/{request_id}/close
+  close_proposal_api_v1_console_rules_proposal__request_id__close_post
+- H POST /api/v1/console/rules/review
+  review_rule_api_v1_console_rules_review_post
+- H POST /api/v1/console/rules/verify
+  verify_rule_api_v1_console_rules_verify_post
+- H POST /api/v1/console/rules/apply
+  apply_rules_api_v1_console_rules_apply_post
+- H POST /api/v1/console/rules/native
+  native_change_api_v1_console_rules_native_post
+- H POST /api/v1/console/rules/workflows/{workflow_id}/remove
+  remove_workflow_api_v1_console_rules_workflows__workflow_id__remove_post
+- H POST /api/v1/console/rules/routing
+  review_routing_api_v1_console_rules_routing_post

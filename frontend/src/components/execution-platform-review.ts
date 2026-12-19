@@ -1,3 +1,4 @@
+import { currentConsoleSession } from '../console-session';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -80,20 +81,79 @@ export class ExecutionPlatformReview extends LitElement {
   @state() private publishing = false;
   @state() private error = '';
 
+  private generation = 0;
+  private unbindScope?: () => void;
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.unbindScope = currentConsoleSession()?.cache.onDispose(() => {
+      this.reset();
+      this.canPublish = false;
+      this.record = null;
+    });
+  }
+
+  disconnectedCallback(): void {
+    this.unbindScope?.();
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (
+      changed.has('executionId') ||
+      changed.has('record') ||
+      changed.has('canPublish') ||
+      changed.has('finished')
+    )
+      this.reset();
+  }
+
+  private reset(): void {
+    this.generation++;
+    this.error = '';
+    this.publishing = false;
+  }
+
   private async publish(): Promise<void> {
+    const id = this.executionId;
+    const record = this.record;
+    if (
+      !this.isConnected ||
+      !id ||
+      this.publishing ||
+      !this.finished ||
+      !this.canPublish ||
+      !record ||
+      !canPublishAgain(record)
+    )
+      return;
+    const generation = ++this.generation;
+    const current = () =>
+      generation === this.generation &&
+      this.executionId === id &&
+      this.record === record &&
+      this.finished &&
+      this.canPublish;
     this.publishing = true;
     this.error = '';
     try {
-      const response = await publishExecutionPlatformReview(this.executionId);
+      const response = await publishExecutionPlatformReview(id);
+      if (!current()) return;
+      if (response.execution_id !== id || !response.platform_review) {
+        this.error = 'Could not verify the review for this run.';
+        return;
+      }
       this.record = response.platform_review;
       this.dispatchEvent(
         new CustomEvent('platform-review-updated', {
-          detail: { record: response.platform_review },
+          detail: { execution_id: id, record: response.platform_review },
           bubbles: true,
           composed: true,
         })
       );
     } catch (error) {
+      if (!current()) return;
       const code = (error as { code?: string }).code;
       this.error = code
         ? `Nothing was published: ${reasonText(code) || code}`
@@ -101,7 +161,7 @@ export class ExecutionPlatformReview extends LitElement {
           ? error.message
           : 'Failed to publish the review';
     } finally {
-      this.publishing = false;
+      if (generation === this.generation) this.publishing = false;
     }
   }
 
@@ -219,7 +279,7 @@ export class ExecutionPlatformReview extends LitElement {
     const summary = publicationSummary(record);
     return html`
       <section class="output-section" data-platform-review>
-        <h2 class="section-title">Posted on the pull request</h2>
+        <h2 class="section-title">Pull request publication</h2>
         <div class="head">
           ${this.renderChip(summary.variant, summary.label, record.status)}
           ${

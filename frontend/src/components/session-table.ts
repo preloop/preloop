@@ -1,0 +1,488 @@
+import { css, html, nothing, unsafeCSS } from 'lit';
+import { customElement, property } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import { ConsoleWindowedList, type ConsoleRow } from './console-windowed-list';
+import { pressConsoleLink } from '../console-transition';
+import { formatEstimate } from '../work-case-api';
+import type { SessionRow } from '../session-reader-api';
+import { sessionTitle } from '../utils/session-title';
+import {
+  openSessionWindow,
+  sessionCaseHref,
+  sessionEntryMode,
+  sessionHref,
+} from '../utils/session-window';
+import { formatAbsoluteTime, formatRelativeTime } from '../utils/date';
+import { agentKindLabel } from '../utils/agent-kinds';
+import { stateLabels } from '../views/authed/session-criteria';
+import consoleStyles from '../styles/console-styles.css?inline';
+
+export function duration(seconds: number): string {
+  if (seconds == null) return 'Unreported';
+  const mins = Math.floor(seconds / 60);
+  const days = Math.floor(mins / 1440);
+  if (days >= 7) return `${days.toLocaleString()} days`;
+  if (days) return `${days}d ${Math.floor(mins / 60) % 24}h`;
+  return mins >= 60
+    ? `${Math.floor(mins / 60)}h ${mins % 60}m`
+    : mins
+      ? `${mins}m ${seconds % 60}s`
+      : seconds + 's';
+}
+
+export function cost(amount: number | null, currency = 'USD'): string {
+  if (amount == null || !Number.isFinite(amount)) return 'Price unknown';
+  return currency === 'USD'
+    ? 'est. $' + amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2)
+    : 'est. ' + formatEstimate(amount, currency);
+}
+
+export function sessionPrice(row: SessionRow): string {
+  if (row.cost_withheld === true) return 'Withheld';
+  if (row.cost_withheld !== false) return 'Unknown';
+  if (!row.request_count) return 'Not metered';
+  if (row.currency === 'MIXED') return 'Multiple currencies';
+  if (
+    !row.currency ||
+    row.unpriced_requests == null ||
+    !Number.isFinite(row.estimated_cost)
+  )
+    return 'Price unknown';
+  return (
+    cost(row.estimated_cost, row.currency) +
+    (row.unpriced_requests ? ' (partial)' : '')
+  );
+}
+
+export function agent(row: SessionRow): string {
+  return (
+    row.agent_name ||
+    (row.agent_kind && agentKindLabel(row.agent_kind)) ||
+    'Unreported'
+  );
+}
+
+const narrow = css`
+  thead,
+  .wide,
+  .activity {
+    display: none;
+  }
+  tr.data {
+    grid-template-columns: minmax(0, 1fr) auto 44px;
+    column-gap: 6px;
+    padding: 6px 6px 6px 12px;
+    min-height: 71px;
+  }
+  td,
+  td:first-child {
+    padding: 0;
+  }
+  .subject {
+    height: 58px;
+    justify-content: flex-start;
+    padding-top: 6px;
+    box-sizing: border-box;
+  }
+  .small {
+    display: block;
+    position: absolute;
+    inset: 35px 52px auto 12px;
+    pointer-events: none;
+  }
+  .state {
+    align-self: start;
+  }
+  .details {
+    align-items: flex-start;
+    padding-top: 6px;
+  }
+  .action {
+    grid-area: 1/3/2/4;
+  }
+  .stroke {
+    margin-block: 4px;
+  }
+`;
+
+/** The shared list owns measurement, scroll, focus pinning and load-more. */
+@customElement('session-table')
+export class SessionTable extends ConsoleWindowedList<SessionRow> {
+  @property() account = '';
+  @property({ type: Boolean }) costs = false;
+  @property({ type: Boolean }) confirmed = false;
+  @property({ attribute: false }) warm?: (row: SessionRow) => void;
+
+  constructor() {
+    super();
+    this.present = (row) => ({
+      id: row.id,
+      name: sessionTitle(row),
+      href: sessionCaseHref(row.id, { mode: sessionEntryMode(row) }),
+      facts: [],
+    });
+  }
+
+  private sortByColumn(sort: string): void {
+    this.dispatchEvent(new CustomEvent('sort-change', { detail: sort }));
+  }
+
+  protected override renderCells(item: ConsoleRow, index: number): unknown {
+    const row = this.rows[index];
+    const label = agent(row);
+    const model = row.model || 'Unreported';
+    const elapsed = duration(row.duration_seconds);
+    const turns = row.turn_count?.toLocaleString() ?? '—';
+    const warm = () => this.warm?.(row);
+    return html`
+      <td class="name">
+        <a
+          class="subject"
+          href=${item.href}
+          title=${item.name}
+          @pointerdown=${pressConsoleLink}
+          @focus=${warm}
+          @pointerenter=${warm}
+        >
+          <span class="title">${item.name}</span>
+          <span class="meta activity"
+            ><time
+              datetime=${row.last_activity_at}
+              title=${formatAbsoluteTime(row.last_activity_at)}
+              >${formatRelativeTime(row.last_activity_at)}</time
+            >${row.can_continue ? ' · Can continue' : ''}</span
+          >
+        </a>
+        <span class="meta small"
+          >${label} · ${model} · ${turns}
+          ${row.turn_count === 1 ? 'turn' : 'turns'} · ${elapsed}</span
+        >
+      </td>
+      <td class="state">
+        <button
+          class="details"
+          aria-label=${stateLabels[row.state] + ' · Details for ' + item.name}
+          title="Session details"
+          @click=${() => this.dispatchEvent(new CustomEvent('session-details', { detail: row }))}
+        >
+          ${row.state === 'live' ? html`<sl-badge class="chip" pill variant="success">Live</sl-badge>` : html`<sl-badge class="chip" pill variant="neutral">${stateLabels[row.state]}</sl-badge>`}
+        </button>
+      </td>
+      <td class="wide" title=${label}>${label}</td>
+      <td class="wide" title=${model}>${model}</td>
+      <td class="wide num">${turns}</td>
+      <td class="wide num">${elapsed}</td>
+      ${this.costs ? html`<td class="wide num cost">${this.confirmed ? sessionPrice(row) : '—'}</td>` : nothing}
+      <td class="action">
+        <a
+          class="window"
+          title="Open in window"
+          aria-label=${'Open in window · ' + item.name}
+          href=${sessionCaseHref(row.id, { mode: sessionEntryMode(row), popup: true })}
+          @click=${(event: MouseEvent) => openSessionWindow(event, this.account, row.id, { mode: sessionEntryMode(row) })}
+        >
+          <sl-icon name="box-arrow-up-right"></sl-icon
+        ></a>
+      </td>
+      ${
+        row.excerpt
+          ? html`<td class="excerpt">
+              <a
+                href=${sessionHref(row.id, row.match_id)}
+                @pointerdown=${pressConsoleLink}
+                @focus=${warm}
+                @pointerenter=${warm}
+                >${row.excerpt.replace(/<\/?mark>/g, '')}</a
+              >
+            </td>`
+          : nothing
+      }
+    `;
+  }
+
+  override render(): unknown {
+    return html`<table
+        aria-label="Sessions"
+        aria-busy=${this.loading}
+        aria-rowcount=${this.count ? this.count.matched + 1 : -1}
+        class=${this.costs ? 'metered' : ''}
+      >
+        <thead>
+          <tr aria-rowindex="1">
+            <th
+              aria-sort=${this.sort === 'last_activity' ? 'descending' : 'none'}
+            >
+              <button
+                title="Sort by last activity"
+                @click=${() => this.sortByColumn('last_activity')}
+              >
+                Session
+              </button>
+            </th>
+            <th aria-sort=${this.sort === 'live' ? 'descending' : 'none'}>
+              <button
+                title="Live first"
+                @click=${() => this.sortByColumn('live')}
+              >
+                State
+              </button>
+            </th>
+            <th>Agent</th>
+            <th>Model</th>
+            <th class="num">Turns</th>
+            <th class="num">Duration</th>
+            ${this.costs ? html`<th class="num cost" aria-sort=${this.sort === 'cost' ? 'descending' : 'none'}><button @click=${() => this.sortByColumn('cost')}>Cost</button></th>` : nothing}
+            <th aria-label="Open in window"></th>
+          </tr>
+        </thead>
+        <tbody @scroll=${this.handleScroll}>
+          ${
+            this.loading
+              ? Array.from(
+                  { length: 16 },
+                  () =>
+                    html`<tr class="data" data-skeleton-row aria-hidden="true">
+                      <td>
+                        <span class="stroke"></span
+                        ><span class="stroke short"></span>
+                      </td>
+                      <td><span class="stroke short"></span></td>
+                      ${Array.from({ length: this.costs ? 5 : 4 }, () => html`<td class="wide"><span class="stroke"></span></td>`)}
+                    </tr>`
+                )
+              : this.renderBody()
+          }
+        </tbody>
+      </table>
+      ${this.more ? html`<button class="more" aria-disabled=${this.fetching} @click=${this.requestMore}>Load more</button>` : nothing}`;
+  }
+
+  static override styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+        min-width: 0;
+        container-type: inline-size;
+      }
+      table,
+      thead,
+      tbody {
+        display: block;
+        width: 100%;
+      }
+      table {
+        box-sizing: border-box;
+        border-spacing: 0;
+        border-radius: var(--console-card-radius);
+        background: var(--console-surface);
+        overflow: hidden;
+        border: var(--console-card-border);
+        box-shadow: var(--console-card-shadow);
+      }
+      tbody {
+        max-height: var(--console-list-height, 80dvh);
+        overflow: auto;
+        overflow-anchor: none;
+      }
+      tr {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 9% 15% 17% 8% 11% 52px;
+        align-items: center;
+        position: relative;
+      }
+      .metered tr {
+        grid-template-columns: minmax(0, 1fr) 9% 14% 16% 7% 9% 11% 6%;
+      }
+      th,
+      td {
+        padding: 0 10px;
+        min-width: 0;
+        text-align: left;
+        white-space: nowrap;
+      }
+      th:first-child,
+      td:first-child {
+        padding-left: 16px;
+      }
+      th {
+        height: max(37px, var(--hit));
+        display: flex;
+        align-items: center;
+        font-weight: 500;
+      }
+      th,
+      .meta,
+      .window {
+        color: var(--console-meta-color);
+      }
+      th,
+      .meta,
+      .num,
+      .excerpt,
+      .more {
+        font-size: var(--console-text-meta);
+      }
+      .data {
+        min-height: 60px;
+        border-top: 1px solid var(--console-hairline);
+        box-sizing: border-box;
+      }
+      .data:hover {
+        background: var(--console-hover-tint);
+      }
+      .title,
+      .meta,
+      .wide,
+      .excerpt a {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .num {
+        text-align: right;
+        justify-content: flex-end;
+        font-variant-numeric: tabular-nums;
+      }
+      button {
+        font: inherit;
+        background: none;
+        border: 0;
+        color: inherit;
+        padding: 0;
+        cursor: pointer;
+      }
+      button,
+      .window,
+      .subject,
+      .excerpt a {
+        min-width: var(--hit);
+        min-height: var(--hit);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .subject,
+      .excerpt a {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        color: var(--console-link-color);
+        text-decoration: none;
+      }
+      .subject.pending,
+      .excerpt a.pending {
+        background: var(--console-hover-tint);
+      }
+      .subject::after {
+        position: absolute;
+        content: '';
+        inset: 0;
+      }
+      .subject:focus-visible::after {
+        outline: 2px solid var(--console-action);
+        outline-offset: -2px;
+      }
+      .title {
+        font-weight: 600;
+        line-height: 21px;
+      }
+      .meta {
+        line-height: 19px;
+      }
+      .small {
+        display: none;
+      }
+      .window,
+      .details,
+      .excerpt a {
+        position: relative;
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .details:hover,
+      .window:hover,
+      .more:hover {
+        background: var(--console-hover-tint);
+      }
+      .action {
+        text-align: center;
+        padding: 0;
+      }
+      .window {
+        font-size: var(--console-text-body);
+      }
+      .window:hover,
+      th button:hover {
+        color: var(--console-link-color);
+      }
+      .excerpt {
+        grid-column: 1/-1;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        padding: 0 16px;
+      }
+      .excerpt a {
+        display: block;
+        line-height: 1.55;
+      }
+      .data:has(.excerpt) {
+        row-gap: 6px;
+        padding-block: 8px;
+      }
+      .more {
+        display: block;
+        margin: 12px auto;
+        padding-inline: 12px;
+        border: 1px solid var(--console-button-border);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .stroke {
+        display: block;
+        width: 72%;
+        height: 12px;
+        background: var(--console-hairline);
+        border-radius: var(--sl-border-radius-small);
+      }
+      .short {
+        width: 45%;
+        margin-top: 6px;
+      }
+      @container (max-width:900px) {
+        .cost {
+          display: none;
+        }
+        tr,
+        .metered tr {
+          grid-template-columns: minmax(0, 1fr) 11% 15% 17% 8% 12% 48px;
+        }
+        th,
+        td {
+          padding-inline: 6px;
+        }
+      }
+      @media (max-width: 1199px) {
+        .cost {
+          display: none;
+        }
+        tr,
+        .metered tr {
+          grid-template-columns: minmax(0, 1fr) 11% 15% 17% 8% 12% 48px;
+        }
+        th,
+        td {
+          padding-inline: 6px;
+        }
+      }
+      @container (max-width:640px) {
+        ${narrow} .metered tr.data {
+          grid-template-columns: minmax(0, 1fr) auto 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        ${narrow} .metered tr.data {
+          grid-template-columns: minmax(0, 1fr) auto 44px;
+        }
+      }
+    `,
+  ];
+}

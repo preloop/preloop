@@ -32,4 +32,21 @@ export const consoleDialogStyles = css`
     border-radius: var(--console-card-radius);
     box-shadow: var(--console-raised-shadow);
   }
+
+  @media (max-width: 767px) {
+    sl-dialog[data-console-form]::part(panel) {
+      width: 100vw;
+      max-width: 100vw;
+      height: 100dvh;
+      max-height: 100dvh;
+      border-radius: 0;
+    }
+    sl-dialog[data-console-form]::part(body) {
+      flex: 1;
+      min-height: 0;
+    }
+    sl-dialog[data-console-form]::part(footer) {
+      padding-bottom: max(var(--footer-spacing), env(safe-area-inset-bottom));
+    }
+  }
 `;

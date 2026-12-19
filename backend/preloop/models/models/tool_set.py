@@ -31,6 +31,7 @@ class ToolSet(Base):
     name: Mapped[str] = mapped_column(String(100))
     slug: Mapped[str] = mapped_column(String(80))
     description: Mapped[str] = mapped_column(Text, default="")
+    protected_empty: Mapped[bool] = mapped_column(server_default=false())
     enabled: Mapped[bool] = mapped_column(server_default=true())
     include_builtins: Mapped[bool] = mapped_column(server_default=true())
     approve_changes: Mapped[bool] = mapped_column(server_default=false())

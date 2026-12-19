@@ -92,3 +92,23 @@ export interface MemberAccess {
     enabled: boolean;
   }[];
 }
+
+/** Only an explicitly empty assignment list permits the account URL. */
+export function assignmentBlocker(access: MemberAccess | null): string {
+  if (
+    typeof access?.can_manage !== 'boolean' ||
+    !Array.isArray(access.assignments) ||
+    access.assignments.some(
+      (set) =>
+        !set?.name ||
+        typeof set.enabled !== 'boolean' ||
+        typeof set.slug !== 'string' ||
+        !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(set.slug) ||
+        (set.source !== 'member' && set.source !== 'team')
+    )
+  )
+    return 'Could not verify your assigned tool sets.';
+  if (access.assignments.some((set) => !set.enabled))
+    return 'An assigned tool set is disabled. Ask an account admin to review your access.';
+  return '';
+}

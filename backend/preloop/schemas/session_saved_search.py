@@ -37,6 +37,7 @@ from preloop.models.models.session_saved_search import (
     VISIBILITY_ACCOUNT,
     VISIBILITY_PRIVATE,
 )
+from preloop.schemas.session_reader import SessionPage, SessionViewFilters
 from preloop.schemas.session_search import (
     DEFAULT_SESSION_RESULTS,
     DEFAULT_SNIPPETS_PER_SESSION,
@@ -93,7 +94,6 @@ class SessionSavedSearchCreate(BaseModel):
     )
     query: str = Field(
         ...,
-        min_length=1,
         max_length=MAX_QUERY_CHARS,
         description="Search text, parsed exactly as the search endpoint parses it.",
     )
@@ -106,8 +106,8 @@ class SessionSavedSearchCreate(BaseModel):
             "than an error."
         ),
     )
-    filters: SessionSearchFilters = Field(
-        default_factory=SessionSearchFilters,
+    filters: SessionViewFilters | SessionSearchFilters = Field(
+        default_factory=lambda: SessionSearchFilters.model_validate({}),
         description=(
             "Filters, validated here and stored as the validated object, so "
             "an unrunnable search cannot be saved."
@@ -144,10 +144,61 @@ class SessionSavedSearchCreate(BaseModel):
     @classmethod
     def validate_query(cls, value: str) -> str:
         """Normalise the query the same way the search endpoint does."""
+        if value == "":
+            return value
         normalized = normalize_query(value)
         if not normalized:
             raise ValueError("query must contain at least one non-whitespace character")
         return normalized
+
+    @model_validator(mode="after")
+    def valid_definition(self) -> "SessionSavedSearchCreate":
+        """Only explicit, restrictive view criteria can replace a query."""
+        validate_definition(self.query, self.filters, self.mode)
+        return self
+
+
+def validate_definition(
+    query: str, filters: SessionSearchFilters | SessionViewFilters, mode: str
+) -> None:
+    """Validate the effective question after applying any partial update."""
+    if not query and not (
+        isinstance(filters, SessionViewFilters) and filters.restricts_results()
+    ):
+        raise ValueError("Provide search text or a filter-only view")
+    if isinstance(filters, SessionViewFilters) and mode != "keyword":
+        raise ValueError("Session views use keyword search")
+
+
+class SessionViewPreviewRequest(BaseModel):
+    """The proposed definition and one existing account membership."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    member_id: UUID
+    saved_search_id: UUID | None = None
+    draft: SessionSavedSearchCreate
+
+
+class SessionViewMember(BaseModel):
+    """Only the fields needed to identify a permitted preview subject."""
+
+    id: UUID
+    name: str
+
+
+class SessionViewMembers(BaseModel):
+    """A bounded page of active peers, without invitations or role data."""
+
+    items: list[SessionViewMember]
+    next_offset: int | None
+
+
+class SessionViewPreview(BaseModel):
+    """Independent results for opening the definition and reading a sample."""
+
+    definition: Literal["allowed", "blocked", "indeterminate"]
+    turn: Literal["allowed", "blocked", "indeterminate"]
 
 
 class SessionSavedSearchUpdate(BaseModel):
@@ -161,9 +212,9 @@ class SessionSavedSearchUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: Optional[str] = Field(None, min_length=1, max_length=MAX_NAME_CHARS)
-    query: Optional[str] = Field(None, min_length=1, max_length=MAX_QUERY_CHARS)
+    query: Optional[str] = Field(None, max_length=MAX_QUERY_CHARS)
     mode: Optional[SessionSearchMode] = None
-    filters: Optional[SessionSearchFilters] = None
+    filters: Optional[SessionViewFilters | SessionSearchFilters] = None
     max_snippets_per_session: Optional[int] = Field(
         None, ge=0, le=MAX_SNIPPETS_PER_SESSION
     )
@@ -194,6 +245,8 @@ class SessionSavedSearchUpdate(BaseModel):
         """Normalise the query the same way the search endpoint does."""
         if value is None:
             return None
+        if value == "":
+            return value
         normalized = normalize_query(value)
         if not normalized:
             raise ValueError("query must contain at least one non-whitespace character")
@@ -214,7 +267,7 @@ class SessionSavedSearchRead(BaseModel):
     name: str
     query: str = Field(..., description="Query as parsed, with whitespace collapsed.")
     mode: SessionSearchMode
-    filters: SessionSearchFilters
+    filters: SessionViewFilters | SessionSearchFilters
     max_snippets_per_session: int
     include_snippet_text: bool
     visibility: SessionSavedSearchVisibility
@@ -304,6 +357,7 @@ class SessionSavedSearchRunRequest(BaseModel):
         description=f"Sessions per page, at most {MAX_SESSION_RESULTS}.",
     )
     offset: int = Field(0, ge=0, description="Sessions to skip.")
+    cursor: str | None = Field(None, max_length=2048)
 
 
 class SessionSavedSearchRunResponse(BaseModel):
@@ -325,7 +379,7 @@ class SessionSavedSearchRunResponse(BaseModel):
             "saved search block."
         ),
     )
-    search: SessionSearchResponse = Field(
+    search: SessionSearchResponse | SessionPage = Field(
         ...,
         description=(
             "The ranked page, exactly as the search endpoint would have "

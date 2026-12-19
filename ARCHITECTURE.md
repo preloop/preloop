@@ -18,6 +18,11 @@ Refused CI triggers and agent permission checks use durable minute counters;
 closed counters join the existing audit hash chain. Session-end lifecycle writes
 are idempotent. See [refusal counters and chain sealing](docs/architecture/security.md#refusal-counters-and-chain-sealing).
 
+The console keeps contribution consent and delivery evidence in a private
+journal. The API execution monitor reads local host observations for confirmed
+requests. The default installation supplies no publisher or observation
+authority. See the [contribution host contract](TESTING.md#contribution-host-contract).
+
 ## High-Level Architecture
 
 ```mermaid
@@ -69,8 +74,8 @@ graph LR
 | Chapter | What it covers |
 |---|---|
 | [Overview](docs/architecture/overview.md) | High-level layout, key components, and the REST search path. Start here for how the API, console, sync, and gateway fit together. |
-| [Frontend](docs/architecture/frontend.md) | Console structure (Lit, Vite, TypeScript, Shoelace), the opt-in new console frame and its `/api/v1/console` preference and navigation endpoints. Tracker detail, tools page, and cost views. |
-| [Model gateway](docs/architecture/gateway.md) | OpenAI-, Anthropic- and Gemini-compatible ingress (`/openai/v1`, `/anthropic/v1`, `/gemini/v1beta`), accounting, budgets, terminal provider refusals, and runtime session identity. |
+| [Frontend](docs/architecture/frontend.md) | Console structure (Lit, Vite, TypeScript, Shoelace), the opt-in frame, its `/api/v1/console` preference and navigation endpoints, and [scoped Find and Add](docs/architecture/frontend.md#find-and-add). Tracker detail, tools page, and cost views. |
+| [Model gateway](docs/architecture/gateway.md) | OpenAI-, Anthropic- and Gemini-compatible ingress (`/openai/v1`, `/anthropic/v1`, `/gemini/v1beta`), accounting, [budget checks and Inbox notices](docs/architecture/gateway.md#budget-checks-and-inbox-notices), [OpenRouter routing and usage records](docs/architecture/gateway.md#effective-upstream-requests-and-openrouter-routing), terminal provider refusals, and runtime session identity. |
 | [Governance](docs/architecture/governance.md) | Subject-scoped allowed models, tool access rules, and tool output filters. |
 | [Account access rules](docs/architecture/account-access-rules.md) | Closed policy syntax, audited CRUD/snapshots, committed H4 invalidation, and H3 resource sharing integration. Includes the portable exact-resource selector and resource requirement contract. Core owns atomic storage, reference validation and generation invalidation; Enterprise owns preview authorization and enforcement of independent local gates. |
 | [Approvals](docs/architecture/approvals.md) | Tool configuration, [account and per-tool justification](docs/guide/approvals/justification.md), [SQL](docs/guide/tools/sql-inspection.md) and [JavaScript](docs/guide/tools/code-call-inspection.md) inspection, human-in-the-loop approval workflows, [timeout decisions](docs/guide/approvals/timeout-decisions.md), [external consent hand-off](docs/guide/webhooks.md#external-approval-hand-off), `ask_user` and opt-in human items (`/agents/items`), and native-tool permission checks with hooks on by default in full CLI onboarding. New accounts auto-approve and record escalations, and explicit rules still apply. |
@@ -82,7 +87,7 @@ graph LR
 | [Plugin health](docs/plugin-health.md) | Eager plugin discovery, fatal extension failures, authenticated fleet status and durable job completion evidence. |
 | [Sync](docs/architecture/sync.md) | Tracker polling, NATS scheduler/worker, issue tracker clients, and tracker scope rules. |
 | [Data model](docs/architecture/data-model.md) | `preloop.models`, PostgreSQL + PGVector, schema, and backend project layout. |
-| [MCP](docs/architecture/mcp.md) | FastMCP integration, [tool sets, intersecting caller assignments and tool set rules](docs/guide/tools/tool-sets.md), dynamic tool filtering and [on-demand discovery](docs/guide/tools/external-mcp.md#discovery-mode-for-agents), [policy proposals and replay](docs/architecture/mcp.md#policy-proposals-and-replay), scoped flow inspection, execution history, verified proposals and audited human decisions, the HTTP MCP request path, and signed-in client observation and revocation. |
+| [MCP](docs/architecture/mcp.md) | FastMCP integration, [tool sets, intersecting caller assignments and tool set rules](docs/guide/tools/tool-sets.md), a side-effect-free [effective access preview](docs/guide/tools/tool-sets.md#preview-effective-access) built from the runtime checks, dynamic tool filtering and [on-demand discovery](docs/guide/tools/external-mcp.md#discovery-mode-for-agents), [policy proposals and replay](docs/architecture/mcp.md#policy-proposals-and-replay), scoped flow inspection, execution history, verified proposals and audited human decisions, the HTTP MCP request path, and signed-in client observation and revocation. |
 | [MCP protocol compatibility](docs/architecture/mcp-protocol-compatibility.md) | SDK 2 / FastMCP 4 APIs, modern and legacy transport matrix, validation and no-replay boundary. |
 | [Realtime](docs/architecture/realtime.md) | Unified WebSocket, account-scoped pub/sub, execution snapshots and durable sequence cursors, and bounded flow lifecycle startup. |
 | [Security](docs/architecture/security.md) | Auth and tenancy, optional account sign-in strength hooks and enrollment-only sessions, generation-based session revocation and live WebSocket teardown across replicas, account-scoped member sign-out, separate machine credentials, restricted CI identities, owned review execution admission, principal-bound callbacks, redaction, secret custody, audit integrity and `preloop.security`. |
@@ -112,17 +117,14 @@ See [security architecture](docs/architecture/security.md) and the
 [operator guide](docs/operations/mfa.md). Account policy enforcement is an
 edition extension.
 
-Installed extension inventory, including standalone MCP servers, uses bounded v5
-metadata with a derived capability list per row. A separate content pass uploads
-redacted text under account, device and per-extension opt-outs, shared by manual
-reports and resident runners.
-An audited account setting gates inventory and content ingress for CLI and runner
-collectors. Switching it off leaves existing data under its retention rules.
-Content is encrypted per account and hash; reads require approval permission and
-are audited. See [discovery architecture](docs/architecture/discovery.md) for
-inventory reconciliation, approval pins and content storage, and the
-[content contract](docs/guide/agent-discovery-reporting.md#extension-content).
-It also covers collector versions and coverage gaps; [session identity](docs/architecture/gateway.md#runtime-session-identity) covers subagent lineage.
+[Extension discovery](docs/architecture/discovery.md#extension-inventory-and-content)
+keeps bounded inventory metadata apart from authenticated load evidence, records
+reviews atomically and routes opt-in follow-up through Inbox. Collection and
+audited content reads are covered there, with
+[expected devices](docs/architecture/discovery.md#expected-device-inventory), the
+[content contract](docs/guide/agent-discovery-reporting.md#extension-content)
+and [session identity](docs/architecture/gateway.md#runtime-session-identity).
+
 Unmatched MCP tool calls read account policy defaults. With approve-once enabled,
 the account-owned `tool_registry_entry` records a decision per proxy server UUID
 or direct-hook server label and exposed tool name. CRUD serializes first sightings
@@ -143,8 +145,3 @@ and desktop views separately count persisted rows over a rolling hour. See the
 [rules and audit behavior](docs/operations/rate-limiting.md), and the supported
 [Helm extraEnv configuration](helm/preloop/README.md#request-rate-limiting), which
 keeps backend defaults authoritative across deployment methods.
-
-OpenRouter model configurations can enforce provider routing preferences. Gateway
-usage records include a content-free summary of effective upstream controls and
-the OpenRouter serving host when reported; see the
-[provider guide](docs/guide/providers/openrouter.md).

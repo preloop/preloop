@@ -3,6 +3,7 @@ import {
   type ConsoleInboxItem,
   type InboxSource,
   canDecide,
+  inboxFilters,
 } from './console-inbox-item';
 import { ConsolePager } from './console-paging';
 import { ConsoleReadCache } from './console-read-cache';
@@ -67,4 +68,16 @@ describe('Inbox source contract', () => {
       cache.dispose();
     });
   }
+
+  it('keeps an exact price id as the search up to its own bound', () => {
+    const alias = 'example/' + 'l'.repeat(255 - 'example/'.length);
+    const at = (q: string) =>
+      inboxFilters('/console/inbox', '?' + new URLSearchParams({ q })).q;
+    expect(at('price:' + alias)).to.equal('price:' + alias);
+    const unicode = 'price:' + '🚀'.repeat(255);
+    expect(at(unicode)).to.equal(unicode);
+    // Free text and anything longer keep the 200-character search.
+    expect(at('x'.repeat(261))).to.have.length(200);
+    expect(at('price:' + alias + 'x')).to.have.length(200);
+  });
 });

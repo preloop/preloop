@@ -244,6 +244,23 @@ describe('flow-verification-profile', () => {
     ).to.equal('off');
   });
 
+  it('requires an explicit save after authentication is refused', async () => {
+    status = 401;
+    await mount();
+    await click('Edit commands');
+    fill('Command', 'make changed');
+    await el.updateComplete;
+    await click('Save commands');
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(field('Command').value).to.equal('make changed');
+    expect(bodies).to.have.length(1);
+    expect(
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .some((call) => call.args[1]?.method === 'POST')
+    ).to.be.false;
+  });
+
   it('keeps a rejected draft visible and blocks a second write after a 412', async () => {
     status = 412;
     await mount();

@@ -116,6 +116,11 @@ export function permissionNames(role: Role): string[] {
     .filter((name): name is string => Boolean(name));
 }
 
+/** One plain sentence naming a role's most consequential grants. */
+export function roleSummary(role: Role): string {
+  return summary(new Set(permissionNames(role)));
+}
+
 function summary(grants: Set<string>): string {
   const names = [...new Set([...highlights, ...grants])]
     .filter((key) => grants.has(key))
@@ -156,6 +161,7 @@ function permissions(grants: Set<string>): TemplateResult {
 }
 
 interface Selection {
+  title?: (role: Role) => string;
   ids: string[];
   disabled: boolean;
   toggle: (id: string, checked: boolean, box: HTMLInputElement) => void;
@@ -166,12 +172,13 @@ export function renderRoles(
   roles: Role[],
   selection?: Selection
 ): TemplateResult {
+  const title = selection?.title ?? roleTitle;
   const sorted = orderedRoles(roles);
   const more = sorted.filter(moreRole);
   const selectedMore = more.filter((role) => selection?.ids.includes(role.id));
   const renderItem = (role: Role): TemplateResult => {
     const grants = new Set(permissionNames(role));
-    const label = html`<span class="role-name">${roleTitle(role)}</span>`;
+    const label = html`<span class="role-name">${title(role)}</span>`;
     return html`<div class="role-item">
       ${
         selection
@@ -190,7 +197,7 @@ export function renderRoles(
         Array.isArray(role.permissions)
           ? html` <span class="role-summary">${summary(grants)}</span>
               <details>
-                <summary aria-label="What ${roleTitle(role)} can and cannot do">
+                <summary aria-label="What ${title(role)} can and cannot do">
                   Can / cannot
                 </summary>
                 ${permissions(grants)}
@@ -223,7 +230,7 @@ export function renderRoles(
               More
               roles${
                 selectedMore.length
-                  ? ` · ${selectedMore.map(roleTitle).join(', ')} selected`
+                  ? ` · ${selectedMore.map(title).join(', ')} selected`
                   : ''
               }
             </summary>

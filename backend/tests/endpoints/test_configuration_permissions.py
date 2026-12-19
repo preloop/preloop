@@ -747,10 +747,12 @@ def test_reviewed_edit_uses_server_update_permission_boundary(
         assert route_client.put(url, json=invalid).status_code == 422
     update.assert_not_called()
     body = {"expected_grant_revision": str(revision), "name": "Example"}
-    assert route_client.put(url, json=body).status_code == 403
+    response = route_client.put(url, params={"impact_revision": "inventory"}, json=body)
+    assert response.status_code == 403
     update.assert_called_once_with(
         server_id=server_id,
         server_update=ReviewedMCPServerUpdate.model_validate(body),
+        impact_revision="inventory",
         current_user=permission_actor,
         db=db_session,
     )
@@ -912,6 +914,47 @@ def test_edit_own_server_requires_current_ownership(
                 account_id=str(permission_actor.account_id),
                 for_update=True,
             )
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_edit_locks_inventory_before_server(
+    reviewed: bool,
+    route_client: TestClient,
+    permission_actor: models.User,
+    db_session: Session,
+    mocker: MockerFixture,
+) -> None:
+    """A stale inventory must stop either edit under both locks."""
+    server = crud.crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": permission_actor.account_id,
+            "owner_user_id": permission_actor.id,
+            "name": "Example",
+            "url": "https://example.com/mcp",
+        },
+    )
+    locks = mocker.Mock()
+    locks.attach_mock(mocker.spy(crud.crud_account, "lock_for_update"), "account")
+    locks.attach_mock(mocker.spy(crud.crud_mcp_server, "get"), "server")
+    write = mocker.patch.object(crud.crud_mcp_server, "update")
+    url = f"/api/v1/mcp-servers/{server.id}" + ("/reviewed" if reviewed else "")
+    result = route_client.put(
+        url,
+        params={"impact_revision": "stale"},
+        json={"expected_grant_revision": str(server.grant_revision)},
+    )
+    assert result.status_code == 409
+    assert locks.mock_calls == [
+        mocker.call.account(db_session, account_id=permission_actor.account_id),
+        mocker.call.server(
+            db_session,
+            id=server.id,
+            account_id=str(permission_actor.account_id),
+            for_update=True,
+        ),
+    ]
+    write.assert_not_called()
 
 
 @pytest.mark.parametrize("bound_owner", [False, True])

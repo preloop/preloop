@@ -413,10 +413,10 @@ class TestBroadcastApprovalUpdate:
     """Test _broadcast_approval_update method."""
 
     @pytest.fixture(autouse=True)
-    def ordinary_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """These serialization tests use a request without a backing row."""
+    def ordinary_route(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Supply the stored routing projection for these synthetic approvals."""
         monkeypatch.setattr(
-            "preloop.services.realtime_visibility.can_share_event",
+            "preloop.services.realtime_visibility.run_db_async",
             AsyncMock(return_value=True),
         )
 
@@ -428,6 +428,7 @@ class TestBroadcastApprovalUpdate:
         req.tool_configuration_id = uuid.uuid4()
         req.approval_workflow_id = uuid.uuid4()
         req.execution_id = None
+        req.runtime_session_id = None
         req.tool_name = "test_tool"
         req.tool_args = {"arg1": "value1"}
         req.agent_reasoning = "Test reasoning"

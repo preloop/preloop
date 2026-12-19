@@ -369,6 +369,7 @@ def _assert_probes(
               AND i.indrelid = 'api_usage'::regclass
               AND c.relname <> 'ix_api_usage_account_model_ts'
               AND c.relname <> 'api_usage_pkey'
+              AND c.relname <> 'ix_api_usage_runtime_session_id'
             """
         )
         for statement, parameters in matched:
@@ -393,8 +394,24 @@ def _assert_page_plan(plan: Plan, statement: str, *, interaction: bool) -> None:
         for node in active
         if node.get("Relation Name") == "gateway_usage_search_document"
     ]
-    assert len(usage) == 1, plan
-    scan = usage[0]
+    assert all(node["Node Type"] != "Seq Scan" for node in usage + documents), plan
+    # Resolving historical conflicts must be a keyed lookup for each
+    # candidate, never another pass over account or model history.
+    if interaction:
+        (history,) = [
+            row for row in usage if row.get("Parent Relationship") == "SubPlan"
+        ]
+        usage.remove(history)
+        (lookup,) = [
+            node
+            for node in _nodes(history)
+            if node.get("Index Name") == "ix_api_usage_runtime_session_id"
+        ]
+        assert "runtime_session_id =" in lookup["Index Cond"], lookup
+        assert history["Actual Loops"] == lookup["Actual Loops"] == lookahead
+        assert history["Actual Rows"] == 0
+        assert "account_id =" in history["Filter"]
+    (scan,) = usage
     assert scan.get("Index Name") == INDEX and scan["Actual Loops"] == 1, plan
     assert not scan.get("Rows Removed by Filter"), plan
     for key in ("account_id =", "ai_model_id =", '"timestamp" >=', '"timestamp" <'):

@@ -579,6 +579,9 @@ async def test_execution_commands_check_permission_before_publication(
 
     if identity == "denied_with_rbac":
         use_ee_fallback(monkeypatch)
+        if transport == "execution":
+            # Reach command authorization through the read-protected socket.
+            grant_permission(db_session, member, "view_flows")
     if identity == "primary":
         row = crud_account.get(db_session, id=member.account_id)
         crud_account.update(

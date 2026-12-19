@@ -17,7 +17,7 @@ import {
   nudgeDismissalsKey,
 } from '../utils/usage-nudges';
 
-const USER = { id: 'user-1', account_id: 'acct-1', username: 'jdoe' };
+const USER = { id: 'user-1', account_id: 'acct-1', permissions: [] };
 
 const AGENTS: UsageNudge = {
   key: 'max_agents',

@@ -172,6 +172,29 @@ def _resolve_form_answer(
     return answer, comment or decision.effective_comment
 
 
+async def _bind_plan_vote(
+    service: ApprovalService, request: Request, user: User, row: ApprovalRequest
+) -> None:
+    """Supply interactive identity only to this request's locked vote."""
+    service.plan_voter = None
+    if isinstance(row.rule_context, dict) and row.rule_context.get("agent_plan"):
+        from preloop.services.builtin_conversation import human
+        from preloop.models.crud import action_plan
+
+        human(user, request.headers.get("authorization", ""))
+        if _decision_channel(request, user) != AUTHENTICATED_DECISION_CHANNEL:
+            raise HTTPException(403, "Use your signed-in console session.")
+        # Owner decisions and routed votes lock the plan before any cases.
+        try:
+            plan_id = uuid.UUID(str(row.rule_context["agent_plan"]))
+        except ValueError as exc:
+            raise HTTPException(403, "Invalid plan review.") from exc
+        await service.db.run_sync(
+            lambda db: action_plan.for_vote(db, user.account_id, plan_id)
+        )
+        service.plan_voter = (row.id, user.id, user.person_id)
+
+
 def _reject_managed_maintenance_decision(
     current_user: User, approval_request: ApprovalRequest
 ) -> None:
@@ -282,7 +305,7 @@ def check_global_approval_permission(
     ensure_permission_in_oss(db, current_user, permission)
 
 
-def consent_viewer(user: User) -> uuid.UUID | None:
+def _consent_viewer(user: User) -> uuid.UUID | None:
     """Only a human credential may read requests bound to this membership."""
     return None if _managed_execution_credential(user) else user.id
 
@@ -295,7 +318,7 @@ def _visible_request(
         db,
         request_id=request_id,
         account_id=current_user.account_id,
-        viewer_id=consent_viewer(current_user),
+        viewer_id=_consent_viewer(current_user),
     )
     if row is None:
         raise HTTPException(404, "Approval request not found")
@@ -305,7 +328,7 @@ def _visible_request(
 def _decision_ids(db: Session, user: User, ids: list[uuid.UUID]) -> set[uuid.UUID]:
     """Filter a selection before handing any ids to the decision service."""
     return crud_approval_request.visible_ids(
-        db, ids=ids, account_id=user.account_id, viewer_id=consent_viewer(user)
+        db, ids=ids, account_id=user.account_id, viewer_id=_consent_viewer(user)
     )
 
 
@@ -527,7 +550,7 @@ def get_approval_request_stats(
     before paging.
     """
     ensure_permission_in_oss(db, current_user, "view_approvals")
-    viewer_id = consent_viewer(current_user)
+    viewer_id = _consent_viewer(current_user)
     crud_approval_request.expire_stale_pending(
         db, account_id=current_user.account_id, visibility=visible_approval(viewer_id)
     )
@@ -786,8 +809,13 @@ def _remember_scope(
         scope: Approved scope.
         user_id: Approver.
     """
-    if scope == "once" or getattr(approval_request, "status", None) != "approved":
-        # A quorum vote that did not resolve the request remembers nothing.
+    if (
+        scope == "once"
+        or approval_request.status != "approved"
+        or approval_request.approval_scope != scope
+        or approval_request.auto_approved_reason is not None
+    ):
+        # A timeout can approve the call without accepting this person's scope.
         return
     crud_approval_scope_grant.create_grant(
         db,
@@ -917,7 +945,7 @@ def list_approval_requests(
     # from another account yields no rows rather than that account's approvals.
     filters: dict[str, Any] = {
         "account_id": current_user.account_id,
-        "viewer_id": consent_viewer(current_user),
+        "viewer_id": _consent_viewer(current_user),
         "execution_id": execution_id,
         "status": status,
         "runtime_session_id": runtime_session_id,
@@ -929,7 +957,13 @@ def list_approval_requests(
     if uncollected_human_items:
         filters["uncollected_human_items"] = True
     if inbox:
-        filters["inbox_user"] = current_user
+        from preloop.api.endpoints.console_inbox import inbox_access
+        from preloop.models.crud.console_inbox import waiting_recipient
+
+        filters["inbox_recipient"] = waiting_recipient(
+            db, current_user, inbox_access(db, current_user)
+        )
+        filters["not_voted_by"] = current_user.id
     if awaiting_me:
         filters["not_voted_by"] = current_user.id
     if status == "decided":
@@ -1030,6 +1064,7 @@ async def approve_request(
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
+        await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
         _require_scopable(approval_request, decision.scope)
 
@@ -1057,11 +1092,11 @@ async def approve_request(
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to approve request")
 
-        await _advance_security_maintenance(db, updated)
-        scope = decision.scope
-        await run_db_off_loop(
-            lambda: _remember_scope(db, updated, scope, current_user.id)
-        )
+        if approval_service.resolved_in_this_call:
+            await _advance_security_maintenance(db, updated)
+            await run_db_off_loop(
+                lambda: _remember_scope(db, updated, decision.scope, current_user.id)
+            )
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the
@@ -1134,6 +1169,7 @@ async def decline_request(
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
+        await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
         # Decline (pass user_id for quorum tracking)
         updated = await approval_service.decline_request(
@@ -1150,7 +1186,8 @@ async def decline_request(
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to decline request")
 
-        await _advance_security_maintenance(db, updated)
+        if approval_service.resolved_in_this_call:
+            await _advance_security_maintenance(db, updated)
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the
@@ -1241,6 +1278,7 @@ async def decide_request(
 
         _reject_managed_publication_decision(current_user, approval_request)
         _reject_managed_maintenance_decision(current_user, approval_request)
+        await _bind_plan_vote(approval_service, request, current_user, approval_request)
 
         answer, comment = _resolve_form_answer(
             approval_request,
@@ -1279,7 +1317,8 @@ async def decide_request(
         if not updated:
             raise HTTPException(status_code=500, detail="Failed to process decision")
 
-        await _advance_security_maintenance(db, updated)
+        if approval_service.resolved_in_this_call:
+            await _advance_security_maintenance(db, updated)
 
         # Name the agent, key, session and flow run on the async session the
         # handler already holds (the sync request session would block the
@@ -1426,6 +1465,9 @@ async def decide_requests_batch(
         try:
             _reject_managed_publication_decision(current_user, approval_request)
             _reject_managed_maintenance_decision(current_user, approval_request)
+            await _bind_plan_vote(
+                approval_service, request, current_user, approval_request
+            )
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
             results.append(
@@ -1464,6 +1506,16 @@ async def decide_requests_batch(
                 )
         except Exception as error:  # noqa: BLE001 - one bad id, not the batch
             await db.rollback()
+            if isinstance(error, HTTPException) and error.status_code == 403:
+                results.append(
+                    ApprovalBatchItemResult(
+                        id=request_id,
+                        ok=False,
+                        status=None,
+                        error="Not authorized to decide this request",
+                    )
+                )
+                continue
             logger.warning(
                 "Batch decision failed for approval %s: %s",
                 request_id,
@@ -1499,7 +1551,7 @@ async def decide_requests_batch(
         results.append(
             ApprovalBatchItemResult(id=request_id, ok=True, status=updated_status)
         )
-        if isinstance(sync_db, Session):
+        if approval_service.resolved_in_this_call and isinstance(sync_db, Session):
             await _advance_security_maintenance(sync_db, updated)
 
     return ApprovalBatchResponse(results=results)

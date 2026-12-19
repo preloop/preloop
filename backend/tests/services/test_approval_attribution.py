@@ -21,9 +21,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import Response
 from sqlalchemy import event
+from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import approval_requests
 from preloop.models import models
+from preloop.models.crud import crud_approval_request, crud_approval_workflow
 from preloop.models.schemas.approval_request import ApprovalRequestResponse
 from preloop.services.approval_attribution import (
     attach_attribution,
@@ -525,8 +527,8 @@ def test_a_page_with_only_agents_costs_one_statement(db_session, attributed_worl
 
 
 def test_the_detail_endpoint_returns_a_validated_response_with_attribution(
-    db_session, attributed_world
-):
+    db_session: Session, attributed_world: SimpleNamespace, test_user: models.User
+) -> None:
     """The read endpoints owe two things at once, so pin both together.
 
     The endpoint must hand back an ``ApprovalRequestResponse`` built while the
@@ -536,23 +538,29 @@ def test_the_detail_endpoint_returns_a_validated_response_with_attribution(
     validate. Swapping the two silently drops every link.
     """
     world = attributed_world
-    row = _request(
-        account_id=world.account_id,
-        managed_agent_id=world.agent.id,
-        api_key_id=world.api_key.id,
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(world.account_id),
+        obj_in={"name": uuid.uuid4().hex, "approval_type": "manual"},
     )
-    caller = SimpleNamespace(id=uuid.uuid4(), account_id=world.account_id)
+    row = crud_approval_request.create(
+        db_session,
+        obj_in={
+            "account_id": world.account_id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "example_write",
+            "tool_args": {},
+            "managed_agent_id": world.agent.id,
+            "api_key_id": world.api_key.id,
+        },
+    )
 
-    with (
-        patch.object(approval_requests, "_record_viewed_event"),
-        patch.object(
-            approval_requests.crud_approval_request, "get_visible", return_value=row
-        ),
-    ):
+    with patch.object(approval_requests, "_record_viewed_event"):
         result = approval_requests.get_approval_request(
-            request_id=row.id, current_user=caller, db=db_session
+            request_id=row.id, current_user=test_user, db=db_session
         )
 
+    assert result.id == row.id
     assert isinstance(result, ApprovalRequestResponse)
     assert result.agent is not None and result.agent.name == "Claude Code (laptop)"
     assert result.api_key is not None and result.api_key.name == "claude-code-laptop"

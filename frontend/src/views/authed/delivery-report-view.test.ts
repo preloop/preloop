@@ -82,16 +82,27 @@ describe('delivery report spend', () => {
     const stored = detail();
     const report = {
       ...stored.report,
-      delta: { previous_report: { spend_usd: 2.5, shipped: 3 } },
+      delta: {
+        previous_report: {
+          spend_usd: 2.5,
+          shipped: 3,
+          monthly_usd: 25,
+          spent_this_month_usd: 1.2,
+          credit_available_usd: 50,
+        },
+      },
       report_markdown: 'This run spent $4.12',
     };
-    const denied = visibleDeliveryReport({
-      ...stored,
-      report,
-      cost_withheld: true,
-    });
+    const denied = visibleDeliveryReport(
+      {
+        ...stored,
+        report,
+        cost_withheld: true,
+      },
+      true
+    );
     expect(denied.cost_usd).to.equal(null);
-    expect(denied.report.spend).to.deep.equal({ total_tokens: 120000 });
+    expect(denied.report.spend).to.deep.equal({});
     expect(denied.report.delta?.previous_report).to.deep.equal({ shipped: 3 });
     expect(denied.report).not.to.have.property('report_markdown');
     expect(report.spend?.cost_usd).to.equal(4.12);
@@ -200,7 +211,9 @@ describe('delivery report spend', () => {
             '$1.25 est.'
           );
         }
-        expect(page.querySelector('#spend')!.textContent).to.contain('15');
+        expect(
+          page.querySelector('#spend')!.textContent!.includes('15')
+        ).to.equal(!['Withheld', 'Unavailable'].includes(label));
         expect(page.textContent).to.contain(
           'Skipped for budget: example/app#2'
         );
@@ -212,12 +225,27 @@ describe('delivery report spend', () => {
   }
 });
 
+function classicSession(permissions: string[] | null = null): void {
+  setConsoleSession({
+    enabled: false,
+    permissions,
+    cache: new ConsoleReadCache({
+      account: 'account',
+      person: 'member',
+      effectivePerson: 'member',
+      scope: 'reports',
+      accessRevision: 'test',
+    }),
+  });
+}
+
 describe('delivery-report-view', () => {
   let fetchStub: sinon.SinonStub;
   let payload: DeliveryReportDetail;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
+    classicSession();
     payload = detail();
     fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = new URL(String(input), window.location.origin);
@@ -229,6 +257,7 @@ describe('delivery-report-view', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     sinon.restore();
   });
@@ -718,6 +747,7 @@ describe('delivery-reports-view', () => {
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-access-token');
+    classicSession();
     localStorage.removeItem('preloop.delivery_reports.view_mode');
     calls = [];
     failingFlows = undefined;
@@ -749,6 +779,7 @@ describe('delivery-reports-view', () => {
   });
 
   afterEach(() => {
+    setConsoleSession(null);
     fetchStub.restore();
     sinon.restore();
   });

@@ -188,6 +188,13 @@ class ManagedAgentUsageByModel(BaseModel):
             "subscription-covered requests and client cancellations (HTTP 499)."
         ),
     )
+    subscription_request_count: Optional[int] = Field(
+        default=None,
+        description=(
+            "Requests covered by a subscription. Null when this reader did "
+            "not check price coverage, so the other counts are not a claim."
+        ),
+    )
     failed_request_count: int = Field(
         default=0,
         description="Requests the gateway answered with a 4xx or 5xx status.",
@@ -353,6 +360,11 @@ class RuntimeSessionInteraction(BaseModel):
     #: ``meta_data.codex_upstream_websocket``, the account's, or the global
     #: ``CODEX_UPSTREAM_WEBSOCKET`` setting.
     ws_override_source: Optional[Literal["model", "account", "global"]] = None
+    #: Where the cost came from (``cost_source``): override, model_config,
+    #: provider, catalog, subscription, reconciled, imported or unpriced.
+    rate_source: Optional[str] = None
+    #: True when the request used tokens and no rate priced it.
+    unpriced: bool = False
     excerpt: str
     meta_data: dict = Field(default_factory=dict)
 
@@ -568,6 +580,8 @@ class RuntimeSessionSummary(BaseModel):
 class AccountRuntimeSessionListResponse(BaseModel):
     """Account-scoped runtime session explorer list response."""
 
+    cost_withheld: bool = False
+
     period_start: datetime
     period_end: datetime
     query: Optional[str] = None
@@ -700,16 +714,28 @@ class ManagedAgentSummary(BaseModel):
     #: second, so the registry row carries the same split as every other
     #: aggregate instead of cost alone.
     token_usage: GatewayTokenUsage = Field(default_factory=GatewayTokenUsage)
-    estimated_cost: float | None = Field(
-        None, description="Priced subtotal. Null when withheld, unread or unknown."
-    )
-    cost_unpriced_requests: int | None = Field(
+    estimated_cost: Optional[float] = Field(
         None,
-        description="Unpriced requests with tokens. Null for unchecked or withheld coverage.",
+        description=(
+            "Spend of the priced requests. Null when cost_withheld (the reader "
+            "may not see cost), when usage was not read, or when every request "
+            "with tokens is unpriced: unknown, not zero. 0 is a real zero."
+        ),
+    )
+    cost_unpriced_requests: Optional[int] = Field(
+        None,
+        description=(
+            "Requests with tokens and no resolved price. With a non-null "
+            "estimated_cost above 0 the figure is partial: it leaves these out. "
+            "Null when coverage was not counted or cost is withheld."
+        ),
     )
     cost_withheld: bool = Field(
         False,
-        description="The reader may not see this agent's spend or subscription estimates.",
+        description=(
+            "The reader lacks view_cost for this agent, so estimated_cost and "
+            "subscription_usage are withheld. Requests and tokens still show."
+        ),
     )
     subscription_usage: Optional[SubscriptionUsageSummary] = Field(
         None,
@@ -1184,6 +1210,7 @@ class OffboardFlowChoice(BaseModel):
 class ManagedAgentUpdateRequest(BaseModel):
     """Operator-driven updates for one managed agent."""
 
+    access_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     offboard_flows: OffboardFlowChoice | None = None
 
     owner_user_id: Optional[str] = None
@@ -1597,6 +1624,7 @@ class RuntimeSessionUsageByModel(BaseModel):
         default=None, description="Priced subtotal, null when unavailable or withheld."
     )
     unpriced_request_count: int = 0
+    subscription_request_count: int | None = None
     zero_priced_request_count: int | None = Field(
         default=None,
         description=(

@@ -62,6 +62,16 @@ const empty = { scope: 'one', revealed: [], show_everything: false };
 const ids = (entries: NavEntry[]): string[] => entries.map(({ id }) => id);
 
 describe('sidebar growth', () => {
+  it('marks People, not Settings, on Roles at both of its addresses', () => {
+    expect(navOwner('/console/people/roles')).to.equal('people');
+    expect(navOwner('/console/settings/roles')).to.equal('people');
+    expect(navOwner('/console/people/roles', '?dialog=assign')).to.equal(
+      'people'
+    );
+    // Settings keeps its own pages.
+    expect(navOwner('/console/settings/account')).to.equal('settings');
+  });
+
   it('starts with the permanent entries and counts only dormant places', () => {
     const result = growNavigation(tree, mask, empty);
     expect(ids(result.visible)).to.eql(permanent);
@@ -159,6 +169,23 @@ describe('sidebar growth', () => {
       ).to.eql(outcomes[outcome]);
     });
   }
+
+  it('reveals saved Start choices only within the authorized mask', () => {
+    const saved = {
+      ...mask,
+      outcomes: ['approve', 'automate'],
+      children: { ...mask.children, tools: [] },
+    };
+    expect(growNavigation(tree, saved, empty).additions).to.eql([
+      'agents',
+      'rules',
+      'flows',
+      'runs',
+    ]);
+    expect(
+      growNavigation(tree, saved, { ...empty, scope: 'other' }).visible
+    ).to.eql([]);
+  });
 
   it('unions unsorted outcomes, history, existence and visits in tree order', () => {
     const result = growNavigation(
@@ -387,5 +414,61 @@ describe('sidebar growth', () => {
       if (features.length)
         expect(ids(project(permissions, [])), id).not.to.include(id);
     }
+  });
+});
+
+describe('saved outcome reveals', () => {
+  it('restores the same ordered union on reload and filters it again on access changes', () => {
+    const active = {
+      ...mask,
+      outcomes: ['govern', 'approve', 'automate', 'review', 'team'],
+    };
+    const first = growNavigation(tree, active, empty);
+    const persisted = { ...empty, revealed: first.additions };
+    expect(first.additions).to.eql([
+      'agents',
+      'people',
+      'devices',
+      'tools',
+      'rules',
+      'flows',
+      'runs',
+      'sessions',
+      'spend',
+      'reports',
+    ]);
+    const reload = growNavigation(
+      tree,
+      JSON.parse(JSON.stringify(active)),
+      persisted
+    );
+    expect(ids(reload.visible)).to.eql(ids(first.visible));
+    expect(reload.additions).to.eql([]);
+    const revoked = growNavigation(
+      tree,
+      { ...active, children: { ...active.children, devices: [], rules: [] } },
+      persisted
+    );
+    expect(ids([...revoked.visible, ...revoked.dormant])).not.to.include(
+      'devices'
+    );
+    expect(ids([...revoked.visible, ...revoked.dormant])).not.to.include(
+      'rules'
+    );
+    expect(ids(growNavigation(tree, active, persisted).visible)).to.eql(
+      ids(first.visible)
+    );
+    expect(
+      growNavigation(tree, { ...active, scope: 'two' }, persisted).visible
+    ).to.eql([]);
+    expect(
+      ids(
+        growNavigation(
+          tree,
+          { ...mask, scope: 'two' },
+          { ...empty, scope: 'two' }
+        ).visible
+      )
+    ).to.eql(permanent);
   });
 });

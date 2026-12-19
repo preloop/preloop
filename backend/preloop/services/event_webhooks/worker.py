@@ -19,7 +19,9 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from sqlalchemy.orm import Session
 
 import httpx
 
@@ -30,14 +32,14 @@ from preloop.models.crud.ci_subscription import (
     is_ci_endpoint,
     is_github_dispatch,
 )
-from preloop.models.crud.completion_visibility import (
-    blocked_completions,
-    withhold_completion,
-)
 from preloop.models.models.webhook_endpoint import (
     SOURCE_APPROVAL_WORKFLOW,
 )
 from preloop.services.event_webhooks import github_dispatch, outbox
+from preloop.services.event_webhooks.events import (
+    EVENT_FLOW_EXECUTION_FINISHED,
+    EVENT_SESSION_ENDED,
+)
 from preloop.services.event_webhooks.signing import (
     ATTEMPT_HEADER,
     DELIVERY_ID_HEADER,
@@ -75,6 +77,7 @@ class PreparedDelivery:
     dispatch_token: Optional[str] = field(default=None, repr=False)
     dispatch_event_type: Optional[str] = None
     external_hosts: Optional[tuple[str, ...]] = None
+    claimed_at: datetime | None = None
 
 
 @dataclass
@@ -137,6 +140,7 @@ def prepare_claimed(
         event_type=delivery.event_type,
         attempt=delivery.attempt_count + 1,
         body=body,
+        claimed_at=delivery.claimed_at,
         restricted_ci=is_ci_endpoint(endpoint),
         dispatch_token=dispatch_token,
         dispatch_event_type=(
@@ -326,35 +330,33 @@ def claim_batch(db, *, now: Optional[datetime] = None) -> list[PreparedDelivery]
     """
     moment = now or outbox._utcnow()
     claimed = outbox.claim_due_deliveries(db, now=moment)
-    blocked = blocked_completions(db, claimed)
     prepared: list[PreparedDelivery] = []
     probing: set[Any] = set()
     for delivery in claimed:
-        if delivery.id in blocked:
-            # Even a paused endpoint must not recover this copy after retention.
-            withhold_completion(delivery)
-            continue
         endpoint = db.get(models.WebhookEndpoint, delivery.endpoint_id)
         if endpoint is None:
             delivery.status = "dead"
             delivery.last_error = "endpoint no longer exists"
             db.add(delivery)
             continue
-        if not outbox.endpoint_is_deliverable(endpoint, moment):
+        if (
+            not outbox.endpoint_is_deliverable(endpoint, moment)
+            or endpoint.id in probing
+        ):
+            if not crud.crud_flow_execution.check_claimed_completion(
+                db, delivery=delivery, endpoint=endpoint
+            ):
+                continue
             delivery.claimed_at = None
             probe_at = outbox.circuit_probe_at(endpoint)
-            if probe_at is not None:
+            if probe_at is not None and endpoint.id not in probing:
                 delivery.next_attempt_at = probe_at
             db.add(delivery)
             continue
         if endpoint.circuit_opened_at is not None:
-            if endpoint.id in probing:
-                delivery.claimed_at = None
-                db.add(delivery)
-                continue
             probing.add(endpoint.id)
         if not crud.crud_flow_execution.prepare_completion_delivery(
-            db, delivery=delivery, endpoint=endpoint, now=moment, blocked=blocked
+            db, delivery=delivery, endpoint=endpoint, now=moment
         ):
             continue
         item = prepare_claimed(delivery, endpoint)
@@ -527,6 +529,37 @@ def revalidate_ci_delivery(
             db.close()
 
 
+def revalidate_completion(
+    db_factory: Callable[[], Session], prepared: PreparedDelivery
+) -> PreparedDelivery | None:
+    """Discard stale work and persist scope denials without consuming a retry."""
+    if prepared.claimed_at is None:
+        return None
+    db = db_factory()
+    try:
+        rows = crud.crud_flow_execution.current_completion_claim(
+            db,
+            delivery_id=prepared.delivery_id,
+            endpoint_id=prepared.endpoint_id,
+            claimed_at=prepared.claimed_at,
+            attempt=prepared.attempt,
+        )
+        refreshed = prepare_claimed(*rows) if rows else None
+        db.commit()
+        if (
+            refreshed is None
+            or refreshed.event_id != prepared.event_id
+            or refreshed.event_type != prepared.event_type
+            or refreshed.url != prepared.url
+            # JSONB can reorder object keys on the trip through storage.
+            or json.loads(refreshed.body) != json.loads(prepared.body)
+        ):
+            return None
+        return refreshed
+    finally:
+        db.close()
+
+
 async def run_once(db_factory=_open_worker_session) -> int:
     """Run one full pass: claim, post, record.
 
@@ -550,13 +583,26 @@ async def run_once(db_factory=_open_worker_session) -> int:
 
     semaphore = asyncio.Semaphore(max(1, settings.webhook_delivery_concurrency))
 
-    async def _send(item: PreparedDelivery, client: httpx.AsyncClient):
+    async def _send(
+        item: PreparedDelivery, client: httpx.AsyncClient
+    ) -> AttemptOutcome | None:
         async with semaphore:
             if item.restricted_ci:
-                item = await asyncio.to_thread(revalidate_ci_delivery, db_factory, item)
-                if item is None:
-                    return None
-            return await post_delivery(client, item)
+                checked = await asyncio.to_thread(
+                    revalidate_ci_delivery, db_factory, item
+                )
+            elif item.event_type in (
+                EVENT_FLOW_EXECUTION_FINISHED,
+                EVENT_SESSION_ENDED,
+            ):
+                checked = await asyncio.to_thread(
+                    revalidate_completion, db_factory, item
+                )
+            else:
+                checked = item
+            if checked is None:
+                return None
+            return await post_delivery(client, checked)
 
     outcomes = []
     try:
@@ -568,8 +614,8 @@ async def run_once(db_factory=_open_worker_session) -> int:
             ),
             trust_env=not settings.webhook_block_private_targets,
         ) as client:
-            outcomes = await asyncio.gather(*(_send(item, client) for item in prepared))
-        outcomes = [outcome for outcome in outcomes if outcome is not None]
+            results = await asyncio.gather(*(_send(item, client) for item in prepared))
+        outcomes = [outcome for outcome in results if outcome is not None]
         await asyncio.to_thread(apply_outcomes, db, list(outcomes))
     except Exception:  # noqa: BLE001 - claims lapse and the rows retry
         logger.warning("Webhook delivery pass failed")

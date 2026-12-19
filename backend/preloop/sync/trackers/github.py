@@ -1389,6 +1389,14 @@ class GitHubTracker(BaseTracker):
             for repo in repos_data:
                 projects.append(
                     {
+                        # Repository roles can rule out rights, but do not prove
+                        # that a fine-grained token carries the matching scope.
+                        "can_register_hook": False
+                        if (repo.get("permissions") or {}).get("admin") is False
+                        else None,
+                        "can_post_review": False
+                        if (repo.get("permissions") or {}).get("pull") is False
+                        else None,
                         "id": str(repo["id"]),
                         "identifier": str(repo["id"]),
                         "name": repo["name"],
@@ -2142,11 +2150,14 @@ class GitHubTracker(BaseTracker):
                     checks.append({"state": "unknown"})
         return checks
 
-    async def get_pull_request(self, pr_identifier: str) -> Dict[str, Any]:
+    async def get_pull_request(
+        self, pr_identifier: str, *, metadata_only: bool = False
+    ) -> Dict[str, Any]:
         """
         Get details of a GitHub pull request.
 
         Args:
+            metadata_only: Read identity and revision without comments or diff.
             pr_identifier: PR identifier (number, slug, or URL)
 
         Returns:
@@ -2171,6 +2182,14 @@ class GitHubTracker(BaseTracker):
             # Get PR details
             pr_path = f"/repos/{owner}/{repo}/pulls/{pr_number}"
             pr_data = await self._request("GET", pr_path)
+
+            if metadata_only:
+                return {
+                    "url": pr_data["html_url"],
+                    "state": pr_data["state"],
+                    "head_sha": pr_data["head"]["sha"],
+                    "target_branch": pr_data["base"]["ref"],
+                }
 
             # Get PR comments (review comments + issue comments)
             comments_path = f"/repos/{owner}/{repo}/pulls/{pr_number}/comments"

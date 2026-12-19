@@ -1,0 +1,1717 @@
+import {
+  expect,
+  fixture,
+  fixtureSync,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
+import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+import {
+  INBOX_COUNT_EVENT,
+  pendingDecision,
+  readInboxCounts,
+  resetInboxCountForTest,
+  type InboxRow,
+} from '../console-inbox-item';
+import { ConsoleReadCache } from '../console-read-cache';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import './inbox-needs-you';
+import type { InboxNeedsYou } from './inbox-needs-you';
+
+function row(i: number): InboxRow {
+  return {
+    id: `failure:flow-${i}:tool_error`,
+    kind: 'failures',
+    priority: 4,
+    deadline: null,
+    requested_at: new Date().toISOString(),
+    decided_at: null,
+    revision: '1',
+    eligible: true,
+    title: `Example flow ${i} failed`,
+    detail: 'Tool error',
+    evidence: {},
+    case_id: null,
+    fingerprint: null,
+    state: 'waiting',
+  } as InboxRow;
+}
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('Needs you and the Inbox badge', () => {
+  const initialViewport = {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
+  const bodyMargin = document.body.style.margin;
+  let badge: number | undefined;
+  const onBadge = (event: Event) => {
+    badge = (event as CustomEvent<number>).detail;
+  };
+
+  beforeEach(() => {
+    badge = undefined;
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    window.addEventListener(INBOX_COUNT_EVENT, onBadge);
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({ waiting: 5, decided: 0, mine: 0, by_kind: {} });
+      return json({
+        items: [1, 2, 3, 4, 5].map(row),
+        next_cursor: null,
+      });
+    });
+  });
+
+  afterEach(async () => {
+    window.removeEventListener(INBOX_COUNT_EVENT, onBadge);
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+    document.body.style.margin = bodyMargin;
+    if (
+      window.innerWidth !== initialViewport.width ||
+      window.innerHeight !== initialViewport.height
+    )
+      await setViewport(initialViewport);
+  });
+
+  const label = (el: InboxNeedsYou) =>
+    el.shadowRoot!.querySelector('.count')?.textContent ?? '';
+
+  it('shows the same scoped count as the badge, through a pending decision', async () => {
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el) === '3 of 5 waiting');
+    expect(badge).to.equal(5);
+    expect(el.shadowRoot!.querySelectorAll('article')).to.have.length(3);
+
+    const settle = pendingDecision();
+    await el.updateComplete;
+    expect(badge).to.equal(4);
+    expect(label(el)).to.equal('3 of 4 waiting');
+
+    settle(true);
+    await el.updateComplete;
+    expect(badge).to.equal(5);
+    expect(label(el)).to.equal('3 of 5 waiting');
+  });
+
+  it('links to the setup command in Inbox instead of copying it unseen from Home', async () => {
+    const agent = {
+      ...row(1),
+      title: 'Monitor',
+      detail: 'Setup incomplete',
+      id: 'agent:one',
+      fingerprint: 'incomplete',
+      evidence: {
+        source: 'agent',
+        agent_id: 'one',
+        agent_kind: 'codex',
+        onboarding_state: 'incomplete',
+        can_manage: true,
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).endsWith('/inbox/count')
+          ? {
+              scope: 'one',
+              waiting: 1,
+              count: 0,
+              decided: 0,
+              mine: 0,
+              by_kind: { failures: 1 },
+            }
+          : { scope: 'one', items: [agent], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
+    const body = el.shadowRoot!.querySelector('inbox-notice')!.shadowRoot!;
+    expect(body.textContent).not.to.contain('preloop agents onboard');
+    expect(body.querySelector('sl-copy-button')).to.equal(null);
+    expect(body.textContent).not.to.contain('Snooze');
+    const links = [...body.querySelectorAll('a')];
+    expect(links[0].getAttribute('href')).to.equal('/console/agents/one');
+    const setup = links.find((a) => a.textContent === 'Setup command')!;
+    expect(setup.getAttribute('href')).to.equal(
+      '/console/inbox?item=agent%3Aone'
+    );
+    expect(setup.getAttribute('aria-label')).to.contain('shown in Inbox');
+    // The title shares the line with the links: it is slotted into the head.
+    const slot = body.querySelector(
+      '.head slot[name="title"]'
+    ) as HTMLSlotElement;
+    expect(slot.assignedElements()[0].textContent).to.contain('Monitor');
+    expect(badge).to.equal(1);
+  });
+
+  it('retains the partial count and pending adjustment on refresh', async () => {
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el) === '3 of 5 waiting');
+    const settle = pendingDecision();
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 7, partial: true, decided: 0, mine: 0, by_kind: {} }
+          : { items: [row(1)], next_cursor: null }
+      )
+    );
+    await el.load();
+    await el.updateComplete;
+    expect(badge).to.equal(6);
+    expect(label(el)).to.equal('At least 6 waiting');
+    settle(true);
+    await el.updateComplete;
+    expect(label(el)).to.equal('At least 7 waiting');
+    setConsoleSession(null);
+    await el.updateComplete;
+    expect(label(el)).to.equal('');
+    expect(badge).to.equal(0);
+  });
+
+  it('heads View all at the unfiltered Waiting tab', async () => {
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el));
+    expect(
+      el.shadowRoot!.querySelector('header a')!.getAttribute('href')
+    ).to.equal('/console/inbox');
+  });
+  it('routes unfinished setup to the compact agent notice alongside other work', async () => {
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      if (String(input).includes('/inbox/count'))
+        return json({
+          waiting: 1,
+          decided: 0,
+          mine: 0,
+          by_kind: { failures: 1 },
+        });
+      return json({
+        items: [
+          {
+            ...row(1),
+            title: 'Resume setup',
+            evidence: { source: 'agent', agent_id: 'a1' },
+          },
+        ],
+        next_cursor: null,
+      });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el) === '1 waiting');
+    expect(
+      el.shadowRoot!.querySelectorAll('inbox-notice[compact]')
+    ).to.have.length(1);
+    expect(el.shadowRoot!.querySelectorAll('article')).to.have.length(1);
+  });
+
+  it('dates the last failure from the failed request, independently of later activity', async () => {
+    const old = new Date(Date.now() - 200 * 24 * 3600 * 1000).toISOString();
+    const agent = {
+      ...row(1),
+      id: 'agent:two',
+      title: 'Builder',
+      requested_at: new Date().toISOString(),
+      evidence: {
+        source: 'agent',
+        agent_id: 'two',
+        agent_kind: 'codex',
+        failed: 2,
+        total: 9,
+        started_at: new Date(Date.parse(old) - 3600000).toISOString(),
+        last_failed_at: old,
+        session_id: 's1',
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 1, decided: 0, mine: 0, by_kind: { failures: 1 } }
+          : { items: [agent], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
+    const time = el.shadowRoot!.querySelector('.title time')!;
+    expect(time.textContent).to.match(/^last failed /);
+    expect(time.getAttribute('datetime')).to.equal(old);
+    const notice = el.shadowRoot!.querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    expect(
+      notice
+        .shadowRoot!.querySelector('p.short')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.contain('2 of 9 requests failed. Last session started');
+    expect(
+      notice.shadowRoot!.querySelector('p.short time')?.getAttribute('datetime')
+    ).to.equal(agent.evidence.started_at);
+  });
+
+  it('never dates a failure from the session or the queue timestamp', async () => {
+    const old = '2020-01-01T00:00:00Z';
+    const item = {
+      ...row(1),
+      requested_at: old,
+      evidence: {
+        source: 'agent',
+        agent_id: 'monitor',
+        failed: 1,
+        total: 2,
+        started_at: old,
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 1, by_kind: { failures: 1 } }
+          : { items: [item], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el) === '1 waiting');
+    expect(el.shadowRoot!.querySelectorAll('.title time')).to.have.length(0);
+  });
+
+  it('reserves compact failure rows on first arrival before the page resolves', async () => {
+    const counts = { waiting: 11, by_kind: { failures: 11 } };
+    (window.fetch as sinon.SinonStub).callsFake(async () => json(counts));
+    await readInboxCounts({});
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub).callsFake((input) =>
+      String(input).includes('/inbox/count')
+        ? Promise.resolve(json(counts))
+        : page.promise
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await el.updateComplete;
+    const reserved = el.shadowRoot!.querySelectorAll('article.agent').length;
+    page.resolve(json({ items: [row(1)], next_cursor: null }));
+    await waitUntil(() => label(el) === '1 of 11 waiting');
+    expect(reserved).to.equal(3);
+    expect(el.shadowRoot!.querySelectorAll('article.notice')).to.have.length(1);
+  });
+
+  for (const width of [320, 390])
+    it(`keeps the late queue count and scroll boundary clear at ${width}`, async () => {
+      await setViewport({ width, height: 844 });
+      await loadShoelaceTokens();
+      const counts = {
+        waiting: 3,
+        by_kind: { limits: 1, approvals: 1, failures: 1 },
+      };
+      const page = Promise.withResolvers<Response>();
+      (window.fetch as sinon.SinonStub).callsFake((input) =>
+        String(input).includes('/inbox/count')
+          ? Promise.resolve(json(counts))
+          : page.promise
+      );
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you
+          style="width:calc(100vw - 2rem);font:14px system-ui"
+        ></inbox-needs-you>`
+      );
+      await waitUntil(() => badge === 3);
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      const height = el.getBoundingClientRect().height;
+      const header = root
+        .querySelector('header')!
+        .getBoundingClientRect().height;
+      el.holdPlace();
+      page.resolve(
+        json({
+          items: [
+            {
+              ...row(1),
+              id: 'limit:price:example-model',
+              kind: 'limits',
+              title: 'Small model needs a price',
+              evidence: { price_gap: true, requests: 34 },
+            },
+            {
+              ...row(2),
+              id: 'approval:r1',
+              kind: 'approvals',
+              title: 'Review worker asks to publish a change',
+              deadline: new Date(Date.now() + 360000).toISOString(),
+              evidence: {
+                request_id: 'r1',
+                status: 'pending',
+                agent: 'Review worker',
+                tool: 'publish_change',
+                server: 'Example tools',
+                rule: 'Review before publication',
+                can_approve: true,
+                arguments_complete: true,
+                arguments: {
+                  project: 'Example project '.repeat(10),
+                  revision: 42,
+                },
+              },
+            },
+            row(3),
+          ],
+          next_cursor: null,
+        })
+      );
+      await waitUntil(() => root.querySelector('button.full'));
+      const body = root.querySelector<HTMLElement>('.kept-body')!;
+      const count = root.querySelector<HTMLElement>('.count')!;
+      const full = root.querySelector<HTMLButtonElement>('button.full')!;
+      const all = root.querySelector<HTMLAnchorElement>('header a')!;
+      const explanation = root
+        .querySelector('inbox-decision')!
+        .shadowRoot!.querySelector('.consequence')!;
+      expect(explanation.textContent).to.include('Example project '.repeat(10));
+      expect(label(el)).to.equal('3 waiting');
+      expect(count.scrollWidth).to.equal(count.clientWidth);
+      expect(all.getAttribute('href')).to.equal('/console/inbox');
+      expect(all.getBoundingClientRect().right).to.be.at.most(
+        el.getBoundingClientRect().right
+      );
+      expect(full.getBoundingClientRect().right).to.be.at.most(
+        all.getBoundingClientRect().left
+      );
+      expect(
+        root.querySelector('header')!.getBoundingClientRect().height
+      ).to.equal(header);
+      expect(el.getBoundingClientRect().height).to.equal(height);
+      expect(body.tabIndex).to.equal(0);
+      const cue = root.querySelector<HTMLElement>('.scroll-cue')!;
+      expect(!!cue).to.equal(true);
+      expect(cue.getBoundingClientRect().height).to.be.at.least(
+        parseFloat(getComputedStyle(explanation).fontSize)
+      );
+      expect(cue.getBoundingClientRect().top).to.be.at.least(
+        body.getBoundingClientRect().bottom
+      );
+      expect(getComputedStyle(cue).visibility).to.equal('visible');
+      body.focus();
+      body.scrollTop = body.scrollHeight;
+      await waitUntil(() => getComputedStyle(cue).visibility === 'hidden');
+      expect(root.activeElement === body).to.equal(true);
+      body.scrollTop = 0;
+      await waitUntil(() => getComputedStyle(cue).visibility === 'visible');
+      expect(el.getBoundingClientRect().height).to.equal(height);
+      full.click();
+      await waitUntil(
+        () => root.activeElement === root.querySelector('article')
+      );
+      expect(root.querySelector('.scroll-cue')).to.equal(null);
+      expect(root.querySelectorAll('article[data-id]')).to.have.length(3);
+    });
+
+  const reserveDiscoveries = async (width: number, waiting: number) => {
+    // The viewport sizes the targets and the container positions them.
+    // A wide host in the previous phone viewport still gets 44px targets.
+    await setViewport({ width, height: 844 });
+    await loadShoelaceTokens();
+    document.body.style.margin = '0';
+    const counts = { waiting, by_kind: { discoveries: waiting } };
+    (window.fetch as sinon.SinonStub).callsFake(async () => json(counts));
+    await readInboxCounts({});
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub).callsFake((input) =>
+      String(input).includes('/inbox/count')
+        ? Promise.resolve(json(counts))
+        : page.promise
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await el.updateComplete;
+    expect(window.innerWidth).to.equal(width);
+    expect(el.getBoundingClientRect().width).to.equal(width);
+    return { el, page };
+  };
+
+  for (const width of [358, 680, 1100])
+    it(`reserves three discovery rows at their arrived height at ${width} px`, async () => {
+      const discovery = (i: number): InboxRow =>
+        ({
+          ...row(i),
+          id: `discovery:claude_code:skill:example-${i}`,
+          kind: 'discoveries',
+          title: `Example skill ${i} loaded on 3 devices`,
+          evidence: {
+            agent_kind: 'claude_code',
+            extension_kind: 'skill',
+            extension_id: `example-${i}`,
+            name: `Example skill ${i}`,
+            versions: ['1.0.3'],
+            sources: ['Project settings'],
+            devices: 3,
+            people: 2,
+            device_refs: ['Laptop A', 'Laptop B', 'Builder'],
+            approval_state: 'unknown',
+            effective_state: 'unknown',
+            review_id: `r${i}`,
+            last_seen_at: new Date().toISOString(),
+          },
+        }) as InboxRow;
+      const { el, page } = await reserveDiscoveries(width, 3);
+      const rows = () => [...el.shadowRoot!.querySelectorAll('article')];
+      const reserved = rows().map((a) => a.getBoundingClientRect().height);
+      expect(reserved).to.have.length(3);
+      expect(rows().every((a) => a.classList.contains('discovery'))).to.equal(
+        true
+      );
+      page.resolve(
+        json({ items: [1, 2, 3].map(discovery), next_cursor: null })
+      );
+      await waitUntil(() => label(el) === '3 waiting');
+      await new Promise(requestAnimationFrame);
+      expect(el.getBoundingClientRect().width).to.equal(width);
+      const arrived = rows().map((a) => a.getBoundingClientRect().height);
+      expect(arrived).to.have.length(3);
+      arrived.forEach((h, i) => {
+        // The placeholder follows the row's own shape: no fixed tall block.
+        expect(Math.abs(h - reserved[i]), `row ${i}`).to.be.below(24);
+        expect(h).to.be.below(width < 640 ? 150 : 110);
+      });
+    });
+
+  for (const width of [358, 680, 1100])
+    it(`stacks a discovery placeholder's fact lines like one paragraph at ${width} px`, async () => {
+      const { el, page } = await reserveDiscoveries(width, 1);
+      // The facts arrive as one wrapping line of text, with no space
+      // between its lines: the bars that stand for them leave none either.
+      const lines = [
+        ...el.shadowRoot!.querySelectorAll('article.discovery span.line'),
+      ]
+        .map((line) => line.getBoundingClientRect())
+        .filter((box) => box.height > 0);
+      expect(lines.length).to.be.at.least(2);
+      for (let i = 1; i < lines.length; i++)
+        expect(lines[i].top - lines[i - 1].bottom).to.be.closeTo(0, 0.01);
+      page.resolve(json({ items: [], next_cursor: null }));
+    });
+
+  it('reserves three compact rows that a later count leaves alone', async () => {
+    const count = Promise.withResolvers<Response>();
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub).callsFake((input) =>
+      String(input).includes('/inbox/count') ? count.promise : page.promise
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:780px"
+      ></inbox-needs-you>`
+    );
+    await el.updateComplete;
+    // No count yet: a compact three-row shape, not one row that the
+    // count then triples.
+    const rows = el.shadowRoot!.querySelectorAll('[data-skeleton-row]');
+    expect(rows.length).to.equal(3);
+    const unknown = el.getBoundingClientRect().height;
+    count.resolve(json({ waiting: 3, by_kind: { discoveries: 3 } }));
+    await new Promise((r) => setTimeout(r, 50));
+    await el.updateComplete;
+    // The count says how many, not how tall: no middle stop before the rows.
+    expect(el.getBoundingClientRect().height).to.equal(unknown);
+    expect(el.shadowRoot!.querySelectorAll('article.discovery')).to.have.length(
+      0
+    );
+    page.resolve(json({ items: [], next_cursor: null }));
+  });
+
+  it('leaves no gap when the first count is zero and the page is pending', async () => {
+    const count = Promise.withResolvers<Response>();
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub).callsFake((input) =>
+      String(input).includes('/inbox/count') ? count.promise : page.promise
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await el.updateComplete;
+    const estimating = el.hasAttribute('data-estimating');
+    count.resolve(json({ waiting: 0, by_kind: {} }));
+    await waitUntil(() => el.hidden);
+    page.resolve(json({ items: [], next_cursor: null }));
+    expect(estimating).to.equal(true);
+    expect(el.hasAttribute('data-estimating')).to.equal(false);
+    expect(el.getBoundingClientRect().height).to.equal(0);
+  });
+
+  it('remembers the extra rule line only on decisions that showed one', async () => {
+    const items = [1, 2].map((i) => ({
+      ...row(i),
+      id: 'approval:' + i,
+      kind: 'approvals',
+      evidence: {
+        request_id: 'req-' + i,
+        tool: 'example_write',
+        status: 'pending',
+        rule: i === 1 ? 'Review changes' : undefined,
+      },
+    }));
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).includes('/inbox/count')
+          ? { waiting: 2, by_kind: { approvals: 2 } }
+          : { items, next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el) === '2 waiting');
+    const stored = localStorage.getItem(
+      'preloop.console.home.needs-you:p:a:one'
+    );
+    expect(JSON.parse(stored!)).to.deep.equal(['ruled', 'decision']);
+  });
+
+  it('sizes the placeholder from the shapes of the last visit, without content', async () => {
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(first) === '3 of 5 waiting');
+    const stored = Object.keys(localStorage).find((k) =>
+      k.startsWith('preloop.console.home.needs-you:')
+    )!;
+    expect(JSON.parse(localStorage.getItem(stored)!)).to.deep.equal([
+      'notice',
+      'notice',
+      'notice',
+    ]);
+    expect(localStorage.getItem(stored)).not.to.contain('Example');
+    first.remove();
+    // A cold arrival: a new read cache for the same person, account, scope.
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    // Reads stay in flight until the test ends and aborts them.
+    (window.fetch as sinon.SinonStub).callsFake(
+      (_input, init) =>
+        new Promise((_, reject) =>
+          (init as RequestInit | undefined)?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError'))
+          )
+        )
+    );
+    const second = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const rows = second.shadowRoot!.querySelectorAll('[data-skeleton-row]');
+    expect([...rows].map((r) => r.className)).to.deep.equal([
+      'notice',
+      'notice',
+      'notice',
+    ]);
+  });
+
+  it('reserves the measured rows of the last visit at the same width only', async () => {
+    const long = (i: number): InboxRow => ({
+      ...row(i),
+      title: `Example flow ${i} failed `.repeat(12),
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      String(input).includes('/inbox/count')
+        ? json({ waiting: 3, decided: 0, mine: 0, by_kind: {} })
+        : json({ items: [1, 2, 3].map(long), next_cursor: null })
+    );
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:680px"
+      ></inbox-needs-you>`
+    );
+    await waitUntil(() => label(first) === '3 waiting');
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const rows = (el: InboxNeedsYou) =>
+      [...el.shadowRoot!.querySelectorAll('.rows > article')].map((a) =>
+        Math.round(a.getBoundingClientRect().height)
+      );
+    const arrived = rows(first);
+    const stored = Object.keys(localStorage)
+      .filter((k) => k.startsWith('preloop.console.home.needs-you'))
+      .map((k) => localStorage.getItem(k))
+      .join();
+    expect(stored).not.to.contain('Example');
+    first.remove();
+    const pending = () =>
+      (window.fetch as sinon.SinonStub).callsFake(
+        (_input, init) =>
+          new Promise((_, reject) =>
+            (init as RequestInit | undefined)?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError'))
+            )
+          )
+      );
+    const cold = () =>
+      setConsoleSession({
+        enabled: true,
+        permissions: [],
+        cache: new ConsoleReadCache({
+          scope: 'one',
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          accessRevision: '1',
+        }),
+      });
+    cold();
+    pending();
+    const same = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:680px"
+      ></inbox-needs-you>`
+    );
+    await same.updateComplete;
+    expect(rows(same)).to.deep.equal(arrived);
+    // Measured at this width: the placeholder is the real height already,
+    // so what sits below it is safe to use before the rows arrive.
+    expect(same.sized).to.equal(true);
+    same.remove();
+    cold();
+    const other = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="display:block;width:1100px"
+      ></inbox-needs-you>`
+    );
+    await other.updateComplete;
+    // Another width wraps differently: fall back to the shapes.
+    expect(rows(other)).not.to.deep.equal(arrived);
+    expect(other.sized).to.equal(false);
+  });
+});
+
+describe('Needs you arrival', () => {
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('shows the rows with the shell count while its own count read is slow', async () => {
+    const counts = {
+      scope: 'one',
+      waiting: 4,
+      decided: 0,
+      mine: 0,
+      by_kind: {},
+    };
+    // The shell's count read has published the badge.
+    sinon.stub(window, 'fetch').callsFake(async () => json(counts));
+    await readInboxCounts({});
+    currentConsoleSession()!.cache.invalidate('console.inbox.count');
+    (window.fetch as sinon.SinonStub).callsFake((input, init) =>
+      String(input).includes('/inbox/count')
+        ? new Promise((_, reject) =>
+            (init as RequestInit | undefined)?.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError'))
+            )
+          )
+        : Promise.resolve(
+            json({
+              scope: 'one',
+              items: [1, 2, 3, 4].map(row),
+              next_cursor: null,
+            })
+          )
+    );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(
+      () =>
+        el.shadowRoot!.querySelector('.count')?.textContent === '3 of 4 waiting'
+    );
+    expect(el.shadowRoot!.querySelectorAll('article[data-id]')).to.have.length(
+      3
+    );
+  });
+});
+
+describe('Needs you after refused access', () => {
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('forgets the saved shapes so no placeholder follows', async () => {
+    localStorage.setItem(
+      'preloop.console.home.needs-you:p:a:one',
+      JSON.stringify(['agent'])
+    );
+    localStorage.setItem(
+      'preloop.console.home.needs-you:p:a:one:size',
+      JSON.stringify({ w: 800, rows: [['agent', 72]] })
+    );
+    // The account changed under the read: the reader refuses it as a 403.
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async () =>
+        json({ scope: 'other', waiting: 1, items: [], next_cursor: null })
+      );
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(
+      () =>
+        localStorage.getItem('preloop.console.home.needs-you:p:a:one') === '[]'
+    );
+    await el.updateComplete;
+    expect(!!el.shadowRoot!.querySelector('[data-skeleton-row]')).to.equal(
+      false
+    );
+    expect(el.hidden).to.equal(true);
+    expect(
+      localStorage.getItem('preloop.console.home.needs-you:p:a:one:size')
+    ).to.equal(null);
+  });
+});
+
+describe('Needs you: hide and dismiss on Home', () => {
+  let writes: { method: string; url: string; body: unknown }[];
+  let failWrites: boolean;
+  let failStatus: number;
+  let dismissals: { item_id: string; fingerprint: string }[];
+  let items: InboxRow[];
+  let waiting: number;
+
+  function session(permissions: string[], person = 'p'): void {
+    setConsoleSession({
+      enabled: true,
+      permissions,
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person,
+        effectivePerson: person,
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+  }
+
+  beforeEach(() => {
+    writes = [];
+    failWrites = false;
+    failStatus = 500;
+    dismissals = [];
+    waiting = 5;
+    items = [1, 2, 3, 4, 5].map(row);
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    session([]);
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      const method = (init as RequestInit | undefined)?.method ?? 'GET';
+      if (method !== 'GET') {
+        writes.push({
+          method,
+          url: url.pathname,
+          body: JSON.parse(String((init as RequestInit).body ?? 'null')),
+        });
+        if (failWrites) return new Response('{}', { status: failStatus });
+        return json({});
+      }
+      if (url.pathname.endsWith('/attention/dismissals'))
+        return json({ items: dismissals, total: dismissals.length });
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          scope: 'one',
+          waiting,
+          decided: 0,
+          mine: 0,
+          by_kind: {},
+        });
+      return json({ scope: 'one', items, next_cursor: null });
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  const root = (el: InboxNeedsYou) => el.shadowRoot!;
+  const ids = (el: InboxNeedsYou) =>
+    [...root(el).querySelectorAll<HTMLElement>('article[data-id]')].map(
+      (a) => a.dataset.id
+    );
+  const label = (el: InboxNeedsYou) =>
+    root(el).querySelector('.count')?.textContent?.trim() ?? '';
+  const hideButton = (el: InboxNeedsYou, id: string) =>
+    root(el).querySelector<HTMLButtonElement>(
+      `article[data-id="${id}"] button.hide`
+    )!;
+  const ready = async () => {
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => ids(el).length === 3);
+    return el;
+  };
+
+  it('hides a routed item for this person only, keeps the count and backfills', async () => {
+    const el = await ready();
+    const first = items[0].id;
+    expect(hideButton(el, first).textContent?.trim()).to.equal(
+      'Hide from Home'
+    );
+    hideButton(el, first).click();
+    await el.updateComplete;
+    expect(ids(el)).to.deep.equal([items[1].id, items[2].id, items[3].id]);
+    // Nothing was decided or cleared: the genuine count stays.
+    expect(label(el)).to.equal('3 of 5 waiting · 1 hidden from Home');
+    expect(writes).to.deep.equal([]);
+    const status = root(el).querySelector('[role="status"].receipt');
+    expect(status?.textContent).to.contain('still waiting in Inbox');
+    // Focus moves to the row that took its place.
+    expect(root(el).activeElement?.getAttribute('data-id')).to.equal(
+      items[1].id
+    );
+
+    root(el).querySelector<HTMLButtonElement>('.receipt button')!.click();
+    await el.updateComplete;
+    expect(ids(el)).to.deep.equal([items[0].id, items[1].id, items[2].id]);
+    expect(label(el)).to.equal('3 of 5 waiting');
+  });
+
+  it('keeps the strip and the count when every waiting item is hidden', async () => {
+    const el = await ready();
+    for (let i = 0; i < 5; i++) {
+      const next = ids(el)[0]!;
+      hideButton(el, next).click();
+      await el.updateComplete;
+      if (i < 2) expect(ids(el)).to.have.length(3);
+    }
+    expect(ids(el)).to.deep.equal([]);
+    expect(el.hidden).to.equal(false);
+    expect(label(el)).to.equal('5 waiting · all hidden from Home');
+    const show = root(el).querySelector<HTMLButtonElement>('button.show')!;
+    expect(root(el).activeElement).to.equal(show);
+    show.click();
+    await el.updateComplete;
+    expect(ids(el)).to.have.length(3);
+    expect(label(el)).to.equal('3 of 5 waiting');
+  });
+
+  it('keeps a hide per person and brings the item back when it changes', async () => {
+    let el = await ready();
+    hideButton(el, items[0].id).click();
+    await el.updateComplete;
+    el.remove();
+
+    // The same person, same revision: still hidden after a reload.
+    el = await ready();
+    expect(ids(el)).not.to.include(items[0].id);
+    el.remove();
+
+    // Another person in the same account sees it.
+    session([], 'q');
+    el = await ready();
+    expect(ids(el)[0]).to.equal(items[0].id);
+    el.remove();
+
+    // A material change (new revision) shows it again to the first person.
+    session([], 'p');
+    items = [{ ...items[0], revision: '2' }, ...items.slice(1)];
+    el = await ready();
+    expect(ids(el)[0]).to.equal(items[0].id);
+  });
+
+  it('never offers Dismiss on a decision, and hiding one writes nothing', async () => {
+    session(['manage_agents']);
+    items = [
+      {
+        ...row(1),
+        id: 'approval:r1',
+        kind: 'approvals',
+        title: 'Example worker asks to publish',
+        fingerprint: null,
+      },
+      ...[2, 3].map(row),
+    ];
+    waiting = 3;
+    const el = await ready();
+    const article = root(el).querySelector('article[data-id="approval:r1"]')!;
+    expect(article.querySelector('.dismiss')).to.equal(null);
+    expect(hideButton(el, 'approval:r1').title).to.contain('stays in Inbox');
+    hideButton(el, 'approval:r1').click();
+    await el.updateComplete;
+    expect(writes).to.deep.equal([]);
+    expect(label(el)).to.equal('2 of 3 waiting · 1 hidden from Home');
+  });
+
+  it('dismisses a notice with the Inbox reasons, then rolls back if the write fails', async () => {
+    session(['manage_agents']);
+    items = [
+      { ...row(1), fingerprint: 'fp-1' },
+      { ...row(2), fingerprint: 'fp-2' },
+      row(3),
+      row(4),
+    ];
+    waiting = 4;
+    const el = await ready();
+    const dismiss = (id: string, reason: string) =>
+      root(el)
+        .querySelector(`article[data-id="${id}"] .dismiss sl-menu`)!
+        .dispatchEvent(
+          new CustomEvent('sl-select', {
+            detail: { item: { value: reason } },
+          })
+        );
+    expect(hideButton(el, items[0].id)).to.equal(null);
+
+    dismiss(items[0].id, 'snoozed');
+    await el.updateComplete;
+    expect(ids(el)).to.deep.equal([items[1].id, items[2].id, items[3].id]);
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0].method).to.equal('PUT');
+    expect(writes[0].url).to.contain(
+      '/attention/dismissals/' + encodeURIComponent(items[0].id)
+    );
+    expect(writes[0].body).to.deep.equal({
+      fingerprint: 'fp-1',
+      reason: 'snoozed',
+      snooze_days: 7,
+    });
+    expect(root(el).querySelector('.receipt')?.textContent).to.contain(
+      'Snoozed for 7 days'
+    );
+
+    failWrites = true;
+    failStatus = 403;
+    dismiss(items[1].id, 'expected');
+    await el.updateComplete;
+    expect(ids(el)).not.to.include(items[1].id);
+    await waitUntil(() => ids(el).includes(items[1].id));
+    expect(root(el).querySelector('[role="alert"]')?.textContent).to.contain(
+      'Could not dismiss this notice. Nothing was changed.'
+    );
+    expect(root(el).activeElement?.getAttribute('data-id')).to.equal(
+      items[1].id
+    );
+  });
+
+  const notices = () => {
+    session(['manage_agents']);
+    items = [
+      { ...row(1), fingerprint: 'fp-1' },
+      { ...row(2), fingerprint: 'fp-2' },
+      row(3),
+      row(4),
+    ];
+    waiting = 4;
+  };
+  const pick = (el: InboxNeedsYou, id: string, value: string) =>
+    root(el)
+      .querySelector(`article[data-id="${id}"] .dismiss sl-menu`)!
+      .dispatchEvent(
+        new CustomEvent('sl-select', { detail: { item: { value } } })
+      );
+
+  for (const width of [390, 1280]) {
+    it(`says who an account dismissal affects before any choice at ${width} px`, async () => {
+      await setViewport({ width, height: 900 });
+      notices();
+      const el = await fixture<InboxNeedsYou>(
+        html`<div style=${`width:${width}px`}>
+          <inbox-needs-you></inbox-needs-you>
+        </div>`
+      ).then((d) => d.querySelector<InboxNeedsYou>('inbox-needs-you')!);
+      await waitUntil(() => ids(el).length === 3);
+      const article = root(el).querySelector(
+        `article[data-id="${items[0].id}"]`
+      )!;
+      const trigger = article.querySelector<HTMLButtonElement>(
+        '.dismiss button[slot="trigger"]'
+      )!;
+      // No generic "Dismiss": the trigger names both scopes.
+      expect(trigger.getAttribute('aria-label')).to.equal(
+        `Hide or dismiss: ${items[0].title}`
+      );
+      const menu = article.querySelector('sl-menu')!;
+      const labels = [...menu.querySelectorAll('sl-menu-label')].map((l) =>
+        l.textContent?.trim()
+      );
+      expect(labels).to.deep.equal(['Only you', 'Everyone in this account']);
+      const note = menu.querySelector<HTMLElement>('.scope-note')!;
+      expect(note.textContent).to.contain('for every member');
+      expect(getComputedStyle(note).display).not.to.equal('none');
+      // The whole note is readable: it wraps instead of being clipped.
+      trigger.click();
+      await waitUntil(() => note.getBoundingClientRect().width > 0);
+      expect(note.scrollWidth).to.be.at.most(note.clientWidth + 1);
+      expect(menu.getBoundingClientRect().right).to.be.at.most(
+        window.innerWidth
+      );
+      expect(note.getBoundingClientRect().right).to.be.at.most(
+        menu.getBoundingClientRect().right + 0.5
+      );
+      // The personal choice comes first and is offered beside the account one.
+      const values = [...menu.querySelectorAll('sl-menu-item')].map((i) =>
+        i.getAttribute('value')
+      );
+      expect(values).to.deep.equal(['hide', 'expected', 'snoozed', 'fixed']);
+      // The control stays inside the row on phones: one 44 px corner target.
+      const t = trigger.getBoundingClientRect();
+      const a = article.getBoundingClientRect();
+      expect(t.right).to.be.at.most(a.right + 0.5);
+      if (width === 390) expect(Math.round(t.height)).to.equal(44);
+    });
+  }
+
+  it('hides a dismissible notice for this person only, writing nothing', async () => {
+    notices();
+    const el = await ready();
+    pick(el, items[0].id, 'hide');
+    await el.updateComplete;
+    expect(ids(el)).not.to.include(items[0].id);
+    expect(label(el)).to.equal('3 of 4 waiting · 1 hidden from Home');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(writes).to.deep.equal([]);
+    expect(root(el).querySelector('.receipt')?.textContent).to.contain(
+      'Hidden from Home for you'
+    );
+  });
+
+  it('names the account in the dismissal receipt', async () => {
+    notices();
+    const el = await ready();
+    pick(el, items[0].id, 'expected');
+    await waitUntil(() => writes.length === 1);
+    await el.updateComplete;
+    expect(root(el).querySelector('.receipt')?.textContent).to.contain(
+      'for everyone in this account'
+    );
+  });
+
+  it('rechecks the account before writing and skips an already dismissed notice', async () => {
+    notices();
+    const el = await ready();
+    dismissals = [{ item_id: items[0].id, fingerprint: 'fp-1' }];
+    pick(el, items[0].id, 'fixed');
+    await waitUntil(() =>
+      root(el).querySelector('.receipt')?.textContent?.includes('Already')
+    );
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('says the outcome is unknown after a server error and never resends', async () => {
+    notices();
+    const el = await ready();
+    failWrites = true;
+    failStatus = 502;
+    pick(el, items[0].id, 'expected');
+    await waitUntil(() =>
+      root(el)
+        .querySelector('[role="alert"]')
+        ?.textContent?.includes('Could not confirm the dismissal')
+    );
+    expect(
+      root(el).querySelector('[role="alert"]')?.textContent
+    ).not.to.contain('back in the list');
+    // The read answers (the server still lists it), so it shows again.
+    await waitUntil(() => ids(el).includes(items[0].id));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(writes).to.have.length(1);
+  });
+
+  it('skips the count-only reshape when the rows follow close behind', async () => {
+    let releaseCount!: () => void;
+    let releasePage!: () => void;
+    const countGate = new Promise<void>((r) => (releaseCount = r));
+    const pageGate = new Promise<void>((r) => (releasePage = r));
+    items = [1].map(row);
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count')) {
+        await countGate;
+        return json({
+          scope: 'one',
+          waiting: 1,
+          decided: 0,
+          mine: 0,
+          by_kind: { discoveries: 1 },
+        });
+      }
+      await pageGate;
+      return json({ scope: 'one', items, next_cursor: null });
+    });
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const skeleton = () =>
+      [...root(el).querySelectorAll('[data-skeleton-row]')].map(
+        (a) => a.className
+      );
+    await el.updateComplete;
+    expect(skeleton()).to.deep.equal(['agent', 'agent', 'agent']);
+    const seen: string[][] = [];
+    const watch = new MutationObserver(() => seen.push(skeleton()));
+    watch.observe(root(el), {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    releaseCount();
+    await new Promise((r) => setTimeout(r, 30));
+    releasePage();
+    await waitUntil(() => ids(el).length === 1);
+    watch.disconnect();
+    // No placeholder shape other than the first and the rows themselves.
+    expect(
+      seen.filter((s) => s.length && s.join() !== 'agent,agent,agent')
+    ).to.deep.equal([]);
+  });
+
+  // A count far ahead of the rows only says how many, not how tall: a
+  // reshape from it is a middle stop the rows then correct. Hold the
+  // placeholder and move once, to the rows.
+  for (const order of ['count first', 'rows first'] as const)
+    it(`moves once from the placeholder to the rows (${order}, slow)`, async () => {
+      let releaseCount!: () => void;
+      let releasePage!: () => void;
+      const countGate = new Promise<void>((r) => (releaseCount = r));
+      const pageGate = new Promise<void>((r) => (releasePage = r));
+      items = [1, 2, 3].map(row);
+      (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/console/inbox/count')) {
+          await countGate;
+          return json({
+            scope: 'one',
+            waiting: 3,
+            decided: 0,
+            mine: 0,
+            by_kind: { discoveries: 3 },
+          });
+        }
+        await pageGate;
+        return json({ scope: 'one', items, next_cursor: null });
+      });
+      const el = fixtureSync<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      const skeleton = () =>
+        [...root(el).querySelectorAll('[data-skeleton-row]')]
+          .map((a) => a.className)
+          .join();
+      await el.updateComplete;
+      const seen = new Set<string>([skeleton()]);
+      const watch = new MutationObserver(() => seen.add(skeleton()));
+      watch.observe(root(el), {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      });
+      if (order === 'count first') releaseCount();
+      else releasePage();
+      await new Promise((r) => setTimeout(r, 450));
+      expect(skeleton()).to.equal('agent,agent,agent');
+      if (order === 'count first') releasePage();
+      else releaseCount();
+      await waitUntil(() => ids(el).length === 3);
+      watch.disconnect();
+      seen.delete('');
+      expect([...seen]).to.deep.equal(['agent,agent,agent']);
+    });
+
+  it('still clears at once when the count is zero', async () => {
+    let releasePage!: () => void;
+    const pageGate = new Promise<void>((r) => (releasePage = r));
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({ scope: 'one', waiting: 0, decided: 0, mine: 0 });
+      await pageGate;
+      return json({ scope: 'one', items: [], next_cursor: null });
+    });
+    const el = fixtureSync<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.hidden, 'zero releases the placeholder');
+    releasePage();
+  });
+});
+
+describe('Needs you: many hidden items beyond the rows read', () => {
+  let reads: string[];
+  let all: InboxRow[];
+  const key = 'preloop.console.home.needs-you:p:a:one:hidden';
+
+  beforeEach(() => {
+    reads = [];
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    // 36 waiting: mixed failures and decisions, ten per page.
+    all = Array.from({ length: 36 }, (_, i) =>
+      i % 3
+        ? row(i + 1)
+        : ({
+            ...row(i + 1),
+            id: `approval:r${i + 1}`,
+            kind: 'approvals',
+          } as InboxRow)
+    );
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if ((init as RequestInit | undefined)?.method)
+        if ((init as RequestInit).method !== 'GET')
+          throw new Error('no writes expected');
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          scope: 'one',
+          waiting: all.length,
+          decided: 0,
+          mine: 0,
+          by_kind: {},
+        });
+      reads.push(url.search);
+      const at = Number(url.searchParams.get('cursor') ?? 0);
+      const next = at + 10 < all.length ? String(at + 10) : null;
+      return json({
+        scope: 'one',
+        items: all.slice(at, at + 10),
+        next_cursor: next,
+      });
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  it('makes no false all-hidden claim, reads at most three pages and restores every hide in one step', async () => {
+    // The first 33 are hidden by this person; three are past the bounded read.
+    localStorage.setItem(
+      key,
+      JSON.stringify(
+        Object.fromEntries(all.slice(0, 33).map((r) => [r.id, '1']))
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('.count'));
+    expect(reads).to.have.length(3);
+    const text = root.querySelector('.count')!.textContent!.trim();
+    expect(text).to.equal('36 waiting · 30 hidden from Home');
+    expect(text).not.to.contain('all');
+    expect(root.querySelector('.rest')?.textContent).to.contain(
+      'further down the Inbox'
+    );
+    expect(
+      root.querySelector<HTMLAnchorElement>('.rest a')!.getAttribute('href')
+    ).to.equal('/console/inbox');
+
+    reads = [];
+    root.querySelector<HTMLButtonElement>('button.show')!.click();
+    await waitUntil(
+      () => root.querySelectorAll('article[data-id]').length === 3
+    );
+    // Every hide is gone, including those never read here.
+    expect(localStorage.getItem(key)).to.equal(null);
+    expect(root.querySelector('.count')!.textContent!.trim()).to.equal(
+      '3 of 36 waiting'
+    );
+    expect(reads.length).to.be.at.most(1);
+    await waitUntil(
+      () => root.activeElement?.getAttribute('data-id') === all[0].id
+    );
+  });
+
+  it('claims all hidden only when the whole queue was read', async () => {
+    all = all.slice(0, 8);
+    localStorage.setItem(
+      key,
+      JSON.stringify(Object.fromEntries(all.map((r) => [r.id, '1'])))
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => !!el.shadowRoot!.querySelector('.count'));
+    expect(
+      el.shadowRoot!.querySelector('.count')!.textContent!.trim()
+    ).to.equal('8 waiting · all hidden from Home');
+    expect(el.shadowRoot!.querySelector('.rest')).to.equal(null);
+  });
+});
+
+describe('Needs you: a saved read that the refresh changes', () => {
+  let items: InboxRow[];
+  let waiting: number;
+  let gate: Promise<void>;
+  let open: () => void;
+  let writes: string[];
+  let countGate: Promise<void>;
+  const approval: InboxRow = {
+    ...row(1),
+    id: 'approval:r1',
+    kind: 'approvals',
+    title: 'Review worker asks to publish a change',
+    evidence: {
+      request_id: 'r1',
+      status: 'pending',
+      tool: 'publish_change',
+      agent: 'Review worker',
+      can_approve: true,
+      arguments_complete: true,
+      arguments: { project: 'Restricted project' },
+    },
+  };
+
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    countGate = Promise.resolve();
+    localStorage.setItem('accessToken', 'test-only');
+    resetInboxCountForTest();
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_approvals', 'decide_approvals'],
+      cache: new ConsoleReadCache({
+        scope: 'warm',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    items = [1, 2, 3].map(row);
+    waiting = 3;
+    writes = [];
+    gate = Promise.resolve();
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      const method = (init as RequestInit | undefined)?.method ?? 'GET';
+      if (method !== 'GET') {
+        writes.push(method);
+        return new Response('{}', { status: 403 });
+      }
+      await gate;
+      if (url.pathname.endsWith('/console/inbox/count')) {
+        await countGate;
+        return json({ waiting, decided: 0, mine: 0, by_kind: {} });
+      }
+      return json({ items, next_cursor: null });
+    });
+  });
+
+  afterEach(() => {
+    setConsoleSession(null);
+    resetInboxCountForTest();
+    sinon.restore();
+    localStorage.clear();
+  });
+
+  const ids = (el: InboxNeedsYou) =>
+    [...el.shadowRoot!.querySelectorAll('article[data-id]')].map((a) =>
+      a.getAttribute('data-id')
+    );
+
+  /** First visit settles; the second paints the saved read at once. */
+  const revisit = async (): Promise<InboxNeedsYou> => {
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => ids(first).length === items.length);
+    first.remove();
+    gate = new Promise((resolve) => (open = resolve));
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('article[data-id]'));
+    return el;
+  };
+
+  for (const width of [390, 820, 1280, 1440])
+    it(`blanks dropped rows and holds the new one for Show latest at ${width}`, async () => {
+      await setViewport({ width, height: 900 });
+      const el = await revisit();
+      const tops = [...el.shadowRoot!.querySelectorAll('article')].map(
+        (a) => a.getBoundingClientRect().top
+      );
+      const height = el.getBoundingClientRect().height;
+      // Row 2 was decided elsewhere and row 3 was revised; an approval with
+      // its Approve button would take row 2's place.
+      items = [
+        items[0],
+        {
+          ...approval,
+          id: 'approval:new',
+          kind: 'approvals',
+          title: 'Example worker asks to publish',
+          evidence: { ...approval.evidence, request_id: 'new' },
+        } as InboxRow,
+        { ...row(3), revision: '2' },
+      ];
+      open();
+      await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(ids(el)).to.deep.equal(['failure:flow-1:tool_error']);
+      const stale = [...root.querySelectorAll<HTMLElement>('article.stale')];
+      expect(stale).to.have.length(2);
+      for (const a of stale) {
+        expect(a.inert).to.equal(true);
+        expect(a.textContent).not.to.include('Example flow');
+        expect(a.querySelector('button, a')).to.equal(null);
+      }
+      expect(root.querySelector('inbox-decision')).to.equal(null);
+      // Nothing moved: the same rows' tops and the same strip height.
+      expect(
+        [...root.querySelectorAll('article')].map(
+          (a) => a.getBoundingClientRect().top
+        )
+      ).to.deep.equal(tops);
+      expect(el.getBoundingClientRect().height).to.equal(height);
+      root.querySelector<HTMLButtonElement>('button.latest')!.click();
+      await el.updateComplete;
+      expect(ids(el)).to.deep.equal([
+        'failure:flow-1:tool_error',
+        'approval:new',
+        'failure:flow-3:tool_error',
+      ]);
+      await waitUntil(() => root.activeElement?.getAttribute('data-id'));
+      expect(root.activeElement!.getAttribute('data-id')).to.equal(
+        'failure:flow-1:tool_error'
+      );
+      expect(writes).to.deep.equal([]);
+    });
+
+  for (const change of ['removed', 'revised', 'restricted', 'ineligible']) {
+    it(`drops decisions before count refresh when ${change}`, async () => {
+      items = [approval, row(2)];
+      const el = await revisit();
+      const root = el.shadowRoot!;
+      const decision = root.querySelector('inbox-decision')!;
+      const approve = [
+        ...decision.shadowRoot!.querySelectorAll('sl-button'),
+      ].find((button) => button.textContent?.trim() === 'Approve');
+      expect(approve?.disabled).to.equal(false);
+      root.querySelector<HTMLElement>('article[data-id]')!.focus();
+      const count = Promise.withResolvers<void>();
+      countGate = count.promise;
+      const replacement = {
+        ...approval,
+        eligible: change !== 'ineligible',
+        revision: change === 'revised' ? '2' : '1',
+        evidence: { ...approval.evidence, can_approve: false, arguments: {} },
+      };
+      items = change === 'removed' ? [items[1]] : [replacement, items[1]];
+      waiting = items.filter((item) => item.eligible).length;
+      open();
+      try {
+        await waitUntil(() => !decision.isConnected, 'kept a stale decision');
+        expect(root.textContent).not.to.include(approval.title);
+        expect(root.querySelector('inbox-decision')).to.equal(null);
+        expect(root.activeElement?.matches('button.latest')).to.equal(true);
+      } finally {
+        count.resolve();
+      }
+      await waitUntil(() => !!root.querySelector('button.latest'));
+      currentConsoleSession()!.cache.dispose();
+      await el.updateComplete;
+      expect(
+        root.querySelector('button.latest, article, inbox-decision')
+      ).to.equal(null);
+      expect(writes).to.deep.equal([]);
+    });
+  }
+
+  it('reveals only the new permissions and argument projection for the same revision', async () => {
+    items = [approval];
+    waiting = 1;
+    const el = await revisit();
+    items = [
+      {
+        ...approval,
+        evidence: { ...approval.evidence, arguments: {}, can_approve: false },
+      },
+    ];
+    open();
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('button.latest'));
+    await el.reveal();
+    const decision = root.querySelector('inbox-decision')!.shadowRoot!;
+    expect(decision.textContent).not.to.contain('Restricted project');
+    const approve = [...decision.querySelectorAll('sl-button')].find(
+      (button) => button.textContent?.trim() === 'Approve'
+    );
+    expect(approve?.disabled).to.equal(true);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('cannot restore a pending decision after a verified zero and a new count', async () => {
+    items = [approval, row(2)];
+    const el = await revisit();
+    items = [{ ...approval, revision: '2' }];
+    waiting = 1;
+    open();
+    await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+    waiting = 0;
+    await readInboxCounts();
+    await waitUntil(() => el.hidden);
+    el.holdPlace();
+    const page = Promise.withResolvers<Response>();
+    (window.fetch as sinon.SinonStub)
+      .withArgs(sinon.match(/console\/inbox\?/))
+      .returns(page.promise);
+    waiting = 1;
+    await readInboxCounts();
+    await el.updateComplete;
+    expect(
+      !!el.shadowRoot!.querySelector('article, button.latest, inbox-decision')
+    ).to.equal(false);
+    expect(el.shadowRoot!.textContent).not.to.include(approval.title);
+    page.resolve(json({ items: [row(3)], next_cursor: null }));
+    await waitUntil(() => el.deferred);
+    expect(el.hidden).to.equal(true);
+    await el.reveal();
+    expect(ids(el)).to.deep.equal(['failure:flow-3:tool_error']);
+    expect(el.shadowRoot!.querySelector('inbox-decision')).to.equal(null);
+    expect(writes).to.deep.equal([]);
+  });
+
+  it('clears at once when the refresh finds nothing waiting', async () => {
+    const el = await revisit();
+    items = [];
+    waiting = 0;
+    open();
+    await waitUntil(() => el.hidden, 'kept rows nothing waits for');
+    expect(el.shadowRoot!.querySelector('article')).to.equal(null);
+  });
+
+  it('keeps a strip that was empty hidden when rows arrive on refresh', async () => {
+    items = [];
+    waiting = 0;
+    const first = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => first.hidden);
+    first.remove();
+    gate = new Promise((resolve) => (open = resolve));
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.hidden);
+    el.holdPlace();
+    items = [1, 2].map(row);
+    waiting = 2;
+    open();
+    await waitUntil(() => el.deferred);
+    expect(el.hidden).to.equal(true);
+    await el.reveal();
+    await waitUntil(() => ids(el).length === 2);
+  });
+
+  it('keeps one header line when a late count lengthens it on a phone', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => ids(el).length === 3);
+    const header = el.shadowRoot!.querySelector('header')!;
+    const before = header.getBoundingClientRect().height;
+    window.dispatchEvent(
+      new CustomEvent(INBOX_COUNT_EVENT, { detail: 123456 })
+    );
+    await el.updateComplete;
+    expect(header.getBoundingClientRect().height).to.equal(before);
+  });
+});

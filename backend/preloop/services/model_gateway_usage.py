@@ -649,6 +649,7 @@ class ModelGatewayUsageService:
                 failure_groups, asked_since=failed_since is not None
             ),
             token_usage=GatewayTokenUsage.from_row(totals),
+            unpriced_requests=totals.get("unpriced_requests", 0),
             cost_withheld=not can_view_cost,
             estimated_cost=totals.get("estimated_cost") if can_view_cost else None,
             unpriced_request_count=totals.get("unpriced_requests", 0),
@@ -745,6 +746,7 @@ class ModelGatewayUsageService:
         limit: int = 20,
         offset: int = 0,
         include_total: bool = True,
+        result: Optional[str] = None,
         model_cost_visible: bool | None = None,
         session_scope: ModelSessionScope | None = None,
     ) -> AccountGatewayUsageSearchResponse:
@@ -756,16 +758,21 @@ class ModelGatewayUsageService:
         # A model page with no text query only needs the newest page. Counting
         # every indexed document in the window hash-joins the search corpus
         # (#1688).
-        bounded_model_page = bool(ai_model_id) and not any(
-            (
-                query,
-                runtime_session_id,
-                session_source_type,
-                provider_name,
-                model_alias,
-                flow_id,
-                runtime_principal_id,
-                api_key_id,
+        bounded_model_page = (
+            limit > 0
+            and bool(ai_model_id)
+            and not any(
+                (
+                    query,
+                    result,
+                    runtime_session_id,
+                    session_source_type,
+                    provider_name,
+                    model_alias,
+                    flow_id,
+                    runtime_principal_id,
+                    api_key_id,
+                )
             )
         )
         if bounded_model_page:
@@ -800,6 +807,7 @@ class ModelGatewayUsageService:
                 limit=limit,
                 offset=offset,
                 include_total=include_total,
+                result=result,
             )
         page = dict(
             period_start=start_date,
@@ -910,6 +918,7 @@ class ModelGatewayUsageService:
             estimated_cost=row["estimated_cost"],
             unpriced_request_count=row.get("unpriced_request_count") or 0,
             zero_priced_request_count=row.get("zero_priced_request_count") or 0,
+            subscription_request_count=row.get("subscription_request_count"),
             failed_request_count=row.get("failed_request_count") or 0,
             last_request_at=row.get("last_request_at"),
         )
@@ -989,6 +998,8 @@ class ModelGatewayUsageService:
                 if meta.get("ws_override_source") in _WS_OVERRIDE_SOURCES
                 else None
             ),
+            rate_source=item.get("rate_source"),
+            unpriced=bool(item.get("unpriced")),
             excerpt=item["excerpt"],
             meta_data=item["meta_data"],
         )

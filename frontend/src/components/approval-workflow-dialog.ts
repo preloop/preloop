@@ -1,4 +1,14 @@
+import { focusTitle } from './tool-directory';
+import {
+  send,
+  routeText,
+  workflowUsage,
+  type Destination,
+} from './rule-matches';
+import { currentConsoleSession } from '../console-session';
+import { confirmDialog } from './confirm-dialog';
 import './approval-intent-setting';
+import type { IntentViewer } from './approval-intent-setting';
 import {
   listChatConnections,
   listSlackChannels,
@@ -91,6 +101,12 @@ interface Team {
 @customElement('approval-workflow-dialog')
 export class ApprovalWorkflowDialog extends LitElement {
   @property({ type: Boolean }) open = false;
+  @property({ attribute: false }) viewer?: IntentViewer | null;
+  @property({ type: Boolean, reflect: true }) reviewed = false;
+  @property({ type: Number }) dependencies: number | null = 0;
+  @state() private route?: Destination;
+  @property() initialModel = '';
+
   @property({ type: Object }) policy: ApprovalWorkflow | null = null;
   @property({ type: Array }) existingPolicies: ApprovalWorkflow[] = [];
   @property({ type: Object }) features: { [key: string]: boolean | string[] } =
@@ -168,6 +184,58 @@ export class ApprovalWorkflowDialog extends LitElement {
         max-width: 650px;
       }
 
+      :host([reviewed]) sl-dialog::part(title) {
+        font-size: var(--console-stat-value);
+        font-weight: 600;
+      }
+      :host([reviewed]) sl-dialog::part(footer) {
+        border-top: 1px solid var(--console-hairline);
+      }
+      .routing-preview {
+        line-height: 1.55;
+        overflow-wrap: anywhere;
+      }
+      .routing-preview h3 {
+        font-size: var(--console-text-card-title);
+      }
+      .routing-preview p {
+        font-size: var(--console-text-body);
+      }
+      .routing-preview small {
+        color: var(--console-meta-color);
+      }
+      @media (max-width: 767px) {
+        :host([reviewed]) sl-dialog {
+          --width: 100vw;
+          --header-spacing: var(--sl-spacing-medium);
+          --body-spacing: var(--sl-spacing-medium);
+          --footer-spacing: var(--sl-spacing-medium);
+        }
+        :host([reviewed]) sl-dialog::part(panel) {
+          height: 100dvh;
+          max-height: 100dvh;
+          max-width: 100vw;
+          border-radius: 0;
+        }
+        :host([reviewed]) sl-dialog::part(footer) {
+          padding-bottom: calc(
+            var(--sl-spacing-medium) + env(safe-area-inset-bottom)
+          );
+        }
+        :host([reviewed]) .form-row {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        :host([reviewed]) sl-dialog {
+          --sl-input-height-medium: 44px;
+          --sl-input-height-small: 44px;
+        }
+        :host([reviewed]) sl-switch {
+          min-height: 44px;
+          align-content: center;
+        }
+      }
       .slack-steps {
         margin: 0 0 0.75rem;
         padding-left: 1.25rem;
@@ -311,7 +379,12 @@ export class ApprovalWorkflowDialog extends LitElement {
       changedProperties.has('policy') ||
       (changedProperties.has('open') && this.open)
     ) {
+      this.route = undefined;
       this._populateForm();
+      if (this.reviewed && this.initialModel) {
+        this._approvalType = 'ai_driven';
+        this._aiModel = this.initialModel;
+      }
       if (this.open) {
         void this._loadSlackConnections();
         if (changedProperties.has('open')) void this._loadData();
@@ -320,6 +393,11 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._slackLoad++;
       this._channelLoad++;
     }
+  }
+
+  protected updated(changes: PropertyValues<this>): void {
+    if (this.reviewed && this.open && changes.has('open'))
+      void focusTitle(this);
   }
 
   private async _loadData() {
@@ -461,6 +539,11 @@ export class ApprovalWorkflowDialog extends LitElement {
 
   private _isFormValid(): boolean {
     if (!this._name.trim()) return false;
+    if (
+      this.reviewed &&
+      (!Number.isInteger(this._timeoutSeconds) || this._timeoutSeconds <= 0)
+    )
+      return false;
 
     switch (this._approvalType) {
       case 'standard':
@@ -497,6 +580,7 @@ export class ApprovalWorkflowDialog extends LitElement {
   }
 
   private async _handleSave() {
+    if (this._loading) return;
     if (!this._isFormValid()) {
       this._error = 'Please fill in all required fields';
       return;
@@ -590,7 +674,31 @@ export class ApprovalWorkflowDialog extends LitElement {
       }
 
       let savedPolicy;
-      if (this.policy) {
+      if (this.reviewed) {
+        policyData.approval_mode =
+          this._approvalType === 'ai_driven' ? 'ai_driven' : 'standard';
+        if (
+          this._approvalType === 'standard' &&
+          this.policy?.channel_configs?.slack
+        ) {
+          delete channels.slack;
+          policyData.channel_configs = channels;
+        }
+        const body = {
+          workflow_id: this.policy?.id,
+          settings: policyData,
+          revision: this.route?.revision,
+        };
+        if (!this.route) {
+          this.route = await send<Destination>('/routing', body);
+          await this.updateComplete;
+          this.renderRoot
+            .querySelector<HTMLElement>('.routing-preview h3')
+            ?.focus();
+          return;
+        }
+        savedPolicy = await send<ApprovalWorkflow>('/routing', body);
+      } else if (this.policy) {
         savedPolicy = await updateApprovalWorkflow(this.policy.id, policyData);
       } else {
         savedPolicy = await createApprovalWorkflow(policyData);
@@ -605,6 +713,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       );
       this._handleClose();
     } catch (error: any) {
+      this.route = undefined;
       this._error = error.message || 'Failed to save approval workflow';
     } finally {
       this._loading = false;
@@ -901,22 +1010,37 @@ DENY if:
           this._aiFallbackBehavior === 'escalate'
             ? html`
                 <div class="form-field">
-                  <label class="form-label">Escalation Workflow</label>
-                  <sl-select
-                    aria-label="Escalation workflow"
-                    hoist
-                    .value=${this._escalationWorkflowId}
-                    @sl-change=${(e: any) =>
-                      (this._escalationWorkflowId = e.target.value)}
-                    placeholder="Select a workflow for escalation..."
-                    clearable
-                  >
-                    ${standardPolicies.map(
-                      (p) => html`
-                        <sl-option value=${p.id}>${p.name}</sl-option>
-                      `
-                    )}
-                  </sl-select>
+                  ${
+                    this.reviewed
+                      ? html`<rule-picker
+                          kind="workflows"
+                          source="standard"
+                          label="Escalation workflow"
+                          placeholder="Choose a workflow"
+                          .session=${currentConsoleSession()}
+                          .selected=${this._escalationWorkflowId}
+                          .omit=${this.policy?.id || ''}
+                          @choose=${(event: CustomEvent) => (this._escalationWorkflowId = event.detail?.id || '')}
+                        ></rule-picker>`
+                      : html`<label class="form-label"
+                            >Escalation Workflow</label
+                          >
+                          <sl-select
+                            aria-label="Escalation workflow"
+                            hoist
+                            .value=${this._escalationWorkflowId}
+                            @sl-change=${(e: any) =>
+                              (this._escalationWorkflowId = e.target.value)}
+                            placeholder="Select a workflow for escalation..."
+                            clearable
+                          >
+                            ${standardPolicies.map(
+                              (p) => html`
+                                <sl-option value=${p.id}>${p.name}</sl-option>
+                              `
+                            )}
+                          </sl-select>`
+                  }
                   <small style="color: var(--console-meta-color);">
                     The approval workflow to use when AI confidence is below
                     threshold.
@@ -983,6 +1107,17 @@ DENY if:
 
   private async _sendSlackTest() {
     if (this._slackTesting) return;
+    if (
+      this.reviewed &&
+      !(await confirmDialog({
+        title: 'Send test to Slack?',
+        message:
+          'Preloop test message. Approval requests from this workflow will appear in this channel with a Review button.',
+        confirmLabel: 'Send test',
+        variant: 'primary',
+      }))
+    )
+      return;
     this._slackTesting = true;
     this._slackTestResult = null;
     try {
@@ -1111,7 +1246,15 @@ DENY if:
     return html`
       <sl-dialog
         label=${
-          this.policy ? 'Edit Approval Workflow' : 'Create Approval Workflow'
+          this.reviewed
+            ? this.route
+              ? 'Review routing'
+              : this.policy
+                ? 'Edit workflow'
+                : 'Create workflow'
+            : this.policy
+              ? 'Edit Approval Workflow'
+              : 'Create Approval Workflow'
         }
         ?open=${this.open}
         @sl-request-close=${this._handleClose}
@@ -1125,151 +1268,192 @@ DENY if:
               `
             : ''
         }
-
-        <div class="form-field">
-          <label class="form-label required">Name</label>
-          <sl-input
-            aria-label="Workflow name"
-            .value=${this._name}
-            @sl-input=${(e: any) => (this._name = e.target.value)}
-            placeholder="e.g., Production Safeguards"
-          ></sl-input>
-        </div>
-
-        <div class="form-field">
-          <label class="form-label">Description</label>
-          <sl-textarea
-            aria-label="Description"
-            .value=${this._description}
-            @sl-input=${(e: any) => (this._description = e.target.value)}
-            placeholder="Optional description"
-            rows="2"
-          ></sl-textarea>
-        </div>
-
-        ${this.open ? html`<approval-intent-setting></approval-intent-setting>` : null}
-        <div class="form-row workflow-type-row">
+        ${
+          this.route
+            ? html`<section class="routing-preview">
+                <h3 tabindex="-1">${this.route.name}</h3>
+                <p>${routeText(this.route)}</p>
+                <p>
+                  ${this.route.required} required. Requesters cannot approve
+                  their own call.
+                </p>
+                <p>
+                  ${workflowUsage(this.route.used)}
+                  ${this.route.rules.join(', ')}
+                </p>
+                ${this.route.unanswered === 'Approve' ? html`<strong>Unanswered calls can run automatically.</strong>` : ''}
+                <h3>Notice preview</h3>
+                <p>
+                  An agent requested a tool call. Review the matching rule and
+                  protected arguments in the case.
+                </p>
+                <small
+                  >Only the people eligible for that case can decide. No test
+                  message has been sent.</small
+                >
+              </section>`
+            : ''
+        }
+        <div ?hidden=${!!this.route}>
+          ${this.reviewed ? html`<p>${workflowUsage(this.dependencies)} Review who can decide before saving.</p>` : ''}
           <div class="form-field">
-            <label class="form-label">Type</label>
-            <sl-select
-              aria-label="Approval type"
-              hoist
-              .value=${this._approvalType}
-              @sl-change=${(e: Event) => {
-                this._approvalType = (e.target as HTMLSelectElement).value;
-                if (this._approvalType === 'slack_bot')
-                  void this._listSlackChannels();
-              }}
-            >
-              <sl-option value="standard">Standard Human Approval</sl-option>
-              ${this._slackConnections.length || this._approvalType === 'slack_bot' ? html`<sl-option value="slack_bot">Slack: approve from the message</sl-option>` : ''}
-              <sl-option value="slack"
-                >Other / webhook · Slack incoming webhook</sl-option
-              >
-              <sl-option value="mattermost">Mattermost</sl-option>
-              <sl-option value="teams">Teams Workflows</sl-option>
-              <sl-option value="webhook">Webhook</sl-option>
-              ${
-                this._hasAdvancedApprovals()
-                  ? html`
-                      <sl-option value="ai_driven"
-                        >AI-Driven Approval</sl-option
-                      >
-                    `
-                  : ''
-              }
-            </sl-select>
-            ${this._approvalType === 'slack_bot' ? html`<small>Slack messages have approval buttons and show the latest status.</small>` : ''}
-            ${this._approvalType === 'slack' ? html`<small>An incoming webhook sends a link to review in Preloop.</small>` : ''}
-          </div>
-
-          <div class="form-field">
-            <label class="form-label">Timeout (seconds)</label>
+            <label class="form-label required">Name</label>
             <sl-input
-              aria-label="Timeout in seconds"
-              type="number"
-              min="30"
-              .value=${String(this._timeoutSeconds)}
-              @sl-input=${(e: any) =>
-                (this._timeoutSeconds = parseInt(e.target.value) || 300)}
+              aria-label="Workflow name"
+              .value=${this._name}
+              @sl-input=${(e: any) => (this._name = e.target.value)}
+              placeholder="e.g., Production Safeguards"
             ></sl-input>
           </div>
-        </div>
 
-        <sl-divider></sl-divider>
+          <div class="form-field">
+            <label class="form-label">Description</label>
+            <sl-textarea
+              aria-label="Description"
+              .value=${this._description}
+              @sl-input=${(e: any) => (this._description = e.target.value)}
+              placeholder="Optional description"
+              rows="2"
+            ></sl-textarea>
+          </div>
 
-        <div class="form-field">
-          <sl-select
-            label="If nobody answers in time"
-            help-text="Approve lets the tool run when the timer ends unless an approver declines it first."
-            .value=${this._timeoutDecision}
-            @sl-change=${(event: Event) => {
-              this._timeoutDecision =
-                (event.target as HTMLSelectElement).value === 'approve'
-                  ? 'approve'
-                  : 'decline';
-            }}
-          >
-            <sl-option value="decline">Decline</sl-option>
-            <sl-option value="approve">Approve</sl-option>
-          </sl-select>
-        </div>
+          ${this.open ? html`<approval-intent-setting .viewer=${this.viewer}></approval-intent-setting>` : null}
+          <div class="form-row workflow-type-row">
+            <div class="form-field">
+              <label class="form-label">Type</label>
+              <sl-select
+                aria-label="Approval type"
+                hoist
+                .value=${this._approvalType}
+                @sl-change=${(e: Event) => {
+                  this._approvalType = (e.target as HTMLSelectElement).value;
+                  if (this._approvalType === 'slack_bot')
+                    void this._listSlackChannels();
+                }}
+              >
+                <sl-option value="standard"
+                  >${this.reviewed ? 'People in Inbox' : 'Standard Human Approval'}</sl-option
+                >
+                ${this._slackConnections.length || this._approvalType === 'slack_bot' ? html`<sl-option value="slack_bot">Slack: approve from the message</sl-option>` : ''}
+                <sl-option value="slack"
+                  >Other / webhook · Slack incoming webhook</sl-option
+                >
+                <sl-option value="mattermost">Mattermost</sl-option>
+                <sl-option value="teams">Teams Workflows</sl-option>
+                <sl-option value="webhook">Webhook</sl-option>
+                ${
+                  this._hasAdvancedApprovals()
+                    ? html`
+                        <sl-option value="ai_driven"
+                          >AI-Driven Approval</sl-option
+                        >
+                      `
+                    : ''
+                }
+              </sl-select>
+              ${this._approvalType === 'slack_bot' ? html`<small>Slack messages have approval buttons and show the latest status.</small>` : ''}
+              ${this._approvalType === 'slack' ? html`<small>An incoming webhook sends a link to review in Preloop.</small>` : ''}
+            </div>
 
-        <div class="form-field">
-          <sl-switch
-            ?checked=${this._closeOnDecline}
-            @sl-change=${(event: Event) => {
-              this._closeOnDecline = (event.target as HTMLInputElement).checked;
-            }}
-            >One decline closes the request</sl-switch
-          >
-        </div>
+            <div class="form-field">
+              <label class="form-label">Timeout (seconds)</label>
+              <sl-input
+                aria-label="Timeout in seconds"
+                type="number"
+                min="30"
+                .value=${String(this._timeoutSeconds)}
+                @sl-input=${(e: any) =>
+                  (this._timeoutSeconds = this.reviewed
+                    ? Number(e.target.value)
+                    : parseInt(e.target.value) || 300)}
+              ></sl-input>
+            </div>
+          </div>
 
-        ${this._renderTypeSpecificFields()}
+          <sl-divider></sl-divider>
 
-        <div class="form-field">
-          <div
-            style="display: flex; justify-content: space-between; align-items: center;"
-          >
-            <label class="form-label">Enable Async Approvals</label>
-            <sl-switch
-              ?checked=${this._asyncApprovalEnabled}
-              @sl-change=${(e: Event) => {
-                this._asyncApprovalEnabled = (e.target as any).checked;
+          <div class="form-field">
+            <sl-select
+              label="If nobody answers in time"
+              help-text="Approve lets the tool run when the timer ends unless an approver declines it first."
+              .value=${this._timeoutDecision}
+              @sl-change=${(event: Event) => {
+                this._timeoutDecision =
+                  (event.target as HTMLSelectElement).value === 'approve'
+                    ? 'approve'
+                    : 'decline';
               }}
-            ></sl-switch>
+            >
+              <sl-option value="decline"
+                >${this.reviewed ? 'Refuse' : 'Decline'}</sl-option
+              >
+              <sl-option value="approve">Approve</sl-option>
+            </sl-select>
           </div>
-          <small style="color: var(--console-meta-color);">
-            When enabled, tool calls return immediately and agents poll for
-            approval status. Recommended for CLI clients (Claude Code, Codex
-            CLI) to avoid timeouts.
-          </small>
-        </div>
 
-        <div class="form-field">
-          <div
-            style="display: flex; justify-content: space-between; align-items: center;"
-          >
-            <label class="form-label">Set as Default</label>
+          <div class="form-field">
             <sl-switch
-              ?checked=${this._isDefault}
-              @sl-change=${(e: any) => (this._isDefault = e.target.checked)}
-            ></sl-switch>
+              ?checked=${this._closeOnDecline}
+              @sl-change=${(event: Event) => {
+                this._closeOnDecline = (
+                  event.target as HTMLInputElement
+                ).checked;
+              }}
+              >One decline closes the request</sl-switch
+            >
           </div>
-          <small style="color: var(--console-meta-color);">
-            The default policy is used when no specific policy is assigned.
-          </small>
-        </div>
 
+          ${this._renderTypeSpecificFields()}
+
+          <div class="form-field">
+            <div
+              style="display: flex; justify-content: space-between; align-items: center;"
+            >
+              <label class="form-label">Enable Async Approvals</label>
+              <sl-switch
+                ?checked=${this._asyncApprovalEnabled}
+                @sl-change=${(e: Event) => {
+                  this._asyncApprovalEnabled = (e.target as any).checked;
+                }}
+              ></sl-switch>
+            </div>
+            <small style="color: var(--console-meta-color);">
+              When enabled, tool calls return immediately and agents poll for
+              approval status. Recommended for CLI clients (Claude Code, Codex
+              CLI) to avoid timeouts.
+            </small>
+          </div>
+
+          <div class="form-field">
+            <div
+              style="display: flex; justify-content: space-between; align-items: center;"
+            >
+              <label class="form-label">Set as Default</label>
+              <sl-switch
+                ?checked=${this._isDefault}
+                @sl-change=${(e: any) => (this._isDefault = e.target.checked)}
+              ></sl-switch>
+            </div>
+            <small style="color: var(--console-meta-color);">
+              ${this.reviewed ? 'Use this workflow when a rule leaves the choice open.' : 'The default policy is used when no specific policy is assigned.'}
+            </small>
+          </div>
+        </div>
         <div slot="footer" class="dialog-footer">
-          <sl-button @click=${this._handleClose}>Cancel</sl-button>
+          <sl-button
+            @click=${() => {
+              if (this.route) this.route = undefined;
+              else this._handleClose();
+            }}
+            >${this.route ? 'Back' : 'Cancel'}</sl-button
+          >
           <sl-button
             variant="primary"
             @click=${this._handleSave}
             ?loading=${this._loading}
             ?disabled=${this._capabilitiesLoading || !this._isFormValid()}
           >
-            ${this.policy ? 'Save Changes' : 'Create Policy'}
+            ${this.reviewed ? (this.route ? 'Save workflow' : 'Review routing') : this.policy ? 'Save Changes' : 'Create Policy'}
           </sl-button>
         </div>
       </sl-dialog>

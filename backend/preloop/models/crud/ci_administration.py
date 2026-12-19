@@ -18,7 +18,10 @@ from preloop.models.crud.ci_principal import (
     crud_ci_principal,
     stored_binding,
 )
-from preloop.models.crud.ci_subscription import crud_ci_subscription
+from preloop.models.crud.ci_subscription import (
+    crud_ci_subscription,
+    endpoint_read_projection,
+)
 from preloop.models.models.webhook_endpoint import DELIVERY_KIND_GITHUB_DISPATCH
 from preloop.models.schemas.flow_revision import RevisionCondition
 from preloop.schemas.ci_administration import (
@@ -383,6 +386,24 @@ class CRUDCiAdministration:
             result.append(self.project_metadata(db, principal=principal))
         return result
 
+    def create_without_key(
+        self, db: Session, *, actor: models.User, payload: CiAdminCreate
+    ) -> CiAdminIdentityRead:
+        """Provision the reviewed identity only. Keys are issued separately."""
+        if payload.expires_at is not None:
+            raise ValueError("An identity has no key expiry")
+        self.preview(db, actor=actor, grant=payload.grant)
+        try:
+            principal = crud_ci_principal.provision_identity(
+                db, actor=actor, name=payload.name, grant=payload.grant
+            )
+            result = self.project_metadata(db, principal=principal)
+            db.commit()
+            return result
+        except Exception:
+            db.rollback()
+            raise
+
     def create(
         self, db: Session, *, actor: models.User, payload: CiAdminCreate
     ) -> CiAdminIssued:
@@ -653,6 +674,7 @@ class CRUDCiAdministration:
         )
         return (
             db.query(models.WebhookEndpoint)
+            .options(endpoint_read_projection())
             .filter(
                 models.WebhookEndpoint.account_id == principal.account_id,
                 models.WebhookEndpoint.ci_principal_id == principal.id,

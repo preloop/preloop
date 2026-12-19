@@ -133,6 +133,8 @@ def test_read_and_list_never_contain_secret(
             last_seen_at=None,
             estimated_cost=1.25,
             unpriced_requests=1,
+            has_priced_usage=True,
+            lifetime_unpriced=1,
             token_usage=usage,
         )
     ]

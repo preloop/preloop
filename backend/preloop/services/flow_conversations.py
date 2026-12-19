@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud import crud_flow_execution, flow_artifact
+from preloop.models.crud import crud_flow, crud_flow_execution, flow_artifact
 from preloop.models.crud import flow_conversation as crud
+from preloop.models.crud.flow_execution import ConversationRun
 from preloop.schemas.flow_conversation import InteractiveSettings
 
 BUSY_NOTICE = (
@@ -50,20 +51,12 @@ def interactive_settings(agent_type: str, config: Any) -> InteractiveSettings:
 
 def resume_checkpoint(db: Session, row: models.FlowConversation) -> dict[str, Any]:
     """Require both artifacts and an explicit native identity; never start cold."""
-    from preloop.agents.cli_session import valid_session_id
     from preloop.services.flow_artifacts import artifact_reference
 
     prior = crud_flow_execution.get(db, id=row.execution_id, account_id=row.account_id)
-    session = dict(prior.cli_session or {}) if prior else {}
-    if (
-        not prior
-        or prior.flow_id != row.flow_id
-        or session.get("agent_type") not in {"opencode", "deepseek"}
-        or not valid_session_id(
-            session.get("agent_type", ""), session.get("session_id", "")
-        )
-    ):
+    if not prior:
         raise ValueError(EXPIRED_NOTICE)
+    session = _native_session(row, prior)
     for kind in ("native_session", "workspace"):
         artifact = flow_artifact.latest(
             db,
@@ -86,6 +79,24 @@ def resume_checkpoint(db: Session, row: models.FlowConversation) -> dict[str, An
             ) != reference["artifact_id"]:
                 raise ValueError(EXPIRED_NOTICE)
             session["artifact_reference"] = reference
+    return session
+
+
+def _native_session(
+    row: models.FlowConversation, prior: models.FlowExecution | ConversationRun
+) -> dict[str, Any]:
+    """Validate a saved identity before using its checkpoint reference."""
+    from preloop.agents.cli_session import valid_session_id
+
+    session = dict(prior.cli_session or {})
+    if (
+        prior.flow_id != row.flow_id
+        or session.get("agent_type") not in {"opencode", "deepseek"}
+        or not valid_session_id(
+            session.get("agent_type", ""), session.get("session_id", "")
+        )
+    ):
+        raise ValueError(EXPIRED_NOTICE)
     return session
 
 
@@ -120,66 +131,104 @@ def _failure_notice(error: str) -> str:
     return "The execution stopped or hit a limit. Start a new conversation."
 
 
+def _needs_execution(row: models.FlowConversation) -> bool:
+    """Only unresolved lifecycle states require a run lookup."""
+    return (
+        row.execution_id is not None
+        and row.state not in {"ended", "stopped"}
+        and not (row.state == "failed" and row.stop_reason == "dispatch_failed")
+    )
+
+
 def reconcile(db: Session, row: models.FlowConversation) -> None:
     """Recover visible terminal state even after a worker or browser disconnect."""
-    if row.state == "failed" and row.stop_reason == "dispatch_failed":
-        return
-    if row.state in {"ended", "stopped"} or not row.execution_id:
+    if not _needs_execution(row):
         return
     execution = crud_flow_execution.get(
         db, id=row.execution_id, account_id=row.account_id
     )
-    if not execution or execution.status not in {
+    if execution and (changes := _transition(db, row, execution)):
+        crud.save(db, row, **changes)
+
+
+def reconcile_page(db: Session, rows: list[models.FlowConversation]) -> None:
+    """Recover a visible page in batches without reading checkpoint payloads."""
+    pending = [row for row in rows if _needs_execution(row)]
+    if not pending:
+        return
+    runs = crud_flow_execution.conversation_page_executions(db, pending)
+    stopped = [
+        row
+        for row in pending
+        if row.execution_id in runs
+        and runs[row.execution_id].status == "SUCCEEDED"
+        and not row.end_requested
+        and row.stop_reason != "limit"
+    ]
+    checkpoints = crud.page_checkpoints(db, stopped) if stopped else {}
+    changes = {}
+    for row in pending:
+        run = runs.get(row.execution_id) if row.execution_id else None
+        if run and (transition := _transition(db, row, run, checkpoints)):
+            changes[row.id] = transition
+    if changes:
+        crud.save_page(db, rows, changes)
+
+
+def _transition(
+    db: Session,
+    row: models.FlowConversation,
+    execution: models.FlowExecution | ConversationRun,
+    checkpoints: dict[tuple[str, str], UUID] | None = None,
+) -> dict[str, object]:
+    """Use the same recovery rules for a detail read and a paged read."""
+    if execution.status not in {
         "SUCCEEDED",
         "FAILED",
         "STOPPED",
         "CANCELLED",
         "ABORTED",
     }:
-        return
+        return {}
+    ended = "You ended this conversation. Start a new conversation to continue."
     if row.end_requested and row.stop_reason == "ended":
-        crud.save(
-            db,
-            row,
-            state="ended",
-            idle_deadline=None,
-            notice="You ended this conversation. Start a new conversation to continue.",
-        )
-    elif execution.status != "SUCCEEDED":
-        crud.save(
-            db,
-            row,
+        return dict(state="ended", idle_deadline=None, notice=ended)
+    if execution.status != "SUCCEEDED":
+        return dict(
             state="failed",
             idle_deadline=None,
             notice=_failure_notice(str(execution.error_message or "")),
         )
-    elif row.stop_reason == "limit":
-        crud.save(db, row, state="failed", idle_deadline=None)
-    elif row.end_requested:
-        crud.save(
-            db,
-            row,
+    if row.stop_reason == "limit":
+        return dict(state="failed", idle_deadline=None)
+    if row.end_requested:
+        return dict(
             state="ended",
             idle_deadline=None,
             notice="The turn limit was reached. Start a new conversation."
             if row.stop_reason == "turn_limit"
-            else "You ended this conversation. Start a new conversation to continue.",
+            else ended,
         )
-    else:
-        try:
+    try:
+        if checkpoints is None:
             resume_checkpoint(db, row)
-        except ValueError:
-            crud.save(
-                db, row, state="failed", idle_deadline=None, notice=EXPIRED_NOTICE
-            )
         else:
-            crud.save(
-                db,
-                row,
-                state="stopped",
-                idle_deadline=None,
-                notice="The container stopped after the idle timeout. Send a message to resume this conversation.",
-            )
+            session = _native_session(row, execution)
+            native = checkpoints.get((str(row.id), "native_session"))
+            if (
+                not native
+                or (str(row.id), "workspace") not in checkpoints
+                or (session.get("artifact_reference") or {}).get("artifact_id")
+                != str(native)
+            ):
+                raise ValueError(EXPIRED_NOTICE)
+    except ValueError:
+        return dict(state="failed", idle_deadline=None, notice=EXPIRED_NOTICE)
+    return dict(
+        state="stopped",
+        idle_deadline=None,
+        notice="The container stopped after the idle timeout. Send a message to resume this conversation.",
+    )
 
 
 def admission_notice(
@@ -232,7 +281,8 @@ def budget_notice(
 
 def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
     """Mint a narrow capability only for the controller-bound active execution."""
-    conversation_id = (context.get("trigger_event_data") or {}).get("_conversation_id")
+    details = context.get("trigger_event_data") or {}
+    conversation_id = details.get("_conversation_id")
     if not conversation_id:
         return {}
     if context.get("model_gateway_enabled") is not True:
@@ -246,9 +296,23 @@ def runtime_environment(db: Session, context: dict[str, Any]) -> dict[str, str]:
         or str(row.flow_id) != str(context["flow_id"])
     ):
         raise ValueError("Conversation runtime binding is no longer valid.")
+    extra = {}
+    flow = crud_flow.get(db, id=row.flow_id)
+    if flow and flow.builtin_agent is True:
+        run = crud_flow_execution.get(
+            db, id=row.execution_id, account_id=row.account_id
+        )
+        if (
+            not run
+            or not run.runtime_attempt_id
+            or str(row.owner_user_id) != details.get("_conversation_owner_user_id")
+        ):
+            raise ValueError("Missing owner or runtime attempt.")
+        extra["builtin_attempt"] = str(run.runtime_attempt_id)
     ttl = int(context.get("flow_timeout_seconds") or 86400) + 300
     token = jwt.encode(
         {
+            **extra,
             "aud": "flow-conversation",
             "exp": datetime.now(UTC) + timedelta(seconds=ttl),
             "account_id": str(row.account_id),

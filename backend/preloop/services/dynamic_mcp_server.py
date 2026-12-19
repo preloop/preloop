@@ -176,6 +176,7 @@ class UserContext:
         requester_session_digest: Optional[str] = None,
         oauth_client_id: Optional[str] = None,
     ):
+        self.builtin_agent = False
         self.tool_surface: ToolSurface | None = None
         self.oauth_token_id: UUID | None = None
         self.tool_set_slug: str | None = None

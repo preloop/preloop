@@ -13,7 +13,7 @@ import json
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import select, tuple_
@@ -26,6 +26,10 @@ from preloop.services.upstream_identity import (
 )
 from preloop.services.upstream_mcp_oauth import client_metadata_url
 from preloop.utils.encryption import decrypt_value, encrypt_value
+
+
+if TYPE_CHECKING:
+    from preloop.models.schemas.mcp_server import ConnectionState
 
 
 INCOMPLETE_SIGN_IN = "Sign-in not completed."
@@ -52,6 +56,11 @@ _AUTHORIZATION_ERRORS = frozenset(
         "invalid_target",
     }
 )
+
+
+def authorization_error(error: str | None) -> str:
+    """Return a fixed protocol diagnostic on both writes and legacy reads."""
+    return error if error and error in _AUTHORIZATION_ERRORS else "authorization_failed"
 
 
 ACCOUNT_CALL_OPTIONS = (
@@ -286,7 +295,7 @@ class CRUDUpstreamMCPOAuth:
                 if key in options:
                     config[key] = options[key]
             return config
-        config: dict[str, Any] = {}
+        config = {}
         if row.secret_id:
             secret = (
                 db.query(models.SecretReference)
@@ -956,11 +965,7 @@ class CRUDUpstreamMCPOAuth:
             retry_after = None
         if row.version == snapshot.version and row.lease_id == snapshot.lease_id:
             if isinstance(row, models.UpstreamConnection) and row.state == "connecting":
-                row.sign_in_error = (
-                    provider_error
-                    if provider_error in _AUTHORIZATION_ERRORS
-                    else "authorization_failed"
-                )
+                row.sign_in_error = authorization_error(provider_error)
             row.lease_id = row.lease_until = None
             row.state = (
                 "connected"
@@ -1036,16 +1041,16 @@ class CRUDUpstreamMCPOAuth:
         self._store(db, server, row, config)
         row.state = "connected" if config.get("access_token") else "disconnected"
 
-    def state(self, db: Session, server: models.MCPServer) -> str | None:
+    def state(self, db: Session, server: models.MCPServer) -> ConnectionState | None:
         """Public connection state; expired handshakes never remain connecting."""
         return self.states_for_servers(db, [server])[server.id]
 
     def states_for_servers(
         self, db: Session, servers: list[models.MCPServer]
-    ) -> dict[UUID, str | None]:
+    ) -> dict[UUID, ConnectionState | None]:
         """Read public states in one query without loading encrypted credentials."""
         oauth_servers = {s.id: s for s in servers if s.auth_type == "oauth"}
-        states = {
+        states: dict[UUID, ConnectionState | None] = {
             s.id: (
                 (
                     "connected"
@@ -1084,7 +1089,7 @@ class CRUDUpstreamMCPOAuth:
             states[row.server_id] = (
                 "reconnect_required"
                 if row.state == "connecting" and not has_pending
-                else row.state
+                else cast("ConnectionState", row.state)
             )
         return states
 

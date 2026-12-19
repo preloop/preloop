@@ -61,6 +61,10 @@ const UNVERIFIED_ALLOWANCE = {
   'components/tool-card.ts': 1,
   // OAuth connection state is limited to success, warning, and neutral.
   'components/tools-editor-component.ts': 1,
+  // The four outcomes map to success, warning and neutral only.
+  'components/what-this-allows.ts': 1,
+  // The case frame maps its tone (ok, warn, bad, info) onto soft chip variants.
+  'components/work-case.ts': 1,
   'utils/agent-display.ts': 1,
   'utils/tracker-status.ts': 2,
   'views/authed/agent-detail-view.ts': 2,
@@ -85,6 +89,8 @@ const UNVERIFIED_ALLOWANCE = {
   'views/authed/issues-compliance-view.ts': 3,
   'views/authed/issues-dependencies-view.ts': 1,
   'views/authed/issues-view.ts': 2,
+  // Member and invitation states: success, warning or neutral.
+  'views/authed/members-view.ts': 1,
   'views/authed/notification-preferences-view.ts': 1,
   'views/authed/policies-view.ts': 1,
   'views/authed/runners-view.ts': 2,

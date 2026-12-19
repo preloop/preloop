@@ -43,9 +43,14 @@ describe('ConsolePager', () => {
     await pager.refresh();
     expect(pager.rows).to.deep.equal([{ id: 'a' }]);
     expect(pager.count).to.equal(undefined);
+    expect(pager.countConfirmed).to.be.false;
     counted({ matched: 2, total: 30 });
     await waitUntil(() => !!pager.count);
-    await Promise.all([pager.loadMore(), pager.loadMore()]);
+    expect(pager.countConfirmed).to.be.true;
+    const append = Promise.all([pager.loadMore(), pager.loadMore()]);
+    expect(pager.loadingMore).to.be.true;
+    await append;
+    expect(pager.loadingMore).to.be.false;
     expect(page.args.map((args) => args.slice(0, 2))).to.deep.equal([
       [null, 50],
       ['opaque', 50],
@@ -58,8 +63,11 @@ describe('ConsolePager', () => {
       () => {}
     );
     const refresh = back.refresh();
+    expect(back.loading).to.be.true;
+    expect(back.loadingMore).to.be.false;
     expect(back.rows).to.deep.equal([{ id: 'a' }, { id: 'b' }]);
     expect(back.count?.total).to.equal(30);
+    expect(back.countConfirmed).to.be.false;
     await refresh;
     expect(back.pageFailed).to.be.true;
     expect(back.staleSince).to.be.a('number');
@@ -67,6 +75,49 @@ describe('ConsolePager', () => {
     cache.dispose();
     expect(back.rows).to.be.empty;
     expect(back.count).to.equal(undefined);
+  });
+
+  it('keeps the snapshot on Back and retries the failed part only', async () => {
+    const page = sinon
+      .stub()
+      .onFirstCall()
+      .resolves({ items: [{ id: 'a' }], nextCursor: 'snapshot' })
+      .onThirdCall()
+      .rejects(new Error('offline'))
+      .resolves({ items: [{ id: 'b' }], nextCursor: null });
+    const count = sinon.stub().resolves({ matched: 2, total: 2 });
+    const create = (): ConsolePager<{ id: string }> =>
+      new ConsolePager(
+        cache,
+        { resource: 'sessions' },
+        { page, count },
+        () => {}
+      );
+    const pager = create();
+    await pager.refresh();
+    await pager.loadMore();
+    pager.disconnect();
+    const back = create();
+    const revalidate = back.refresh(true);
+    expect(back.loadingMore).to.be.false;
+    await revalidate;
+    expect(back.rows.map((row) => row.id)).to.deep.equal(['a', 'b']);
+    expect(back.pageFailed).to.be.true;
+    await back.retry();
+    expect(back.pageFailed).to.be.false;
+    expect(page.args.map(([cursor]) => cursor)).to.deep.equal([
+      null,
+      'snapshot',
+      'snapshot',
+      'snapshot',
+    ]);
+    count.onThirdCall().rejects(new Error('offline'));
+    await back.refresh(true);
+    await waitUntil(() => back.countFailed);
+    await back.retry();
+    expect(back.countFailed).to.be.false;
+    expect(page.callCount).to.equal(5);
+    expect(count.callCount).to.equal(4);
   });
 
   it('ignores a superseded generation and prevents a looping continuation', async () => {

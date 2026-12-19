@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.auth.key_scopes import DISCOVERY_REPORT_SCOPE
 from preloop.api.common import get_account_for_user
+from preloop.api.endpoints.connected_mcp_clients import directory_router
 from preloop.models import models
 from preloop.models.crud import (
     crud_account,
@@ -75,6 +76,7 @@ from preloop.utils.permissions import ensure_permission_in_oss, require_permissi
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+router.include_router(directory_router)
 runner_router = APIRouter()
 
 REPORT_PERMISSION = "report_discovery"
@@ -322,9 +324,10 @@ def record_discovery_report(
             else getattr(current_user, "id", None)
         ),
     )
+    linked_profiles = False
     if org_device is None:
         # A bootstrapped machine's runner now reports what its plugin did.
-        crud_discovery_device.fold_linked_plugin_profiles(
+        linked_profiles = crud_discovery_device.fold_linked_plugin_profiles(
             db,
             account_id=account.id,
             fingerprint=payload.workstation_fingerprint,
@@ -347,6 +350,31 @@ def record_discovery_report(
         if outcome.created:
             created += 1
             emit_agent_discovered(db, outcome.candidate)
+    # A heartbeat records contact without changing the review inventory.
+    # Any evidence can carry an authoritative empty scope or a removal.
+    folded = bool(payload.replaces_workstation_id or org_runner_device)
+    if (
+        payload.evidence is not None
+        or payload.candidates
+        or outcomes
+        or linked_profiles
+        or folded
+    ):
+        from preloop.models.crud import discovery_review
+
+        discovery_review.reported(
+            db, account.id, payload.workstation_fingerprint, folded=folded
+        )
+    if (
+        payload.evidence is not None
+        and payload.evidence.schema_version >= 3
+        and payload.evidence.completeness == "complete"
+    ):
+        from preloop.models.crud import device_evidence
+
+        device_evidence.received(
+            db, account.id, payload.workstation_fingerprint, observation=observation
+        )
     db.commit()
     evaluate_fleet_findings(db, account_id=account.id)
     return DiscoveryReportResponse(

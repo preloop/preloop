@@ -222,9 +222,10 @@ error string.
 A result larger than `FLOW_DELEGATION_RESULT_MAX_BYTES` comes back truncated
 rather than whole: the artifact carries the serialised document cut to the
 cap, says so in its description, flags it with `preloop.ai/truncated`, and
-points at `GET /api/v1/flows/executions/{id}/result`, which still serves the whole
-document. One tool call cannot fill the caller's context window with a
-child's output.
+points at `GET /api/v1/flows/executions/{id}/result`. That endpoint serves
+the result without the delegation size cap. Readers without `view_cost`
+receive a copy that omits metering and generated spend summaries. One tool
+call cannot fill the caller's context window with a child's output.
 
 Every call writes one audit row, permitted or refused, carrying the calling
 execution and the correlation id of the call.

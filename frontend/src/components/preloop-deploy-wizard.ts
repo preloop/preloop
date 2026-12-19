@@ -1,4 +1,5 @@
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
+import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import {
   toolSetRequest,
@@ -13,7 +14,7 @@ import { REST_API_PREFIX } from '../api-path';
 import { gatewayExample, setupUrl } from '../utils/agent-setup';
 import { cliInstallCommand } from '../utils/cli-install';
 import type { Edition } from '../api';
-import { LitElement, html, nothing, unsafeCSS } from 'lit';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -24,15 +25,16 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
+import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import {
+  ApiError,
   fetchWithAuth,
   getAIModels,
   getToolsSummary,
   getMCPServers,
   type ToolSummary,
   getAccountDetails,
-  onApiCachesInvalidated,
   getAccountAgents,
   createFlow,
   createManagedAgent,
@@ -43,7 +45,9 @@ import {
   updateManagedAgent,
   removeAccountAgent,
   getUserProfile,
+  hasConsoleIdentity,
   invalidateUserProfileCache,
+  onApiCachesInvalidated,
   type UserProfile,
   hasPermission,
 } from '../api';
@@ -67,8 +71,8 @@ function assignmentScope(set: ToolSet): string {
     set.name,
     set.enabled,
     set.include_builtins,
-    !!set.read_only,
-    !!set.approve_changes,
+    set.read_only,
+    set.approve_changes,
     set.members
       .map(({ mcp_server_id, tool_name }) =>
         JSON.stringify([mcp_server_id, tool_name])
@@ -99,7 +103,17 @@ const FIRST_DATA_POLL_TIMEOUT_MS = 3 * 60 * 1000; // stop polling after ~3 minut
 const CLI_AGENT_POLL_HARD_CAP_MS = 10 * 60 * 1000;
 @customElement('preloop-deploy-wizard')
 export class PreloopDeployWizard extends LitElement {
-  static styles = [unsafeCSS(consoleStyles), deployWizardStyles];
+  static styles = [
+    unsafeCSS(consoleStyles),
+    deployWizardStyles,
+    css`
+      @media (max-width: 767px), (pointer: coarse) {
+        .notice sl-switch::part(base) {
+          min-height: 44px;
+        }
+      }
+    `,
+  ];
 
   @property({ type: Array })
   aiModels: AIModel[] = [];
@@ -129,8 +143,10 @@ export class PreloopDeployWizard extends LitElement {
   initialPath: OnboardingPath = 'choose';
 
   @property({ attribute: 'initial-usage' }) initialUsage: AgentUsage = 'both';
+  @property({ attribute: false }) focusNameOnOpen = false;
   @property({ attribute: false }) initialSet: ToolSet | null = null;
   @property({ attribute: false }) initialSetSlug = '';
+  @property({ attribute: false }) initialSetId = '';
   @property({ type: Boolean }) discovery = false;
 
   @property({ type: Boolean, attribute: 'hide-back' })
@@ -192,8 +208,13 @@ export class PreloopDeployWizard extends LitElement {
   @state() private customOwners: Caller[] = [];
   @state() private customSets: ToolSet[] = [];
   @state() private customOwner = '';
-  // null means no direct assignment. An unresolved selection must stay distinct.
+  // null is a deliberate account choice. A missing selection remains unresolved.
   @state() private customSet: ToolSet | null | undefined;
+  @state() private canAssignToolSet = false;
+  // A changed launch context or a renamed selection needs a fresh review.
+  private incomingSlug = '';
+  private incomingId = '';
+  private incomingSet: ToolSet | null = null;
   @state() private customUsage: AgentUsage = 'both';
   @state() private creatingSet = false;
   @state() private emptySetAccepted = false;
@@ -205,96 +226,85 @@ export class PreloopDeployWizard extends LitElement {
   @state() private customChoicesError = '';
   private customPreviousPath: 'govern' | 'deploy' = 'govern';
 
-  private get canAssignToolSet(): boolean {
-    const user = this.customProfile;
-    return !!(
-      user?.is_account_owner ||
-      user?.is_superuser ||
-      user?.permissions?.includes('manage_account')
+  private matchesInitialSet(set: ToolSet): boolean {
+    return (
+      set.enabled &&
+      set.slug === this.initialSetSlug &&
+      (!this.initialSetId || set.id === this.initialSetId)
     );
   }
 
   private get selectedOwner(): Caller | undefined {
-    return this.customOwner
-      ? this.customOwners.find((owner) => owner.id === this.customOwner)
-      : undefined;
+    return this.customOwners.find((owner) => owner.id === this.customOwner);
   }
 
-  private get assignmentReady(): boolean {
-    return (
-      this.onboardingPath === 'custom' &&
-      !!this.customProfile &&
-      !this.customChoicesError &&
-      !this.customChoicesLoading &&
-      !this.catalogueLoading &&
-      !this.creatingSet &&
-      (!this.customOwner || (this.canAssignToolSet && !!this.selectedOwner)) &&
-      (this.customSet === null ||
-        (this.canAssignToolSet && !!this.assignedSet)) &&
-      (!this.needsSetAcknowledgement || this.emptySetAccepted)
+  private mayAssign(user: UserProfile): boolean {
+    return !!(
+      user.is_account_owner ||
+      user.is_superuser ||
+      (user.permissions?.includes('manage_account') &&
+        hasPermission(this.setupSession?.permissions, 'manage_account'))
     );
   }
 
-  /** Recheck the reviewed identity and assignment before sending the request. */
-  private async loadCustomChoices(recheck = false): Promise<void> {
-    if (this.customChoicesLoading) return;
+  private mayRegister(user: UserProfile): boolean {
+    const session = this.setupSession;
+    return (
+      hasConsoleIdentity(user) &&
+      !user.enroll_only &&
+      hasPermission(user.permissions, 'manage_own_agents') &&
+      (!session ||
+        (!session.cache.disposed &&
+          user.account_id === session.cache.scope.account &&
+          user.id === session.cache.scope.effectivePerson &&
+          hasPermission(session.permissions, 'manage_own_agents')))
+    );
+  }
+
+  private async loadCustomChoices(): Promise<void> {
+    if (this.customChoicesLoading || !this.setupAllowed) return;
     const generation = this.registrationGeneration;
-    if (recheck || this.customChoicesError) invalidateUserProfileCache();
+    const retry = !!this.customChoicesError || this.choicesReady;
     this.customChoicesLoading = true;
     this.customChoicesError = '';
     try {
-      const user = await getUserProfile();
-      if (generation !== this.registrationGeneration) return;
-      if (
-        !user.id ||
-        !user.account_id ||
-        user.enroll_only ||
-        !hasPermission(user.permissions, 'manage_own_agents')
-      ) {
-        this.customChoicesError = 'You need permission to register an agent.';
-        return;
-      }
-      if (
-        this.customProfile &&
-        (user.id !== this.customProfile.id ||
-          user.account_id !== this.customProfile.account_id)
-      ) {
-        this.customChoicesError =
-          'Your account changed. Close setup and start again.';
-        return;
-      }
-      this.customProfile = user;
-      if (!this.canAssignToolSet) {
-        if (this.customSet !== null || this.customOwner) {
-          this.customChoicesError =
-            'An account administrator must assign this owner or tool set.';
+      if (retry) {
+        invalidateUserProfileCache();
+        const user = await getUserProfile();
+        if (generation !== this.registrationGeneration) return;
+        if (
+          !this.mayRegister(user) ||
+          user.id !== this.customProfile?.id ||
+          user.account_id !== this.customProfile.account_id
+        ) {
+          this.setupAllowed = false;
+          return;
         }
-        return;
+        this.canAssignToolSet = this.mayAssign(user);
       }
-      // Registration must not join an inventory read started before review.
-      const cache = recheck ? 'no-store' : undefined;
+      if (!this.canAssignToolSet) return;
+      const cache = retry ? 'no-store' : undefined;
       const [callers, sets] = await Promise.all([
-        recheck && !this.customOwner
-          ? this.customOwners
-          : toolSetRequest<Caller[]>('/callers', 'GET', undefined, cache),
-        recheck && this.customSet === null
-          ? this.customSets
-          : toolSetRequest<ToolSet[]>('', 'GET', undefined, cache),
+        toolSetRequest<Caller[]>('/callers', 'GET', undefined, cache),
+        toolSetRequest<ToolSet[]>('', 'GET', undefined, cache),
       ]);
-      if (generation !== this.registrationGeneration) return;
+      if (
+        generation !== this.registrationGeneration ||
+        this.setupSession?.cache.disposed
+      )
+        return;
       this.customOwners = callers.filter((caller) => caller.kind === 'users');
       this.customSets = sets;
       const requested = this.customSet;
       if (requested === null) return;
       const current = sets.find((set) =>
-        requested ? set.id === requested.id : set.slug === this.initialSetSlug
+        requested ? set.id === requested.id : this.matchesInitialSet(set)
       );
       if (
         current?.enabled &&
         (!requested || assignmentScope(current) === assignmentScope(requested))
       ) {
-        this.customSet = current;
-        if (!recheck && !this.customTools) void this.loadCustomCatalogue(false);
+        this.selectCustomSet(current.id);
       }
     } catch {
       if (generation === this.registrationGeneration)
@@ -302,8 +312,8 @@ export class PreloopDeployWizard extends LitElement {
           'Could not verify your account, owner or tool set.';
     } finally {
       if (generation === this.registrationGeneration) {
+        this.choicesReady = true;
         this.customChoicesLoading = false;
-        if (!this.assignmentReady) this.emptySetAccepted = false;
       }
     }
   }
@@ -336,11 +346,13 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private get assignedSet(): ToolSet | undefined {
-    return this.customSet?.enabled === true &&
-      this.customSet.id &&
-      this.customSet.slug &&
-      this.customSets.includes(this.customSet)
-      ? this.customSet
+    // Usage controls the instructions and model bindings, never the key's limits.
+    const set = this.customSet;
+    return set?.enabled === true &&
+      set.id &&
+      set.slug &&
+      this.customSets.includes(set)
+      ? set
       : undefined;
   }
 
@@ -371,6 +383,7 @@ export class PreloopDeployWizard extends LitElement {
   // Populated after a successful register + mint. The token is shown ONCE.
   @state()
   private customAgentId: string | null = null;
+  private customAssignmentOwner?: string | null;
 
   @state() private deployedDetail?: { agent: ManagedAgentSummary };
 
@@ -378,7 +391,6 @@ export class PreloopDeployWizard extends LitElement {
   // the copied value in a composed event and can outlive a detached view.
   private customCredentialToken: string | null = null;
   private receipt?: SetupReceipt;
-  private releaseSetup?: () => void;
   @state() private copyStatus = '';
 
   // The gateway alias the agent should pass as `model=...`. Derived from the
@@ -412,14 +424,20 @@ export class PreloopDeployWizard extends LitElement {
   @state() private canManageTools = false;
   private cliGeneration = 0;
   private registrationGeneration = 0;
+  private readonly setupSession = currentConsoleSession();
   private readonly setupIdentity = getConsoleAuthIdentity();
 
   private get sameIssuer(): boolean {
     return (
-      !!this.setupIdentity && this.setupIdentity === getConsoleAuthIdentity()
+      !!this.setupIdentity &&
+      this.setupIdentity === getConsoleAuthIdentity() &&
+      !this.setupSession?.cache.disposed
     );
   }
 
+  private releaseSetup?: () => void;
+  @state() private setupAllowed?: boolean;
+  private choicesReady = false;
   @state()
   private customPolling = false;
 
@@ -446,6 +464,20 @@ export class PreloopDeployWizard extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    const session = this.setupSession;
+    let active = true;
+    const retire = (): void => {
+      active = false;
+      this.setupAllowed = this.discovery = false;
+      this.canAssignToolSet = this.canConnectClaudeOrg = false;
+      this.customProfile = this.deployedDetail = undefined;
+      this.workspace = '';
+      this.resetCustomState();
+    };
+    const releaseSession = session?.cache.onDispose(retire);
+    const releaseApi = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh') retire();
+    });
     const dialog = this.closest('sl-dialog');
     const confirmClose = (event: Event): void => {
       if (event.target === dialog && !this.confirmDiscard())
@@ -454,14 +486,19 @@ export class PreloopDeployWizard extends LitElement {
     const hide = (event: Event): void => {
       if (event.target === dialog) this.retireSetup();
     };
-    const off = onApiCachesInvalidated((reason) => {
-      if (reason !== 'refresh') this.retireSetup();
-    });
+    const cancelFocus = (): void => {
+      this.pendingFocus = undefined;
+    };
     window.addEventListener('pagehide', this.retireSetup);
+    dialog?.addEventListener('focusin', cancelFocus);
     dialog?.addEventListener('sl-request-close', confirmClose);
     dialog?.addEventListener('sl-hide', hide);
     this.releaseSetup = () => {
-      off();
+      active = false;
+      cancelFocus();
+      dialog?.removeEventListener('focusin', cancelFocus);
+      releaseSession?.();
+      releaseApi();
       window.removeEventListener('pagehide', this.retireSetup);
       dialog?.removeEventListener('sl-request-close', confirmClose);
       dialog?.removeEventListener('sl-hide', hide);
@@ -470,6 +507,10 @@ export class PreloopDeployWizard extends LitElement {
     // not offered to anyone the settings page would refuse.
     void getUserProfile()
       .then((user) => {
+        if (!active || !this.isConnected || session?.cache.disposed) return;
+        this.setupAllowed = this.mayRegister(user);
+        this.customProfile = user;
+        this.canAssignToolSet = this.mayAssign(user);
         this.canViewSessions = hasPermission(
           user.permissions,
           'view_runtime_sessions'
@@ -485,6 +526,8 @@ export class PreloopDeployWizard extends LitElement {
         );
       })
       .catch(() => {
+        if (!active) return;
+        this.setupAllowed = false;
         this.canConnectClaudeOrg = false;
       });
     this.onboardingPath = this.savedOnboardingStep();
@@ -516,6 +559,7 @@ export class PreloopDeployWizard extends LitElement {
 
   disconnectedCallback() {
     this.releaseSetup?.();
+    this.discovery = false;
     this.releaseSetup = undefined;
     super.disconnectedCallback();
     // Cancel any in-flight polling timers so a torn-down wizard does
@@ -590,7 +634,15 @@ export class PreloopDeployWizard extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (!this.hasUpdated) return;
     if (
+      changed.has('customSets') ||
+      changed.has('customTools') ||
+      changed.has('initialSetId') ||
+      changed.has('initialSetSlug')
+    )
+      this.emptySetAccepted = false;
+    if (
       changed.has('initialSet') ||
+      changed.has('initialSetId') ||
       changed.has('initialSetSlug') ||
       changed.has('initialUsage') ||
       (this.receipt &&
@@ -600,10 +652,54 @@ export class PreloopDeployWizard extends LitElement {
           changed.has('customSet')))
     )
       this.retireSetup();
+    // Loading the incoming selection is the only change that keeps the URL.
+    const selectingInitial =
+      changed.has('customSets') &&
+      !this.selectedOwner &&
+      this.assignedSet?.slug === this.initialSetSlug;
+    if (
+      changed.has('customOwner') ||
+      changed.has('customUsage') ||
+      (changed.has('customSet') && !selectingInitial) ||
+      (changed.has('onboardingPath') && this.onboardingPath !== 'custom') ||
+      changed.get('customSubStep') === 'result'
+    ) {
+      this.discovery = false;
+    }
+  }
+
+  private pendingFocus?: 'name' | SlSelect;
+
+  private async focusCustomField(): Promise<void> {
+    // The name can arrive after the permission check. A set preview briefly
+    // disables the selector while its tool summary loads.
+    const pending = this.pendingFocus;
+    if (pending !== 'name' && this.catalogueLoading) return;
+    const field =
+      pending === 'name'
+        ? this.renderRoot.querySelector<HTMLElementTagNameMap['sl-input']>(
+            'sl-input[name="display_name"]'
+          )
+        : pending;
+    if (!field) return;
+    this.pendingFocus = undefined;
+    await field.updateComplete;
+    const dialog = this.closest('sl-dialog');
+    if (
+      field.isConnected &&
+      !field.disabled &&
+      dialog?.open &&
+      dialog.modal.isActive() &&
+      document.activeElement === document.body
+    )
+      field.focus();
   }
 
   updated(changedProperties: Map<string, unknown>) {
     super.updated(changedProperties);
+    if (changedProperties.has('focusNameOnOpen') && this.focusNameOnOpen)
+      this.pendingFocus = 'name';
+    if (this.pendingFocus) void this.focusCustomField();
     if (changedProperties.has('initialPath')) {
       this.onboardingPath = this.savedOnboardingStep();
       if (this.initialPath === 'deploy') {
@@ -618,23 +714,15 @@ export class PreloopDeployWizard extends LitElement {
         this.resetCustomState();
       }
     }
-    if (this.onboardingPath === 'custom') {
-      if (changedProperties.has('onboardingPath')) {
-        void this.loadCustomChoices();
-      } else if (
-        (changedProperties.has('initialSet') ||
-          changedProperties.has('initialSetSlug')) &&
-        this.customSubStep !== 'result'
-      ) {
-        // The host changed its selection while the form was open.
-        ++this.registrationGeneration;
-        this.customBusy = false;
-        this.customSubStep = 'name';
-        this.resetCustomAssignment();
-        // Losing the host selection is not an explicit account choice.
-        if (this.customSet === null) this.customSet = undefined;
-        void this.loadCustomChoices();
-      }
+    if (
+      (changedProperties.has('onboardingPath') ||
+        changedProperties.has('setupAllowed') ||
+        changedProperties.has('canAssignToolSet')) &&
+      this.onboardingPath === 'custom' &&
+      this.setupAllowed &&
+      this.canAssignToolSet
+    ) {
+      void this.loadCustomChoices();
     }
     // Poll for CLI-onboarded agents only while the CLI command screen is
     // showing (same lifecycle as the custom-path first-data poll).
@@ -642,6 +730,7 @@ export class PreloopDeployWizard extends LitElement {
       if (!this.workspace && ['cli', 'custom'].includes(this.onboardingPath)) {
         void getAccountDetails()
           .then((account) => {
+            if (!this.isConnected || this.setupAllowed === false) return;
             this.workspace = account.organization_name || account.id || '';
           })
           .catch(() => {
@@ -691,10 +780,15 @@ export class PreloopDeployWizard extends LitElement {
   ): Promise<void> {
     event.stopPropagation();
     const detail = event.detail;
-    if (detail?.agent?.id) {
+    if (
+      detail?.agent?.id &&
+      !detail.agent.is_shared &&
+      detail.agent.lifecycle_state === 'active'
+    ) {
       try {
         const response = await fetchWithAuth(
-          REST_API_PREFIX + '/upstream-connections'
+          REST_API_PREFIX + '/upstream-connections',
+          { cache: 'no-store', passive: true }
         );
         if (
           response.ok &&
@@ -702,6 +796,7 @@ export class PreloopDeployWizard extends LitElement {
             (row: { can_administer: boolean }) => row.can_administer
           )
         ) {
+          if (!this.isConnected || this.setupSession?.cache.disposed) return;
           this.deployedDetail = detail;
           return;
         }
@@ -786,6 +881,7 @@ export class PreloopDeployWizard extends LitElement {
   private resetCustomAssignment(): void {
     this.customChoicesLoading = false;
     this.customChoicesError = '';
+    this.choicesReady = false;
     this.customSets = [];
     this.customSet =
       this.initialSet ?? (this.initialSetSlug ? undefined : null);
@@ -803,7 +899,9 @@ export class PreloopDeployWizard extends LitElement {
     this.setupUnavailable = false;
     this.customDisplayName = '';
     this.customOwner = '';
-    this.customProfile = undefined;
+    this.incomingSlug = this.initialSetSlug;
+    this.incomingId = this.initialSetId;
+    this.incomingSet = this.initialSet;
     this.customOwners = [];
     this.resetCustomAssignment();
     this.customUsage = this.initialUsage;
@@ -813,6 +911,7 @@ export class PreloopDeployWizard extends LitElement {
     this.customError = '';
     this.customSelectedModelIds = [];
     this.customAgentId = null;
+    this.customAssignmentOwner = undefined;
     this.clearKey();
     this.customModelAlias = null;
     this.confirmedCall = undefined;
@@ -881,7 +980,7 @@ export class PreloopDeployWizard extends LitElement {
    * display name first so the user cannot skip ahead without one.
    */
   private handleCustomContinueToModels() {
-    if (this.customBusy || !this.assignmentReady) return;
+    if (this.registrationBlocked) return;
     const displayName = this.customDisplayName.trim();
     if (!displayName) {
       this.customError = 'Agent name is required.';
@@ -890,6 +989,36 @@ export class PreloopDeployWizard extends LitElement {
     this.customError = '';
     this.customSubStep = 'models';
     this.requestUpdate();
+  }
+
+  private async ownerCurrent(owner: Caller): Promise<boolean> {
+    const callers = await toolSetRequest<Caller[]>(
+      '/callers',
+      'GET',
+      undefined,
+      'no-store'
+    );
+    return callers.some(
+      (row) =>
+        row.kind === 'users' &&
+        row.id === owner.id &&
+        row.name === owner.name &&
+        row.tool_set_id === owner.tool_set_id
+    );
+  }
+
+  private async selectionCurrent(set: ToolSet): Promise<boolean> {
+    const current = await toolSetRequest<ToolSet>(
+      '/selection/' + encodeURIComponent(set.id),
+      'GET',
+      undefined,
+      'no-store'
+    );
+    return (
+      current?.enabled === true &&
+      Array.isArray(current.members) &&
+      assignmentScope(current) === assignmentScope(set)
+    );
   }
 
   /**
@@ -904,13 +1033,14 @@ export class PreloopDeployWizard extends LitElement {
    */
   private async handleCustomRegister(): Promise<void> {
     if (
-      this.customBusy ||
+      this.registrationBlocked ||
       !this.sameIssuer ||
-      !this.assignmentReady ||
       !this.isConnected ||
       this.customSubStep === 'result'
-    )
+    ) {
+      this.requestUpdate();
       return;
+    }
     const generation = ++this.registrationGeneration;
     const registrationCurrent = (): boolean =>
       generation === this.registrationGeneration && this.sameIssuer;
@@ -938,27 +1068,56 @@ export class PreloopDeployWizard extends LitElement {
     try {
       const owner = this.selectedOwner;
       const set = this.assignedSet;
+      const reviewedSet = set && assignmentScope(set);
+      const reviewedOwner = owner && { ...owner };
       const description = this.customDescription.trim();
-      await this.loadCustomChoices(true);
+      const [current, activeOwner] = await Promise.all([
+        set ? this.selectionCurrent(set).catch(() => false) : true,
+        owner ? this.ownerCurrent(owner).catch(() => false) : true,
+      ]);
+      if (!registrationCurrent()) return;
+      // Do not share a profile request that began before the assignment checks.
+      invalidateUserProfileCache();
+      const user = await getUserProfile().catch((error: unknown) => {
+        if (error instanceof ApiError && [401, 403].includes(error.status))
+          return null;
+        throw new Error('Could not verify your account. Try again.');
+      });
       if (!registrationCurrent()) return;
       if (
-        !this.assignmentReady ||
-        owner?.id !== this.selectedOwner?.id ||
-        displayName !== this.customDisplayName.trim() ||
-        usage !== this.customUsage ||
-        set?.id !== this.assignedSet?.id
+        !user ||
+        !this.mayRegister(user) ||
+        user.id !== this.customProfile?.id ||
+        user.account_id !== this.customProfile.account_id ||
+        ((owner || set) && !this.mayAssign(user))
       ) {
-        this.customSubStep = 'name';
+        this.setupAllowed = false;
+        this.customOwners = [];
+        this.customSets = [];
         return;
       }
       if (
-        owner?.name !== this.selectedOwner?.name ||
-        owner?.tool_set_id !== this.selectedOwner?.tool_set_id
+        !current ||
+        !activeOwner ||
+        !this.assignmentReady ||
+        this.customUsage !== usage ||
+        this.assignedSet !== set ||
+        (set && assignmentScope(set) !== reviewedSet) ||
+        this.selectedOwner !== owner ||
+        (owner &&
+          (owner.id !== reviewedOwner?.id ||
+            owner.name !== reviewedOwner?.name ||
+            owner.tool_set_id !== reviewedOwner?.tool_set_id)) ||
+        this.customDisplayName.trim() !== displayName ||
+        this.customDescription.trim() !== description
       ) {
-        this.customError =
-          'The selected owner changed. Review the assignment again.';
         this.emptySetAccepted = false;
         this.customSubStep = 'name';
+        this.customChoicesError = !activeOwner
+          ? 'Could not confirm the selected owner. Review the assignment again.'
+          : 'Could not confirm the reviewed tool set. Check the selection.';
+        if (!current) this.customSets = [];
+        if (!activeOwner) this.customOwners = [];
         return;
       }
       // 1. Register the agent: POST /api/v1/agents
@@ -971,6 +1130,10 @@ export class PreloopDeployWizard extends LitElement {
       if (!registrationCurrent()) return;
       createdAgentId = agent.id;
       this.customAgentId = agent.id;
+      this.customAssignmentOwner =
+        !agent.is_shared && agent.lifecycle_state === 'active'
+          ? (agent.owner_user_id ?? null)
+          : undefined;
 
       // 2. Set the allowed model bindings: PUT /api/v1/agents/{id}/model-bindings
       // Each binding maps an account AI model to the gateway alias the agent
@@ -1643,7 +1806,116 @@ export class PreloopDeployWizard extends LitElement {
     </div>`;
   }
 
+  /** A vanished Tools selection must never silently become account access. */
+  private get setupBlocked(): boolean {
+    return (
+      !this.setupAllowed ||
+      !this.sameIssuer ||
+      !hasPermission(this.setupSession?.permissions, 'manage_own_agents') ||
+      this.initialSet !== this.incomingSet ||
+      this.initialSetId !== this.incomingId ||
+      (!!this.initialSetId && !this.initialSetSlug) ||
+      this.initialSetSlug !== this.incomingSlug ||
+      (!!this.initialSetSlug && !this.initialSet && !this.canAssignToolSet) ||
+      (!!this.initialSetSlug &&
+        !this.initialSet &&
+        this.choicesReady &&
+        !this.customChoicesError &&
+        !this.customSets.some((row) => this.matchesInitialSet(row)))
+    );
+  }
+
+  private get needsSelection(): boolean {
+    return this.customSet !== null && !this.assignedSet;
+  }
+
+  private get assignmentReady(): boolean {
+    return (
+      this.isConnected &&
+      this.onboardingPath === 'custom' &&
+      this.customSubStep !== 'result' &&
+      !this.setupBlocked &&
+      !!this.customProfile &&
+      !this.creatingSet &&
+      !this.needsSelection &&
+      (!this.customOwner || (this.canAssignToolSet && !!this.selectedOwner)) &&
+      (!this.assignedSet || this.canAssignToolSet) &&
+      !this.customChoicesLoading &&
+      !this.catalogueLoading &&
+      !this.customChoicesError &&
+      (!this.needsSetAcknowledgement || this.emptySetAccepted)
+    );
+  }
+
+  private get registrationBlocked(): boolean {
+    return this.customBusy || !this.assignmentReady;
+  }
+
+  private renderCustomAccess(): unknown {
+    if (
+      this.setupBlocked ||
+      this.customChoicesError ||
+      this.needsSelection ||
+      (this.customOwner && !this.selectedOwner)
+    )
+      return nothing;
+    const owner = this.selectedOwner;
+    return html`<section class="notice info">
+      <div class="wizard-section">
+        <div>
+          <strong>What this allows</strong><br />
+          ${owner?.name || 'Current member'} ·
+          ${this.assignedSet?.name ?? 'No direct tool set'}.
+          ${!this.assignedSet ? 'The agent may use account tools.' : nothing}
+          Account rules and inherited limits still apply. The usage choice
+          guides setup and does not restrict the key.
+          ${hasPermission(this.setupSession?.permissions, 'view_agents') ? nothing : 'Checking activity requires permission to view agents.'}
+        </div>
+        ${
+          this.customUsage === 'models'
+            ? nothing
+            : html`
+                ${this.customBusy ? nothing : discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+                <div role="status">
+                  Tool endpoint
+                  <code style="overflow-wrap:anywhere"
+                    >${mcpEndpoint(this.assignedSet?.slug ?? '', this.discovery)}</code
+                  >
+                </div>
+              `
+        }
+      </div>
+    </section>`;
+  }
+
   private renderCustomPathState() {
+    // A standalone, unscoped Classic form can show its fields while access loads.
+    if (
+      this.setupBlocked &&
+      (this.setupAllowed !== undefined ||
+        this.setupSession ||
+        (this.initialSetSlug && !this.initialSet))
+    ) {
+      if (
+        this.setupAllowed === undefined ||
+        (this.setupAllowed &&
+          this.canAssignToolSet &&
+          !this.choicesReady &&
+          !this.initialSet)
+      )
+        return html`<p role="status">Checking access…</p>`;
+      return html`<div class="wizard-shell">
+        <p role="alert">
+          ${
+            this.setupAllowed &&
+            hasPermission(this.setupSession?.permissions, 'manage_own_agents')
+              ? 'The owner or tool set is unavailable. Go back and check your selection.'
+              : 'You cannot register a managed agent here. Check your account and permissions.'
+          }
+        </p>
+        ${this.renderActions(!this.hideBack)}
+      </div>`;
+    }
     return html`
       <div class="wizard-shell">
         ${
@@ -1668,10 +1940,19 @@ export class PreloopDeployWizard extends LitElement {
       <div class="wizard-field">
         <sl-select
           label="Tool set"
-          .value=${this.customSet === null ? 'account' : (this.assignedSet?.id ?? '')}
-          placeholder="Choose a tool set"
+          .value=${this.assignedSet?.id ?? ''}
+          placeholder=${this.customSet === null ? 'No direct assignment' : 'Choose a tool set'}
           ?disabled=${disabled}
-          @sl-change=${(event: Event) => this.selectCustomSet((event.target as HTMLSelectElement).value)}
+          @sl-change=${(event: Event) => {
+            const field = event.currentTarget as SlSelect;
+            this.selectCustomSet(field.value as string);
+            if (
+              this.initialPath === 'custom' &&
+              this.catalogueLoading &&
+              field.matches(':focus-within')
+            )
+              this.pendingFocus = field;
+          }}
         >
           <sl-option value="account">No direct assignment</sl-option>
           ${this.customSets.map((set) => html`<sl-option value=${set.id} ?disabled=${!set.enabled}>${set.name}${set.enabled ? '' : ' (disabled)'}</sl-option>`)}
@@ -1711,21 +1992,6 @@ export class PreloopDeployWizard extends LitElement {
               </p>`
             : nothing
         }
-        ${
-          this.needsSetAcknowledgement && !this.catalogueLoading
-            ? html`<sl-checkbox
-                data-empty-set
-                .checked=${this.emptySetAccepted}
-                ?disabled=${this.customBusy}
-                @sl-change=${(event: Event) => (this.emptySetAccepted = (event.target as HTMLInputElement).checked)}
-                >${
-                  this.customTools
-                    ? 'I understand the current preview shows zero tools for this set.'
-                    : 'I understand the tool count is unavailable and this set may contain no usable tools.'
-                }</sl-checkbox
-              >`
-            : nothing
-        }
       </div>
       ${
         this.creatingSet
@@ -1759,7 +2025,6 @@ export class PreloopDeployWizard extends LitElement {
 
       <div class="wizard-form">
         ${this.renderError()}
-
         <sl-input
           label="Agent name"
           name="display_name"
@@ -1788,6 +2053,7 @@ export class PreloopDeployWizard extends LitElement {
           <sl-option value="models">Models only</sl-option>
           <sl-option value="both">MCP tools and models</sl-option>
         </sl-select>
+        ${this.setupAllowed && !this.canAssignToolSet && this.customSet !== null ? html`<p role="alert">An account administrator must assign this tool set.</p>` : nothing}
         ${this.customChoicesError ? html`<p role="alert">${this.customChoicesError} <sl-button size="small" @click=${() => this.loadCustomChoices()}>Retry</sl-button></p>` : nothing}
         ${this.customChoicesLoading && !this.customBusy ? html`<p role="status">Checking the assignment…</p>` : nothing}
         ${
@@ -1808,6 +2074,29 @@ export class PreloopDeployWizard extends LitElement {
                 </sl-select>
                 ${this.customOwner && !this.selectedOwner ? html`<p role="alert">The selected owner is unavailable. Choose an owner.</p>` : nothing}
                 ${this.renderCustomToolSet()}`
+            : nothing
+        }
+        ${
+          (this.customUsage !== 'models' || this.needsSetAcknowledgement) &&
+          !this.customChoicesLoading
+            ? this.renderCustomAccess()
+            : nothing
+        }
+        ${
+          this.canAssignToolSet &&
+          this.needsSetAcknowledgement &&
+          !this.catalogueLoading
+            ? html`<sl-checkbox
+                data-empty-set
+                .checked=${this.emptySetAccepted}
+                ?disabled=${this.customBusy}
+                @sl-change=${(event: Event) => (this.emptySetAccepted = (event.target as HTMLInputElement).checked)}
+                >${
+                  this.customTools
+                    ? 'I understand the current preview shows zero tools for this set.'
+                    : 'I understand the tool count is unavailable and this set may contain no usable tools.'
+                }</sl-checkbox
+              >`
             : nothing
         }
         <sl-textarea
@@ -1841,7 +2130,7 @@ export class PreloopDeployWizard extends LitElement {
           <sl-button
             variant="primary"
             ?loading=${this.customBusy}
-            ?disabled=${this.customBusy || !this.customDisplayName.trim() || !this.assignmentReady}
+            ?disabled=${this.registrationBlocked || !this.customDisplayName.trim()}
             @click=${this.customUsage === 'mcp' ? this.handleCustomRegister : this.handleCustomContinueToModels}
           >
             ${this.customUsage === 'mcp' ? 'Register agent & mint credential' : 'Continue'}
@@ -1854,7 +2143,7 @@ export class PreloopDeployWizard extends LitElement {
   private renderCustomModelState() {
     const enabledModels = this.gatewayEnabledModels();
     const hasModels = enabledModels.length > 0;
-    const canRegister = !this.customBusy && this.assignmentReady;
+    const canRegister = !this.registrationBlocked;
 
     return html`
       ${this.renderStepHeader(
@@ -1908,7 +2197,7 @@ export class PreloopDeployWizard extends LitElement {
                 </div>
               `
         }
-        ${this.renderCustomSummary(enabledModels)}
+        ${this.renderCustomSummary(enabledModels)} ${this.renderCustomAccess()}
       </div>
 
       ${this.renderActions(
@@ -1980,11 +2269,6 @@ export class PreloopDeployWizard extends LitElement {
               )
         }
         ${row('Credential', 'One managed agent credential, shown once')}
-        <p class="wizard-copy">
-          Usage guides setup and does not limit the credential.
-          ${this.customSet === null ? 'Without a direct set, the agent may use account tools.' : nothing}
-          Account rules and inherited restrictions still apply.
-        </p>
       </div>
     `;
   }
@@ -2055,6 +2339,12 @@ export class PreloopDeployWizard extends LitElement {
                   server environment.</span
                 >
               </div>
+            `
+          : nothing
+      }
+      ${
+        this.customCredentialToken
+          ? html`
               <div class="command-steps">
                 ${
                   this.customUsage === 'models'
@@ -2103,10 +2393,24 @@ ${snippet}</pre>
           : nothing
       }
       ${
-        agentId
+        agentId && this.customAssignmentOwner !== undefined
           ? html`<upstream-connections
               .principalId=${agentId}
+              .ownerId=${this.customAssignmentOwner}
             ></upstream-connections>`
+          : nothing
+      }
+      ${
+        this.customUsage !== 'models'
+          ? html`<p class="wizard-copy">
+              ${
+                hasPermission(this.setupSession?.permissions, 'view_agents')
+                  ? this.discovery
+                    ? 'Searching alone does not verify a call. Check the requested tool’s result in your client.'
+                    : 'Check the result in your client.'
+                  : 'You may lack permission to verify activity. Check the result in your client.'
+              }
+            </p>`
           : nothing
       }
       <div class="conn-status">
@@ -2203,6 +2507,7 @@ ${snippet}</pre>
     if (detail)
       return html`<upstream-connections
           .principalId=${detail.agent.id}
+          .ownerId=${detail.agent.owner_user_id ?? null}
         ></upstream-connections>
         <sl-button
           variant="primary"

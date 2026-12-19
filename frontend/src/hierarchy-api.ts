@@ -20,6 +20,7 @@ import {
   invalidateApiCaches,
 } from './api';
 import { CapabilityOffError } from './capabilities';
+import { PermissionError } from './permissions';
 
 export class SsoRequiredError extends Error {
   constructor(
@@ -107,6 +108,7 @@ async function request<T>(
     ) {
       throw new EmailNotVerifiedError(message);
     }
+    if (response.status === 403) throw new PermissionError(message);
     throw new Error(message);
   }
   if (response.status === 204) return undefined as T;
@@ -269,7 +271,8 @@ export async function switchTarget(pathname: string): Promise<string> {
 export async function switchAccount(
   accountId: string,
   navigate: (url: string) => void = (url) => window.location.assign(url),
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  verifySession?: () => Promise<boolean>
 ): Promise<void> {
   const current = isCurrent ?? (() => true);
   let pair: TokenPair;
@@ -280,11 +283,13 @@ export async function switchAccount(
         method: 'POST',
         body: JSON.stringify({ account_id: accountId }),
         isCurrent,
+        verifySession,
       },
       'capability-off',
       'Could not switch account'
     );
   } catch (error) {
+    if (verifySession && !(await verifySession())) return;
     if (!current()) return;
     if (!(error instanceof SsoRequiredError)) throw error;
     const { confirmDialog } = await import('./components/confirm-dialog');
@@ -303,6 +308,7 @@ export async function switchAccount(
     }
     throw error;
   }
+  if (verifySession && !(await verifySession())) return;
   if (!current()) return;
   applyTokenPair(pair);
   rememberAccount(accountId);

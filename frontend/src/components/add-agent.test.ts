@@ -1,0 +1,980 @@
+/**
+ * Add an agent: identity, tools, review, create and first-use verification
+ * against the scoped setup API. Synthetic ids only; every request is answered
+ * by a local stub and no secret is a real credential.
+ */
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+
+import './add-agent';
+import './step-up-dialog';
+import type { StepUpDialog } from './step-up-dialog';
+import { memberToken } from '../test-helpers/member-token';
+import type { AddAgent } from './add-agent';
+import { FIRST_USE_POLL_MS, reviewSamples } from './add-agent';
+import { ConsoleReadCache } from '../console-read-cache';
+import type { ConsoleSession } from '../console-session';
+import { selectableTools } from '../services/agent-access';
+
+type Json = Record<string, unknown>;
+
+const SERVER = '11111111-1111-4111-8111-111111111111';
+const OTHER = '22222222-2222-4222-8222-222222222222';
+const FLOW = '33333333-3333-4333-8333-333333333333';
+const ME = '44444444-4444-4444-8444-444444444444';
+const AGENT = '55555555-5555-4555-8555-555555555555';
+const CRED = '66666666-6666-4666-8666-666666666666';
+const CRED2 = '77777777-7777-4777-8777-777777777777';
+const CASE = '88888888-8888-4888-8888-888888888888';
+const REVISION = 'a'.repeat(64);
+/** A stand-in that only looks like a key. Never a real credential. */
+const FAKE_KEY = 'synthetic-one-time-value';
+const FAKE_KEY_2 = 'synthetic-replacement-value';
+const FAKE_SERVICE = 'synthetic-service-secret';
+
+const TOOLS = [
+  {
+    name: 'Read customer',
+    source: 'mcp',
+    source_id: SERVER,
+    source_name: 'Billing',
+    upstream_name: 'read_customer',
+    read_only_hint: true,
+  },
+  {
+    name: 'Update ticket',
+    source: 'mcp',
+    source_id: OTHER,
+    source_name: 'Tickets',
+    upstream_name: 'update_ticket',
+    read_only_hint: false,
+  },
+  {
+    name: 'Purge cache',
+    source: 'mcp',
+    source_id: OTHER,
+    source_name: 'Tickets',
+    upstream_name: 'purge_cache',
+  },
+  { name: 'search_issues', source: 'builtin' },
+];
+
+function preview(outcome: string): Json {
+  return {
+    outcome,
+    scope: 'proposed',
+    controlling: null,
+    stages: [],
+    assignments: [],
+    credential: {},
+    approval_route: null,
+    unknowns: [],
+  };
+}
+
+function review(overrides: Json = {}): Json {
+  return {
+    revision: REVISION,
+    can_create: true,
+    read_only: true,
+    selection_name: 'Support agent tools',
+    providers: [
+      {
+        server_id: SERVER,
+        server_name: 'Billing',
+        mode: 'shared',
+        auth_type: 'bearer',
+      },
+    ],
+    service_server_ids: [],
+    workflow: null,
+    samples: [
+      {
+        tool_id: `${SERVER}/read_customer`,
+        reason: 'read',
+        before: preview('blocked'),
+        preview: preview('allowed'),
+      },
+      {
+        tool_id: `${OTHER}/update_ticket`,
+        reason: 'write',
+        before: preview('blocked'),
+        preview: preview('blocked'),
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+interface Call {
+  method: string;
+  url: string;
+  body: Json | null;
+}
+
+let calls: Call[];
+let handlers: Record<string, (call: Call) => Response | Promise<Response>>;
+
+function route(call: Call): Response | Promise<Response> {
+  const path = new URL(call.url, location.origin).pathname;
+  const key = `${call.method} ${path}`;
+  for (const [pattern, handler] of Object.entries(handlers))
+    if (key === pattern || key.startsWith(pattern + '?')) return handler(call);
+  if (path.endsWith('/users/me') || path.endsWith('/profile'))
+    return json({ id: ME, email: 'jane@example.com' });
+  if (path.endsWith('/tools')) return json(TOOLS);
+  if (path.endsWith('/tool-sets/callers'))
+    return json([
+      {
+        kind: 'users',
+        id: ME,
+        user_id: ME,
+        name: 'Jane Doe',
+        tool_set_id: null,
+      },
+    ]);
+  if (path.endsWith('/console/rules/directory'))
+    return json({ items: [{ id: FLOW, name: 'Support approvals' }] });
+  return json({}, 404);
+}
+
+function session(permissions: string[]): ConsoleSession {
+  return {
+    enabled: true,
+    permissions,
+    cache: new ConsoleReadCache({
+      account: 'acct-1',
+      scope: 'own',
+      person: 'p',
+      effectivePerson: 'p',
+      accessRevision: '1',
+    }),
+  };
+}
+
+const ALL = [
+  'manage_own_agents',
+  'manage_agents',
+  'view_tools',
+  'manage_tools',
+  'view_approvals',
+  'view_users',
+];
+
+async function mount(permissions = ALL): Promise<AddAgent> {
+  const el = await fixture<AddAgent>(
+    html`<add-agent .session=${session(permissions)}></add-agent>`
+  );
+  el.confirm = async () => true;
+  return el;
+}
+
+const $ = <T extends Element = HTMLElement>(el: AddAgent, selector: string) =>
+  el.shadowRoot!.querySelector<T>(selector);
+
+function primary(el: AddAgent): HTMLElement & { disabled: boolean } {
+  return $(el, '[data-primary]') as HTMLElement & { disabled: boolean };
+}
+
+async function type(el: AddAgent, selector: string, value: string) {
+  const input = $(el, selector) as HTMLInputElement;
+  input.value = value;
+  input.dispatchEvent(new Event('input'));
+  await el.updateComplete;
+}
+
+async function check(el: AddAgent, selector: string) {
+  const input = $(el, selector) as HTMLInputElement;
+  input.checked = true;
+  input.dispatchEvent(new Event('change'));
+  await el.updateComplete;
+}
+
+async function toReview(el: AddAgent, writes = false): Promise<void> {
+  await waitUntil(() => $(el, 'input[name="display_name"]'), 'identity');
+  await type(el, 'input[name="display_name"]', 'support-agent');
+  primary(el).click();
+  await waitUntil(() => $(el, '[data-list="reads"]'), 'tools');
+  await check(el, `[data-tool="${SERVER}/read_customer"]`);
+  if (writes) {
+    await check(el, '[data-allow-writes]');
+    await check(el, `[data-tool="${OTHER}/update_ticket"]`);
+    const select = $(el, 'select[name="workflow"]') as HTMLSelectElement;
+    await waitUntil(() => select.options.length > 1, 'workflows');
+    select.value = FLOW;
+    select.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+  }
+  primary(el).click();
+  await waitUntil(() => $(el, '[data-review-sentence]'), 'review');
+}
+
+function sent(method: string, fragment: string): Call[] {
+  return calls.filter((c) => c.method === method && c.url.includes(fragment));
+}
+
+describe('add-agent', () => {
+  let fetchStub: sinon.SinonStub;
+  let logs: sinon.SinonSpy[];
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    calls = [];
+    handlers = {
+      'POST /api/v1/account/agents/with-access/preview': () => json(review()),
+      'POST /api/v1/account/agents/with-access': (call) =>
+        json({
+          operation_id: call.body!.operation_id,
+          state: 'waiting',
+          agent_id: AGENT,
+          credential_id: CRED,
+          endpoint: '/mcp/v1/sets/agent-abc',
+          revision: REVISION,
+          token: FAKE_KEY,
+        }),
+    };
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const call = {
+          method: (init?.method || 'GET').toUpperCase(),
+          url: String(input),
+          body: init?.body ? JSON.parse(String(init.body)) : null,
+        };
+        calls.push(call);
+        return route(call);
+      });
+    logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map((name) =>
+      sinon.spy(console, name)
+    );
+  });
+
+  afterEach(() => {
+    // No secret ever reaches the console.
+    for (const spy of logs)
+      for (const call of spy.getCalls())
+        expect(JSON.stringify(call.args)).not.to.match(
+          /synthetic-(one-time|replacement|service)/
+        );
+    sinon.restore();
+  });
+
+  it('keeps only exact upstream routes and marks tools without a hint', () => {
+    const tools = selectableTools(TOOLS);
+    expect(tools.map((t) => t.id)).to.deep.equal([
+      `${SERVER}/read_customer`,
+      `${OTHER}/purge_cache`,
+      `${OTHER}/update_ticket`,
+    ]);
+    expect(tools.find((t) => t.name === 'Purge cache')!.read_only).to.equal(
+      null
+    );
+  });
+
+  it('says so when the person cannot create an agent and key', async () => {
+    const el = await mount(['view_agents']);
+    expect($(el, '[data-no-access]')!.textContent).to.contain(
+      'You cannot create an agent and key here.'
+    );
+    expect(primary(el).disabled).to.equal(true);
+    expect(sent('GET', '/tools')).to.have.length(0);
+  });
+
+  it('creates a read-only agent and key in one operation and verifies the first read', async () => {
+    const clock = sinon.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ['setInterval', 'clearInterval'],
+    });
+    const el = await mount();
+    expect($(el, '.steps')!.textContent).to.contain('Step 1 of 4 · Identity');
+    expect(primary(el).textContent!.trim()).to.equal('Continue');
+    expect(primary(el).disabled).to.equal(true);
+    await toReview(el);
+
+    // The read and the refused write sit in the shared block.
+    expect($(el, '[data-review-sentence]')!.textContent).to.contain(
+      'Only the 1 named read will be available to support-agent.'
+    );
+    const previewBody = sent('POST', '/with-access/preview')[0].body!;
+    expect(previewBody).to.include({
+      display_name: 'support-agent',
+      owner_user_id: ME,
+      expires_in_days: 30,
+    });
+    expect(previewBody.reads).to.deep.equal([`${SERVER}/read_customer`]);
+    expect(previewBody.writes).to.deep.equal([]);
+    expect(previewBody).not.to.have.property('workflow_id');
+    expect(previewBody).not.to.have.property('services');
+    expect(primary(el).textContent!.trim()).to.equal('Create agent and key');
+
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-created]'), 'created');
+    const create = sent('POST', '/with-access').filter(
+      (c) => !c.url.includes('preview')
+    );
+    expect(create).to.have.length(1);
+    expect(create[0].body).to.deep.include({
+      revision: REVISION,
+      services: [],
+      operation_id: previewBody.operation_id,
+    });
+    // Model routing and scopes are never chosen here.
+    expect(Object.keys(create[0].body!).sort()).to.deep.equal(
+      [
+        'display_name',
+        'expires_in_days',
+        'operation_id',
+        'owner_user_id',
+        'reads',
+        'revision',
+        'services',
+        'writes',
+      ].sort()
+    );
+
+    // Endpoint and key are separate; the key is masked until asked for.
+    expect($(el, '[data-endpoint]')!.textContent).to.equal(
+      location.origin + '/mcp/v1/sets/agent-abc'
+    );
+    expect($(el, '[data-endpoint]')!.textContent).not.to.contain(FAKE_KEY);
+    expect($(el, '[data-key] code')!.textContent).not.to.contain(FAKE_KEY);
+    const clip = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    ($(el, '[data-copy="key"]') as HTMLElement).click();
+    await waitUntil(() => clip.calledOnce, 'copied');
+    expect(clip.firstCall.args[0]).to.equal(FAKE_KEY);
+    await el.updateComplete;
+    expect($(el, '[data-copy="key"]')!.textContent!.trim()).to.equal('Copied');
+    for (let i = 0; i < localStorage.length; i++)
+      expect(localStorage.getItem(localStorage.key(i)!)).not.to.contain(
+        FAKE_KEY
+      );
+    expect(location.href).not.to.contain(FAKE_KEY);
+    expect($(el, '[data-first-use]')!.textContent).to.contain('Waiting');
+
+    handlers[
+      `GET /api/v1/account/agents/with-access/${previewBody.operation_id}`
+    ] = () =>
+      json({
+        operation_id: previewBody.operation_id,
+        state: 'verified',
+        agent_id: AGENT,
+        credential_id: CRED,
+        endpoint: '/mcp/v1/sets/agent-abc',
+        first_use: {
+          case_id: CASE,
+          tool_name: 'read_customer',
+          at: '2026-12-16T10:00:00Z',
+        },
+      });
+    clock.tick(FIRST_USE_POLL_MS);
+    await waitUntil(
+      () => $(el, '[data-first-use]')!.textContent!.includes('Verified'),
+      'verified'
+    );
+    const audit = $(el, '[data-first-use] a') as HTMLAnchorElement;
+    expect(audit.getAttribute('href')).to.equal(`/console/audit?event=${CASE}`);
+    // The key is gone once the first read arrives.
+    expect($(el, '[data-key]')).to.equal(null);
+    expect(el.shadowRoot!.innerHTML).not.to.contain(FAKE_KEY);
+    clock.restore();
+  });
+
+  it('adds only named writes held by a workflow and keeps unhinted tools out', async () => {
+    const el = await mount();
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(
+        review({
+          read_only: false,
+          providers: [
+            ...(review().providers as Json[]),
+            {
+              server_id: OTHER,
+              server_name: 'Tickets',
+              mode: 'shared',
+              auth_type: 'bearer',
+            },
+          ],
+          workflow: {
+            id: FLOW,
+            name: 'Support approvals',
+            reviewers: 'Jane Doe',
+            channel: 'Inbox',
+            timeout: 300,
+            unanswered: 'deny',
+            required: 1,
+            ready: true,
+          },
+        })
+      );
+    await toReview(el, true);
+    expect($(el, `[data-tool="${OTHER}/purge_cache"]`)).to.equal(null);
+    const body = sent('POST', '/with-access/preview').pop()!.body!;
+    expect(body.writes).to.deep.equal([`${OTHER}/update_ticket`]);
+    expect(body.workflow_id).to.equal(FLOW);
+    expect($(el, '[data-review-sentence]')!.textContent).to.contain(
+      'Only support-agent may request 1 selected write, with approval.'
+    );
+    expect($(el, '[data-workflow]')!.textContent).to.contain('Ready');
+  });
+
+  it('needs a workflow before writes can continue', async () => {
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-list="reads"]'));
+    await check(el, `[data-tool="${SERVER}/read_customer"]`);
+    await check(el, '[data-allow-writes]');
+    await check(el, `[data-tool="${OTHER}/update_ticket"]`);
+    expect(primary(el).disabled).to.equal(true);
+  });
+
+  it('offers no writes to a person who cannot review approvals', async () => {
+    const el = await mount(ALL.filter((p) => p !== 'view_approvals'));
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-list="reads"]'));
+    expect($(el, '[data-allow-writes]')).to.equal(null);
+    expect(sent('GET', '/rules/directory')).to.have.length(0);
+  });
+
+  it('cannot create when the review refuses the selection', async () => {
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(review({ can_create: false }));
+    const el = await mount();
+    await toReview(el);
+    expect($(el, '[data-cannot-create]')).to.exist;
+    expect(primary(el).disabled).to.equal(true);
+  });
+
+  const stepFocused = (el: HTMLElement): boolean =>
+    el.shadowRoot!.activeElement === $(el, '[data-step-status]');
+
+  it('lands on the step line when Continue opens Tools', async () => {
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).focus();
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-list="reads"]'));
+    await el.updateComplete;
+    // Continue is disabled on Tools, so focus would otherwise fall away.
+    expect(primary(el).disabled).to.equal(true);
+    expect(stepFocused(el)).to.equal(true);
+    expect($(el, '[data-step-status]')!.textContent).to.contain(
+      'Step 2 of 4 · Tools'
+    );
+  });
+
+  it('lands on a step line that names a refused review', async () => {
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(review({ can_create: false }));
+    const el = await mount();
+    await toReview(el);
+    await el.updateComplete;
+    expect(stepFocused(el)).to.equal(true);
+    expect($(el, '[data-step-status]')!.textContent).to.contain(
+      'Step 3 of 4 · Review · This selection cannot be created.'
+    );
+  });
+
+  function keyReview(header?: string): Response {
+    return json(
+      review({
+        providers: [
+          {
+            server_id: SERVER,
+            server_name: 'Billing',
+            mode: 'service',
+            auth_type: 'oauth',
+            credential_kind: 'key',
+            agent_key_header: header,
+          },
+        ],
+        service_server_ids: [SERVER],
+      })
+    );
+  }
+
+  for (const header of ['Authorization', 'X-Service']) {
+    it(`reviews a dedicated key in ${header} and forgets it on Back and refusal`, async () => {
+      handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+        keyReview(header);
+      handlers['POST /api/v1/account/agents/with-access'] = () =>
+        json({ detail: 'Refused' }, 403);
+      const el = await mount();
+      await toReview(el);
+      const field = '[data-service]';
+      expect(el.shadowRoot!.textContent).to.include(
+        header === 'Authorization'
+          ? 'Bearer token in Authorization'
+          : 'Raw key in X-Service'
+      );
+      expect(
+        sent('POST', '/with-access').every((c) => c.url.endsWith('/preview'))
+      ).to.be.true;
+      await type(el, field, ' padded');
+      expect(primary(el).disabled).to.be.true;
+      await type(el, field, FAKE_SERVICE);
+      expect(primary(el).disabled).to.be.false;
+      const previous = $<HTMLInputElement>(el, field)!;
+      $(el, '[data-back]')!.click();
+      await waitUntil(() => $(el, '[data-list="reads"]'));
+      expect(previous.value).to.equal('');
+      primary(el).click();
+      await waitUntil(() => $(el, field));
+      expect(primary(el).disabled).to.be.true;
+      await type(el, field, FAKE_SERVICE);
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-error]'));
+      expect(primary(el).disabled).to.be.true;
+      expect($<HTMLInputElement>(el, field)!.value).to.equal('');
+      expect(
+        sent('POST', '/with-access').filter((c) => !c.url.endsWith('/preview'))
+      ).to.have.length(1);
+      expect(
+        sent('POST', '/with-access/preview').every(
+          (c) => !JSON.stringify(c.body).includes(FAKE_SERVICE)
+        )
+      ).to.be.true;
+    });
+  }
+
+  for (const [reason, reply] of [
+    ['missing header', () => keyReview()],
+    ['invalid header', () => keyReview('X-Service\nbad')],
+    [
+      'wrong target',
+      () =>
+        json(
+          review({
+            providers: [
+              {
+                server_id: OTHER,
+                server_name: 'Billing',
+                mode: 'service',
+                auth_type: 'oauth',
+                credential_kind: 'key',
+                agent_key_header: 'Authorization',
+              },
+            ],
+            service_server_ids: [OTHER],
+          })
+        ),
+    ],
+    [
+      'mixed method',
+      () =>
+        json(
+          review({
+            providers: [
+              {
+                server_id: SERVER,
+                server_name: 'Billing',
+                mode: 'shared',
+                auth_type: 'oauth',
+                credential_kind: 'key',
+              },
+            ],
+          })
+        ),
+    ],
+  ] as const)
+    it(`refuses ${reason} before collecting a credential`, async () => {
+      handlers['POST /api/v1/account/agents/with-access/preview'] = reply;
+      const el = await mount();
+      await waitUntil(() => $(el, 'input[name="display_name"]'));
+      await type(el, 'input[name="display_name"]', 'test-agent');
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-list="reads"]'));
+      await check(el, `[data-tool="${SERVER}/read_customer"]`);
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-error]'));
+      expect($(el, '[data-service]')).to.be.null;
+      expect(primary(el).disabled).to.be.true;
+    });
+
+  it('clears the dedicated key and never resends it after successful step-up', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
+    const root = '/api/v1/account/agents/with-access';
+    handlers['POST ' + root + '/preview'] = () => keyReview('Authorization');
+    handlers['POST ' + root] = () =>
+      json({ detail: { code: 'step_up_required', methods: ['totp'] } }, 401);
+    handlers['POST /api/v1/auth/mfa/step-up'] = () =>
+      json({ access_token: memberToken(2), refresh_token: 'renew' });
+    const el = await mount();
+    await toReview(el);
+    await type(el, '[data-service]', FAKE_SERVICE);
+    primary(el).click();
+    await waitUntil(() => !!document.querySelector('step-up-dialog'));
+    const prompt = document.querySelector<StepUpDialog>('step-up-dialog')!;
+    try {
+      await prompt.updateComplete;
+      expect($<HTMLInputElement>(el, '[data-service]')!.value).to.equal('');
+      prompt
+        .shadowRoot!.querySelector('form')!
+        .dispatchEvent(new Event('submit', { cancelable: true }));
+      await waitUntil(() => $(el, '[data-error]'));
+      expect(localStorage.getItem('accessToken')).to.equal(memberToken(2));
+      expect(
+        sent('POST', root).filter((c) => c.url.endsWith(root))
+      ).to.have.length(1);
+      expect(primary(el).disabled).to.be.true;
+      expect(el['token']).to.equal('');
+    } finally {
+      prompt.remove();
+      localStorage.removeItem('refreshToken');
+    }
+  });
+
+  it('retires the service secret on a membership switch before submit', async () => {
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      keyReview('Authorization');
+    const el = await mount();
+    await toReview(el);
+    await type(el, '[data-service]', FAKE_SERVICE);
+    const field = $<HTMLInputElement>(el, '[data-service]')!;
+    localStorage.setItem('accessToken', 'other-membership');
+    primary(el).click();
+    expect(field.value).to.equal('');
+    window.dispatchEvent(new Event('auth-change'));
+    await el.updateComplete;
+    expect($(el, '[data-service]')).to.be.null;
+    expect(
+      sent('POST', '/with-access').every((c) => c.url.endsWith('/preview'))
+    ).to.be.true;
+  });
+
+  it('never reveals a key returned for a different operation', async () => {
+    handlers['POST /api/v1/account/agents/with-access'] = () =>
+      json({
+        operation_id: 'other',
+        state: 'waiting',
+        agent_id: AGENT,
+        credential_id: CRED,
+        token: FAKE_KEY,
+      });
+    const el = await mount();
+    await toReview(el);
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-error]'));
+    expect(el['token']).to.equal('');
+    expect($(el, '[data-created]')).to.be.null;
+    expect(
+      sent('POST', '/with-access').filter((c) => !c.url.endsWith('/preview'))
+    ).to.have.length(1);
+  });
+
+  it('sends a service sign-in only with the confirmation', async () => {
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(
+        review({
+          providers: [
+            {
+              server_id: SERVER,
+              server_name: 'Billing',
+              mode: 'service',
+              auth_type: 'bearer',
+            },
+          ],
+          service_server_ids: [SERVER],
+        })
+      );
+    const el = await mount();
+    await toReview(el);
+    expect(primary(el).disabled).to.equal(true);
+    await type(el, `[data-service="${SERVER}"]`, FAKE_SERVICE);
+    expect(primary(el).disabled).to.equal(false);
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-created]'));
+    for (const call of sent('POST', '/with-access/preview'))
+      expect(JSON.stringify(call.body)).not.to.contain(FAKE_SERVICE);
+    const create = sent('POST', '/with-access').filter(
+      (c) => !c.url.includes('preview')
+    )[0];
+    expect(create.body!.services).to.deep.equal([
+      { server_id: SERVER, token: FAKE_SERVICE },
+    ]);
+  });
+
+  it('recovers a lost reply from the receipt and replaces the key that was never shown', async () => {
+    handlers['POST /api/v1/account/agents/with-access'] = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    const el = await mount();
+    await toReview(el);
+    const op = sent('POST', '/with-access/preview')[0].body!.operation_id;
+    handlers[`GET /api/v1/account/agents/with-access/${op}`] = () =>
+      json({
+        operation_id: op,
+        state: 'waiting',
+        agent_id: AGENT,
+        credential_id: CRED,
+        endpoint: '/mcp/v1/sets/agent-abc',
+        revision: REVISION,
+      });
+    handlers[`POST /api/v1/account/agents/with-access/${op}/replace`] = () =>
+      json({
+        operation_id: op,
+        state: 'waiting',
+        agent_id: AGENT,
+        credential_id: CRED2,
+        endpoint: '/mcp/v1/sets/agent-abc',
+        revision: REVISION,
+        token: FAKE_KEY_2,
+      });
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-replace]'), 'recovered');
+    // Exactly one create: a lost reply is never resent.
+    expect(
+      sent('POST', '/with-access').filter(
+        (c) => !c.url.includes('preview') && !c.url.includes('replace')
+      )
+    ).to.have.length(1);
+    expect($(el, '[data-created]')!.textContent).to.contain(
+      'The key cannot be shown again.'
+    );
+    ($(el, '[data-replace]') as HTMLElement).click();
+    await waitUntil(() => $(el, '[data-key]'), 'replacement');
+    expect(sent('POST', '/replace')[0].body).to.deep.equal({
+      credential_id: CRED,
+      revision: REVISION,
+    });
+    const clip = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    ($(el, '[data-copy="key"]') as HTMLElement).click();
+    await waitUntil(() => clip.calledOnce, 'copied');
+    expect(clip.firstCall.args[0]).to.equal(FAKE_KEY_2);
+  });
+
+  it('discards a replacement for a different agent and ignores unrelated proof', async () => {
+    handlers['POST /api/v1/account/agents/with-access'] = () => json({}, 502);
+    const el = await mount();
+    await toReview(el);
+    const op = sent('POST', '/with-access/preview')[0].body!.operation_id;
+    const path = '/api/v1/account/agents/with-access/' + op;
+    const original = {
+      operation_id: op,
+      state: 'waiting',
+      agent_id: AGENT,
+      credential_id: CRED,
+      endpoint: '/mcp/v1/sets/agent-abc',
+      revision: REVISION,
+    };
+    handlers['GET ' + path] = () => json(original);
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-replace]'));
+    handlers['GET ' + path] = () =>
+      json({ ...original, credential_id: CRED2, state: 'verified' });
+    handlers['POST ' + path + '/replace'] = () =>
+      json({
+        ...original,
+        agent_id: OTHER,
+        credential_id: CRED2,
+        token: FAKE_KEY_2,
+      });
+    $(el, '[data-replace]')!.click();
+    await waitUntil(
+      () => sent('POST', '/replace').length === 1 && el['phase'] === 'issued'
+    );
+    expect(el['token']).to.equal('');
+    expect(el['receipt']?.credential_id).to.equal(CRED);
+    expect(el['receipt']?.state).to.equal('waiting');
+    expect(el['checkFailed']).to.be.true;
+    expect(sent('POST', '/replace')).to.have.length(1);
+  });
+
+  it('stops a late creation when nothing can be confirmed', async () => {
+    handlers['POST /api/v1/account/agents/with-access'] = () =>
+      json({ detail: 'x' }, 502);
+    const el = await mount();
+    const closed = sinon.spy();
+    el.addEventListener('setup-close', closed);
+    await toReview(el);
+    const op = sent('POST', '/with-access/preview')[0].body!.operation_id;
+    handlers[`DELETE /api/v1/account/agents/with-access/${op}`] = () =>
+      json({ operation_id: op, state: 'revoked' });
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-unconfirmed]'), 'unconfirmed');
+    expect($(el, '[data-error]')!.textContent).to.contain(
+      'Could not confirm whether the agent was created.'
+    );
+    expect(primary(el).disabled).to.equal(true);
+    ($(el, '[data-back]') as HTMLElement).click();
+    await waitUntil(() => closed.called, 'closed');
+    const cancel = sent('DELETE', `/with-access/${op}`);
+    expect(cancel).to.have.length(1);
+    expect(cancel[0].url).not.to.contain('credential_id');
+  });
+
+  it('returns to review on a conflict when nothing was saved', async () => {
+    handlers['POST /api/v1/account/agents/with-access'] = () =>
+      json({ detail: 'Access changed.' }, 409);
+    const el = await mount();
+    await toReview(el);
+    const reads = sent('POST', '/with-access/preview').length;
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-error]'), 'error');
+    expect($(el, '[data-error]')!.textContent).to.contain(
+      'Access changed since you reviewed it.'
+    );
+    await waitUntil(
+      () => sent('POST', '/with-access/preview').length > reads,
+      'fresh review'
+    );
+    expect($(el, '[data-created]')).to.equal(null);
+  });
+
+  it('revokes the pending key on cancel and discards it', async () => {
+    const el = await mount();
+    await toReview(el);
+    const op = sent('POST', '/with-access/preview')[0].body!.operation_id;
+    handlers[`DELETE /api/v1/account/agents/with-access/${op}`] = () =>
+      json({ operation_id: op, state: 'revoked', credential_id: CRED });
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-revoke]'));
+    ($(el, '[data-revoke]') as HTMLElement).click();
+    await waitUntil(() => sent('DELETE', op).length === 1, 'revoked');
+    expect(sent('DELETE', op)[0].url).to.contain(`credential_id=${CRED}`);
+    await el.updateComplete;
+    expect(el.shadowRoot!.innerHTML).not.to.contain(FAKE_KEY);
+  });
+
+  it('keeps the draft on Back and ignores a review that arrives late', async () => {
+    let release: (r: Response) => void = () => {};
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-list="reads"]'));
+    await check(el, `[data-tool="${SERVER}/read_customer"]`);
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      new Promise<Response>((resolve) => (release = resolve));
+    primary(el).click();
+    await waitUntil(() => $(el, '[aria-busy="true"]'), 'loading');
+    ($(el, '[data-back]') as HTMLElement).click();
+    await el.updateComplete;
+    release(json(review()));
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+    expect($(el, '[data-review-sentence]')).to.equal(null);
+    expect(
+      ($(el, `[data-tool="${SERVER}/read_customer"]`) as HTMLInputElement)
+        .checked
+    ).to.equal(true);
+  });
+
+  describe('Test a call in the review', () => {
+    const CALL = {
+      tool_id: `${OTHER}/update_ticket`,
+      arguments: { ticket: 'T-1' },
+      schema_revision: 'schema-1',
+    };
+    type Tester = HTMLElement & {
+      testDraft: (
+        call: typeof CALL,
+        signal: AbortSignal
+      ) => Promise<{ preview: { outcome: string }; before?: string | null }>;
+    };
+
+    it('predicts one custom call without creating or running anything', async () => {
+      handlers['POST /api/v1/account/agents/with-access/preview'] = (call) =>
+        json(
+          call.body?.call
+            ? review({
+                samples: [
+                  ...(review().samples as Json[]),
+                  {
+                    tool_id: CALL.tool_id,
+                    reason: 'custom',
+                    before: preview('blocked'),
+                    preview: preview('approval_required'),
+                  },
+                ],
+              })
+            : review()
+        );
+      const el = await mount();
+      await toReview(el);
+      const tester = $(
+        el,
+        'effective-access-preview[data-custom-call]'
+      ) as Tester;
+      expect(tester, 'Test a call is offered').to.exist;
+      const row = await tester.testDraft(CALL, new AbortController().signal);
+      expect(row.preview.outcome).to.equal('approval_required');
+      expect(row.before).to.equal(undefined);
+      const previews = sent('POST', '/with-access/preview');
+      const last = previews[previews.length - 1].body!;
+      expect(last.call).to.deep.equal(CALL);
+      expect(last).not.to.have.property('services');
+      expect(last).not.to.have.property('revision');
+      expect(sent('POST', '/with-access').length).to.equal(previews.length);
+      expect(primary(el).disabled).to.equal(false);
+    });
+
+    it('reviews again when the selection went stale', async () => {
+      let stale = false;
+      handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+        json(stale ? review({ revision: 'f'.repeat(64) }) : review());
+      const el = await mount();
+      await toReview(el);
+      const tester = $(
+        el,
+        'effective-access-preview[data-custom-call]'
+      ) as Tester;
+      stale = true;
+      let failed = false;
+      await tester
+        .testDraft(CALL, new AbortController().signal)
+        .catch(() => (failed = true));
+      expect(failed, 'a stale prediction is never shown').to.equal(true);
+      await waitUntil(
+        () =>
+          sent('POST', '/with-access/preview').length === 3 &&
+          !(el as unknown as { reviewing: boolean }).reviewing,
+        'review read again'
+      );
+    });
+
+    it('passes a refusal on so the block says the person cannot test', async () => {
+      const el = await mount();
+      await toReview(el);
+      handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+        json({ detail: 'no' }, 403);
+      const tester = $(
+        el,
+        'effective-access-preview[data-custom-call]'
+      ) as Tester;
+      const error = await tester
+        .testDraft(CALL, new AbortController().signal)
+        .catch((e: unknown) => e as { status?: number });
+      expect((error as { status?: number }).status).to.equal(403);
+    });
+  });
+
+  it('maps comparisons onto the shared block without inventing reviewers', () => {
+    const samples = reviewSamples(review() as never, selectableTools(TOOLS));
+    expect(samples.map((s) => [s.tool_name, s.preview.outcome])).to.deep.equal([
+      ['Read customer', 'allowed'],
+      ['Update ticket', 'blocked'],
+    ]);
+    expect(samples[0].preview.approval_route).to.equal(null);
+  });
+
+  it('fits a phone width without horizontal scrolling', async () => {
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    const dialog = $(el, 'sl-dialog')!;
+    const panel =
+      dialog.shadowRoot!.querySelector<HTMLElement>('[part="panel"]')!;
+    expect(panel.scrollWidth).to.be.at.most(panel.clientWidth + 1);
+  });
+});

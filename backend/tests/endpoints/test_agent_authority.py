@@ -755,7 +755,7 @@ def test_stored_coverage_and_partial_prices(
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Stored sums cannot prove zero. Live reads distinguish a partial price."""
+    """Stored and live coverage distinguish a missing price from a partial price."""
     from preloop.models.crud import managed_agent
 
     agent = _agent(db_session, test_user)
@@ -765,12 +765,13 @@ def test_stored_coverage_and_partial_prices(
         monkeypatch.setattr(managed_agent, "_stored_totals_ready", lambda db: True)
         row = client.get(AGENTS).json()["items"][0]
         assert row["token_usage"]["total_tokens"] == 34
-        assert row["estimated_cost"] is row["cost_unpriced_requests"] is None
+        assert row["estimated_cost"] is None
+        assert row["cost_unpriced_requests"] == 1
         assert not row["cost_withheld"]
         _session_usage(db_session, agent, 1.25)
         data = client.get(path).json()
         assert data["aggregate"]["estimated_cost"] == 1.25
-        assert data["aggregate"]["unpriced_requests"] is None
+        assert data["aggregate"]["unpriced_requests"] == 1
         monkeypatch.setattr(managed_agent, "_stored_totals_ready", lambda db: False)
         data = client.get(path).json()
         assert data["agent"]["estimated_cost"] == 1.25

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import logging
 import uuid
 
-from sqlalchemy import and_, false, or_, select
+from sqlalchemy import and_, false, or_, select, func
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
@@ -21,6 +21,53 @@ ACCOUNT_LEVEL_SUBJECT_TYPES = frozenset({"account", "global"})
 
 class CRUDBudgetPolicy(CRUDBase[BudgetPolicy]):
     """CRUD operations for BudgetPolicy model."""
+
+    def page(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        subject: str | None,
+        subject_id: uuid.UUID | None,
+        alias: str | None,
+        policy_id: uuid.UUID | None,
+        period: models.BudgetPeriod | None,
+        after: uuid.UUID | None,
+        limit: int,
+    ) -> Sequence[models.BudgetPolicy] | int:
+        """Page policies in immutable ID order or count the same scope."""
+        policy = self.model
+        filters: list[Any] = [policy.account_id == account_id]
+        if policy_id:
+            filters.append(policy.id == policy_id)
+        if subject:
+            own = and_(policy.subject_type == subject, policy.subject_id == subject_id)
+            account = and_(
+                policy.subject_type.in_(ACCOUNT_LEVEL_SUBJECT_TYPES),
+                policy.subject_id.is_(None),
+            )
+            if subject == "ai_model" and alias:
+                own = or_(own, and_(account, policy.model_alias == alias))
+            elif subject in ACCOUNT_LEVEL_SUBJECT_TYPES:
+                own = account
+            filters.append(own)
+        if period is not None:
+            filters.append(policy.period == period)
+            if subject != "ai_model":
+                filters.append(
+                    policy.model_alias == alias
+                    if alias
+                    else or_(policy.model_alias.is_(None), policy.model_alias == "")
+                )
+        if not limit:
+            return int(
+                db.scalar(select(func.count()).select_from(policy).where(*filters)) or 0
+            )
+        if after:
+            filters.append(policy.id > after)
+        return db.scalars(
+            select(policy).where(*filters).order_by(policy.id).limit(limit + 1)
+        ).all()
 
     def get_policies_for_subject(
         self,
@@ -387,6 +434,24 @@ def spend_bucket_for_policy(
         # Model-scoped policies aggregate spend via the model_alias bucket.
         return ("account", None, policy.model_alias)
     return (policy.subject_type, policy.subject_id, policy.model_alias)
+
+
+def budget_crossing(
+    policy: Any, spent: float, start: Optional[datetime]
+) -> tuple[str, float] | None:
+    """Identify one current Inbox event from the atomic spend rollup.
+
+    A stop supersedes a warning. A dismissal lasts until the period or the
+    actual threshold changes. Two writers cannot create two events for the
+    same rollup because the event is projected from the unique bucket.
+    """
+    for level, amount in (
+        ("hard", policy.hard_limit_usd),
+        ("soft", policy.soft_limit_usd),
+    ):
+        if amount is not None and spent >= amount:
+            return f"{level}:{start}:{float(amount)}", float(amount)
+    return None
 
 
 def get_period_start(ts: datetime, period: BudgetPeriod) -> Optional[datetime]:

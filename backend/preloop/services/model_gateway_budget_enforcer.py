@@ -25,25 +25,15 @@ deliberately not part of this change.
 
 import logging
 import uuid
-from typing import Any, Dict, Optional, List, Set, Tuple
 from datetime import datetime, timezone
+from decimal import ROUND_UP, Decimal, InvalidOperation
+from typing import Any, Dict, List, Optional, Set, Tuple
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
-from preloop.services.model_gateway_auth import ModelGatewayAuthContext
-from preloop.services.model_gateway_denials import (
-    BUDGET_LIMIT_EXCEEDED_CODE,
-    budget_denial_error,
-)
-from preloop.services.model_gateway_budget import ModelGatewayBudgetService
-from preloop.services.gateway_upstream_identity import (
-    BUDGET_SUBJECT_GATEWAY_SUBJECT,
-    per_subject_budget,
-)
-from preloop.models.crud import crud_managed_agent
-from preloop.plugins.account_hooks import get_budget_extension
+from preloop.models.crud import budget_notice, crud_managed_agent
 from preloop.models.crud.budget import (
     ACCOUNT_LEVEL_SUBJECT_TYPES,
     crud_budget_policy,
@@ -52,6 +42,18 @@ from preloop.models.crud.budget import (
     get_period_start,
     spend_bucket_for_policy,
 )
+from preloop.plugins.account_hooks import get_budget_extension
+from preloop.services.gateway_upstream_identity import (
+    BUDGET_SUBJECT_GATEWAY_SUBJECT,
+    per_subject_budget,
+)
+from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+from preloop.services.model_gateway_budget import ModelGatewayBudgetService
+from preloop.services.model_gateway_denials import (
+    BUDGET_LIMIT_EXCEEDED_CODE,
+    budget_denial_error,
+)
+from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
 
 logger = logging.getLogger(__name__)
 
@@ -288,6 +290,18 @@ def _policy_lookup_subjects(
     return subjects
 
 
+def budget_decision(
+    spent: float, cost: float, soft: float | None, hard: float | None
+) -> tuple[float, bool, bool]:
+    """Compare decimal USD consistently at both boundaries."""
+    projected = Decimal(str(spent)) + Decimal(str(cost))
+    return (
+        float(projected),
+        soft is not None and projected >= Decimal(str(soft)),
+        hard is not None and projected > Decimal(str(hard)),
+    )
+
+
 class ModelGatewayBudgetEnforcer:
     """Enforce basic BYOK budgets with optional commercial extension hooks."""
 
@@ -425,8 +439,8 @@ class ModelGatewayBudgetEnforcer:
         evaluations: List[
             Tuple[
                 models.BudgetPolicy,
-                datetime,
-                Tuple[str, Optional[uuid.UUID], Optional[str]],
+                datetime | None,
+                Any,
             ]
         ] = []
         buckets_to_fetch: List[
@@ -468,7 +482,8 @@ class ModelGatewayBudgetEnforcer:
                 # Warn, never block: an uncatalogued price is Preloop's gap.
                 unenforceable_hard_limit = True
 
-            p_start = get_period_start(now, policy.period)
+            period = models.BudgetPeriod(policy.period)
+            p_start = get_period_start(now, period)
             spend_type, spend_id, spend_model_alias = spend_bucket_for_policy(policy)
             if policy.subject_type == "ai_model" and policy.subject_id is not None:
                 # Legacy ID-only policies consume this model's rollup, not the
@@ -479,7 +494,7 @@ class ModelGatewayBudgetEnforcer:
                 spend_type,
                 spend_id,
                 spend_model_alias,
-                policy.period,
+                period,
                 p_start,
             )
             policy_account = str(policy.account_id or account_id)
@@ -500,6 +515,26 @@ class ModelGatewayBudgetEnforcer:
         if estimated_cost is None:
             if not unenforceable_hard_limit:
                 return None
+            try:
+                budget_notice.record_gateway_crossings(
+                    db,
+                    [
+                        dict(
+                            policy=p,
+                            start=start,
+                            spent=0.0,
+                            projected=None,
+                            kinds=["unpriced"],
+                            gap_alias=model_alias or "unknown",
+                        )
+                        for p, start, _ in evaluations
+                        if p.hard_limit_usd is not None
+                        and p.created_at is not None
+                        and str(p.account_id) == own_account
+                    ],
+                )
+            except SQLAlchemyError:
+                logger.warning("Could not record an unchecked budget")
             self._alert_unpriced_model(
                 db,
                 account_id=account_id,
@@ -516,54 +551,80 @@ class ModelGatewayBudgetEnforcer:
             )
         for foreign_account, foreign in foreign_buckets.items():
             foreign_spend = crud_budget_spend.get_spend_multi(
-                db=db, account_id=foreign_account, buckets=foreign
+                db=db, account_id=uuid.UUID(foreign_account), buckets=foreign
             )
             for foreign_key, amount in foreign_spend.items():
                 spend_map[(foreign_account, foreign_key)] = amount
 
-        for policy, _p_start, bucket_key in evaluations:
-            current_spend = spend_map.get(bucket_key, 0.0)
-            projected_spend = current_spend + estimated_cost
+        events: list[dict[str, Any]] = []
+        denied = None
+        for policy, start, key in evaluations:
+            current_spend = spend_map.get(key, 0.0)
+            projected_spend, warned, blocked = budget_decision(
+                current_spend,
+                estimated_cost,
+                float(policy.soft_limit_usd)
+                if policy.soft_limit_usd is not None
+                else None,
+                float(policy.hard_limit_usd)
+                if policy.hard_limit_usd is not None
+                else None,
+            )
             display_subject_type = (
                 "account"
                 if policy.subject_type in ACCOUNT_LEVEL_SUBJECT_TYPES
                 else policy.subject_type
             )
-            display_subject_id = (
-                str(policy.subject_id) if policy.subject_id is not None else None
-            )
-
-            # 3. Check Soft Limit
-            if policy.soft_limit_usd and projected_spend > policy.soft_limit_usd:
-                if policy.notify_on_soft and current_spend <= policy.soft_limit_usd:
-                    self._notify_budget_limit(
-                        policy_id=policy.id,
-                        account_id=policy.account_id,
-                        subject_type=display_subject_type,
-                        subject_id=display_subject_id,
-                        limit_type="soft",
-                        limit_usd=policy.soft_limit_usd,
-                        current_spend_usd=projected_spend,
-                    )
-
-            # 4. Check Hard Limit
+            kinds = []
+            if warned and policy.notify_on_soft:
+                kinds.append("warning")
+            if blocked and policy.notify_on_hard:
+                kinds.append("refusal")
             if (
-                policy.hard_limit_usd is not None
-                and projected_spend > policy.hard_limit_usd
+                kinds
+                and getattr(policy, "reviewed_delivery", False)
+                and (
+                    policy.notification_user_ids
+                    or policy.notification_team_ids
+                    or policy.notification_emails
+                )
             ):
-                if policy.notify_on_hard and current_spend <= policy.hard_limit_usd:
-                    self._notify_budget_limit(
-                        policy_id=policy.id,
-                        account_id=policy.account_id,
-                        subject_type=display_subject_type,
-                        subject_id=display_subject_id,
-                        limit_type="hard",
-                        limit_usd=policy.hard_limit_usd,
-                        current_spend_usd=projected_spend,
+                events.append(
+                    dict(
+                        policy=policy,
+                        start=start,
+                        spent=current_spend,
+                        projected=projected_spend,
+                        kinds=kinds,
                     )
-
-                period_end = get_period_end(now, policy.period)
-                raise budget_denial_error(
+                )
+            elif kinds:
+                # Preserve the existing extension sender and strict warning boundary.
+                for kind in kinds:
+                    threshold = (
+                        policy.soft_limit_usd
+                        if kind == "warning"
+                        else policy.hard_limit_usd
+                    )
+                    if kind == "warning" and (
+                        not threshold or projected_spend <= threshold
+                    ):
+                        continue
+                    if current_spend <= threshold:
+                        self._notify_budget_limit(
+                            policy_id=policy.id,
+                            account_id=policy.account_id,
+                            subject_type=display_subject_type,
+                            subject_id=str(policy.subject_id)
+                            if policy.subject_id
+                            else None,
+                            limit_type="soft" if kind == "warning" else "hard",
+                            limit_usd=threshold,
+                            current_spend_usd=projected_spend,
+                        )
+            if blocked and denied is None:
+                period_end = get_period_end(now, models.BudgetPeriod(policy.period))
+                denied = budget_denial_error(
                     provider,
                     BUDGET_LIMIT_EXCEEDED_CODE,
                     (
@@ -580,6 +641,14 @@ class ModelGatewayBudgetEnforcer:
                     ),
                 )
 
+        # A refusal in any scope wins. Store all affected warnings atomically.
+        for event in events:
+            event["refused"] = denied is not None
+        try:
+            budget_notice.record_gateway_crossings(db, events)
+        finally:
+            if denied is not None:
+                raise denied
         return None
 
     @staticmethod
@@ -649,3 +718,204 @@ class ModelGatewayBudgetEnforcer:
 
     def _notify_budget_limit(self, **kwargs: Any) -> None:
         """Extension point for commercial notification delivery."""
+
+
+_AGENT_PRICE_REFUSAL = "Fix price and token limits before asking the Preloop agent."
+
+
+def uses_agent_hosted_tariff(model: Any) -> bool:
+    """Only operator-owned rows can opt into verified hosted pricing."""
+    meta = model.meta_data
+    return (
+        model.account_id is None
+        and isinstance(meta, dict)
+        and ("hosted_metering" in meta or bool(meta.get("hosted")))
+    )
+
+
+def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
+    """Price the full verified text bounds with the ledger's USD precision."""
+    from urllib.parse import urlsplit
+
+    from preloop.models.crud.hosted_spend import money
+    from preloop.services.built_in_models import is_available_built_in_model
+    from preloop.services.hosted_reservation_recovery import measured_cost, tariff_for
+    from preloop.services.litellm_routing import model_api_base
+
+    refusal = _AGENT_PRICE_REFUSAL
+    config = model.meta_data.get("hosted_metering")
+    if (
+        not is_available_built_in_model(model)
+        or not isinstance(config, dict)
+        or config.get("text_context_bound_verified") is not True
+        or getattr(model, "runner_id", None) is not None
+        or getattr(model, "endpoint_type", None) == "runner"
+        or getattr(model, "model_kind", "llm") != "llm"
+    ):
+        raise ValueError(refusal)
+
+    for field, expected in (
+        ("fixed_provider", model.provider_name),
+        ("fixed_model_identifier", model.model_identifier),
+    ):
+        if (
+            not isinstance(expected, str)
+            or not expected
+            or any(c.isspace() for c in expected)
+            or config.get(field) != expected
+        ):
+            raise ValueError(refusal)
+    if model.model_identifier.rpartition("/")[2].lower() in {"", "auto", "router"}:
+        raise ValueError(refusal)
+    base = config.get("fixed_api_base")
+    if not isinstance(base, str) or any(c.isspace() for c in base):
+        raise ValueError(refusal)
+    parsed = urlsplit(base)
+    endpoint = model_api_base(model)
+    if (
+        not isinstance(endpoint, str)
+        or base.rstrip("/") != endpoint.rstrip("/")
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.fragment
+    ):
+        raise ValueError(refusal)
+
+    inputs = config.get("max_input_tokens")
+    outputs = config.get("max_output_tokens")
+    if any(type(n) is not int or n <= 0 for n in (inputs, outputs)):
+        raise ValueError(refusal)
+    if any(type(payload.get(key, 1)) is not int for key in ("n", "best_of")):
+        raise ValueError(refusal)
+    for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+        if key in payload and (
+            type(payload[key]) is not int or not 0 < payload[key] <= outputs
+        ):
+            raise ValueError(refusal)
+
+    try:
+        # The ledger rounds each rate before multiplication and the sum after.
+        rates = {key: money(value) for key, value in tariff_for(model).items()}
+        maximum = measured_cost(rates, inputs, outputs)
+    except (ValueError, ArithmeticError) as exc:
+        raise ValueError(refusal) from exc
+    if not 0 < maximum < 10**10:
+        raise ValueError(refusal)
+    return maximum
+
+
+def maximum_agent_cost(
+    model: Any, payload: dict[str, Any], override: dict[str, Any] | None = None
+) -> Decimal:
+    """Bound a text request using the full context and the larger cache tariff.
+
+    The ordinary gateway's token estimate is insufficient for a hard cap.
+    Unknown, floating and incomplete tariffs fail closed. Only operator rates
+    with both input and output covered qualify for this additional budget.
+    """
+    from preloop.services.model_context_limits import resolve_model_context_limits
+    from preloop.services.model_pricing import _get_configured_pricing
+
+    refusal = _AGENT_PRICE_REFUSAL
+    if (
+        payload.get("n", 1) != 1
+        or payload.get("best_of", 1) != 1
+        or payload.get("modalities")
+        or payload.get("audio")
+        or payload.get("web_search_options")
+    ):
+        raise ValueError(refusal)
+    if uses_agent_hosted_tariff(model):
+        return _hosted_agent_maximum(model, payload)
+
+    # A system model without hosted metering can still set a generic price.
+    # An account alias must never supply or discount that operator price.
+    if model.account_id is None:
+        override = None
+    rates = override or _get_configured_pricing(model) or {}
+    limits = resolve_model_context_limits(
+        model_identifier=model.model_identifier,
+        provider_name=model.provider_name,
+        model_parameters=model.model_parameters,
+    )
+    if not limits.context_window or not limits.max_output_tokens:
+        raise ValueError(refusal)
+
+    def rate(key: str, fallback: Any = None) -> Decimal:
+        """Reject missing, negative and non-finite prices."""
+        try:
+            value = Decimal(str(rates.get(key, fallback)))
+        except InvalidOperation as exc:
+            raise ValueError(refusal) from exc
+        if not value.is_finite() or value < 0:
+            raise ValueError(refusal)
+        return value
+
+    flat = rates.get("price_per_1k")
+    price = rate("input_price_per_1k", flat)
+    highest = max(
+        price,
+        rate("cache_read_input_price_per_1k", price),
+        rate("cache_creation_input_price_per_1k", price),
+    )
+    total = (
+        limits.context_window * highest
+        + limits.max_output_tokens * rate("output_price_per_1k", flat)
+    ) / 1000 + rate("request_price", 0)
+    if not 0 < total < 10**12:
+        raise ValueError(refusal)
+    return total.quantize(Decimal("0.000000000001"), rounding=ROUND_UP)
+
+
+def reserve_agent_request(
+    db: Session, auth: ModelGatewayAuthContext, model: Any, payload: dict[str, Any]
+) -> uuid.UUID | None:
+    """Pin admission to this owner's live, metered attempt across budget plugins."""
+    from fastapi import HTTPException
+
+    from preloop.models.crud import agent_reservation, agent_settings
+    from preloop.services.agent_cancellation import cancel_owner
+    from preloop.services.builtin_conversation import live_owner
+
+    key = getattr(auth, "api_key", None)
+    ctx = getattr(key, "context_data", None)
+    if not isinstance(ctx, dict) or ctx.get("builtin_agent") is not True:
+        return None
+    try:
+        row = agent_settings.by_execution(
+            db, uuid.UUID(str(auth.account_id)), uuid.UUID(ctx["flow_execution_id"])
+        )
+        if (
+            not row
+            or str(row.owner_user_id) != ctx["conversation_owner_user_id"]
+            or str(row.owner_user_id) != str(auth.user.id)
+            or str(row.id) != ctx["conversation_id"]
+            or str(row.flow_id) != ctx["flow_id"]
+            or str(model.id) != ctx["ai_model_id"]
+            or row.state not in {"starting", "working"}
+        ):
+            raise ValueError("This agent request is no longer authorized.")
+        try:
+            live_owner(db, row, attempt_id=uuid.UUID(ctx["runtime_attempt_id"]))
+        except HTTPException as exc:
+            if "attempt" not in str(exc.detail):
+                cancel_owner(db, row.account_id, row.owner_user_id)
+            raise ValueError("This agent request is no longer authorized.") from exc
+        pricing = (
+            None
+            if model.account_id is None
+            else ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+                model, payload
+            )
+        )
+        return agent_reservation.reserve(
+            db, row, maximum_agent_cost(model, payload, pricing)
+        )
+    except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+        message = (
+            str(exc)
+            if isinstance(exc, ValueError)
+            else "Cannot verify the Preloop agent budget."
+        )
+        raise budget_denial_error("openai", None, message) from exc

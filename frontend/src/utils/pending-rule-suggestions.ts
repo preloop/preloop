@@ -1,6 +1,9 @@
 import { tokenSubject } from '../api';
 import { currentConsoleSession } from '../console-session';
-import { getConsoleAuthIdentity } from './console-auth-identity';
+import {
+  getConsoleAuthIdentity,
+  getConsoleReaderIdentity,
+} from './console-auth-identity';
 
 const KEY = 'preloop.pendingRuleSuggestions';
 // The sign-in transaction lasts ten minutes. Allow time for exchange and scan.
@@ -27,15 +30,17 @@ function reviewScope(): string | null {
     identity !== JSON.stringify([subject, null])
   )
     return null;
-  return JSON.stringify([scope, person, account, identity]);
+  return JSON.stringify([session.cache.scope, getConsoleReaderIdentity()]);
 }
 
 /** A new OAuth server leaves this tab before its inventory is available. */
 export function rememberRuleSuggestions(serverId: string): void {
   try {
+    const scope = reviewScope();
+    if (currentConsoleSession() && !scope) return clearRuleSuggestions();
     sessionStorage.setItem(
       KEY,
-      JSON.stringify({ serverId, scope: reviewScope(), createdAt: Date.now() })
+      JSON.stringify({ serverId, scope, createdAt: Date.now() })
     );
   } catch {
     // Do not leave an older server selected if replacing the marker failed.
@@ -69,7 +74,7 @@ export function readPendingReview(
 export function pendingRuleSuggestions(
   review = readPendingReview()
 ): string | null {
-  if (!review) return null;
+  if (!review || (!review.scope && currentConsoleSession())) return null;
   const age = Date.now() - review.createdAt;
   if (age < 0 || age > RETURN_WINDOW_MS) return null;
   try {

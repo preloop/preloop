@@ -386,3 +386,42 @@ def test_the_same_request_twice_returns_the_same_order(client, db_session, test_
         row["runtime_session_id"] for row in second["results"]
     ]
     assert len(first["results"]) == 4
+
+
+def test_nearest_visible_session_fills_the_page(
+    app: FastAPI,
+    client: TestClient,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inaccessible nearest neighbour cannot displace an owned result."""
+    from tests.endpoints.test_model_interaction_visibility import _members
+
+    db = db_session
+    user, _ = _members(db, "view_runtime_sessions", "search_session_content")
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    app.dependency_overrides[get_current_active_user] = lambda: user
+    viewed, hidden = _pair(db, user.account_id)
+    agent = crud.crud_managed_agent.create_custom_agent(
+        db, account_id=user.account_id, display_name="Reader", owner_user_id=user.id
+    )
+    visible = _session(db, user.account_id, "visible")
+    vector = _axis(3)
+    vector[5] = 0.3
+    _write(
+        db, user.account_id, visible, "another turn", source_id="owned", vector=vector
+    )
+    for row in (viewed, visible):
+        crud_runtime_session.update(
+            db,
+            db_obj=row,
+            obj_in={
+                "runtime_principal_type": "managed_agent",
+                "runtime_principal_id": str(agent.id),
+            },
+        )
+    assert client.get(_url(hidden.id)).status_code == 404
+    response = client.get(_url(viewed.id), params={"limit": 1})
+    assert response.status_code == 200 and str(hidden.id) not in response.text
+    (hit,) = response.json()["results"]
+    assert hit["runtime_session_id"] == str(visible.id)

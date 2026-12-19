@@ -59,9 +59,8 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.cra.evidence_pack import canonical_manifest_json
-from preloop.models.crud import crud_audit_log
+from preloop.models.crud import crud_approval_request, crud_audit_log
 from preloop.models.crud import runtime_session_artifact as artifact_crud
-from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.audit_log import AuditLog
 from preloop.models.models.flow_artifact import FlowArtifact
 from preloop.models.models.legal_hold import LegalHold
@@ -171,13 +170,18 @@ def _fetch(db: Session, stmt) -> list[Any]:
     """
     limit = _max_rows()
     rows = list(db.execute(stmt.limit(limit + 1)).scalars().all())
-    if len(rows) > limit:
+    _check_size(len(rows), limit)
+    return rows
+
+
+def _check_size(size: int, limit: int) -> None:
+    """Refuse a partial period for any record class."""
+    if size > limit:
         raise PeriodExportError(
             "period_too_large",
             f"the period holds more than {limit} rows for one record class; "
             "narrow the date range and export it in parts",
         )
-    return rows
 
 
 def _audit_rows(
@@ -224,23 +228,19 @@ def _audit_rows(
 def _approval_rows(
     db: Session, *, account_id: Any, start: datetime, end: datetime
 ) -> list[dict[str, Any]]:
-    stmt = (
-        select(ApprovalRequest)
-        .where(
-            ApprovalRequest.account_id == account_id,
-            ApprovalRequest.requested_at >= start,
-            ApprovalRequest.requested_at < end,
-        )
-        .order_by(ApprovalRequest.requested_at, ApprovalRequest.id)
+    limit = _max_rows()
+    records = crud_approval_request.period_records(
+        db, account_id=account_id, start=start, end=end, limit=limit + 1
     )
+    _check_size(len(records), limit)
     rows = []
-    for row in _fetch(db, stmt):
+    for row, show_payload in records:
         rows.append(
             {
                 "id": str(row.id),
                 "tool_name": row.tool_name,
                 "status": row.status,
-                "summary": row.summary,
+                "summary": row.summary if show_payload else None,
                 "requested_at": _iso(row.requested_at),
                 "resolved_at": _iso(row.resolved_at),
                 "expires_at": _iso(row.expires_at),
@@ -253,14 +253,14 @@ def _approval_rows(
                     str(row.runtime_session_id) if row.runtime_session_id else None
                 ),
                 "api_key_id": str(row.api_key_id) if row.api_key_id else None,
-                "approver_comment": row.approver_comment,
-                "structured_answer": row.structured_answer,
-                "responses": row.responses,
+                "approver_comment": row.approver_comment if show_payload else None,
+                "structured_answer": row.structured_answer if show_payload else None,
+                "responses": row.responses if show_payload else None,
                 "decided_by_ai": bool(row.decided_by_ai),
                 "ai_model": row.ai_model,
-                "ai_reasoning": row.ai_reasoning,
+                "ai_reasoning": row.ai_reasoning if show_payload else None,
                 "auto_approved_reason": row.auto_approved_reason,
-                "rule_context": row.rule_context,
+                "rule_context": row.rule_context if show_payload else None,
                 "legal_hold": bool(row.legal_hold),
                 # tool_args and tool_result are deliberately excluded: they
                 # carry the payload of whatever the agent was about to do,
@@ -497,6 +497,7 @@ def build_period_export(
     generated_at: Optional[datetime] = None,
     record_classes: Sequence[str] = RECORD_CLASSES,
     sign: bool = True,
+    include_files: bool = True,
     runtime_session_id: Any = None,
 ) -> PeriodExport:
     """Build the archive for one account and one half-open period.
@@ -529,14 +530,18 @@ def build_period_export(
     bodies[MEMBER_HOLDS] = _jsonl(holds)
     counts["legal_holds"] = len(holds)
 
-    plans = _plan_artifacts(
-        _artifact_rows(
-            db,
-            account_id=account_id,
-            start=start,
-            end=end,
-            runtime_session_id=runtime_session_id,
-        ),
+    plans = (
+        _plan_artifacts(
+            _artifact_rows(
+                db,
+                account_id=account_id,
+                start=start,
+                end=end,
+                runtime_session_id=runtime_session_id,
+            ),
+        )
+        if include_files
+        else []
     )
     # Resolve against the same server-side timebase as GET media-sync. Only
     # recordings in this export are included; no extra content path is added.
@@ -611,6 +616,7 @@ def build_period_export(
         # Which artifacts the bundle carries. A session-limited export says
         # so under the signature, so it cannot pass for the whole period.
         "artifact_scope": {
+            **({} if include_files else {"include_files": False}),
             "runtime_session_id": (
                 str(runtime_session_id) if runtime_session_id is not None else None
             ),

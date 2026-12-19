@@ -304,6 +304,23 @@ One flow definition can drive an agent-harness × model evaluation grid without 
 *   **Observation:** `GET /api/v1/flows/batches/{batch_id}/executions` lists a batch (account-scoped, sorted by matrix index) with a rollup of status counts, tokens, tool calls, and estimated cost, so an eval matrix can be observed as a unit.
 *   **Response shape:** non-matrix triggers are wire-identical to before; matrix triggers return `batch_id` plus per-cell execution references.
 
+## Execution cost visibility
+
+The console API checks `view_cost` once per read, whether the run list covers
+one flow or the whole account. Readers without it still see run status, tool
+counts, retry links and `resume_of`. Cost, pricing time, token totals, token
+breakdowns and `resume_totals` are null. The partial-price flag stays false.
+The same permission covers flow statistics, groups, batch and tree rollups,
+case attempts, premium requests billed to a host seat, and review and repair
+estimates. A recorded zero remains zero for readers with access.
+
+Execution metrics, flow gateway usage summaries, review cost and sorting by
+cost or token volume require `view_cost` and return HTTP 403 without it.
+Stored and live gateway events omit structured usage for these readers.
+Stopped trees retain child outcomes, and resumed parents retain child results
+without the generated cost table. Live subscriptions check access when the
+connection authenticates.
+
 ## Execution lineage
 
 Executions expose `parent_execution_id`, `root_execution_id`, and
@@ -992,6 +1009,41 @@ transport and lifecycle helpers; DeepSeek archives only native session event log
 slot. After shutdown, a new execution restores the explicit native session and
 workspace artifacts. Gateway usage and active runtime are charged across all
 executions bound to the conversation. See the [API and lifecycle guide](../guide/flows/interactive-conversations.md).
+
+### Private console agent
+
+The built-in agent uses a server-marked OpenCode flow. It starts disabled.
+The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
+`internal` (the default, superusers), `opt-in` (administrators in the comma-separated
+`PRELOOP_AGENT_ACCOUNTS` list), or `admins`. Account enablement and the person's
+new-console choice are separate checks. The account needs one visible, priced
+default language model on the gateway, hosted checkpoint storage, and a positive
+daily USD cap. `PRELOOP_AGENT_DAILY_USD` can supply the initial cap.
+
+The account's own default model always wins, even when the person cannot see
+it. Only when the account has no default of its own, and the deployment provides
+hosted models, the agent uses the single enabled, non-retired built-in default
+the gateway can price and bound. Two candidates are ambiguous and nothing is
+guessed. A built-in whose gateway alias one of the account's own models also uses
+is not offered: the gateway routes that alias to the own model first, so the
+agent would never book the built-in. Built-in requests pass the gateway's hosted
+allowance reservation as well as the per-person daily reservation. Admission does
+not read the account allowance: the metering service offers no such read, and the
+gateway's metered reservation decides each request (402 when neither the allowance
+nor any prepaid credit can cover it, 429 while it is held by calls in progress).
+Eligibility reports `model_source` (`built_in` or `own`) so the panel can say
+before a send whether a turn uses the built-in model or the account's own
+provider. The panel names the account allowance only after the hosted catalog
+returns a known balance for that model; a deployment default alone is not proof
+of a metered balance.
+
+Each turn binds the authenticated owner, thread, worker attempt and permitted
+effects before retrieval. The broker keeps the owner's encrypted session outside
+the harness until the turn finishes. A held request requires a fresh human
+session and revalidation of the original request. The gateway reserves a maximum
+per request against the owner's UTC day and releases unused credit only on
+measured usage. Emergency stop, disabling the agent and loss of access invalidate
+pending work. Recovery requires a new request.
 
 ## Explicit Azure review requests
 

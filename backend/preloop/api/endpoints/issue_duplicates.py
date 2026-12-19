@@ -1,21 +1,62 @@
-from fastapi import APIRouter, Depends, HTTPException, Body
-from sqlalchemy.orm import Session
-from typing import Any, Dict, List, Literal, Optional, Tuple
 import gc
-import logging
 import hashlib
+import json
+import logging
+import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
-from typing import Iterator
+from datetime import UTC, datetime
+from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple
+from uuid import UUID
 
-from sqlalchemy import text as sa_text
 import openai
-import os
-import json
-from datetime import datetime, UTC
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import text as sa_text
+from sqlalchemy.orm import Session
 
+from preloop.api.auth import get_current_active_user  # Import user dependency
+from preloop.api.common import (
+    get_accessible_projects,
+    load_duplicates_prompts_config,
+)
+from preloop.config import Settings, get_settings
+from preloop.models.crud import (
+    crud_ai_model,
+    crud_embedding_model,
+    crud_issue,
+    crud_issue_duplicate,
+    crud_issue_embedding,
+)
+from preloop.models.crud.issue import issue_text_unchanged
+from preloop.models.db.session import get_db_session as get_db
+from preloop.models.models.account import Account
+from preloop.models.models.issue import Issue
+from preloop.models.models.project import Project
+from preloop.models.models.user import User  # Import Account model
+from preloop.schemas.duplicates import (
+    DuplicateIssuePair,
+    ProjectDuplicatesResponse,
+)
+from preloop.schemas.issue import IssueResponse, IssueUpdate
+from preloop.schemas.issue_duplicate import (
+    IssueDuplicate,
+    IssueDuplicateAiError,
+    IssueDuplicateAiStatus,
+    IssueDuplicateProjectStats,
+    IssueDuplicateResolutionRequest,
+    IssueDuplicateResolutionResponse,
+    IssueDuplicateStats,
+    IssueDuplicateSuggestionRequest,
+    IssueDuplicateSuggestionResponse,
+    IssueDuplicateUpdate,
+    IssueDuplicateVerdictBatchRequest,
+    IssueDuplicateVerdictBatchResponse,
+    IssueDuplicateVerdictItem,
+)
+from preloop.schemas.issue_duplicate import IssueDuplicate as IssueDuplicateSchema
 from preloop.services.aux_model_retry import call_with_aux_retry
 from preloop.services.model_credentials import (
     AuxApiKeyMissingError,
@@ -24,58 +65,20 @@ from preloop.services.model_credentials import (
     resolve_model_call_credentials,
 )
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
-from preloop.schemas.issue_duplicate import (
-    IssueDuplicate as IssueDuplicateSchema,
-    IssueDuplicateAiStatus,
-    IssueDuplicateAiError,
-    IssueDuplicateSuggestionRequest,
-    IssueDuplicateSuggestionResponse,
-    IssueDuplicateResolutionRequest,
-    IssueDuplicateResolutionResponse,
-    IssueDuplicateVerdictBatchRequest,
-    IssueDuplicateVerdictBatchResponse,
-    IssueDuplicateVerdictItem,
-)
-from preloop.models.crud import crud_issue_duplicate
+from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
-from preloop.schemas.issue import IssueResponse, IssueUpdate
-
-from fastapi import Query
-from preloop.models.crud import (
-    crud_issue_embedding,
-    crud_embedding_model,
-    crud_issue,
-    crud_ai_model,
-)
-from preloop.models.db.session import get_db_session as get_db
-
-from preloop.schemas.duplicates import (
-    ProjectDuplicatesResponse,
-    DuplicateIssuePair,
-)
-from preloop.schemas.issue_duplicate import (
-    IssueDuplicateProjectStats,
-    IssueDuplicateStats,
-    IssueDuplicateUpdate,
-    IssueDuplicate,
-)
-from preloop.models.models.account import Account
-from preloop.models.models.user import User  # Import Account model
-from preloop.models.models.project import Project
-from preloop.models.models.issue import Issue
-
-from .issues import update_issue
-
-from preloop.api.auth import get_current_active_user  # Import user dependency
-from preloop.config import get_settings, Settings
-from preloop.api.common import (
-    load_duplicates_prompts_config,
-    get_accessible_projects,
+from .issues import (
+    checked_client,
+    require_check_scope,
+    reviewed_issue,
+    update_issue,
+    verified_update,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+work_router = APIRouter()
 
 
 @router.get(
@@ -123,8 +126,29 @@ def get_issue_duplicate_ai_status(
     )
 
 
+def _check_pair(
+    issue1_id: str,
+    issue2_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> None:
+    """Check both members of the comparison before returning even a cache hit."""
+    require_check_scope(db, current_user, [issue1_id, issue2_id])
+
+
+def _check_suggestion(
+    issue1_id: str = Body(...),
+    issue2_id: str = Body(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> None:
+    """Scope both inputs to the wording suggestion."""
+    require_check_scope(db, current_user, [issue1_id, issue2_id])
+
+
 @router.get(
     "/issue-duplicates/check",
+    dependencies=[Depends(_check_pair)],
     response_model=IssueDuplicateSchema,
     tags=["Issue Duplicates"],
     responses={
@@ -144,6 +168,7 @@ def get_issue_duplicate_ai_status(
         },
     },
 )
+@require_permission("view_issues")
 def check_or_create_issue_duplicate(
     *,
     db: Session = Depends(get_db),
@@ -218,6 +243,7 @@ def _classify_and_store(
     check has always returned.
     """
     issue1_id, issue2_id = issue1.id, issue2.id
+    snapshots = [(item, (item.title, item.description)) for item in (issue1, issue2)]
     logger.info(f"Using AI model '{default_model.model_identifier}'.")
 
     prompts_config = load_duplicates_prompts_config(settings.PROMPTS_FILE)
@@ -325,6 +351,9 @@ def _classify_and_store(
             suggestion=suggestion,
         )
 
+        for item, original in sorted(snapshots, key=lambda pair: str(pair[0].id)):
+            if not issue_text_unchanged(db, item, original):
+                raise HTTPException(409, "The issue changed. Review again.")
         new_duplicate_entry = crud_issue_duplicate.create(
             db, obj_in=duplicate_create_data.model_dump()
         )
@@ -333,6 +362,8 @@ def _classify_and_store(
         )
         return new_duplicate_entry
 
+    except HTTPException:
+        raise
     except openai.APIError as e:
         logger.error(
             f"OpenAI API call for model '{default_model.model_identifier}' failed: {type(e).__name__}"
@@ -669,6 +700,7 @@ def get_issue_duplicate_verdicts(
     response_model=IssueDuplicateSchema,
     tags=["Issue Duplicates"],
 )
+@require_permission("edit_issues")
 def propose_issue_duplicate_resolution(
     resolution: IssueDuplicateSuggestionRequest,
     db: Session = Depends(get_db),
@@ -770,6 +802,7 @@ def propose_issue_duplicate_resolution(
     response_model=IssueDuplicateResolutionResponse,
     tags=["Issue Duplicates"],
 )
+@require_permission("edit_issues")
 async def execute_issue_duplicate_resolution(
     resolution: IssueDuplicateResolutionRequest,
     db: Session = Depends(get_db),
@@ -1261,6 +1294,7 @@ def get_projects_duplicate_stats(
 
 @router.post(
     "/ai-suggestion",
+    dependencies=[Depends(_check_suggestion)],
     response_model=IssueDuplicateSuggestionResponse,
     responses={
         422: {
@@ -1279,6 +1313,7 @@ def get_projects_duplicate_stats(
         },
     },
 )
+@require_permission("view_issues")
 def get_resolution_suggestion(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
@@ -1411,3 +1446,93 @@ def get_resolution_suggestion(
             detail="AI model is rate limited; retry later.",
             headers=exc.response_headers(),
         )
+
+
+class ReviewedText(BaseModel):
+    """Issue identity and version shown at confirmation."""
+
+    id: UUID
+    revision: datetime
+    title: str = Field(min_length=1, max_length=255)
+    description: str
+
+
+class ReviewedResolution(BaseModel):
+    """Keep direction explicit even if the pair was displayed in reverse."""
+
+    pair_id: UUID
+    first: ReviewedText
+    second: ReviewedText
+    action: Literal["dismiss", "merge", "close", "deconflict"]
+    survivor: UUID
+
+
+@work_router.post("/work/resolve")
+@require_permission("edit_issues")
+def resolve_reviewed_pair(
+    body: ReviewedResolution,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Check both sides and the stored pair before any external write."""
+    from preloop.tools.utils import run_async
+
+    ensure_permission_in_oss(db, current_user, "edit_issues")
+    first, second = body.first, body.second
+    if first.id == second.id or body.survivor not in (first.id, second.id):
+        raise HTTPException(422, "Choose a valid target in this project.")
+    if body.survivor == second.id:
+        first, second = second, first
+    keep = reviewed_issue(db, current_user, first.id, first.revision)
+    other = reviewed_issue(db, current_user, second.id, second.revision)
+    pair = crud_issue_duplicate.get(
+        db, id=body.pair_id, account_id=current_user.account_id
+    )
+    if (
+        not pair
+        or pair.resolution
+        or keep.project_id != other.project_id
+        or {pair.issue1_id, pair.issue2_id} != {first.id, second.id}
+    ):
+        raise HTTPException(409, "The issue changed. Review again.")
+    states = {}
+    if body.action != "dismiss":
+        client = run_async(checked_client(db, current_user, keep))
+        run_async(checked_client(db, current_user, other))
+        if body.action in {"merge", "deconflict"}:
+            states[keep.key] = run_async(
+                verified_update(
+                    db, client, keep, title=first.title, description=first.description
+                )
+            )
+        else:
+            states[keep.key] = keep.status
+        if body.action == "deconflict":
+            states[other.key] = run_async(
+                verified_update(
+                    db,
+                    client,
+                    other,
+                    title=second.title,
+                    description=second.description,
+                )
+            )
+        else:
+            states[other.key] = run_async(
+                verified_update(db, client, other, status="closed")
+            )
+    crud_issue_duplicate.update_resolution(
+        db,
+        db_obj=pair,
+        resolution={
+            "dismiss": "not_a_duplicate",
+            "merge": "merged",
+            "close": "closed",
+            "deconflict": "deconflicted",
+        }[body.action],
+        resulting_issue1_id=keep.id if body.action in {"merge", "close"} else None,
+    )
+    return {
+        "statuses": states,
+        "survivor": keep.key if body.action in {"merge", "close"} else None,
+    }

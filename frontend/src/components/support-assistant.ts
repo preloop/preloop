@@ -1,3 +1,7 @@
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../utils/console-preferences';
 import { REST_API_PREFIX } from '../api-path';
 import { randomUuid } from '../utils/random-uuid';
 import { LitElement, css, html, nothing } from 'lit';
@@ -74,6 +78,11 @@ export class SupportAssistant extends LitElement {
   private generation = 0;
   private variant: 'quiet' | 'choices' = 'quiet';
 
+  /** Find can open the assistant once the optional service has responded. */
+  get available(): boolean {
+    return this.isConnected && !!this.config;
+  }
+
   private currentPage(): string {
     const path = window.location.pathname;
     return path.startsWith('/console')
@@ -129,8 +138,13 @@ export class SupportAssistant extends LitElement {
     void this.record('activation');
   };
 
+  /** Settle before opening a bookmarked conversation on a cold load. */
+  ready: Promise<void> = Promise.resolve();
+  private releaseFrame?: () => void;
+
   connectedCallback(): void {
     super.connectedCallback();
+    this.releaseFrame = subscribeConsolePreferences(() => this.requestUpdate());
     window.addEventListener('preloop-open-support', this.openHelp);
     window.addEventListener('auth-change', this.resetIdentity);
     window.addEventListener('preloop-support-conversion', this.conversion);
@@ -138,7 +152,7 @@ export class SupportAssistant extends LitElement {
     for (const event of ['pointerdown', 'keydown', 'input'])
       document.addEventListener(event, this.activity, { passive: true });
     const generation = this.generation;
-    void this.request('/config')
+    this.ready = this.request('/config')
       .then((config) => {
         if (!this.isConnected || generation !== this.generation) return;
         this.config = config;
@@ -163,6 +177,7 @@ export class SupportAssistant extends LitElement {
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.releaseFrame?.();
     this.generation++;
     clearTimeout(this.pollTimer);
     clearInterval(this.promptTimer);
@@ -391,6 +406,13 @@ export class SupportAssistant extends LitElement {
       if (generation === this.generation) this.busy = false;
     }
   }
+  protected willUpdate(): void {
+    this.toggleAttribute(
+      'above-navigation',
+      this.currentPage() === 'help' && isNewConsole()
+    );
+  }
+
   render() {
     if (!this.config) return nothing;
     return html`<div class="launcher">
@@ -506,11 +528,22 @@ export class SupportAssistant extends LitElement {
       bottom: 1rem;
       z-index: 1000;
     }
+    @media (max-width: 767px) {
+      :host([above-navigation]) {
+        transition: none;
+        bottom: calc(1rem + 60px + env(safe-area-inset-bottom));
+      }
+    }
     .launcher {
       display: flex;
       flex-direction: column;
       align-items: flex-end;
       gap: 0.5rem;
+    }
+    /* Help and Find open this drawer in the new console. A second launcher
+       floats over the sticky form actions and the last visible table row. */
+    :host([above-navigation]) .launcher {
+      display: none;
     }
     aside {
       max-width: 22rem;

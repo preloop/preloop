@@ -41,9 +41,12 @@ export class ConsolePager<Row extends { id: string }> {
   private readonly unsubscribe: () => void;
   rows: Row[] = [];
   count?: ConsoleCount;
-  loading = false;
+  private loadingKind?: 'refresh' | 'append';
+  private inflight?: Promise<void>;
   pageFailed = false;
   countFailed = false;
+  /** A cached total may describe the list before current authorization arrives. */
+  countConfirmed = false;
 
   constructor(
     private readonly cache: ConsoleReadCache,
@@ -56,8 +59,20 @@ export class ConsolePager<Row extends { id: string }> {
       : cache.onDispose(() => this.reset());
   }
 
+  /** Keep response metadata available even for a page with no rows. */
+  get pages(): readonly CursorPage<Row>[] {
+    return this.blocks;
+  }
+
   get ready(): boolean {
     return this.blocks.length > 0;
+  }
+  get loading(): boolean {
+    return this.loadingKind !== undefined;
+  }
+  /** Revalidating a cached cursor does not add a page. */
+  get loadingMore(): boolean {
+    return this.loadingKind === 'append';
   }
   get hasMore(): boolean {
     return this.blocks[this.blocks.length - 1]?.nextCursor != null;
@@ -76,7 +91,8 @@ export class ConsolePager<Row extends { id: string }> {
     this.blocks = [];
     this.rows = [];
     this.count = undefined;
-    this.loading = false;
+    this.countConfirmed = false;
+    this.loadingKind = undefined;
     this.changed();
   }
 
@@ -95,11 +111,7 @@ export class ConsolePager<Row extends { id: string }> {
     this.changed();
   }
 
-  /** Reuse the complete cached chain on Back, including the reader's page. */
-  refresh(): Promise<void> {
-    if (this.cache.disposed || this.lifetime.signal.aborted)
-      return Promise.resolve();
-    const generation = ++this.generation;
+  private loadCount(generation: number): Promise<void> {
     const countKey = {
       ...this.query,
       resource: this.query.resource + '.count',
@@ -114,10 +126,12 @@ export class ConsolePager<Row extends { id: string }> {
       this.countTime = count.hit.savedAt;
     }
     this.countFailed = false;
-    void count.refresh.then(
+    this.countConfirmed = false;
+    return count.refresh.then(
       (value) => {
         if (generation !== this.generation) return;
         this.count = value;
+        this.countConfirmed = true;
         this.countTime = Date.now();
         this.changed();
       },
@@ -127,7 +141,14 @@ export class ConsolePager<Row extends { id: string }> {
         this.changed();
       }
     );
+  }
 
+  /** Reuse the complete cached chain on Back, including the reader's page. */
+  refresh(keepSnapshot = false): Promise<void> {
+    if (this.cache.disposed || this.lifetime.signal.aborted)
+      return Promise.resolve();
+    const generation = ++this.generation;
+    void this.loadCount(generation);
     if (!this.ready) {
       let cursor: string | null = null;
       do {
@@ -140,13 +161,21 @@ export class ConsolePager<Row extends { id: string }> {
       } while (cursor != null);
       this.publish();
     }
-    return this.load(0, generation);
+    // A fresh first page can mint a new snapshot cursor. On Back keep the
+    // existing chain and revalidate its last page against the original snapshot.
+    return this.load(
+      keepSnapshot ? Math.max(0, this.blocks.length - 1) : 0,
+      generation
+    );
   }
 
   retry(): Promise<void> {
-    return this.pageFailed && this.failedStart > 0 && !this.countFailed
-      ? this.loadMore()
-      : this.refresh();
+    if (this.cache.disposed || this.lifetime.signal.aborted)
+      return Promise.resolve();
+    const count = this.countFailed && this.loadCount(this.generation);
+    if (this.pageFailed && !this.loading)
+      return this.load(this.failedStart, this.generation);
+    return count || Promise.resolve();
   }
 
   loadMore(): Promise<void> {
@@ -155,9 +184,23 @@ export class ConsolePager<Row extends { id: string }> {
     return this.load(this.blocks.length, this.generation);
   }
 
+  /** Resolves when the page read in flight, if any, has settled. */
+  settled(): Promise<void> {
+    return this.inflight ?? Promise.resolve();
+  }
+
+  private load(start: number, generation: number): Promise<void> {
+    const run = this.read(start, generation).finally(() => {
+      if (this.inflight === run) this.inflight = undefined;
+    });
+    this.inflight = run;
+    return run;
+  }
+
   /** A changed continuation invalidates its suffix, even if it is still cached. */
-  private async load(start: number, generation: number): Promise<void> {
-    this.loading = true;
+  private async read(start: number, generation: number): Promise<void> {
+    this.loadingKind =
+      start > 0 && start === this.blocks.length ? 'append' : 'refresh';
     this.pageFailed = false;
     this.changed();
     try {
@@ -188,7 +231,7 @@ export class ConsolePager<Row extends { id: string }> {
       }
     } finally {
       if (generation === this.generation) {
-        this.loading = false;
+        this.loadingKind = undefined;
         this.changed();
       }
     }

@@ -14,7 +14,11 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.endpoints import account, approval_requests, fleet_map
 from preloop.models import models
-from preloop.models.crud import crud_account
+from preloop.models.crud import (
+    crud_account,
+    crud_approval_request,
+    crud_approval_workflow,
+)
 from preloop.models.db.session import get_db_session
 from preloop.plugins import account_hooks
 from preloop.schemas.approval_readiness import ApprovalReadiness
@@ -120,15 +124,38 @@ def test_agent_mode_overrides_account_default(
 
 def test_foreign_pending_request_returns_404(
     readiness_client: TestClient,
+    db_session: Session,
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The request lookup always receives the authenticated account boundary."""
-    get = MagicMock(return_value=None)
-    monkeypatch.setattr(approval_requests.crud_approval_request, "get_visible", get)
-    response = readiness_client.get(f"/api/v1/approval-requests/{uuid4()}/readiness")
+    """A real foreign request stays hidden within the authenticated membership."""
+    foreign = crud_account.create(
+        db_session, obj_in={"organization_name": "Other example"}
+    )
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(foreign.id),
+        obj_in={"name": uuid4().hex, "approval_type": "manual"},
+    )
+    row = crud_approval_request.create(
+        db_session,
+        obj_in={
+            "account_id": foreign.id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "example_write",
+            "tool_args": {},
+        },
+    )
+    get = MagicMock(wraps=crud_approval_request.get_visible)
+    monkeypatch.setattr(crud_approval_request, "get_visible", get)
+    response = readiness_client.get(f"/api/v1/approval-requests/{row.id}/readiness")
     assert response.status_code == 404
-    assert get.call_args.kwargs["account_id"] == test_user.account_id
+    get.assert_called_once_with(
+        db_session,
+        request_id=row.id,
+        account_id=test_user.account_id,
+        viewer_id=test_user.id,
+    )
 
 
 @pytest.mark.parametrize(

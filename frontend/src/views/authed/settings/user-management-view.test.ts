@@ -285,6 +285,36 @@ describe('UserManagementView', () => {
     }
   });
 
+  it('hands off one invitation without saving and clears it on a scope change', async () => {
+    fetchStub = createFetchStub();
+    const host = await fixture<UserManagementView>(
+      html`<user-management-view></user-management-view>`
+    );
+    const form = () => host.shadowRoot!.querySelector('preloop-invite-dialog')!;
+    await waitUntil(form);
+    const request = new AbortController();
+    await host.openConsoleForm({
+      id: 'person.invite',
+      email: 'one@example.com',
+      signal: request.signal,
+    });
+    const dialog = form().shadowRoot!.querySelector('sl-dialog')!;
+    await waitUntil(
+      () => dialog.shadowRoot!.activeElement?.getAttribute('part') === 'title'
+    );
+    const field = () => form().shadowRoot!.querySelector('sl-textarea')!;
+    await waitUntil(() => !!field());
+    expect(field().value).to.equal('one@example.com');
+    expect(location.href).not.to.contain('example.com');
+    request.abort();
+    await host.updateComplete;
+    await dialog.updateComplete;
+    expect(dialog.open).to.be.false;
+    expect(form().hasAttribute('open')).to.be.false;
+    expect(fetchStub.getCalls().some((call) => call.args[1]?.method === 'POST'))
+      .to.be.false;
+  });
+
   it('offers email invitations independently of direct creation', async () => {
     fetchStub = createFetchStub({
       users: [sampleUser],

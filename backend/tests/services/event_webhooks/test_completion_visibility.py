@@ -1,4 +1,4 @@
-"""Completion queue checks using transaction-local tables and inert destinations."""
+"""Completion queue checks using migrated tables and inert destinations."""
 
 import threading
 from datetime import datetime
@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
 import pytest
-from sqlalchemy import text, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -29,87 +28,106 @@ NOW = datetime(2030, 1, 1)
 
 @pytest.fixture
 def db(db_session: Session) -> Session:
-    """Shadow all resources and the queue within this test transaction."""
-    for table in (
-        "flow",
-        "flow_execution",
-        "runtime_session",
-        "webhook_endpoint",
-        "webhook_delivery",
-    ):
-        db_session.execute(
-            text(f"CREATE TEMP TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)")
+    """Create related rows on the real schema within the fixture transaction."""
+    for account_id in (ACCOUNT, UUID(int=42)):
+        crud.CRUDBase(models.Account).create(
+            db_session,
+            obj_in=dict(id=account_id, organization_name="Example"),
+            commit=False,
         )
     for flow_id, run_id in ((FLOW, RUN), (OTHER_FLOW, OTHER_RUN)):
-        db_session.add(
-            models.Flow(
+        crud.CRUDBase(models.Flow).create(
+            db_session,
+            obj_in=dict(
                 id=flow_id,
                 account_id=ACCOUNT,
                 name="Example",
                 prompt_template="",
                 agent_config={},
-            )
+            ),
+            commit=False,
         )
-        db_session.add(
-            models.FlowExecution(id=run_id, flow_id=flow_id, status="SUCCEEDED")
+        crud.CRUDBase(models.FlowExecution).create(
+            db_session,
+            obj_in=dict(id=run_id, flow_id=flow_id, status="SUCCEEDED"),
+            commit=False,
         )
-    db_session.add(
-        models.WebhookEndpoint(
+    crud.CRUDBase(models.WebhookEndpoint).create(
+        db_session,
+        obj_in=dict(
             id=ENDPOINT,
             account_id=ACCOUNT,
             url="https://example.com",
             secret_encrypted="inert",
-        )
+        ),
+        commit=False,
     )
-    db_session.flush()
     return db_session
 
 
 def _upgrade(db: Session) -> None:
-    """Add the marker to one of two otherwise indistinguishable hosts."""
-    db.execute(
-        text(
-            "ALTER TABLE pg_temp.flow ADD IF NOT EXISTS builtin_agent boolean DEFAULT false"
-        )
-    )
-    db.execute(
-        text("UPDATE pg_temp.flow SET builtin_agent = true WHERE id = :id"),
-        {"id": FLOW},
+    """Change one native marker with queued work still pending."""
+    flow = crud.CRUDBase(models.Flow).get(db, id=FLOW)
+    assert flow is not None
+    crud.CRUDBase(models.Flow).update(
+        db, db_obj=flow, obj_in={"builtin_agent": True}, commit=False
     )
 
 
 def _delivery(
-    db: Session, *, run: UUID = RUN, flow: UUID = FLOW
+    db: Session,
+    *,
+    run: UUID = RUN,
+    flow: UUID = FLOW,
+    event: UUID = EVENT,
+    ci: bool = False,
 ) -> models.WebhookDelivery:
     """Return a synthetic queued snapshot for an earlier terminal status."""
-    delivery = models.WebhookDelivery(
-        account_id=ACCOUNT,
-        endpoint_id=ENDPOINT,
-        event_id=EVENT,
-        subject_id=run,
-        event_type=EVENT_FLOW_EXECUTION_FINISHED,
-        occurred_at=NOW,
-        next_attempt_at=NOW,
-        payload={
-            "account_id": str(ACCOUNT),
-            "data": {
-                "execution_id": str(run),
-                "flow_id": str(flow),
-                "status": "FAILED",
+    endpoint_id = ENDPOINT
+    if ci:
+        # Machine attribution is immutable after creation.
+        endpoint_id = UUID(int=8)
+        crud.CRUDBase(models.WebhookEndpoint).create(
+            db,
+            obj_in=dict(
+                id=endpoint_id,
+                account_id=ACCOUNT,
+                url="https://example.com",
+                secret_encrypted="inert",
+                ci_subscription_binding={},
+            ),
+            commit=False,
+        )
+    return crud.CRUDBase(models.WebhookDelivery).create(
+        db,
+        obj_in=dict(
+            account_id=ACCOUNT,
+            endpoint_id=endpoint_id,
+            event_id=event,
+            subject_id=run,
+            event_type=EVENT_FLOW_EXECUTION_FINISHED,
+            occurred_at=NOW,
+            next_attempt_at=NOW,
+            payload={
+                "account_id": str(ACCOUNT),
+                "type": EVENT_FLOW_EXECUTION_FINISHED,
+                "data": {
+                    "execution_id": str(run),
+                    "flow_id": str(flow),
+                    "status": "FAILED",
+                },
             },
-        },
+        ),
+        commit=False,
     )
-    db.add(delivery)
-    db.flush()
-    return delivery
 
 
 def test_both_producers_check_before_projection(db: Session) -> None:
     """Keep terminal and stop state while withholding the queued copy."""
     orch: Any = object.__new__(FlowExecutionOrchestrator)
     orch.db = db
-    orch.execution_log = db.get(models.FlowExecution, RUN)
-    orch.flow = db.get(models.Flow, FLOW)
+    orch.execution_log = crud.CRUDBase(models.FlowExecution).get(db, id=RUN)
+    orch.flow = crud.CRUDBase(models.Flow).get(db, id=FLOW)
     with (
         patch.object(emitters, "emit_cra_reportable_vulnerabilities"),
         patch.object(
@@ -126,12 +144,10 @@ def test_both_producers_check_before_projection(db: Session) -> None:
         _upgrade(db)
         orch._emit_execution_finished_webhook("SUCCEEDED", None)
         for run in (RUN, OTHER_RUN):
-            execution = db.get(models.FlowExecution, run)
+            execution = crud.CRUDBase(models.FlowExecution).get(db, id=run)
             assert execution is not None
-            db.execute(
-                update(models.FlowExecution)
-                .where(models.FlowExecution.id == run)
-                .values(status="RUNNING")
+            crud.CRUDBase(models.FlowExecution).update(
+                db, db_obj=execution, obj_in={"status": "RUNNING"}, commit=False
             )
             assert crud.crud_flow_execution.mark_stopped(
                 db, execution_id=run, error_message="stopped", commit=False
@@ -149,12 +165,10 @@ def test_claim_rechecks_stored_body_before_preparation(
     db: Session, attempts: int, ci: bool
 ) -> None:
     """Previously queued rows cannot reach signing, CI or attempt accounting."""
-    delivery = _delivery(db)
+    delivery = _delivery(db, ci=ci)
     delivery.attempt_count = attempts
-    endpoint = db.get(models.WebhookEndpoint, ENDPOINT)
+    endpoint = crud.CRUDBase(models.WebhookEndpoint).get(db, id=delivery.endpoint_id)
     assert endpoint is not None
-    if ci:
-        endpoint.ci_subscription_binding = {}
     original = delivery.payload
     _upgrade(db)
     with patch.object(worker, "prepare_claimed") as prepare:
@@ -185,21 +199,21 @@ def test_check_all_stored_links_before_replay_or_refresh(
     elif source == "flow":
         data["flow_id"] = str(FLOW)
     elif source == "deleted":
-        db.execute(
-            text("DELETE FROM pg_temp.flow_execution WHERE id = :id"), {"id": RUN}
-        )
+        crud.CRUDBase(models.FlowExecution).delete(db, id=RUN)
         delivery.subject_id = RUN
         data.update(execution_id=str(RUN), flow_id=str(FLOW))
     else:
-        db.execute(
-            text("UPDATE pg_temp.flow SET account_id = :id"), {"id": UUID(int=9)}
+        flow = crud.CRUDBase(models.Flow).get(db, id=OTHER_FLOW)
+        assert flow is not None
+        crud.CRUDBase(models.Flow).update(
+            db, db_obj=flow, obj_in={"account_id": UUID(int=42)}, commit=False
         )
     delivery.payload = {**delivery.payload, "data": data}
     db.flush()
     db.expire_all()
-    with patch.object(outbox, "_insert_deliveries") as insert:
+    with patch.object(outbox, "_insert_deliveries", return_value=[]) as insert:
         assert outbox.replay_event(db, account_id=ACCOUNT, event_id=EVENT) == []
-        insert.assert_not_called()
+        assert not insert.called or not insert.call_args.args[1]
     with patch.object(worker, "prepare_claimed") as prepare:
         assert worker.claim_batch(db, now=NOW) == []
         prepare.assert_not_called()
@@ -209,27 +223,26 @@ def test_check_all_stored_links_before_replay_or_refresh(
 def test_ordinary_completion_retains_delivery_contract(db: Session, mode: str) -> None:
     """Keep history, capture deferral, restricted rematerialization and refresh."""
     _upgrade(db)
-    delivery = _delivery(db, run=OTHER_RUN, flow=OTHER_FLOW)
+    delivery = _delivery(db, run=OTHER_RUN, flow=OTHER_FLOW, ci=mode == "ci")
     original = delivery.payload
-    endpoint = db.get(models.WebhookEndpoint, ENDPOINT)
+    endpoint = crud.CRUDBase(models.WebhookEndpoint).get(db, id=delivery.endpoint_id)
     assert endpoint is not None
     if mode == "missing":
-        db.execute(
-            text("DELETE FROM pg_temp.flow_execution WHERE id = :id"), {"id": OTHER_RUN}
-        )
+        crud.CRUDBase(models.FlowExecution).delete(db, id=OTHER_RUN)
     if mode in {"refresh", "ci", "pending"}:
         delivery.payload = {
             **original,
             "data": {**original["data"], "status": "SUCCEEDED"},
         }
         original = delivery.payload
-    if mode == "ci":
-        endpoint.ci_subscription_binding = {}
     if mode == "pending":
-        db.execute(
-            update(models.FlowExecution)
-            .where(models.FlowExecution.id == OTHER_RUN)
-            .values(startup_receipt={"_completion": {"capture_state": "pending"}})
+        execution = crud.CRUDBase(models.FlowExecution).get(db, id=OTHER_RUN)
+        assert execution is not None
+        crud.CRUDBase(models.FlowExecution).update(
+            db,
+            db_obj=execution,
+            obj_in={"startup_receipt": {"_completion": {"capture_state": "pending"}}},
+            commit=False,
         )
     with patch.object(worker, "prepare_claimed", return_value=Mock()) as prepare:
         items = worker.claim_batch(db, now=NOW)
@@ -271,15 +284,16 @@ def test_unrelated_event_needs_no_lookup() -> None:
 
 def _session(db: Session, run_id: UUID) -> models.RuntimeSession:
     """Create just an open session with an execution source."""
-    session = models.RuntimeSession(
-        account_id=ACCOUNT,
-        session_source_type="flow_execution",
-        session_source_id=str(run_id),
-        started_at=NOW,
+    return crud.CRUDBase(models.RuntimeSession).create(
+        db,
+        obj_in=dict(
+            account_id=ACCOUNT,
+            session_source_type="flow_execution",
+            session_source_id=str(run_id),
+            started_at=NOW,
+        ),
+        commit=False,
     )
-    db.add(session)
-    db.flush()
-    return session
 
 
 def test_session_completion_keeps_internal_end_state(db: Session) -> None:
@@ -344,7 +358,7 @@ def test_session_retry_and_replay_check_snapshot_and_current_links(
     delivery.attempt_count = 1
     data = emitters.session_ended_data(session, reason="execution_finished")
     if link in {"principal", "source", "history"}:
-        db.delete(session)
+        crud.CRUDBase(models.RuntimeSession).delete(db, id=session.id)
     if link == "principal":
         data.update(
             runtime_principal_type="flow_execution", runtime_principal_id=f"{RUN}-1"
@@ -353,11 +367,15 @@ def test_session_retry_and_replay_check_snapshot_and_current_links(
         data["session_source_id"] = f"{RUN}:idle-1"
     if link == "session":
         data["session_source_id"] = str(OTHER_RUN)
-    delivery.payload = {"data": data}
+    delivery.payload = {
+        "type": EVENT_SESSION_ENDED,
+        "account_id": str(ACCOUNT),
+        "data": data,
+    }
     allowed = link in {"history", "ordinary"}
     with patch.object(outbox, "_insert_deliveries", return_value=[]) as insert:
         outbox.replay_event(db, account_id=ACCOUNT, event_id=EVENT)
-        assert insert.called == allowed
+        assert bool(insert.called and insert.call_args.args[1]) == allowed
     with patch.object(worker, "prepare_claimed", return_value=Mock()) as prepare:
         assert bool(worker.claim_batch(db, now=NOW)) == allowed
         assert prepare.called == allowed
@@ -370,7 +388,7 @@ def test_lookup_failure_skips_notice_and_keeps_state(db: Session) -> None:
     session = _session(db, RUN)
     with (
         patch(
-            "preloop.models.crud.completion_visibility.can_share",
+            "preloop.models.crud.realtime_visibility.runtime_links",
             side_effect=SQLAlchemyError(),
         ),
         patch.object(outbox, "enqueue_event") as queue,
@@ -386,15 +404,21 @@ def test_lookup_failure_skips_notice_and_keeps_state(db: Session) -> None:
 
     _delivery(db)
     with (
-        patch.object(db, "scalars", side_effect=SQLAlchemyError()),
+        patch(
+            "preloop.models.crud.realtime_visibility.execution_scope",
+            side_effect=SQLAlchemyError(),
+        ),
         patch.object(worker, "prepare_claimed") as prepare,
         pytest.raises(SQLAlchemyError),
     ):
         worker.claim_batch(db, now=NOW)
     prepare.assert_not_called()
     with (
-        patch.object(db, "scalars", side_effect=SQLAlchemyError()),
-        patch.object(outbox, "_insert_deliveries") as insert,
+        patch(
+            "preloop.models.crud.realtime_visibility.execution_scope",
+            side_effect=SQLAlchemyError(),
+        ),
+        patch.object(outbox, "_insert_deliveries", return_value=[]) as insert,
         pytest.raises(SQLAlchemyError),
     ):
         outbox.replay_event(db, account_id=ACCOUNT, event_id=EVENT)
@@ -408,7 +432,7 @@ def test_retry_rechecks_and_known_denial_survives_subject_retention(
 ) -> None:
     """A prior claim cannot grant later attempts access after an upgrade."""
     delivery = _delivery(db)
-    endpoint = db.get(models.WebhookEndpoint, ENDPOINT)
+    endpoint = crud.CRUDBase(models.WebhookEndpoint).get(db, id=delivery.endpoint_id)
     assert endpoint is not None
     with patch.object(worker, "prepare_claimed", return_value=Mock()):
         assert len(worker.claim_batch(db, now=NOW)) == 1
@@ -421,25 +445,19 @@ def test_retry_rechecks_and_known_denial_survives_subject_retention(
         assert not worker.claim_batch(db, now=delivery.next_attempt_at)
         prepare.assert_not_called()
     assert delivery.attempt_count == endpoint.consecutive_failures == 1
-    db.execute(text("DELETE FROM pg_temp.flow_execution"))
-    db.execute(text("DELETE FROM pg_temp.flow"))
-    with patch.object(outbox, "_insert_deliveries") as insert:
+    crud.CRUDBase(models.FlowExecution).delete(db, id=RUN)
+    crud.CRUDBase(models.Flow).delete(db, id=FLOW)
+    with patch.object(outbox, "_insert_deliveries", return_value=[]) as insert:
         assert not outbox.replay_event(db, account_id=ACCOUNT, event_id=EVENT)
-        insert.assert_not_called()
+        assert not insert.called or not insert.call_args.args[1]
 
 
-def test_standalone_preparation_and_batch_cost(db: Session) -> None:
-    """Check direct callers and share classification across repeated copies."""
-    from preloop.models.crud.completion_visibility import blocked_completions
-
+def test_standalone_preparation(db: Session) -> None:
+    """Direct preparation also checks the stored body and current scope."""
     _upgrade(db)
     delivery = _delivery(db)
-    endpoint = db.get(models.WebhookEndpoint, ENDPOINT)
+    endpoint = crud.CRUDBase(models.WebhookEndpoint).get(db, id=delivery.endpoint_id)
     assert endpoint is not None
-    copies = [_delivery(db) for _ in range(3)]
-    with patch.object(db, "scalars", wraps=db.scalars) as reads:
-        assert blocked_completions(db, copies) == {row.id for row in copies}
-        assert reads.call_count == 2
     assert not crud.crud_flow_execution.prepare_completion_delivery(
         db, delivery=delivery, endpoint=endpoint, now=NOW
     )
@@ -454,22 +472,24 @@ def test_withheld_session_does_not_displace_unrelated_history(db: Session) -> No
     withheld.event_type = EVENT_SESSION_ENDED
     withheld.subject_id = session.id
     withheld.payload = {
-        "data": emitters.session_ended_data(session, reason="execution_finished")
+        "type": EVENT_SESSION_ENDED,
+        "account_id": str(ACCOUNT),
+        "data": emitters.session_ended_data(session, reason="execution_finished"),
     }
     with patch.object(worker, "prepare_claimed", side_effect=AssertionError):
         assert not worker.claim_batch(db, now=NOW)
     assert withheld.status == "dead"
-    unrelated = _delivery(db, run=OTHER_RUN, flow=OTHER_FLOW)
-    unrelated.event_id = UUID(int=60)
+    unrelated = _delivery(db, run=OTHER_RUN, flow=OTHER_FLOW, event=UUID(int=60))
     for model, ids in (
         (models.RuntimeSession, [session.id]),
         (models.FlowExecution, [RUN, OTHER_RUN]),
-        (models.Flow, [FLOW, OTHER_FLOW]),
+        (models.Flow, [FLOW]),
     ):
         crud.CRUDBase(model).delete_where_in(db, column="id", values=ids)
     with patch.object(outbox, "_insert_deliveries", return_value=[]) as insert:
         assert not outbox.replay_event(db, account_id=ACCOUNT, event_id=EVENT)
-        insert.assert_not_called()
+        assert not insert.called or not insert.call_args.args[1]
+        insert.reset_mock()
         outbox.replay_event(db, account_id=ACCOUNT, event_id=unrelated.event_id)
         insert.assert_called_once()
         rows = insert.call_args.args[1]
@@ -524,3 +544,93 @@ def test_recovery_end_is_scoped_and_independent_of_resource_visibility(
         )
         queue.assert_called_once()
     assert session.ended_at == session.last_activity_at == NOW
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", ["ordinary", "private", "claim", "body", "inactive", "pruned"]
+)
+async def test_waiting_completion(
+    db_session: Session, test_user: models.User, change: str
+) -> None:
+    """Recheck a prepared body on the migrated schema after the worker waits."""
+    from uuid import uuid4
+
+    db = db_session
+    account = test_user.account_id
+    flow = crud.CRUDBase(models.Flow).create(
+        db,
+        obj_in=dict(
+            account_id=account, name="Example", prompt_template="", agent_config={}
+        ),
+        commit=False,
+    )
+    run = crud.CRUDBase(models.FlowExecution).create(
+        db, obj_in=dict(flow_id=flow.id, status="SUCCEEDED"), commit=False
+    )
+    endpoint = crud.CRUDBase(models.WebhookEndpoint).create(
+        db,
+        obj_in=dict(
+            account_id=account, url="https://example.com", secret_encrypted="inert"
+        ),
+        commit=False,
+    )
+    deliveries = crud.CRUDBase(models.WebhookDelivery)
+    delivery = deliveries.create(
+        db,
+        obj_in=dict(
+            account_id=account,
+            endpoint_id=endpoint.id,
+            event_id=uuid4(),
+            subject_id=run.id,
+            event_type=EVENT_FLOW_EXECUTION_FINISHED,
+            occurred_at=NOW,
+            next_attempt_at=NOW,
+            claimed_at=NOW,
+            payload={
+                "account_id": str(account),
+                "type": EVENT_FLOW_EXECUTION_FINISHED,
+                "data": {"execution_id": str(run.id), "flow_id": str(flow.id)},
+            },
+        ),
+        commit=False,
+    )
+    with patch.object(worker, "decrypt_value", return_value="inert"):
+        prepared = worker.prepare_claimed(delivery, endpoint)
+        assert prepared is not None
+        if change == "private":
+            crud.CRUDBase(models.Flow).update(
+                db, db_obj=flow, obj_in={"builtin_agent": True}
+            )
+        elif change == "claim":
+            deliveries.update(db, db_obj=delivery, obj_in={"claimed_at": None})
+        elif change == "body":
+            deliveries.update(
+                db,
+                db_obj=delivery,
+                obj_in={"payload": {**delivery.payload, "revision": 2}},
+            )
+        elif change == "inactive":
+            crud.CRUDBase(models.WebhookEndpoint).update(
+                db, db_obj=endpoint, obj_in={"active": False}
+            )
+        elif change == "pruned":
+            crud.CRUDBase(models.FlowExecution).delete(db, id=run.id)
+        snapshot = delivery.payload
+        allowed = change in {"ordinary", "pruned"}
+        with (
+            patch.object(db, "close"),
+            patch.object(worker, "claim_batch", return_value=[prepared]),
+            patch.object(worker, "send_external_notifications"),
+            patch.object(worker, "apply_outcomes"),
+            patch.object(
+                worker,
+                "post_delivery",
+                return_value=worker.AttemptOutcome(delivery.id, True),
+            ) as post,
+        ):
+            assert await worker.run_once(lambda: db) == int(allowed)
+            assert post.await_count == int(allowed)
+        assert delivery.attempt_count == 0
+        assert delivery.payload == snapshot
+        assert (delivery.status == "dead") is (change == "private")

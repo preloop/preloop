@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
-from sqlalchemy import ColumnElement, Text, and_, any_, cast, false, func, or_
+from sqlalchemy import ColumnElement, Text, and_, cast, false, func, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, selectinload
@@ -90,31 +90,74 @@ def _sent_before_deadline(value: str | None, deadline: datetime) -> bool:
 class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
     """CRUD operations for ApprovalRequest model."""
 
-    def get_visible(
-        self, db: Session, *, request_id: UUID, account_id: UUID, viewer_id: UUID | None
-    ) -> ApprovalRequest | None:
-        """Read a single approval within both account and consent scope."""
+    def active_voter(
+        self, db: Session, *, account_id: UUID, user_id: UUID
+    ) -> models.User | None:
+        """Reload a decision's human membership inside the vote transaction."""
         return db.scalar(
-            select(self.model).where(
-                self.model.id == request_id,
-                self.model.account_id == account_id,
-                visible_approval(viewer_id),
+            select(models.User)
+            .join(models.Person, models.User.person_id == models.Person.id)
+            .join(models.Account, models.User.account_id == models.Account.id)
+            .where(
+                models.User.id == user_id,
+                models.User.account_id == account_id,
+                models.User.is_active.is_(True),
+                models.Person.identity_status == "active",
+                models.Account.is_active.is_(True),
             )
+            .execution_options(populate_existing=True)
+            .with_for_update(read=True, of=(models.User, models.Person))
         )
 
-    def visible_ids(
-        self, db: Session, *, ids: list[UUID], account_id: UUID, viewer_id: UUID | None
-    ) -> set[UUID]:
-        """Scope a selection before credential checks or decision processing."""
-        return set(
-            db.scalars(
-                select(self.model.id).where(
-                    self.model.id.in_(ids),
-                    self.model.account_id == account_id,
-                    visible_approval(viewer_id),
-                )
-            )
+    def workflow_routes_to(
+        self,
+        db: Session,
+        request: models.ApprovalRequest,
+        user: models.User,
+        *,
+        for_vote: bool = False,
+    ) -> bool:
+        """Check the current recipients of a workflow, independent of status.
+
+        A vote holds the route through commit. Notice delivery only reads it.
+        Escalation adds recipients once triggered. An unnamed workflow remains
+        open to account deciders.
+        """
+        if request.account_id != user.account_id or not user.is_active:
+            return False
+        query = select(models.ApprovalWorkflow).where(
+            models.ApprovalWorkflow.id == request.approval_workflow_id,
+            models.ApprovalWorkflow.account_id == request.account_id,
         )
+        if for_vote:
+            query = query.with_for_update(read=True)
+        workflow = db.scalar(query.execution_options(populate_existing=True))
+        if workflow is None:
+            return False
+        users = list(workflow.approver_user_ids or ())
+        teams = list(workflow.approver_team_ids or ())
+        if not users and not teams:
+            return True
+        if request.escalation_triggered_at is not None:
+            users.extend(workflow.escalation_user_ids or ())
+            teams.extend(workflow.escalation_team_ids or ())
+        if user.id in users:
+            return True
+        if not teams:
+            return False
+        membership = (
+            select(models.TeamMembership.id)
+            .join(models.Team, models.Team.id == models.TeamMembership.team_id)
+            .where(
+                models.TeamMembership.user_id == user.id,
+                models.Team.id.in_(teams),
+                models.Team.account_id == request.account_id,
+            )
+            .limit(1)
+        )
+        if for_vote:
+            membership = membership.with_for_update(read=True)
+        return db.scalar(membership) is not None
 
     def _chat_receipts(self, db: Session, account_id: UUID) -> Query:
         """Join notification work to its request, within the owning account."""
@@ -402,6 +445,56 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             )
         )
 
+    def period_records(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        start: datetime,
+        end: datetime,
+        limit: int,
+    ) -> list[tuple[models.ApprovalRequest, bool]]:
+        """Read a bounded period with consent payloads marked for omission."""
+        row = models.ApprovalRequest
+        return list(
+            db.execute(
+                select(row, visible_approval(None))
+                .where(
+                    row.account_id == account_id,
+                    row.requested_at >= start,
+                    row.requested_at < end,
+                )
+                .order_by(row.requested_at, row.id)
+                .limit(limit)
+            ).tuples()
+        )
+
+    def visible_ids(
+        self, db: Session, *, ids: list[UUID], account_id: UUID, viewer_id: UUID | None
+    ) -> set[UUID]:
+        """Scope a selection before credential checks or decision processing."""
+        return set(
+            db.scalars(
+                select(self.model.id).where(
+                    self.model.id.in_(ids),
+                    self.model.account_id == account_id,
+                    visible_approval(viewer_id),
+                )
+            )
+        )
+
+    def get_visible(
+        self, db: Session, *, request_id: UUID, account_id: UUID, viewer_id: UUID | None
+    ) -> ApprovalRequest | None:
+        """Read a single approval within both account and consent scope."""
+        return db.scalar(
+            select(self.model).where(
+                self.model.id == request_id,
+                self.model.account_id == account_id,
+                visible_approval(viewer_id),
+            )
+        )
+
     def get_by_token(
         self,
         db: Session,
@@ -534,83 +627,12 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             return False
         return halt_cutoff is None or expires_at < halt_cutoff
 
-    def _inbox_recipient(self, db: Session, user: models.User) -> Any:
-        """Match private delivery routing before either counting or paging."""
-        from preloop.utils.permissions import user_holds_permission
-
-        workflow = models.ApprovalWorkflow
-        users = workflow.approver_user_ids
-        teams = workflow.approver_team_ids
-        on_team = (
-            select(models.TeamMembership.user_id)
-            .join(models.Team, models.Team.id == models.TeamMembership.team_id)
-            .where(
-                models.Team.account_id == user.account_id,
-                models.TeamMembership.user_id == user.id,
-                models.Team.id == any_(teams),
-            )
-            .exists()
-        )
-        routed = (
-            select(workflow.id)
-            .where(
-                workflow.account_id == user.account_id,
-                workflow.id == self.model.approval_workflow_id,
-                or_(
-                    any_(users) == user.id,
-                    on_team,
-                    and_(
-                        func.coalesce(func.cardinality(users), 0) == 0,
-                        func.coalesce(func.cardinality(teams), 0) == 0,
-                    ),
-                ),
-            )
-            .exists()
-        )
-        ordinary = and_(self.model.tool_name != "desktop_control", routed)
-        if not user_holds_permission(db, user, "decide_approvals"):
-            return ordinary
-        # Desktop control uses the server-owned binding instead of workflow
-        # recipients. A requester cannot be their own second administrator.
-        view = models.DesktopView
-        binding = self.model.rule_context["desktop_control"]
-        other_admin = (
-            select(view.id)
-            .where(
-                view.account_id == user.account_id,
-                view.user_id != user.id,
-                cast(view.id, Text) == binding["view_id"].astext,
-                cast(view.user_id, Text) == binding["requester_id"].astext,
-            )
-            .exists()
-        )
-        return or_(
-            ordinary, and_(self.model.tool_name == "desktop_control", other_admin)
-        )
-
-    def waiting_count(
-        self, db: Session, *, user: models.User, viewer_id: UUID | None, now: datetime
-    ) -> tuple[int, datetime | None]:
-        """Return the waiting total and first expiry without fetching any rows."""
-        query = self._account_query(
-            db,
-            account_id=str(user.account_id),
-            viewer_id=viewer_id,
-            status="pending",
-            now=now,
-            inbox_user=user,
-        )
-        total, expiry = query.with_entities(
-            func.count(self.model.id), func.min(self.model.expires_at)
-        ).one()
-        return int(total), expiry
-
     def _account_query(
         self,
         db: Session,
         *,
         account_id: UUID | str,
-        viewer_id: UUID | None = None,
+        visibility: ColumnElement[bool],
         execution_id: Optional[str] = None,
         status: Optional[str] = None,
         runtime_session_id: Optional[Union[UUID, str]] = None,
@@ -621,7 +643,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         not_voted_by: Optional[Union[UUID, str]] = None,
         decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
-        inbox_user: models.User | None = None,
+        inbox_recipient: Any = None,
     ) -> "Query[ApprovalRequest]":
         """The account's requests with the list filters applied, unordered.
 
@@ -634,7 +656,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         still wait on this user.
         """
         query = db.query(self.model).filter(
-            self.model.account_id == account_id, visible_approval(viewer_id)
+            self.model.account_id == account_id, visibility
         )
 
         if execution_id:
@@ -647,14 +669,12 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
 
         # Inbox has its own strict deadline predicate, including requests
         # without a deadline. The sweep's nullable comparison would drop those.
-        if inbox_user is not None:
+        if inbox_recipient is not None:
             now = now or datetime.now(timezone.utc).replace(tzinfo=None)
-            not_voted_by = inbox_user.id
             query = query.filter(
-                self.model.account_id == inbox_user.account_id,
                 self.model.status == "pending",
                 or_(self.model.expires_at.is_(None), self.model.expires_at > now),
-                self._inbox_recipient(db, inbox_user),
+                inbox_recipient,
             )
             if status and status != "pending":
                 return query.filter(false())
@@ -747,7 +767,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         not_voted_by: Optional[Union[UUID, str]] = None,
         decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
-        inbox_user: models.User | None = None,
+        inbox_recipient: Any = None,
     ) -> list[ApprovalRequest]:
         """Get approval requests for an account with optional filters.
 
@@ -766,7 +786,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         query = self._account_query(
             db,
             account_id=account_id,
-            viewer_id=viewer_id,
+            visibility=visible_approval(viewer_id),
             execution_id=execution_id,
             status=status,
             runtime_session_id=runtime_session_id,
@@ -777,7 +797,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             not_voted_by=not_voted_by,
             decided_for=decided_for,
             uncollected_human_items=uncollected_human_items,
-            inbox_user=inbox_user,
+            inbox_recipient=inbox_recipient,
         )
         return (
             query.order_by(self.model.requested_at.desc(), self.model.id.desc())
@@ -802,13 +822,13 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         not_voted_by: Optional[Union[UUID, str]] = None,
         decided_for: UUID | None = None,
         uncollected_human_items: bool = False,
-        inbox_user: models.User | None = None,
+        inbox_recipient: Any = None,
     ) -> int:
         """How many rows ``get_multi_by_account`` pages over, same filters."""
         query = self._account_query(
             db,
             account_id=account_id,
-            viewer_id=viewer_id,
+            visibility=visible_approval(viewer_id),
             execution_id=execution_id,
             status=status,
             runtime_session_id=runtime_session_id,
@@ -819,7 +839,7 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             not_voted_by=not_voted_by,
             decided_for=decided_for,
             uncollected_human_items=uncollected_human_items,
-            inbox_user=inbox_user,
+            inbox_recipient=inbox_recipient,
         )
         return int(
             query.with_entities(func.count(self.model.id)).order_by(None).scalar() or 0
@@ -1282,6 +1302,8 @@ async def get_replay_request_async(
         .where(
             models.ApprovalRequest.id == request_id,
             models.ApprovalRequest.account_id == account_id,
+            # A private consent is never a replayable tool call.
+            visible_approval(None),
         )
         .options(
             selectinload(models.ApprovalRequest.approval_workflow),

@@ -1,19 +1,27 @@
 """Verify preset defaults and preservation on earlier console schemas."""
 
+from types import ModuleType
+
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from preloop.models.alembic.versions import console_set_repair as repair
+from preloop.models.alembic.versions import (
+    console_proposal_backfill,
+    console_set_repair,
+)
 
 
+@pytest.mark.parametrize("repair", [console_set_repair, console_proposal_backfill])
 @pytest.mark.parametrize("existing", [None, "approve_changes", "preset"])
-def test_repair_skipped_presets(db_session: Session, existing: str | None) -> None:
+def test_repair_skipped_presets(
+    db_session: Session, existing: str | None, repair: ModuleType
+) -> None:
     """Repair each missing column without resetting any existing choice."""
     db_session.execute(text("CREATE SCHEMA preset_repair"))
-    db_session.execute(text("SET LOCAL search_path TO preset_repair"))
+    db_session.execute(text("SET LOCAL search_path TO preset_repair, public"))
     db_session.execute(text("CREATE TABLE tool_set (id uuid PRIMARY KEY)"))
     db_session.execute(text("CREATE TABLE tool_set_rule (decision text NOT NULL)"))
     db_session.execute(text("INSERT INTO tool_set VALUES (gen_random_uuid())"))

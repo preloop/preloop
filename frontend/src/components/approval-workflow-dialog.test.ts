@@ -34,7 +34,14 @@ describe('ApprovalWorkflowDialog', () => {
         )
     );
     const el = await fixture(
-      html`<approval-workflow-dialog open></approval-workflow-dialog>`
+      html`<approval-workflow-dialog
+        open
+        .viewer=${{
+          id: 'member',
+          account_id: 'account',
+          permissions: ['view_policies', 'manage_policies'],
+        }}
+      ></approval-workflow-dialog>`
     );
     const field = el.shadowRoot!.querySelector('approval-intent-setting');
     expect(field).to.exist;

@@ -16,11 +16,10 @@ from typing import Any, Protocol
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy.orm import Session
-
 from preloop.models import models
 from preloop.models.crud import crud_user
 from preloop.plugins.base import get_plugin_manager
+from sqlalchemy.orm import Session
 
 
 class AccessControl(Protocol):
@@ -118,13 +117,48 @@ def validate_invitation_roles(
     return overlay.validate_invitation_roles(db, current_user, list(role_ids))
 
 
+class InvitationScopeUnavailableError(RuntimeError):
+    """The reviewed invitation scope cannot be applied in one transaction."""
+
+
 def apply_invitation_roles(
     db: Session, user: models.User, invitation: models.UserInvitation
 ) -> None:
-    """Let the overlay grant stored invitation roles; core grants none."""
+    """Grant invitation roles inside the caller's transaction.
+
+    The role provider receives an isolated session on the acceptance
+    connection. Legacy invitations can still join without a provider.
+    Reviewed invitations require every grant to match the reviewed scope.
+
+    Args:
+        db: Acceptance transaction.
+        user: Flushed membership.
+        invitation: Locked invitation carrying the stored role ids.
+
+    Raises:
+        InvitationScopeUnavailableError: The reviewed roles cannot be applied.
+    """
+    from preloop.models.crud import crud_user_role
+    from preloop.models.crud.user_invitation import role_grant_session, split_ids
+
+    if not invitation.role_ids:
+        return
+    reviewed = invitation.scope_digest is not None
     overlay = access_control()
-    if overlay is not None and invitation.role_ids:
-        overlay.apply_invitation_roles(db, user, invitation)
+    if overlay is None:
+        if reviewed:
+            raise InvitationScopeUnavailableError("Role overlay unavailable")
+        return
+    expected = set(split_ids(invitation.role_ids)) if reviewed else None
+    with role_grant_session(db) as grants:
+        overlay.apply_invitation_roles(grants, user, invitation)
+    if expected is None:
+        return
+    assigned = {
+        role.role_id for role in crud_user_role.get_by_user(db, user_id=user.id)
+    }
+    if assigned != expected:
+        raise InvitationScopeUnavailableError("Invitation role assignment changed")
 
 
 def ensure_can_remove_member(

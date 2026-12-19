@@ -1,12 +1,14 @@
 """Exercise the service key migration in an isolated, quoted PostgreSQL schema."""
 
 from importlib import import_module
+from types import ModuleType
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy.orm import Session
 
+from preloop.models.alembic.versions import console_key_forward as forward
 from preloop.models.alembic.versions import console_key_repair as repair
 
 ancestor = import_module("preloop.models.alembic.versions.20270222_agent_key_header")
@@ -94,8 +96,13 @@ def test_service_key_upgrade(key_tables: Operations, start: str) -> None:
         ("upstream_connection", "is_service_key", "boolean NOT NULL DEFAULT true"),
     ],
 )
+@pytest.mark.parametrize("migration", [repair, forward])
 def test_incompatible_service_column(
-    key_tables: Operations, table: str, name: str, definition: str
+    key_tables: Operations,
+    table: str,
+    name: str,
+    definition: str,
+    migration: ModuleType,
 ) -> None:
     """Refuse schema drift without rewriting a column or assuming its meaning."""
     key_tables.execute(f"ALTER TABLE {table} ADD {name} {definition}")
@@ -103,4 +110,48 @@ def test_incompatible_service_column(
         Operations.context(key_tables.get_context()),
         pytest.raises(RuntimeError, match=name),
     ):
-        repair.upgrade()
+        migration.upgrade()
+
+
+@pytest.mark.parametrize("start", ["preview", "474", "429", "partial"])
+def test_console_key_forward_preserves_bindings(
+    key_tables: Operations, start: str
+) -> None:
+    """Keep member and machine identities across the forward repair and replay."""
+    execute = key_tables.get_bind().exec_driver_sql
+    execute("ALTER TABLE mcp_server ADD owner_user_id int DEFAULT 7")
+    execute("ALTER TABLE upstream_connection ADD user_id int, ADD agent_id int")
+    execute("UPDATE upstream_connection SET user_id = 7 WHERE id = 1")
+    execute("UPDATE upstream_connection SET agent_id = 8 WHERE id = 2")
+    execute(
+        "CREATE TABLE upstream_assignment (agent_id int PRIMARY KEY, "
+        "connection_id int REFERENCES upstream_connection(id))"
+    )
+    execute("INSERT INTO upstream_assignment VALUES (8, 2)")
+    with Operations.context(key_tables.get_context()):
+        if start == "429":
+            ancestor.upgrade()
+            repair.upgrade()
+            execute("UPDATE upstream_connection SET is_service_key = true WHERE id = 2")
+        if start == "partial":
+            execute(
+                "ALTER TABLE mcp_server ADD agent_key_header varchar(128) "
+                "NOT NULL DEFAULT 'Authorization'"
+            )
+        if start in {"429", "partial"}:
+            execute("UPDATE mcp_server SET agent_key_header = 'X-Example' WHERE id = 1")
+        forward.upgrade()
+        forward.downgrade()
+        forward.upgrade()
+        forward.upgrade()
+        assert execute(
+            "SELECT id, owner_user_id, agent_key_header FROM mcp_server ORDER BY id"
+        ).all() == [
+            (1, 7, "X-Example" if start in {"429", "partial"} else "Authorization"),
+            (2, 7, "Authorization"),
+        ]
+        assert execute(
+            "SELECT c.id, c.user_id, c.agent_id, a.agent_id, c.is_service_key "
+            "FROM upstream_connection c LEFT JOIN upstream_assignment a "
+            "ON c.id = a.connection_id ORDER BY c.id"
+        ).all() == [(1, 7, None, None, False), (2, None, 8, 8, start == "429")]

@@ -59,7 +59,12 @@ describe('Invitation access across the two settings pages', () => {
     invalidateApiCaches();
     localStorage.setItem('accessToken', syntheticSession('member', 1));
     history.replaceState(null, '', invitations);
-    permissions = ['invite_users', 'view_users', 'view_teams'];
+    permissions = [
+      'invite_users',
+      'view_users',
+      'view_teams',
+      'manage_billing',
+    ];
     list = profile = returnTo = undefined;
     actions = [];
     pages = [];
@@ -89,6 +94,8 @@ describe('Invitation access across the two settings pages', () => {
         return Response.json({ detail: 'Unavailable' }, { status: 503 });
       }
       if (url.endsWith('/invitations') && body.email) {
+        if (body.email === 'unknown@example.com')
+          return new Response(null, { status: 503 });
         if (body.email === 'retry@example.com')
           return Response.json(
             { detail: { required_plan: 'team' } },
@@ -96,6 +103,9 @@ describe('Invitation access across the two settings pages', () => {
           );
         rows.push({ ...pending, id: body.email, email: body.email });
         return Response.json({
+          id: 'created',
+          email: body.email,
+          status: 'pending',
           email_sent: body.email !== 'unsent@example.com',
           email_error: 'Delivery unavailable',
         });
@@ -129,6 +139,9 @@ describe('Invitation access across the two settings pages', () => {
       'preloop-invite-dialog'
     );
 
+  const directorySettled = (host: HTMLElement): boolean =>
+    !host.shadowRoot!.querySelector('.loading sl-spinner');
+
   async function mount(): Promise<InvitationManagementView> {
     return fixture<InvitationManagementView>(
       html`<invitation-management-view></invitation-management-view>`
@@ -139,7 +152,7 @@ describe('Invitation access across the two settings pages', () => {
     host: UserManagementView | InvitationManagementView;
     editor: PreloopInviteDialog;
   }> {
-    history.replaceState(null, '', path);
+    history.replaceState(null, '', path + '?classic=1');
     const host =
       path === users
         ? await fixture<UserManagementView>(
@@ -181,7 +194,7 @@ describe('Invitation access across the two settings pages', () => {
         await editor.handleSendInvitations();
         expect(actions).to.deep.equal([]);
         profile.release();
-        await waitUntil(() => !editor['isLoading'] && !host['isLoading']);
+        await waitUntil(() => !editor['isLoading'] && directorySettled(host));
         expect(dialog(host) === editor && editor.open).to.equal(true);
         expect(editor['emailsText']).to.equal('retry@example.com');
         expect(editor['selectedRoleIds']).to.deep.equal(['role']);
@@ -286,7 +299,14 @@ describe('Invitation access across the two settings pages', () => {
     const send = (window.fetch as sinon.SinonStub).withArgs(
       '/api/v1/invitations'
     );
-    send.resolves(Response.json({ email_sent: true }));
+    send.resolves(
+      Response.json({
+        ...pending,
+        id: 'retry',
+        email: 'retry@example.com',
+        email_sent: true,
+      })
+    );
     await editor.handleSendInvitations();
     await host.updateComplete;
     await editor.updateComplete;
@@ -349,7 +369,7 @@ describe('Invitation access across the two settings pages', () => {
       expect(editor['isLoading']).to.equal(true);
       await editor['checkout']();
       profile.release();
-      await waitUntil(() => !editor['isLoading'] && !host['isLoading']);
+      await waitUntil(() => !editor['isLoading'] && directorySettled(host));
       expect(dialog(host) === editor && editor.open).to.equal(true);
       expect(editor['selectedRoleIds']).to.deep.equal(['role']);
       expect(editor['selectedTeamIds']).to.deep.equal(['team']);
@@ -358,7 +378,7 @@ describe('Invitation access across the two settings pages', () => {
         .and.include('Start Team trial');
       expect(editor['emailsText']).to.equal('retry@example.com');
       await replaceSession('another');
-      await waitUntil(() => reads.callCount === 3 && !host['isLoading']);
+      await waitUntil(() => reads.callCount === 3 && directorySettled(host));
       expect(editor.isConnected).to.equal(false);
       expect(dialog(host)?.open).to.equal(false);
       await editor['checkout']();
@@ -376,6 +396,8 @@ describe('Invitation access across the two settings pages', () => {
     'person',
     'invite',
     'reader',
+    'team grant',
+    'feature disabled',
     'profile failure',
     'features failure',
     'enrollment',
@@ -409,19 +431,27 @@ describe('Invitation access across the two settings pages', () => {
               permissions:
                 loss === 'invite'
                   ? ['view_users']
-                  : loss === 'reader'
-                    ? ['invite_users']
-                    : permissions,
+                  : loss === 'team grant'
+                    ? permissions.filter((p) => p !== 'view_teams')
+                    : loss === 'reader'
+                      ? ['invite_users']
+                      : permissions,
             },
             { status: loss === 'profile failure' ? 503 : 200 }
           )
         );
+        if (loss === 'feature disabled')
+          requests.withArgs('/api/v1/features').callsFake(async () =>
+            Response.json({
+              features: { user_management: false, rbac: true },
+            })
+          );
         if (loss === 'features failure')
           requests
             .withArgs('/api/v1/features')
             .resolves(new Response(null, { status: 503 }));
         await replaceSession('person');
-        await waitUntil(() => reads.callCount === 2 && !host['isLoading']);
+        await waitUntil(() => reads.callCount === 2 && directorySettled(host));
         gate.release();
         await pendingSend;
         expect(
@@ -438,17 +468,46 @@ describe('Invitation access across the two settings pages', () => {
     );
   }
 
-  for (const change of ['teams', 'role permissions']) {
+  it('retires the editor if role enforcement is withdrawn during renewal', async () => {
+    const { editor } = await openEditor(invitations);
+    (window.fetch as sinon.SinonStub)
+      .withArgs('/api/v1/features')
+      .callsFake(async () =>
+        Response.json({
+          features: { user_management: true, rbac: false },
+        })
+      );
+    invalidateApiCaches('refresh');
+    await waitUntil(() => !editor['isLoading']);
+    expect(editor.open).to.equal(false);
+    await editor.handleSendInvitations();
+    expect(actions).to.deep.equal([]);
+  });
+
+  for (const change of [
+    'teams',
+    'team label',
+    'role permissions',
+    'role label',
+  ]) {
     it(`requires explicit review if a refresh changes ${change}`, async () => {
       const { editor } = await openEditor(invitations);
-      permissions =
-        change === 'teams' ? ['invite_users'] : ['invite_users', 'view_teams'];
       const requests = window.fetch as sinon.SinonStub;
-      if (change !== 'teams')
+      if (change.startsWith('team'))
+        requests.withArgs(sinon.match(/\/teams\?/)).callsFake(async () =>
+          Response.json({
+            teams: change === 'teams' ? [] : [{ id: 'team', name: 'Updated' }],
+          })
+        );
+      else
         requests.withArgs('/api/v1/roles').callsFake(async () =>
           Response.json({
             roles: [
-              { id: 'role', name: 'developer', permissions: ['manage_users'] },
+              {
+                id: 'role',
+                name: change === 'role label' ? 'updated' : 'developer',
+                permissions: change === 'role label' ? [] : ['manage_users'],
+              },
             ],
           })
         );
@@ -460,10 +519,20 @@ describe('Invitation access across the two settings pages', () => {
       expect(editor['selectedTeamIds']).to.deep.equal([]);
       expect(editor.shadowRoot!.textContent).to.include('Confirm access');
       await editor.handleSendInvitations();
-      expect(pages.slice(previous.length)).to.have.length(
-        change === 'teams' ? 0 : 1
-      );
+      expect(
+        pages.slice(previous.length).filter((url) => url.includes('/teams?'))
+      ).to.have.length(change.startsWith('team') ? 0 : 1);
       expect(actions).to.deep.equal([]);
+      const confirm = [
+        ...editor.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'),
+      ].find((item) => item.textContent?.includes('Confirm access'))!;
+      confirm.click();
+      await editor.updateComplete;
+      expect(editor['reviewAccess']).to.equal(false);
+      expect(actions).to.deep.equal([]);
+      editor['selectedRoleIds'] = ['role'];
+      await editor.handleSendInvitations();
+      expect(actions).to.deep.equal(['retry@example.com']);
     });
   }
 
@@ -608,6 +677,114 @@ describe('Invitation access across the two settings pages', () => {
     expect(actions.slice(3)).to.deep.equal(['retry@example.com']);
   });
 
+  it('keeps an uncertain result out of every retry after a mixed send', async () => {
+    resume(invitations);
+    const host = await mount();
+    await waitUntil(() => dialog(host)?.open && !dialog(host)?.['isLoading']);
+    const editor = dialog(host)!;
+    editor['emailsText'] =
+      'unknown@example.com retry@example.com unsent@example.com';
+    await editor.handleSendInvitations();
+    expect(editor['emailsText']).to.equal('retry@example.com');
+    await editor.handleSendInvitations();
+    await editor.updateComplete;
+    expect(editor.shadowRoot!.textContent)
+      .to.include('Could not confirm')
+      .and.include('unknown@example.com')
+      .and.include('unsent@example.com');
+    editor['emailsText'] = 'UNKNOWN@example.com';
+    await editor.handleSendInvitations();
+    expect(actions).to.deep.equal([
+      'unknown@example.com',
+      'retry@example.com',
+      'unsent@example.com',
+      'retry@example.com',
+    ]);
+  });
+
+  it('retains cumulative created and undelivered results across failed and successful retry', async () => {
+    resume(invitations);
+    const host = await mount();
+    await waitUntil(() => dialog(host)?.open && !dialog(host)?.['isLoading']);
+    const editor = dialog(host)!;
+    editor['emailsText'] =
+      'sent@example.com unsent@example.com retry@example.com';
+    await editor.handleSendInvitations();
+    await editor.handleSendInvitations();
+    await editor.updateComplete;
+    expect(editor['error']).to.include(
+      'Created 2 (1 email not sent) · 1 failed'
+    );
+    expect(editor['emailsText']).to.equal('retry@example.com');
+    const requests = window.fetch as sinon.SinonStub;
+    requests.withArgs('/api/v1/invitations').resolves(
+      Response.json({
+        ...pending,
+        id: 'last',
+        email: 'retry@example.com',
+        email_sent: true,
+      })
+    );
+    await editor.handleSendInvitations();
+    await editor.updateComplete;
+    expect(editor.open).to.be.true;
+    expect(editor['emailsText']).to.equal('');
+    expect(editor.shadowRoot!.textContent)
+      .to.include('Created 3')
+      .and.include('unsent@example.com')
+      .and.include('Delivery unavailable');
+    expect(
+      requests
+        .getCalls()
+        .filter((c) => c.args[0] === '/api/v1/invitations')
+        .map((c) => JSON.parse(c.args[1].body).email)
+    ).to.deep.equal([
+      'sent@example.com',
+      'unsent@example.com',
+      'retry@example.com',
+      'retry@example.com',
+      'retry@example.com',
+    ]);
+  });
+
+  for (const path of [users, invitations]) {
+    it(`keeps the active editor and a single send through verified renewal on ${path}`, async () => {
+      resume(path);
+      const host =
+        path === users
+          ? await fixture<UserManagementView>(
+              html`<user-management-view></user-management-view>`
+            )
+          : await mount();
+      await waitUntil(() => dialog(host)?.open && !dialog(host)?.['isLoading']);
+      const editor = dialog(host)!;
+      editor['selectedTeamIds'] = ['team'];
+      const gate = delayed();
+      const send = (window.fetch as sinon.SinonStub)
+        .withArgs('/api/v1/invitations')
+        .callsFake(async () => {
+          await gate.wait;
+          return Response.json(
+            { detail: { required_plan: 'team' } },
+            { status: 402 }
+          );
+        });
+      const pendingSend = editor.handleSendInvitations();
+      await waitUntil(() => send.called);
+      invalidateApiCaches('refresh');
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gate.release();
+      await pendingSend;
+      expect(dialog(host) === editor).to.equal(true);
+      expect(editor.open).to.equal(true);
+      expect(editor['emailsText']).to.equal('retry@example.com');
+      expect(editor['selectedRoleIds']).to.deep.equal(['role']);
+      expect(editor['selectedTeamIds']).to.deep.equal(['team']);
+      expect(editor['teamRequired']).to.equal(true);
+      expect(send.callCount).to.equal(1);
+    });
+  }
+
   it('binds a checkout return to the person even when account and membership IDs match', async () => {
     const requests = window.fetch as sinon.SinonStub;
     const reads = requests.withArgs('/api/v1/auth/users/me');
@@ -647,7 +824,7 @@ describe('Invitation access across the two settings pages', () => {
   });
 
   it('lets an invite-only sender return and retry without fetching any directory', async () => {
-    permissions = ['invite_users'];
+    permissions = ['invite_users', 'manage_billing'];
     resume(invitations);
     const host = await mount();
     await waitUntil(() => host.shadowRoot!.querySelector('view-header'));
@@ -669,6 +846,21 @@ describe('Invitation access across the two settings pages', () => {
     expect(returnTo).to.equal(invitations + '?invite=resume');
     expect(pages).to.deep.equal([]);
     expect(actions).to.deep.equal(['retry@example.com', 'POST']);
+  });
+
+  it('keeps an invite-only return editable without starting unauthorized checkout', async () => {
+    permissions = ['invite_users'];
+    resume(invitations);
+    const host = await mount();
+    await waitUntil(() => dialog(host)?.open && !dialog(host)?.['isLoading']);
+    const editor = dialog(host)!;
+    await editor.handleSendInvitations();
+    await editor['checkout']();
+    expect(editor['error']).to.include('account owner');
+    expect(editor['emailsText']).to.equal('retry@example.com');
+    expect(sessionStorage.getItem(draftKey)).to.be.null;
+    expect(actions).to.deep.equal(['retry@example.com']);
+    expect(pages).to.deep.equal([]);
   });
 
   it('rechecks the same membership on a return that renews its session', async () => {

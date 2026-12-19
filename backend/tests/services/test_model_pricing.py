@@ -1409,3 +1409,27 @@ def test_partial_native_flash_tariff_only_uses_matching_verified_seed(
         assert partial_native.implicit_read == native_read
     finally:
         alibaba_price_catalog.reset_live_state_for_tests()
+
+
+@pytest.mark.parametrize(
+    ("cached_rate", "expected"), [(None, 2.0), (0, 0.0), (0.25, 0.25)]
+)
+def test_cached_price_inheritance(cached_rate: float | None, expected: float) -> None:
+    """An explicit zero prices cache reads for free. A blank inherits input."""
+    from preloop.models import models
+
+    model = models.AIModel(provider_name="openai", model_identifier="example")
+    assert (
+        estimate_ai_model_usage_cost(
+            model,
+            prompt_tokens=1000,
+            completion_tokens=0,
+            total_tokens=1000,
+            usage_details={"cache_read_input_tokens": 1000},
+            pricing_override={
+                "input_price_per_1k": 2,
+                "cache_read_input_price_per_1k": cached_rate,
+            },
+        )
+        == expected
+    )

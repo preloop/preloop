@@ -1,3 +1,15 @@
+import { canonicalRulesAddress } from '../../components/rule-navigation';
+import { pageTitle } from '../../utils/page-title';
+import '../../components/builtin-agent-settings';
+import '../../components/write-rule';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../console-session';
+import { isNewConsole } from '../../utils/console-preferences';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -5,6 +17,7 @@ import { live } from 'lit/directives/live.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import {
+  onApiCachesInvalidated,
   createAccessRule,
   getFeatures,
   getMcpServerCatalogEntry,
@@ -71,7 +84,10 @@ import {
 } from '../../components/tool-match-preview';
 import '../../components/policy-simulator';
 import '../../components/rule-call-preview';
-import '../../components/approval-intent-setting';
+import {
+  approvalIntentViewer,
+  type IntentViewer,
+} from '../../components/approval-intent-setting';
 import '../../components/approval-code';
 import { requestOutline } from '../../components/approval-request-content';
 import {
@@ -168,12 +184,16 @@ export class ToolRulePage extends LitElement {
   private inventory: Tool[] = [];
   private byKey = new Map<string, Tool>();
   @state() private workflows: ApprovalWorkflow[] = [];
+  private workflowsUnavailable = false;
   @state() private createWorkflow = false;
+  @state() private intentViewer?: IntentViewer | null;
   @state() private features: Record<string, boolean | string[]> = {};
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
   private identity = '';
   private review?: EditorSession;
+  private scopedReader?: string | null;
+  private releaseScope?: () => void;
   @state() private receipt = '';
 
   private retire(
@@ -192,11 +212,38 @@ export class ToolRulePage extends LitElement {
 
   private current(version: number): boolean {
     if (!this.isConnected || version !== this.loadVersion) return false;
-    if (!this.scoped && !this.review?.current) {
+    if (
+      this.scoped
+        ? this.scopedReader !== getConsoleReaderIdentity()
+        : !this.review?.current
+    ) {
       this.retire();
       return false;
     }
     return true;
+  }
+
+  private bindReview(): void {
+    this.intentViewer = null;
+    this.review?.dispose();
+    this.releaseScope?.();
+    if (this.scoped) {
+      this.scopedReader = getConsoleReaderIdentity();
+      const unbind = currentConsoleSession()?.cache.onDispose(() =>
+        this.retire()
+      );
+      const unsubscribe = onApiCachesInvalidated(() => {
+        if (this.scopedReader !== getConsoleReaderIdentity()) this.retire();
+      });
+      this.releaseScope = () => {
+        unbind?.();
+        unsubscribe();
+      };
+    }
+    this.proposalVersion++;
+    this.generated = undefined;
+    this.busy = false;
+    this.error = '';
   }
 
   /** Overrides are owned by their parent. Never post them as account rules. */
@@ -206,25 +253,30 @@ export class ToolRulePage extends LitElement {
     rule?: AccessRule,
     describe = false
   ): void {
-    this.review?.dispose();
     this.scoped = true;
+    this.bindReview();
     this.proposing = false;
     const version = ++this.loadVersion;
     this.canSimulate = false;
+    this.canWorkflows = false;
     void Promise.all([getUserProfile(), getFeatures()])
       .then(([profile, result]) => {
-        if (this.loadVersion === version)
-          this.canWorkflows = hasPermission(
-            profile.permissions,
-            'manage_approval_workflows'
-          );
-        if (this.loadVersion === version)
-          this.canSimulate =
-            result.features?.policy_simulation === true &&
-            hasPermission(profile.permissions, 'view_policies');
+        if (!this.current(version)) return;
+        this.intentViewer = approvalIntentViewer(
+          profile,
+          result.features?.rbac
+        );
+        this.canWorkflows = hasPermission(
+          profile.permissions,
+          'manage_approval_workflows'
+        );
+        this.canSimulate =
+          result.features?.policy_simulation === true &&
+          hasPermission(profile.permissions, 'view_policies');
       })
       .catch(() => {
-        /* An optional simulation cannot block scoped edits. */
+        // A failed permission read must not leave the setting loading forever.
+        if (this.current(version)) this.intentViewer = undefined;
       });
     this.canTools = true;
     this.inventory = [tool];
@@ -400,9 +452,49 @@ export class ToolRulePage extends LitElement {
   private storageKey = '';
   private storageWarning = '';
   private params = new URLSearchParams();
+  @state() private builtin = false;
 
-  onAfterEnter(location: RouterLocation): void {
+  @state() private editorSession?: ConsoleSession;
+  @state() private editorAddress = '';
+  async onAfterEnter(location: RouterLocation): Promise<void> {
     this.params = location.searchParams;
+    if (consoleSessionResolving()) await consoleSessionReady();
+    const frame = currentConsoleSession();
+    this.builtin =
+      isNewConsole() && this.params.get('builtin') === 'preloop_agent';
+    if (frame?.enabled && isNewConsole() && this.isConnected) {
+      canonicalRulesAddress();
+      document.title = pageTitle(
+        this.params.has('from_approval') || this.params.has('fromCase')
+          ? 'Create a rule from this call'
+          : 'Rule editor'
+      );
+    }
+    if (this.builtin) {
+      this.review?.dispose();
+      ++this.loadVersion;
+      this.ready = false;
+      return;
+    }
+    this.editorSession = undefined;
+    if (
+      frame?.enabled &&
+      isNewConsole() &&
+      !this.scoped &&
+      (this.params.has('from_approval') ||
+        this.params.has('fromCase') ||
+        (!this.params.has('model') &&
+          !this.params.has('from_activity') &&
+          this.params.get('editor') !== 'advanced' &&
+          !this.params.getAll('intent').includes('propose')))
+    ) {
+      this.review?.dispose();
+      ++this.loadVersion;
+      this.ready = false;
+      this.editorSession = frame;
+      this.editorAddress = window.location.href;
+      return;
+    }
     const session = journeyId(this.params);
     const step = stepFrom(this.params);
     if (this.ready && this.session === session) {
@@ -424,6 +516,7 @@ export class ToolRulePage extends LitElement {
 
   disconnectedCallback(): void {
     this.review?.dispose();
+    this.releaseScope?.();
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
@@ -433,10 +526,11 @@ export class ToolRulePage extends LitElement {
 
   private async load(renewed = false): Promise<void> {
     const version = ++this.loadVersion;
+    this.bindReview();
+    const cache = currentConsoleSession()?.cache;
     this.ready = false;
     this.saving = false;
     this.receipt = '';
-    this.review?.dispose();
     this.review = new EditorSession(
       async (review) => {
         if (!this.ready) {
@@ -458,19 +552,16 @@ export class ToolRulePage extends LitElement {
     this.byKey.clear();
     this.catalog.clear();
     this.workflows = [];
+    this.workflowsUnavailable = false;
     this.expandedTool = '';
     this.canSimulate = false;
-    this.proposalVersion++;
-    this.busy = false;
     this.baseline = '';
     this.storedModel = undefined;
-    this.generated = undefined;
     this.duplicate = undefined;
     this.search = '';
     this.server = this.params.get('server') || '';
     this.storageWarning = '';
     this.classifiers = [];
-    this.error = '';
     this.pinned = undefined;
     this.anchor = undefined;
     this.editing = undefined;
@@ -501,6 +592,19 @@ export class ToolRulePage extends LitElement {
         (!features || features.features?.rbac === true)
       )
         throw new Error('Your current permissions are unavailable.');
+      if (
+        cache &&
+        (profile.id !== cache.scope.effectivePerson ||
+          profile.account_id !== cache.scope.account ||
+          (profile.person_id ?? profile.id) !== cache.scope.person)
+      ) {
+        this.retire();
+        return;
+      }
+      this.intentViewer = approvalIntentViewer(
+        profile,
+        features?.features?.rbac
+      );
       this.identity = editorIdentity(profile);
       this.canSimulate =
         features?.features?.policy_simulation === true &&
@@ -513,6 +617,11 @@ export class ToolRulePage extends LitElement {
         features?.features?.rbac === true &&
         hasPermission(profile.permissions, 'view_policies') &&
         !hasPermission(profile.permissions, 'manage_policies');
+      // A proposal link must never become a direct edit after a role change.
+      if (params.getAll('intent').includes('propose') && !this.proposing)
+        throw new Error(
+          'Proposal access changed. Reopen Rules to check your access.'
+        );
       if (this.proposing) this.canWorkflows = false;
       this.canTools = this.proposing
         ? hasPermission(profile.permissions, 'view_tools')
@@ -547,7 +656,7 @@ export class ToolRulePage extends LitElement {
       const allowModelFallback =
         this.proposing && !name && !approvalId && !activityId && !modelId;
       let inventoryFailed = false;
-      const [tools, servers, flows, defaults, request, models] =
+      const [tools, servers, workflowList, defaults, request, models] =
         await Promise.all([
           this.canTools && !modelId
             ? (getTools() as Promise<Tool[]>).catch((error) => {
@@ -565,13 +674,9 @@ export class ToolRulePage extends LitElement {
                 throw error;
               })
             : [],
-          this.proposing &&
-          !hasPermission(profile.permissions, 'view_approvals')
-            ? []
-            : getApprovalWorkflows().catch((error) => {
-                if (this.proposing) return [];
-                throw error;
-              }),
+          hasPermission(profile.permissions, 'view_approvals')
+            ? getApprovalWorkflows().catch(() => null)
+            : null,
           this.canTools && !modelId
             ? getAccountGovernanceDefaults().catch(() => null)
             : null,
@@ -583,6 +688,19 @@ export class ToolRulePage extends LitElement {
             : [],
         ]);
       if (!this.current(version)) return;
+      this.workflowsUnavailable = !Array.isArray(workflowList);
+      const flows: ApprovalWorkflow[] = Array.isArray(workflowList)
+        ? workflowList
+        : [];
+      // Only non-approval model work is independent of this read for direct
+      // writers. Never turn a refused tool link into a different target.
+      if (this.workflowsUnavailable && !this.proposing && this.canTools) {
+        if (name || approvalId || activityId || !this.canModels)
+          throw new Error(
+            'Approval workflows are unavailable. Reopen the rule to try again.'
+          );
+        this.canTools = false;
+      }
       if (inventoryFailed) {
         this.canTools = false;
         this.storageWarning =
@@ -591,6 +709,16 @@ export class ToolRulePage extends LitElement {
       if (modelId && models.filter((m) => m.id === modelId).length !== 1)
         throw new Error('The model rule is no longer available.');
       this.storedModel = models.find((m) => m.id === modelId);
+      if (
+        this.workflowsUnavailable &&
+        !this.proposing &&
+        this.storedModel?.conditions.some(
+          (c) => c.action === 'require_approval'
+        )
+      )
+        throw new Error(
+          'This rule requires approval. Reopen it when you can verify the workflow.'
+        );
       this.workflows = flows;
       this.models = models;
       this.mcpDefault = defaults?.mcp_default ?? null;
@@ -907,9 +1035,7 @@ export class ToolRulePage extends LitElement {
             return tool && toolSnapshot(tool);
           })
         : this.storedModel,
-      draft.action === 'require_approval'
-        ? this.workflows.find((flow) => flow.id === draft.workflow)?.name
-        : null,
+      this.workflows.find((flow) => flow.id === draft.workflow)?.name,
     ]);
   }
 
@@ -1047,9 +1173,14 @@ export class ToolRulePage extends LitElement {
       if (!this.model && !isToolDecision(d.action))
         return 'Choose a decision for tool calls.';
       if (
-        d.action === 'require_approval' &&
+        this.storedModel?.approval_workflow &&
+        !uniqueWorkflow(this.workflows, this.storedModel.approval_workflow)
+      )
+        return 'The original workflow is unavailable. Reopen this rule when you can verify it.';
+      if (
         this.sharedWorkflow &&
-        this.workflow?.name !== this.storedModel?.approval_workflow
+        (!this.workflow ||
+          this.workflow.name !== this.storedModel?.approval_workflow)
       )
         return 'This workflow also applies to other conditions. Keep the original workflow.';
       if (d.action === 'require_approval' && !this.workflow)
@@ -1086,6 +1217,9 @@ export class ToolRulePage extends LitElement {
     return !!this.storedModel?.conditions
       .slice(1)
       .some((c) => c.action === 'require_approval');
+  }
+  private get needsWorkflow(): boolean {
+    return this.draft.action === 'require_approval' || this.sharedWorkflow;
   }
   private get invalid(): Step | undefined {
     return steps.find((step) => this.problem(step));
@@ -1352,7 +1486,7 @@ export class ToolRulePage extends LitElement {
         ),
       });
     } catch (error) {
-      if (version === this.proposalVersion)
+      if (this.current(load) && version === this.proposalVersion)
         this.error = (error as Error).message;
     } finally {
       if (version === this.proposalVersion) this.busy = false;
@@ -1389,7 +1523,7 @@ export class ToolRulePage extends LitElement {
       this.retire();
       return false;
     }
-    if (this.proposing && this.model) {
+    if (this.model && (this.proposing || this.storedModel)) {
       const { rules } = await readCurrent<{ rules: ModelIORule[] }>(
         '/policies/model-io-rules'
       );
@@ -1409,8 +1543,11 @@ export class ToolRulePage extends LitElement {
       await checkTools(this.tools);
     }
     if (!fresh() || !this.current(version)) return false;
-    if (!remove && this.draft.action === 'require_approval' && this.workflow)
+    if (!remove && this.needsWorkflow) {
+      if (!this.workflow)
+        throw new ReviewChanged('Choose an approval workflow.');
       await checkWorkflow(this.workflow);
+    }
     return this.current(version);
   }
 
@@ -1431,9 +1568,7 @@ export class ToolRulePage extends LitElement {
         ? 'replace'
         : 'add';
     const workflowId =
-      !remove && d.action === 'require_approval'
-        ? this.workflow?.id
-        : undefined;
+      !remove && this.needsWorkflow ? this.workflow?.id : undefined;
     const target = this.editing ?? this.anchor;
     const body = this.model
       ? {
@@ -2259,7 +2394,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               ${!this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval workflow or a different decision.</p>` : nothing}
               ${this.sharedWorkflow ? html`<p class="help">Other conditions also use this rule’s workflow. Keep the original destination.</p>` : nothing}
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
-              ${!this.model && !this.proposing ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
+              ${!this.model && !this.proposing && this.intentViewer !== undefined ? html`<approval-intent-setting .viewer=${this.intentViewer}></approval-intent-setting>` : nothing}
               ${
                 this.canWorkflows && !this.proposing
                   ? html`<button class="link" @click=${this.openWorkflow}>
@@ -2584,6 +2719,15 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
   }
 
   render() {
+    if (this.editorSession && !this.builtin)
+      return html`<write-rule
+        .session=${this.editorSession}
+        .address=${this.editorAddress}
+      ></write-rule>`;
+    if (this.builtin)
+      return html`<builtin-agent-settings
+        page="rule"
+      ></builtin-agent-settings>`;
     const d = this.draft;
     const active = this.step;
     const showPreview =
@@ -2624,6 +2768,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
         <section class="editor">
           <h2 tabindex="-1" data-motion=${active}>${titles[active]}</h2>
           ${this.proposing ? html`<p class="help">A policy manager must approve your proposal in the Inbox before the rule changes.</p>` : nothing}
+          ${this.workflowsUnavailable && this.needsWorkflow && (active === 'decision' || active === 'check') ? html`<p role="status">Approval workflows are unavailable. Check your access before choosing Ask.</p>` : nothing}
           <fieldset ?disabled=${this.saving}>
             ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
           </fieldset>
@@ -2655,6 +2800,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           !this.proposing && this.canWorkflows && this.createWorkflow
             ? html`<approval-workflow-dialog
                 open
+                .viewer=${this.intentViewer}
                 .existingPolicies=${this.workflows}
                 .features=${this.features}
                 @saved=${this.workflowCreated}

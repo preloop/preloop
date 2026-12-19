@@ -1,6 +1,12 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { getUsageNudges, getUserProfile, NO_USAGE_NUDGES } from '../api';
+import {
+  getUsageNudges,
+  getUserProfile,
+  hasConsoleIdentity,
+  isTokenRefresh,
+  NO_USAGE_NUDGES,
+} from '../api';
 import type { UsageNudge } from '../api';
 import {
   ANALYSIS_QUOTA_EXPLANATION,
@@ -60,7 +66,13 @@ export class UsageNudgeBanner extends LitElement {
   @state()
   private userId = '';
 
-  private readonly onAuthChange = () => {
+  private revision = 0;
+
+  private readonly onAuthChange = (event: Event): void => {
+    if (!isTokenRefresh(event)) {
+      this.userId = '';
+      this.nudges = [];
+    }
     void this.refresh();
   };
 
@@ -133,7 +145,7 @@ export class UsageNudgeBanner extends LitElement {
     }
   `;
 
-  connectedCallback() {
+  connectedCallback(): void {
     super.connectedCallback();
     this.dismissals = {};
     void this.refresh();
@@ -142,7 +154,8 @@ export class UsageNudgeBanner extends LitElement {
     window.addEventListener('auth-change', this.onAuthChange);
   }
 
-  disconnectedCallback() {
+  disconnectedCallback(): void {
+    this.revision++;
     super.disconnectedCallback();
     window.removeEventListener('auth-change', this.onAuthChange);
   }
@@ -155,13 +168,20 @@ export class UsageNudgeBanner extends LitElement {
    * neither can open a modal: this is a background fetch, and the paywall
    * modal only ever follows a user action.
    */
-  private async refresh() {
-    const [profile, payload] = await Promise.all([
-      getUserProfile().catch(() => null),
-      getUsageNudges().catch(() => NO_USAGE_NUDGES),
-    ]);
-    this.userId = profile?.id ?? '';
-    this.dismissals = this.userId ? loadNudgeDismissals(this.userId) : {};
+  private async refresh(): Promise<void> {
+    const revision = ++this.revision;
+    if (!localStorage.getItem('accessToken')) return;
+    const profile = await getUserProfile().catch(() => null);
+    if (revision !== this.revision) return;
+    if (!hasConsoleIdentity(profile) || profile.enroll_only) {
+      this.userId = '';
+      this.nudges = [];
+      return;
+    }
+    const payload = await getUsageNudges().catch(() => NO_USAGE_NUDGES);
+    if (revision !== this.revision) return;
+    this.userId = profile.id;
+    this.dismissals = loadNudgeDismissals(this.userId);
     this.ladder = nudgeLadder(payload);
     this.nudges = payload.nudges;
   }

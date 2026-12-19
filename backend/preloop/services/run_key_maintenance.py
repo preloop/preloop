@@ -133,7 +133,7 @@ def _apply_batch(
     try:
         for key_account_id, items in by_account.items():
             changed = crud_api_key.deactivate_ids(
-                db, key_ids=[key_id for key_id, _ in items]
+                db, account_id=key_account_id, key_ids=[key_id for key_id, _ in items]
             )
             deactivated += changed
             crud_audit_log.log_action(

@@ -11,7 +11,11 @@ import { setConsoleSession } from '../../console-session';
 import type { FlowVerificationProfile } from '../../components/flow-verification-profile';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { loadConsolePreferences } from '../../utils/console-preferences';
+import {
+  loadConsolePreferences,
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { resetTalkWindowsForTests } from '../../utils/talk-window';
 import { Router } from '../../router';
 import sinon from 'sinon';
@@ -465,20 +469,28 @@ describe('FlowView compact counts (U-01)', () => {
 describe('FlowView summary strip (F-02)', () => {
   const granted = ['view_flows', 'view_cost'];
   let permissions: string[] | null;
-  let cost: number | null | undefined;
+  let cost: number | string | null | undefined;
+  let account: string;
   let profileStatus: number;
   let profileDelay: Promise<void> | undefined;
   let flowDelay: Promise<void> | undefined;
   let privateHistory: boolean;
+  let emptyFlow: 'enabled' | 'paused' | 'retired' | undefined;
   let verification: boolean;
+  let retired: boolean;
+  let writeDelay: Promise<void> | undefined;
+  let conflict: boolean;
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-only');
     permissions = granted;
     cost = 1.25;
+    account = 'account';
     profileStatus = 200;
     privateHistory = false;
-    verification = false;
+    emptyFlow = undefined;
+    verification = retired = conflict = false;
+    writeDelay = undefined;
     profileDelay = flowDelay = undefined;
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
@@ -489,6 +501,8 @@ describe('FlowView summary strip (F-02)', () => {
         path.endsWith('/flows/flow-1')
       ) {
         expect(new Headers(init.headers).get('If-Match')).to.equal('"3"');
+        await writeDelay;
+        if (conflict) return Response.json({}, { status: 412 });
         return Response.json({
           ...JSON.parse(String(init.body)),
           id: 'flow-1',
@@ -518,11 +532,13 @@ describe('FlowView summary strip (F-02)', () => {
         await flowDelay;
         return Response.json({
           id: 'flow-1',
-          account_id: 'account',
+          account_id: account,
           name: 'Example',
           trigger_event_source: 'webhook',
           ...(verification && {
             revision: 3,
+            is_enabled: false,
+            retired_at: retired ? '2026-01-01T00:00:00Z' : null,
             git_clone_config: {
               enabled: true,
               verification: {
@@ -550,7 +566,15 @@ describe('FlowView summary strip (F-02)', () => {
               blockers: [],
             },
           }),
-          execution_stats: hidden ? null : stats,
+          execution_stats: hidden
+            ? null
+            : emptyFlow
+              ? { total_execs: 0, running_execs: 0 }
+              : stats,
+          ...(emptyFlow && {
+            is_enabled: emptyFlow === 'enabled',
+            retired_at: emptyFlow === 'retired' ? '2026-01-01T00:00:00Z' : null,
+          }),
           recent_commit_trigger_skips: hidden
             ? [
                 {
@@ -562,7 +586,8 @@ describe('FlowView summary strip (F-02)', () => {
             : [],
         });
       }
-      if (path.endsWith('/flows/executions'))
+      if (path.endsWith('/flows/executions')) {
+        if (emptyFlow) return Response.json([]);
         return Response.json([
           {
             id: 'run-1',
@@ -570,6 +595,7 @@ describe('FlowView summary strip (F-02)', () => {
             start_time: '2026-01-01T00:00:00Z',
           },
         ]);
+      }
       return Response.json([]);
     });
   });
@@ -624,8 +650,18 @@ describe('FlowView summary strip (F-02)', () => {
       }),
     });
 
-    async function openHost() {
+    const initialUrl = location.href;
+    afterEach(() => {
+      resetConsolePreferencesForTest();
+      history.replaceState(null, '', initialUrl);
+    });
+
+    async function openHost(setup = false) {
       verification = true;
+      if (setup) {
+        setNewConsoleForTest(true);
+        history.replaceState(null, '', '/console/flows/flow-1?tab=setup');
+      }
       await getUserProfile();
       const view = await fixture<FlowView>(
         html`<flow-view flowId="flow-1"></flow-view>`
@@ -636,6 +672,9 @@ describe('FlowView summary strip (F-02)', () => {
         );
       await waitUntil(() => !!find());
       const editor = find()!;
+      expect(
+        view.shadowRoot!.querySelectorAll('flow-verification-profile')
+      ).to.have.length(1);
       await editor.updateComplete;
       const button = (label: string) =>
         Array.from(editor.shadowRoot!.querySelectorAll('sl-button')).find(
@@ -652,6 +691,164 @@ describe('FlowView summary strip (F-02)', () => {
       }
       return { view, editor, button, command, change };
     }
+
+    it('keeps a Setup draft through renewal and invalidates only definition and list reads', async () => {
+      permissions = editorGrants;
+      const frame = { ...session(), enabled: true };
+      setConsoleSession(frame);
+      const { view, editor, button, command, change } = await openHost(true);
+      await change();
+      let release!: () => void;
+      profileDelay = new Promise((resolve) => (release = resolve));
+      invalidateApiCaches('refresh');
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(button('Save commands')!.disabled).to.be.true;
+      setConsoleSession({ ...frame });
+      release();
+      await getUserProfile();
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(command()?.value).to.equal('npm run check');
+      const invalidate = sinon.spy(frame.cache, 'invalidate');
+      const cases = view['cases'];
+      const subscription = view['unsubscribe'];
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expect(invalidate.calledOnceWithExactly('flow', 'flows')).to.be.true;
+      expect(view['cases'] === cases && !!cases?.length).to.be.true;
+      expect(view['unsubscribe'] === subscription && !!subscription).to.be.true;
+      expect(view['canViewCost']).to.be.false;
+      expect(editor.flow.execution_stats?.total_execs).to.equal(17);
+      expect(editor.flow.is_enabled).to.be.false;
+      // A late, older GET may refresh activity only.
+      await view['loadFlowData']();
+      expect(view['flow'].revision).to.equal(4);
+      expect(
+        view['flow'].git_clone_config?.verification?.profile.unknown_default[0]
+          .command
+      ).to.equal('npm run check');
+    });
+
+    it('shows cached Setup commands but waits for a confirmed revision to edit', async () => {
+      permissions = editorGrants;
+      privateHistory = true;
+      const frame = { ...session(), enabled: true };
+      setConsoleSession(frame);
+      const first = await openHost(true);
+      first.view.remove();
+      let release!: () => void;
+      flowDelay = new Promise((resolve) => (release = resolve));
+      const { view, editor, button, change } = await openHost(true);
+      expect(editor.shadowRoot!.textContent).to.contain('npm test');
+      expect(!!button('Edit commands')).to.be.false;
+      release();
+      await waitUntil(() => !!button('Edit commands'));
+      await change();
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expect(editor.flow.execution_stats).to.be.null;
+      expect(view['cases']).to.be.null;
+      expect(view['casesTotal']).to.be.null;
+      expect(view['recentExecutions']).to.be.empty;
+      expect(view['unsubscribe']).to.be.undefined;
+      expect(view['flow'].recent_commit_trigger_skips).to.be.empty;
+    });
+
+    it('keeps Setup read-only under either edit veto or retirement', async () => {
+      permissions = editorGrants;
+      const frame = { ...session(), enabled: true };
+      setConsoleSession({ ...frame, permissions: granted });
+      const { view, editor, button } = await openHost(true);
+      expect(!!button('Edit commands')).to.be.false;
+      permissions = granted;
+      setConsoleSession(frame);
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await view.updateComplete;
+      await editor.updateComplete;
+      expect(!!button('Edit commands')).to.be.false;
+      view.remove();
+      retired = true;
+      permissions = editorGrants;
+      invalidateUserProfileCache();
+      frame.cache.invalidate('flow');
+      const other = await openHost(true);
+      expect(!!other.button('Edit commands')).to.be.false;
+    });
+
+    it('keeps the refused Setup draft and its original revision for recovery', async () => {
+      permissions = editorGrants;
+      conflict = true;
+      setConsoleSession({ ...session(), enabled: true });
+      const { editor, button, command, change } = await openHost(true);
+      await change();
+      button('Save commands')!.click();
+      await waitUntil(() => !!editor.shadowRoot!.querySelector('[role=alert]'));
+      expect(command()?.value).to.equal('npm run check');
+      expect(button('Save commands')!.disabled).to.be.true;
+      expect(editor.flow.revision).to.equal(3);
+    });
+
+    it('discards an in-flight reply when Setup changes reader scope', async () => {
+      permissions = editorGrants;
+      setConsoleSession({ ...session(), enabled: true });
+      const { editor, button, change } = await openHost(true);
+      await change();
+      let release!: () => void;
+      writeDelay = new Promise((resolve) => (release = resolve));
+      const updated = sinon.spy();
+      editor.addEventListener('flow-updated', updated);
+      button('Save commands')!.click();
+      await waitUntil(() =>
+        (window.fetch as sinon.SinonStub)
+          .getCalls()
+          .some((c) => c.args[1]?.method === 'PUT')
+      );
+      setConsoleSession({ ...session(), enabled: true });
+      release();
+      await waitUntil(() => !editor['saving']);
+      expect(updated.called).to.be.false;
+      expect(editor.flow.revision).to.equal(3);
+    });
+
+    it('loads the replacement Classic scope without transferring the open draft', async () => {
+      permissions = editorGrants;
+      setConsoleSession(session());
+      const { view, editor, change } = await openHost();
+      await change();
+      setConsoleSession(session());
+      const replacement = () =>
+        view.shadowRoot!.querySelector<FlowVerificationProfile>(
+          'flow-verification-profile'
+        );
+      await waitUntil(() => !!replacement() && replacement() !== editor);
+      const next = replacement()!;
+      await next.updateComplete;
+      expect(next.editable).to.be.true;
+      expect(next.shadowRoot!.querySelector('[label="Command"]')).to.be.null;
+      expect(next.shadowRoot!.textContent).to.contain('npm test');
+      expect(editor.isConnected).to.be.false;
+    });
+
+    it('preserves a priced Classic read when the write omits activity', async () => {
+      permissions = [...editorGrants, 'view_cost'];
+      setConsoleSession({ ...session(), permissions });
+      const { view, editor, change, button } = await openHost();
+      await waitForLink(view);
+      const before = strip(view);
+      expect(before).to.include('$1.25 est.');
+      await change();
+      button('Save commands')!.click();
+      await waitUntil(() => editor.flow.revision === 4);
+      expect(strip(view)).to.equal(before);
+      permissions = editorGrants;
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await view.updateComplete;
+      expectCountsOnly(view);
+      expect(editor.editable).to.be.true;
+    });
 
     it('keeps verification writes out of private history', async () => {
       privateHistory = true;
@@ -760,6 +957,40 @@ describe('FlowView summary strip (F-02)', () => {
     });
   });
 
+  for (const [state, grant, hint] of [
+    ['enabled', 'execute_flows', 'Run now starts one.'],
+    ['paused', 'edit_flows', 'Choose Resume before starting a run.'],
+    [
+      'retired',
+      'edit_flows',
+      'Restore it, then Resume, before starting a run.',
+    ],
+  ] as const) {
+    it(`updates empty history guidance for ${state} flows on refresh`, async () => {
+      emptyFlow = state;
+      permissions = ['view_flows', 'execute_flows', 'edit_flows'];
+      invalidateUserProfileCache();
+      await Promise.all([loadConsolePreferences(), getUserProfile()]);
+      const view = await fixture<FlowView>(
+        html`<flow-view flowId="flow-1"></flow-view>`
+      );
+      const message = () =>
+        view
+          .shadowRoot!.querySelector('[data-recent-executions] p')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim();
+      await waitUntil(() => !!message());
+      expect(message()).to.equal(`No executions yet. ${hint}`);
+
+      permissions = permissions.filter((permission) => permission !== grant);
+      invalidateApiCaches('refresh');
+      await getUserProfile();
+      await view.updateComplete;
+      expect(message()).to.equal('No executions yet.');
+      invalidateUserProfileCache();
+    });
+  }
+
   it('keeps private history distinct from an empty flow', async () => {
     privateHistory = true;
     await Promise.all([loadConsolePreferences(), getUserProfile()]);
@@ -792,6 +1023,17 @@ describe('FlowView summary strip (F-02)', () => {
       else expectCountsOnly(view);
     });
   }
+
+  it('withholds a malformed price and a price belonging to another account', async () => {
+    await getUserProfile();
+    cost = '1.25';
+    const view = await mount();
+    expectCountsOnly(view);
+    view.remove();
+    cost = 1.25;
+    account = 'other';
+    expectCountsOnly(await mount());
+  });
 
   it('lets a scoped frame veto a priced profile and legacy response', async () => {
     setConsoleSession({
@@ -1141,24 +1383,6 @@ describe('FlowView detail page language', () => {
     }
   });
 
-  it('points to Resume when a paused flow has no executions', async () => {
-    const element = await renderDetail({
-      is_enabled: false,
-      execution_stats: undefined,
-    });
-    try {
-      element.recentExecutions = [];
-      await element.updateComplete;
-      const runs = element.shadowRoot.querySelector('[data-recent-executions]');
-      expect(runs.textContent).to.include(
-        'Choose Resume before starting a run.'
-      );
-      expect(runs.textContent).not.to.include('Run now starts one.');
-    } finally {
-      element.remove();
-    }
-  });
-
   it('points to the CI identity when a read-only review has no executions', async () => {
     const element = await renderDetail({
       git_clone_config: { publication_mode: 'read_only' },
@@ -1371,20 +1595,57 @@ describe('FlowView detail page language', () => {
     }
   });
 
-  it('shows no run limits with a hint to set one', async () => {
-    const element = await renderDetail({ effective_limits: {} });
-    try {
-      const cell = element.shadowRoot.querySelector('[data-run-limits]');
-      const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
-      expect(text).to.contain('None.');
-      expect(cell.querySelector('[data-run-limits-hint]')).to.exist;
-      // #2817: a plain label, no internal config key.
-      expect(text).to.contain('Advanced limits');
-      expect(text).not.to.contain('agent_config');
-    } finally {
-      element.remove();
-    }
-  });
+  for (const page of ['Classic', 'Setup']) {
+    it(`only suggests editing limits and native results for editable flows on ${page}`, async () => {
+      const element = await renderDetail({
+        effective_limits: {},
+        agent_config: { native_result: true },
+        result_schema: null,
+      });
+      try {
+        await waitUntil(() => element.permissionsKnown);
+        if (page === 'Setup') {
+          setNewConsoleForTest(true);
+          element.onBeforeEnter({
+            params: { flowId: 'flow-1' },
+            search: '?tab=setup',
+          });
+        }
+        const text = (selector: string): string =>
+          element.shadowRoot
+            .querySelector(selector)
+            .textContent.replace(/\s+/g, ' ')
+            .trim();
+        const limits = '[data-run-limits]';
+        const warning = '[data-native-result-error]';
+        const expectReadOnly = (): void => {
+          expect(text(limits)).to.equal('None.');
+          expect(text(warning)).to.equal(
+            'Native results require a result schema with validation enabled.'
+          );
+        };
+        element.applyPermissions({
+          permissions: ['view_flows', 'execute_flows'],
+        });
+        await element.updateComplete;
+        expectReadOnly();
+
+        element.applyPermissions({ permissions: ['view_flows', 'edit_flows'] });
+        await element.updateComplete;
+        expect(text(limits))
+          .to.contain('Advanced limits')
+          .and.not.contain('agent_config');
+        expect(text(warning)).to.contain('Edit this flow');
+
+        element.flow = { ...element.flow, retired_at: '2026-01-01T00:00:00Z' };
+        await element.updateComplete;
+        expectReadOnly();
+      } finally {
+        element.remove();
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
 
   it('shows the effective run limits and marks the defaults', async () => {
     const element = await renderDetail({
@@ -1544,11 +1805,43 @@ describe('FlowView detail page language', () => {
   });
 });
 
-describe('FlowView production logging', () => {
-  function createElement(): FlowView {
-    return document.createElement('flow-view') as FlowView;
+async function mountPausedFlow(retired = false) {
+  localStorage.setItem('accessToken', 'inert');
+  invalidateApiCaches();
+  const flow = {
+    id: 'flow-1',
+    account_id: 'a',
+    name: 'Example flow',
+    agent_type: 'codex',
+    trigger_event_source: 'webhook',
+    revision: 4,
+    is_enabled: false,
+    retired_at: retired ? '2026-12-01T00:00:00Z' : null,
+    execution_stats: null,
+  };
+  const fetch = sinon.stub(window, 'fetch').callsFake(async (input) => {
+    const path = String(input);
+    if (path.endsWith('/auth/users/me'))
+      return Response.json({
+        id: 'member',
+        account_id: 'a',
+        permissions: ['view_flows', 'edit_flows'],
+      });
+    if (path.endsWith('/flows/flow-1')) return Response.json(flow);
+    return Response.json([]);
+  });
+  try {
+    const element = await fixture<FlowView>(
+      html`<flow-view flowId="flow-1"></flow-view>`
+    );
+    await waitUntil(() => element['flowReady'] && element['permissionsKnown']);
+    return element;
+  } finally {
+    fetch.restore();
   }
+}
 
+describe('FlowView production logging', () => {
   afterEach(() => {
     document.body.querySelectorAll('sl-alert').forEach((node) => node.remove());
     localStorage.clear();
@@ -1556,6 +1849,7 @@ describe('FlowView production logging', () => {
 
   it('confirms enablement in a toast and does not use console.log', async () => {
     localStorage.setItem('accessToken', 'test-access-token');
+    const element = await mountPausedFlow();
     const fetchStub = sinon.stub(window, 'fetch').resolves(
       new Response(JSON.stringify({ id: 'flow-1', is_enabled: true }), {
         status: 200,
@@ -1563,25 +1857,24 @@ describe('FlowView production logging', () => {
       })
     );
     const log = sinon.spy(console, 'log');
-    const element = createElement() as any;
-    element.flowId = 'flow-1';
-    element.flow = { name: 'Test', is_enabled: false };
 
     try {
       await element.toggleFlowEnabled();
       expect(log.called, 'no console.log').to.equal(false);
-      expect(element.flow.is_enabled).to.equal(true);
+      expect(element['flow'].is_enabled).to.equal(true);
       const alert = document.body.querySelector('sl-alert');
       expect(alert?.textContent).to.contain('Flow enabled successfully');
     } finally {
       log.restore();
       fetchStub.restore();
+      element.remove();
     }
   });
 
   it('toasts the server reason when enabling a flow fails', async () => {
     localStorage.setItem('accessToken', 'test-access-token');
     const alertStub = sinon.stub(window, 'alert');
+    const element = await mountPausedFlow();
     const fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input, init) => {
@@ -1601,19 +1894,17 @@ describe('FlowView production logging', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       });
-    const element = createElement() as any;
-    element.flowId = 'flow-1';
-    element.flow = { name: 'Test', is_enabled: false };
 
     try {
       await element.toggleFlowEnabled();
       expect(alertStub.called).to.equal(false);
-      expect(element.flow.is_enabled).to.equal(false);
+      expect(element['flow'].is_enabled).to.equal(false);
       const toast = document.body.querySelector('sl-alert');
       expect(toast?.textContent).to.contain('Schedule is invalid');
     } finally {
       alertStub.restore();
       fetchStub.restore();
+      element.remove();
     }
   });
 
@@ -2073,6 +2364,11 @@ describe('FlowView load failure', () => {
       const alert = root.querySelector('[data-flow-load-error]');
       expect(alert?.getAttribute('role')).to.equal('alert');
       expect(alert?.textContent).to.include('Could not load this flow');
+      expect(alert?.textContent).to.include(
+        'This flow is outside your access.'
+      );
+      expect(alert?.textContent).not.to.include('Flow not found');
+      expect(alert?.textContent).not.to.include('server could not be reached');
       const back = root.querySelector('sl-button[href="/console/flows"]');
       expect(back?.textContent).to.include('Back to flows');
 
@@ -2606,5 +2902,94 @@ describe('FlowView conversation start', () => {
     await element.startConversation();
     expect(open.called).to.equal(false);
     expect(navigate.called).to.equal(false);
+  });
+});
+
+describe('FlowView retirement', () => {
+  afterEach(() => {
+    sinon.restore();
+    invalidateApiCaches();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('says a retired flow is retired and offers Restore instead of Run, Pause or Edit', async () => {
+    const element = await mountPausedFlow(true);
+    try {
+      const banner = element.shadowRoot!.querySelector('[data-retired]');
+      expect(banner, 'retired banner').to.exist;
+      expect(banner!.textContent!.replace(/\s+/g, ' ')).to.contain(
+        'This flow is retired.'
+      );
+      const ids = element['getFlowActions']().map(
+        (action: { id: string; disabled?: boolean }) =>
+          action.disabled ? action.id + ':disabled' : action.id
+      );
+      expect(ids).to.deep.equal(['run-now:disabled', 'restore', 'delete']);
+    } finally {
+      element.remove();
+    }
+  });
+
+  it('restores through the endpoint with the loaded revision and stays paused', async () => {
+    const element = await mountPausedFlow(true);
+    const fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      const body = url.endsWith('/restore')
+        ? { id: 'flow-1', is_enabled: false, retired_at: null }
+        : {
+            id: 'flow-1',
+            name: 'Example flow',
+            is_enabled: false,
+            retired_at: null,
+            revision: 5,
+          };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    try {
+      await element['restoreFlow']();
+      const restore = fetchStub.args.find((args) =>
+        String(args[0]).endsWith('/flows/flow-1/restore')
+      )!;
+      expect(restore[1]!.method).to.equal('POST');
+      expect(JSON.parse(String(restore[1]!.body))).to.deep.equal({
+        config_revision: 4,
+      });
+      await waitUntil(() => element['flow'].revision === 5);
+      expect(element['flow'].retired_at).to.equal(null);
+      expect(element['flow'].is_enabled).to.equal(false);
+      await element.updateComplete;
+      expect(element.shadowRoot!.querySelector('[data-retired]')).to.equal(
+        null
+      );
+    } finally {
+      element.remove();
+    }
+  });
+});
+
+describe('Review setup route', () => {
+  afterEach(() => setNewConsoleForTest(false));
+
+  it('only takes over new flows without an explicit preset, in the new console', () => {
+    const view = document.createElement('flow-view') as FlowView;
+    for (const [search, flowId, on, setup] of [
+      ['?setup=reviews', undefined, true, true],
+      ['?setup=reviews&preset_id=preset', undefined, true, false],
+      ['?setup=reviews', 'existing', true, false],
+      ['', undefined, true, false],
+      ['?setup=reviews', undefined, false, false],
+    ] as const) {
+      setNewConsoleForTest(on);
+      view.onBeforeEnter({ params: { flowId }, search });
+      expect(view.handlesConsoleEntry).to.equal(setup);
+      const rendered = view.render() as { strings?: readonly string[] };
+      expect(
+        (rendered.strings ?? []).join('').includes('<review-setup>'),
+        `${search} ${flowId} ${on}`
+      ).to.equal(setup);
+    }
   });
 });

@@ -1,3 +1,9 @@
+import { keyed } from 'lit/directives/keyed.js';
+import './tracker-work';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
@@ -95,11 +101,19 @@ export class IssuesDependenciesView extends LitElement {
 
   private _pageSize = 10;
 
+  onAfterEnter(): void {
+    // The router reuses a leaf when only the tab or route parameters change.
+    if (this.workEnabled) this.requestUpdate();
+  }
+
+  @state() private workEnabled = currentConsoleSession()?.enabled ?? false;
   async connectedCallback() {
     super.connectedCallback();
   }
 
   async firstUpdated() {
+    this.workEnabled = (await consoleSessionReady())?.enabled ?? false;
+    if (!this.isConnected || this.workEnabled) return;
     await this._fetchProjects();
     this.parseUrlAndUpdateState();
     if (this._allProjects.length > 0 && !this._selectedProjectId) {
@@ -833,6 +847,19 @@ export class IssuesDependenciesView extends LitElement {
   ];
 
   render() {
+    if (this.workEnabled) {
+      const params = (
+        this as { location?: { params?: Record<string, string> } }
+      ).location?.params;
+      return keyed(
+        location.href,
+        html`<tracker-work
+          page="dependencies"
+          .tracker=${params?.trackerId ?? ''}
+          .issue=${params?.issueId ?? ''}
+        ></tracker-work>`
+      );
+    }
     const anchor = this._issues.find(
       (issue) => issue.id === this._expandedRowKey
     );
