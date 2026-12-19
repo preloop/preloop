@@ -147,6 +147,7 @@ from preloop.services.flow_delegation import (
     CallableFlowsError,
     validate_callable_flows,
 )
+from preloop.services.flow_preset_tools import track_preset_tool_update
 from preloop.services.host_exec import (
     HARNESS_FALLBACK_SERVER,
     NETWORK_UNAVAILABLE,
@@ -795,12 +796,9 @@ def _prepare_flow_create(
                 )
             flow_in.webhook_config = inherited_config
 
-        # Compute hashes of the preset's current prompt and tools
-        flow_in.source_prompt_hash = compute_content_hash(preset.prompt_template)
-        flow_in.source_tools_hash = compute_content_hash(preset.allowed_mcp_tools or [])
-        flow_in.prompt_customized = False
-        flow_in.tools_customized = False
-        flow_in.preset_update_available = False
+        from preloop.services.flow_presets_service import initialize_preset_tracking
+
+        initialize_preset_tracking(flow_in, preset)
 
     try:
         validate_stored_model_routing(db, flow_in.agent_config, current_user.account_id)
@@ -7014,6 +7012,7 @@ def prepare_flow_update(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     source_id = getattr(flow, "source_preset_id", None)
+    source_preset = None
     if isinstance(source_id, uuid.UUID):
         source_preset = crud_flow.get(db=db, id=source_id)
         agent_config = (
@@ -7144,14 +7143,7 @@ def prepare_flow_update(
                 # Clear update notification since they're making their own changes
                 flow_in.preset_update_available = False
 
-        # Check if tools are being changed
-        if flow_in.allowed_mcp_tools is not None:
-            new_tools_hash = compute_content_hash(flow_in.allowed_mcp_tools)
-            if new_tools_hash != flow.source_tools_hash:
-                # User is customizing the tools
-                flow_in.tools_customized = True
-                # Clear update notification since they're making their own changes
-                flow_in.preset_update_available = False
+        track_preset_tool_update(flow_in, flow, source_preset)
 
     _reject_invalid_native_result(
         flow_in.agent_config if flow_in.agent_config is not None else flow.agent_config,

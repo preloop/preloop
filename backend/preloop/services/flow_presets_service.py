@@ -23,6 +23,7 @@ from preloop.models.crud import crud_flow
 from preloop.models.db.session import get_session_factory
 from preloop.models.models.flow import Flow
 from preloop.flow_presets import FLOW_PRESETS
+from preloop.services.flow_preset_tools import initialize_preset_tools
 from preloop.utils.hashing import compute_content_hash
 
 _CLONE_EXCLUDE = {
@@ -153,6 +154,22 @@ def get_preset_by_name(name: str) -> Optional[dict]:
         if preset["name"] == name:
             return preset.copy()
     return None
+
+
+def initialize_preset_tracking(flow_in: schemas.FlowCreate, preset: Flow) -> None:
+    """Initialize tracking on a new draft from a validated source preset.
+
+    Args:
+        flow_in: Draft to stamp with the source hashes and customization flags.
+        preset: Source of the original template and tools.
+    """
+    flow_in.source_prompt_hash = compute_content_hash(preset.prompt_template)
+    # The wizard can edit the template before its first save.
+    flow_in.prompt_customized = (
+        compute_content_hash(flow_in.prompt_template) != flow_in.source_prompt_hash
+    )
+    initialize_preset_tools(flow_in, preset)
+    flow_in.preset_update_available = False
 
 
 def clone_preset_for_account(
