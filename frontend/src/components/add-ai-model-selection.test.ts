@@ -81,6 +81,71 @@ describe('Additional model choices', () => {
     return { target: { value } } as unknown as Event;
   }
 
+  describe('Classic manual fallback', () => {
+    function fallback(): AddAIModelModal {
+      const modal = new AddAIModelModal();
+      modal.attachShadow({ mode: 'open' });
+      modal['_currentModel'] = { provider_name: 'custom' };
+      expect(input(modal)).to.equal(null);
+      modal['_modelsFetchError'] = 'Listing unavailable';
+      expect(input(modal)?.value).to.equal('');
+      modal['_handleCustomModelInput'](change('manual'));
+      expect(input(modal)?.value).to.equal('manual');
+      modal['_isFetchingModels'] = true;
+      modal['_modelsFetchError'] = null;
+      return modal;
+    }
+
+    function input(modal: AddAIModelModal): HTMLInputElement | null {
+      return draw(modal).querySelector('[data-field="model_identifier"]');
+    }
+
+    it('keeps the ID editable through a stalled refresh', () => {
+      const modal = fallback();
+      expect(input(modal)?.value).to.equal('manual');
+      expect(input(modal)?.hasAttribute('disabled')).to.equal(false);
+      modal['_handleCustomModelInput'](change(''));
+      expect(input(modal)?.value).to.equal('');
+      modal['_handleCustomModelInput'](change('corrected'));
+      expect(input(modal)?.value).to.equal('corrected');
+      expect(draw(modal).querySelector('[multiple]')).to.equal(null);
+      expect(modal['_reviewModels']().extras).to.deep.equal([]);
+    });
+
+    it('keeps the ID after Save cancels discovery and fails', () => {
+      const modal = fallback();
+      const finish = modal['_beginSave']();
+      expect(modal['_isFetchingModels']).to.equal(false);
+      expect(input(modal)?.hasAttribute('disabled')).to.equal(true);
+      modal['_formError'] = 'Save failed';
+      finish();
+      expect(input(modal)?.value).to.equal('manual');
+      expect(input(modal)?.hasAttribute('disabled')).to.equal(false);
+      modal['_handleCustomModelInput'](change('corrected'));
+      expect(input(modal)?.value).to.equal('corrected');
+      const plan = modal['_reviewModels']();
+      expect(plan.primary).to.equal('corrected');
+      expect(plan.extras).to.deep.equal([]);
+    });
+
+    it('returns to the picker without selecting hidden extras', () => {
+      const modal = fallback();
+      modal['_isFetchingModels'] = false;
+      modal['_setModelSuggestions'](['manual', 'b', 'c']);
+      expect(input(modal)).to.equal(null);
+      const picker = draw(modal).querySelector<HTMLSelectElement>(
+        '[data-field="model_selection"]'
+      );
+      expect(picker?.value).to.equal('manual');
+      expect(modal['_reviewModels']().extras).to.deep.equal([]);
+      modal['_handleModelNameChange'](change('b'));
+      modal['_handleAdditionalModelsChange'](change(['c']));
+      draw(modal);
+      expect(picker?.value).to.equal('b');
+      expect(modal['_reviewModels']().extras).to.deep.equal(['c']);
+    });
+  });
+
   describe('Classic Save during model discovery', () => {
     function listed(): AddAIModelModal {
       const modal = draft(false, 'custom');
