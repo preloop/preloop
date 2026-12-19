@@ -1529,10 +1529,25 @@ def _attach_flow_stats(
         flows = visible
     if flows:
         if cost_visible is None:
-            cost_visible = can_view_execution_cost(db, current_user)
-        # Execution stats cover own flows only: the runs of a flow another
-        # account shares here (account hook H3) belong to that account.
-        flow_ids = [f.id for f in flows if f.account_id == current_user.account_id]
+            cost_visible = work_selection.holds_permission(
+                db, current_user, "view_cost"
+            )
+        owner = (
+            catalogue.owner_user_id if catalogue else own_work_user_id(db, current_user)
+        )
+        flow_ids = visible_run_flow_ids(flows, current_user.account_id, owner)
+        visible = set(flow_ids)
+        # Shared definitions keep the window marker for older list readers.
+        # Local definitions outside the creator scope carry no statistics.
+        for flow in flows:
+            _clear_flow_history(flow)
+        flows = [
+            flow
+            for flow in flows
+            if flow.account_id != current_user.account_id or flow.id in visible
+        ]
+        if not flows:
+            return
         stats = crud_flow_execution.get_execution_stats_for_flows(
             db,
             flow_ids,
@@ -1607,7 +1622,8 @@ def _attach_flow_stats(
             flow.execution_stats = stats_map.get(
                 flow.id,
                 {
-                    "total_execs": 0,
+                    # A missing aggregate means zero only for a queried flow.
+                    **({"total_execs": 0} if flow.id in visible else {}),
                     "running_execs": 0,
                     "last_seen_at": None,
                     "estimated_cost": None,

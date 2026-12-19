@@ -98,9 +98,10 @@ def test_flow_list_usage(
     )
     executions = flows.crud_flow_execution
     monkeypatch.setattr(executions, "get_execution_stats_for_flows", stats)
-    monkeypatch.setattr(
-        executions, "get_last_runs_for_flows", lambda *_: {str(measured.id): run}
-    )
+    latest = Mock(return_value={str(measured.id): run})
+    holds = Mock(wraps=executions.active_holds)
+    monkeypatch.setattr(executions, "get_last_runs_for_flows", latest)
+    monkeypatch.setattr(executions, "active_holds", holds)
     client = _reader(db_session, user)
     for path in ("/flows", "/flows/summary"):
         for window in (False, True):
@@ -116,6 +117,8 @@ def test_flow_list_usage(
             rows = {row["name"]: row["execution_stats"] for row in response.json()}
             assert set(rows) == {"Measured", "Empty", "Shared"}
             assert set(stats.call_args.args[1]) == {measured.id, empty.id}
+            assert latest.call_args.args[1] == stats.call_args.args[1]
+            assert holds.call_args.kwargs["flow_ids"] == stats.call_args.args[1]
             row = rows["Measured"]
             assert row["total_execs"] == 3 and row["last_run"] == run
             assert row["estimated_cost"] == (1.25 if allowed and lifetime else None)
@@ -130,20 +133,25 @@ def test_flow_list_usage(
             assert stats.call_args.kwargs["include_lifetime_usage"] == (
                 allowed and lifetime
             )
+            assert rows["Empty"]["total_execs"] == 0
+            assert "total_execs" not in rows["Shared"]
             for name in ("Empty", "Shared"):
-                assert rows[name]["total_execs"] == 0
                 assert rows[name]["token_usage"] is None
                 assert rows[name]["estimated_cost"] is None
                 assert rows[name]["unpriced_requests"] is None
                 if window:
+                    assert rows[name]["since"] == since.isoformat()
+                    assert rows[name]["runs"] == rows[name]["failed"] == 0
                     assert rows[name]["cost"] is None
                     assert rows[name]["window_unpriced_requests"] is None
+                else:
+                    assert "since" not in rows[name]
 
     selector = client.get("/flows/summary?sort=flow&limit=1")
     assert selector.headers["X-Total-Count"] == "3"
     assert selector.json()[0]["name"] == "Empty"
     assert selector.json()[0]["execution_stats"] is None
-    assert stats.call_count == 4
+    assert stats.call_count == latest.call_count == holds.call_count == 4
     if allowed:
         assert client.get("/flows/summary?sort=-cost&sort=tokens").status_code == 200
     else:
