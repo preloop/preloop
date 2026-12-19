@@ -25,6 +25,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
+import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import {
   ApiError,
@@ -142,6 +143,7 @@ export class PreloopDeployWizard extends LitElement {
   initialPath: OnboardingPath = 'choose';
 
   @property({ attribute: 'initial-usage' }) initialUsage: AgentUsage = 'both';
+  @property({ attribute: false }) focusNameOnOpen = false;
   @property({ attribute: false }) initialSet: ToolSet | null = null;
   @property({ attribute: false }) initialSetSlug = '';
   @property({ attribute: false }) initialSetId = '';
@@ -484,11 +486,17 @@ export class PreloopDeployWizard extends LitElement {
     const hide = (event: Event): void => {
       if (event.target === dialog) this.retireSetup();
     };
+    const cancelFocus = (): void => {
+      this.pendingFocus = undefined;
+    };
     window.addEventListener('pagehide', this.retireSetup);
+    dialog?.addEventListener('focusin', cancelFocus);
     dialog?.addEventListener('sl-request-close', confirmClose);
     dialog?.addEventListener('sl-hide', hide);
     this.releaseSetup = () => {
       active = false;
+      cancelFocus();
+      dialog?.removeEventListener('focusin', cancelFocus);
       releaseSession?.();
       releaseApi();
       window.removeEventListener('pagehide', this.retireSetup);
@@ -660,8 +668,38 @@ export class PreloopDeployWizard extends LitElement {
     }
   }
 
+  private pendingFocus?: 'name' | SlSelect;
+
+  private async focusCustomField(): Promise<void> {
+    // The name can arrive after the permission check. A set preview briefly
+    // disables the selector while its tool summary loads.
+    const pending = this.pendingFocus;
+    if (pending !== 'name' && this.catalogueLoading) return;
+    const field =
+      pending === 'name'
+        ? this.renderRoot.querySelector<HTMLElementTagNameMap['sl-input']>(
+            'sl-input[name="display_name"]'
+          )
+        : pending;
+    if (!field) return;
+    this.pendingFocus = undefined;
+    await field.updateComplete;
+    const dialog = this.closest('sl-dialog');
+    if (
+      field.isConnected &&
+      !field.disabled &&
+      dialog?.open &&
+      dialog.modal.isActive() &&
+      document.activeElement === document.body
+    )
+      field.focus();
+  }
+
   updated(changedProperties: Map<string, unknown>) {
     super.updated(changedProperties);
+    if (changedProperties.has('focusNameOnOpen') && this.focusNameOnOpen)
+      this.pendingFocus = 'name';
+    if (this.pendingFocus) void this.focusCustomField();
     if (changedProperties.has('initialPath')) {
       this.onboardingPath = this.savedOnboardingStep();
       if (this.initialPath === 'deploy') {
@@ -1905,7 +1943,16 @@ export class PreloopDeployWizard extends LitElement {
           .value=${this.assignedSet?.id ?? ''}
           placeholder=${this.customSet === null ? 'No direct assignment' : 'Choose a tool set'}
           ?disabled=${disabled}
-          @sl-change=${(event: Event) => this.selectCustomSet((event.target as HTMLSelectElement).value)}
+          @sl-change=${(event: Event) => {
+            const field = event.currentTarget as SlSelect;
+            this.selectCustomSet(field.value as string);
+            if (
+              this.initialPath === 'custom' &&
+              this.catalogueLoading &&
+              field.matches(':focus-within')
+            )
+              this.pendingFocus = field;
+          }}
         >
           <sl-option value="account">No direct assignment</sl-option>
           ${this.customSets.map((set) => html`<sl-option value=${set.id} ?disabled=${!set.enabled}>${set.name}${set.enabled ? '' : ' (disabled)'}</sl-option>`)}
