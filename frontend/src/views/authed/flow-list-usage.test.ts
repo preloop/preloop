@@ -431,7 +431,7 @@ describe('Flow list usage', () => {
       const saved = () =>
         readConsoleSnapshot<{ rows: { execution_stats: { runs: number } }[] }>(
           scope,
-          'flows-summary-v1:month'
+          'flows-summary-v2:month'
         );
       let release!: (response: Response) => void;
       page = () => new Promise((resolve) => (release = resolve));
@@ -575,10 +575,47 @@ describe('Flow list usage', () => {
         failed: 1,
       });
       expect(view.rows[0].unpricedRequests).not.to.exist;
+      expect(readConsoleSnapshot(scope, 'flows-summary-v1:month')).to.be.null;
+      const saved = readConsoleSnapshot(scope, 'flows-summary-v2:month');
+      expect(saved).to.exist;
+      expect(JSON.stringify(saved)).not.to.match(/cost|token_usage|unpriced/);
     } finally {
       release(reply([summary({ cost: 2, token_usage: usage })]));
     }
     await waitUntil(() => view.rows[0]?.cost === 2);
+  });
+
+  it('keeps current counts ahead of a later legacy write and clears both on refusal', async () => {
+    const scope = await getConsoleSnapshotScope(viewer);
+    const current = 'flows-summary-v2:month';
+    const old = 'flows-summary-v1:month';
+    writeConsoleSnapshot(scope, current, {
+      rows: [summary({ runs: 5 })],
+      total: 1,
+    });
+    const stale = {
+      rows: [summary({ cost: 9, token_usage: usage })],
+      total: 1,
+    };
+    writeConsoleSnapshot(scope, old, stale);
+    let release!: (response: Response) => void;
+    page = () => new Promise((resolve) => (release = resolve));
+    const view = await mount('Classic');
+    await waitUntil(() => !!release && view.rows.length === 1);
+    try {
+      expect(view.rows[0]).to.include({
+        runs: 5,
+        cost: null,
+        tokenUsage: null,
+      });
+      expect(readConsoleSnapshot(scope, old)).to.be.null;
+      writeConsoleSnapshot(scope, old, stale);
+    } finally {
+      release(reply({}, 403));
+    }
+    await waitUntil(() => !view.rows.length);
+    for (const key of [old, current])
+      expect(readConsoleSnapshot(scope, key)).to.be.null;
   });
 
   it('displays a measured zero for both fields without inventing missing usage', async () => {

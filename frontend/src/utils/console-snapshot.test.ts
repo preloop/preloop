@@ -4,6 +4,7 @@ import { invalidateApiCaches } from '../api';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
+  readMigratedSnapshot,
   removeConsoleSnapshot,
   removeConsoleSnapshots,
   writeConsoleSnapshot,
@@ -96,6 +97,37 @@ describe('console snapshots', () => {
       writeConsoleSnapshot(scope, 'flows', []);
       removeConsoleSnapshot(scope, 'flows');
       expect(readConsoleSnapshot(scope, 'flows')).to.equal(null);
+    } finally {
+      now.restore();
+    }
+  });
+
+  it('preserves snapshot age and rejects an obsolete scope when replacing a legacy entry', async () => {
+    const scope = await getConsoleSnapshotScope();
+    const now = sinon.stub(Date, 'now').returns(1_000_000_000);
+    const migrate = () =>
+      readMigratedSnapshot<{ count: number; cost?: number }>(
+        scope,
+        'current',
+        'legacy',
+        ({ count }) => ({ count })
+      );
+    try {
+      writeConsoleSnapshot(scope, 'legacy', { count: 4, cost: 9 });
+      now.returns(1_000_000_000 + 86_399_999);
+      expect(migrate()).to.deep.equal({ count: 4 });
+      expect(readConsoleSnapshot(scope, 'legacy')).to.be.null;
+      expect(readConsoleSnapshot(scope, 'current')).to.deep.equal({ count: 4 });
+      now.returns(1_000_000_000 + 86_400_001);
+      expect(migrate()).to.be.null;
+
+      profile.account_id = 'another-account';
+      invalidateApiCaches();
+      const next = await getConsoleSnapshotScope();
+      writeConsoleSnapshot(next, 'legacy', { count: 6 });
+      expect(migrate()).to.be.null;
+      expect(readConsoleSnapshot(next, 'legacy')).to.deep.equal({ count: 6 });
+      expect(readConsoleSnapshot(next, 'current')).to.be.null;
     } finally {
       now.restore();
     }
