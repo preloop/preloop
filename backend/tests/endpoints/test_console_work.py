@@ -240,12 +240,18 @@ def test_snapshot_excludes_later_arrivals(
     """A run that starts after as_of is in no count or page of that view."""
     first = _groups(client, "flow")
     as_of = first["as_of"]
-    _runs(db_session, run_seed["a"], 2, start=NOW + timedelta(minutes=5))
+    # _runs works backwards by one second, so both starts must follow as_of.
+    latest_start = datetime.fromisoformat(as_of) + timedelta(seconds=2)
+    _runs(db_session, run_seed["a"], 2, start=latest_start)
     db_session.commit()
     again = client.get("/api/v1/runs/count", params={"as_of": as_of}).json()
     assert again["matched"] == 18
     fresh = client.get("/api/v1/runs/count").json()
     assert fresh["matched"] >= 18
+    later = client.get(
+        "/api/v1/runs/count", params={"as_of": latest_start.isoformat()}
+    ).json()
+    assert later["matched"] == 20
 
 
 def test_member_scope_hides_other_members_flows(
