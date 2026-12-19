@@ -183,6 +183,16 @@ describe('Claude organization settings', () => {
     sinon.stub(navigator, 'clipboard').value({ writeText: write });
     const shadow = (await view()).shadowRoot!;
     expect(shadow.querySelectorAll('pre')).to.have.length(1);
+    const preview = shadow.querySelector('pre')!;
+    expect(preview.tabIndex).to.equal(0);
+    expect(getComputedStyle(preview).overflowY).to.equal('auto');
+    expect(getComputedStyle(preview).maxHeight).not.to.equal('none');
+    expect(preview.querySelector('.hljs-attr')).to.exist;
+    const guide = shadow.querySelector('.paste-guide')!;
+    expect(guide.querySelector('a')!.href).to.equal(
+      'https://claude.ai/admin-settings/claude-code'
+    );
+    expect(guide.textContent!.replace(/\s+/g, ' ')).to.include('click Manage');
     expect(shadow.textContent).not.to.include(syntheticKey);
     expect(shadow.textContent).to.include('Load plugins or other code (1)');
     shadow.querySelector<HTMLElement>('[data-show-key]')!.click();
@@ -754,6 +764,33 @@ describe('Claude organization settings', () => {
     expect(first.querySelector('form')).to.exist;
     expect(el.shadowRoot!.querySelector('sl-details.add-another')).to.equal(
       null
+    );
+  });
+
+  it('explains claimed seats and allows manual invitations without auto-invite', async () => {
+    seats = [
+      {
+        email: 'seat@example.com',
+        linked_user_id: null,
+        identity_state: 'claimed',
+        first_seen_at: row.created_at,
+        last_seen_at: row.updated_at,
+      },
+    ];
+    const el = await view();
+    const root = el.shadowRoot!.querySelector('claude-org-seats')!.shadowRoot!;
+    const invite = () => root.querySelector('tbody sl-button')!;
+    expect(invite().disabled).to.equal(true);
+    expect(root.querySelector('tbody')!.textContent).to.include(
+      'Invite claimed seats too'
+    );
+    const toggle = root.querySelector('.options sl-switch')!;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() => !invite().disabled);
+    expect(root.querySelector('sl-switch')!.checked).to.equal(false);
+    expect(root.querySelector('tbody')!.textContent).not.to.include(
+      'Invite claimed seats too'
     );
   });
 
