@@ -225,7 +225,7 @@ describe('Connect an agent', () => {
           'footer sl-button:not([type="submit"])'
         )!
         .click();
-      await wizard.updateComplete;
+      await waitUntil(() => !root.querySelector('tool-sets-panel'));
       expect(root.querySelector('tool-sets-panel')).to.be.null;
       preview('/sets/docs', true);
       select(root, 'Tool set', 'account');
