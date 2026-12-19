@@ -201,6 +201,112 @@ async function fillPerson(el: InvitePerson, role = 'Member'): Promise<void> {
   await el.updateComplete;
 }
 
+describe('invite-person workflow selection', () => {
+  const first = { id: 'first', name: 'First review' };
+  const chosen = { id: 'chosen', name: 'Change review' };
+  const draft = {
+    emails: '',
+    roleIds: ['r-exec'],
+    teamIds: [],
+    person: {
+      role: 'approver' as const,
+      workflowId: chosen.id,
+      toolSet: NO_TOOLS,
+    },
+  };
+  let el: InvitePerson;
+
+  beforeEach(async () => {
+    el = await fixture<InvitePerson>(html`<invite-person></invite-person>`);
+  });
+
+  function person(): void {
+    el['rolesEnforced'] = true;
+    el['roles'] = roles;
+    el['sets'] = [];
+    el['workflows'] = [first, chosen];
+  }
+
+  function expectSelection(id: string, label: string): void {
+    const select = root(el).querySelector('select')!;
+    expect(el['workflowId']).to.equal(id);
+    expect(select.value).to.equal(id);
+    expect(select.selectedOptions[0]?.label).to.equal(label);
+  }
+
+  it('shows the reviewed workflow on the first Person render', async () => {
+    person();
+    el['restoreChoices'](draft, []);
+    await el.updateComplete;
+    expect(root(el).querySelector('input[value="approver"]:checked')).to.exist;
+    expectSelection(chosen.id, chosen.name);
+  });
+
+  for (const via of ['Tools', 'Member']) {
+    it(`keeps an explicit workflow when returning via ${via}`, async () => {
+      person();
+      await el.updateComplete;
+      expect(root(el).querySelector('input[name="role"]:checked')).to.be.null;
+      const role = (value: string): HTMLInputElement =>
+        root(el).querySelector(`input[value="${value}"]`)!;
+      role('approver').click();
+      await el.updateComplete;
+      expectSelection('', 'Choose a workflow');
+      const select = root(el).querySelector('select')!;
+      select.value = chosen.id;
+      select.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      expectSelection(chosen.id, chosen.name);
+
+      if (via === 'Tools') el['step'] = 1;
+      else role('member').click();
+      await el.updateComplete;
+      expect(root(el).querySelector('select')).to.be.null;
+      if (via === 'Tools') el['step'] = 0;
+      else role('approver').click();
+      await el.updateComplete;
+      expectSelection(chosen.id, chosen.name);
+    });
+  }
+
+  it('tracks the ID as options arrive, move and disappear', async () => {
+    person();
+    el['restoreChoices'](draft, []);
+    el['workflows'] = [];
+    await el.updateComplete;
+    const select = root(el).querySelector('select')!;
+    expect(select.value).to.equal('');
+    el['workflows'] = [first, chosen];
+    await el.updateComplete;
+    expectSelection(chosen.id, chosen.name);
+    el['workflows'] = [chosen, first];
+    await el.updateComplete;
+    expectSelection(chosen.id, chosen.name);
+    el['workflows'] = [first];
+    await el.updateComplete;
+    expect(select.value).to.equal('');
+    expect(select.selectedOptions[0]?.label).to.equal('Choose a workflow');
+  });
+
+  for (const missing of ['role', 'workflow']) {
+    it(`requires review when the saved ${missing} is unavailable`, async () => {
+      person();
+      if (missing === 'workflow') el['workflows'] = [first];
+      el['restoreChoices'](
+        missing === 'role' ? { ...draft, roleIds: ['other'] } : draft,
+        []
+      );
+      await el.updateComplete;
+      expect(root(el).querySelector('[role="alert"]')?.textContent).to.contain(
+        'Access choices changed'
+      );
+      expect(root(el).querySelector('input[name="role"]:checked')).to.be.null;
+      expect(root(el).querySelector('select')).to.be.null;
+      expect(el['workflowId']).to.equal('');
+    });
+  }
+});
+
 describe('invite-person', () => {
   beforeEach(() => {
     setConsoleSession({
