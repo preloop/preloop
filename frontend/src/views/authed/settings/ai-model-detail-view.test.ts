@@ -1151,9 +1151,12 @@ describe('AIModelDetailView', () => {
     const element = (await fixture(
       html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
     )) as AIModelDetailView;
+    // The model can load before the profile enables the routing button.
     await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
+      () =>
+        !element['loading'] &&
+        element['editPermissions'].allows('edit_ai_models'),
+      'AI model or edit permission did not become available',
       { timeout: 5000 }
     );
 
