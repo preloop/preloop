@@ -1427,6 +1427,39 @@ describe('ApiUsageView', () => {
   });
 });
 
+describe('Gateway usage CSV guidance', () => {
+  it('keeps refusal lookup with the verified export and separate from captured search', () => {
+    const element = document.createElement('api-usage-view') as ApiUsageView;
+    const root = document.createElement('div');
+    render(element.render(), root);
+    expect(
+      root
+        .querySelector('.toolbar [data-export-usage]')
+        ?.hasAttribute('disabled')
+    ).to.be.true;
+    expect(root.textContent).not.to.include('gateway_request_id');
+
+    element['verified'] = true;
+    render(element.render(), root);
+    const guide = root.querySelector('.toolbar details.csv-guide')!;
+    expect(guide).to.exist;
+    expect(guide.textContent!.replace(/\s+/g, ' '))
+      .to.include('10,000 account requests')
+      .and.include('filters do not apply')
+      .and.include('X-Preloop-Gateway-Request-Id')
+      .and.include('gateway_request_id')
+      .and.include('403')
+      .and.include('Blank')
+      .and.include('store');
+    expect(root.querySelector('.usage-search')?.getAttribute('label')).to.equal(
+      'Search captured interactions'
+    );
+    element['selectedRange'] = 'all';
+    render(element.render(), root);
+    expect(guide.textContent).to.include('last 30 days for export');
+  });
+});
+
 describe('Provider policy refusal usage', () => {
   it('names a refusal distinctly from other request errors', () => {
     const element = document.createElement('api-usage-view') as any;
