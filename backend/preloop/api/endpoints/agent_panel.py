@@ -22,6 +22,7 @@ from preloop.models.crud import (
     action_receipt,
     agent_hold,
     contribution,
+    crud_flow_execution,
     flow_conversation,
     tool_sets,
 )
@@ -256,6 +257,7 @@ def conversation_events(
         or thread.flow_id != state["history_flow_id"]
     ):
         raise HTTPException(404, "Conversation unavailable.")
+    turns = flow_conversation.messages(db, thread.id, limit=200)
     messages = [
         PanelMessage(
             id=m.id,
@@ -265,8 +267,25 @@ def conversation_events(
             answer=m.answer,
             status=m.status,
         )
-        for m in flow_conversation.messages(db, thread.id, limit=200)
+        for m in turns
     ]
+    # A launch refusal has no runtime callback. A separate conversation read
+    # may already have marked the thread failed while leaving the turn pending.
+    # Project only the response, never reconcile or close holds on this GET.
+    failed_start = (
+        bool(turns)
+        and thread.state in {"starting", "failed"}
+        and not thread.end_requested
+        and not thread.stop_reason
+        and thread.execution_id is not None
+        and turns[-1].turn == thread.turns
+        and turns[-1].execution_id == thread.execution_id
+        and turns[-1].status == "pending"
+        and not turns[-1].answer
+        and crud_flow_execution.conversation_start_failed(db, thread)
+    )
+    if failed_start:
+        messages[-1].status = "failed"
     if messages:
         messages[-1].suggestion = _suggestion(db, current_user, state, messages[-1])
     now = datetime.now(UTC)
@@ -323,11 +342,13 @@ def conversation_events(
         else None,
         conversation_id=thread.id,
         session_id=f"thread-{thread.id}",
-        state=thread.state,
-        notice=thread.notice,
+        state="failed" if failed_start else thread.state,
+        notice="The agent could not start this turn."
+        if failed_start
+        else thread.notice,
         turns=thread.turns,
         max_turns=thread.max_turns,
-        idle_deadline=thread.idle_deadline,
+        idle_deadline=None if failed_start else thread.idle_deadline,
         pending_turn=any(m.status == "pending" for m in messages),
         messages=messages,
         holds=holds,

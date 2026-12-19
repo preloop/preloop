@@ -899,6 +899,40 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             query = query.filter(Flow.account_id == account_id)
         return query.first()
 
+    def conversation_start_failed(
+        self, db: Session, thread: models.FlowConversation
+    ) -> bool:
+        """Check the authorized owner's current launch without loading run content.
+
+        Preparation already sets the attempt id and requests launch. The hosted
+        runtime records its launch name before start and its reference afterwards.
+        """
+        run, flow = models.FlowExecution, models.Flow
+        event = run.trigger_event_details
+        query = (
+            db.query(run)
+            .join(flow, flow.id == run.flow_id)
+            .filter(
+                flow.account_id == thread.account_id,
+                flow.builtin_agent.is_(True),
+                run.flow_id == thread.flow_id,
+                run.id == thread.execution_id,
+                event["_conversation_id"].astext == str(thread.id),
+                event["_conversation_owner_user_id"].astext
+                == str(thread.owner_user_id),
+                event["_session_thread_id"].astext == str(thread.id),
+                run.status == "FAILED",
+                run.end_time.is_not(None),
+                run.runtime_launch_name.is_(None),
+                run.agent_session_reference.is_(None),
+                run.stop_requested_at.is_(None),
+                run.park_request_id.is_(None),
+            )
+        )
+        return (
+            self._private_execution(db, query).with_entities(run.id).first() is not None
+        )
+
     def conversation_page_executions(
         self, db: Session, rows: list[models.FlowConversation]
     ) -> dict[uuid.UUID, ConversationRun]:
