@@ -396,11 +396,15 @@ def test_reject_invalid_dispatch_identity() -> None:
         review_privacy.StrictDispatches(uuid4(), None)
 
 
-def test_classifier_does_not_get_review_context() -> None:
+@pytest.mark.parametrize("private", [False, True])
+def test_classifier_does_not_get_review_context(private: bool) -> None:
     from preloop.services import model_content_policy as policy
 
     m = model()
     service = gateway(m)
+    if private:
+        service.auth_context.api_key.context_data.clear()
+        service.private_review_pin = "a" * 64
     rule = SimpleNamespace(enabled=True, classifier_name=lambda: "external")
     with (
         patch.object(

@@ -45,6 +45,8 @@ flow from the preset) to use it.
 
 ## GitHub review triggers and progress
 
+### Custom criteria and managed reactions
+
 When the flow requires review publication and allows PR writes, Preloop
 manages progress for the standard reviewer. A saved copy marked as customized
 also qualifies if it still tracks its source preset and keeps the reviewer
@@ -56,6 +58,8 @@ it removes only the reaction it created. Missing reaction permissions do not
 prevent review. The model starts by reading the PR. Its PR update tool accepts
 review fields and a changed description. A progress notice cannot satisfy the
 review gate.
+
+### Title and description edits
 
 If you edit only the PR title or description, Preloop skips another review
 only when the saved prompt is **not marked as customized** and the same flow
