@@ -39,7 +39,14 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import '../../components/approval-readiness';
 import { formatCallDuration } from '../../utils/duration';
 import { parseUTCDate } from '../../utils/date';
-import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -1072,6 +1079,28 @@ export class PoliciesView extends LitElement {
     this._canManageAccount = hasPermission(permissions, 'manage_account');
   }
 
+  protected willUpdate(changed: PropertyValues): void {
+    // Check the final grants and focus before Shoelace disables its native button.
+    if (
+      changed.get('_canManagePolicies') === true &&
+      !this._canManagePolicies &&
+      this._canReadPolicies &&
+      !this._showGenerateDialog &&
+      this.shadowRoot?.activeElement?.matches('view-header #generate-policy')
+    ) {
+      this.focusPolicyHeading();
+    }
+  }
+
+  private focusPolicyHeading(): void {
+    const heading =
+      this.renderRoot.querySelector('h1') ??
+      this.renderRoot
+        .querySelector('view-header')
+        ?.shadowRoot?.querySelector('h1');
+    if (heading) focusConsoleHeading(heading);
+  }
+
   /** A profile change can retire the reader without another route entry. */
   private renewReader = (): void => {
     if (this.resolvingRules || !this.shell) return;
@@ -1483,12 +1512,7 @@ export class PoliciesView extends LitElement {
       if (this._canManagePolicies) {
         this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
       } else if (this._canReadPolicies) {
-        const heading =
-          this.renderRoot.querySelector('h1') ??
-          this.renderRoot
-            .querySelector('view-header')
-            ?.shadowRoot?.querySelector('h1');
-        if (heading) focusConsoleHeading(heading);
+        this.focusPolicyHeading();
       }
     }
   };
