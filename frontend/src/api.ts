@@ -8969,9 +8969,11 @@ export interface ClassifierStatusResponse {
   local_models: string[];
 }
 
-export async function getClassifierStatus(): Promise<ClassifierStatusResponse> {
+export async function getClassifierStatus(
+  options: { attention?: boolean } = {}
+): Promise<ClassifierStatusResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/policies/classifiers/status`
+    `${REST_API_PREFIX}/policies/classifiers/status${options.attention ? '?attention=true' : ''}`
   );
   if (!response.ok) {
     throw new Error('Failed to fetch classifier status');

@@ -183,7 +183,7 @@ export async function loadClassifierStatus(): Promise<
   AttentionClassifierStatus[]
 > {
   try {
-    const status = await getClassifierStatus();
+    const status = await getClassifierStatus({ attention: true });
     return Array.isArray(status?.classifiers) ? status.classifiers : [];
   } catch {
     return [];

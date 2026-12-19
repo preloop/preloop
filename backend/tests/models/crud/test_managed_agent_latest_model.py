@@ -237,3 +237,38 @@ def test_list_reads_latest_models_in_fixed_statements(
         return sum("api_usage" in statement for statement in statements)
 
     assert usage_reads(1) == usage_reads(5)
+
+
+def test_latest_session_scan_is_batched_by_owner() -> None:
+    """Long-lived agents must not repeat a timestamp scan for each run."""
+    from unittest.mock import Mock
+    from sqlalchemy.dialects import postgresql
+
+    from preloop.models.crud.managed_agent import (
+        _AgentSessionOwnership,
+        _latest_agent_models,
+    )
+    from preloop.models.gateway_usage import AGENT_GATEWAY_INDEX_PREDICATE
+
+    db = Mock(spec=Session)
+    db.execute.return_value = []
+    principal = ("claude_code", "owner")
+    _latest_agent_models(
+        db,
+        account_id=str(uuid4()),
+        principals=[principal],
+        ownership=_AgentSessionOwnership(
+            sessions_by_principal={principal: [uuid4() for _ in range(500)]},
+            known_principals=[principal],
+        ),
+        principal_rows={},
+    )
+    db.execute.assert_called_once()
+
+    sql = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
+    assert "LATERAL" not in sql
+    assert (
+        "DISTINCT ON (model_owned_sessions.owner_type, model_owned_sessions.owner_id)"
+        in sql
+    )
+    assert AGENT_GATEWAY_INDEX_PREDICATE in sql

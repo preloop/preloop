@@ -22,6 +22,7 @@ from sqlalchemy import (
     literal_column,
     or_,
     select,
+    text,
     true,
     tuple_,
     values,
@@ -32,7 +33,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
+from preloop.models.gateway_usage import (
+    AGENT_GATEWAY_INDEX_PREDICATE,
+    GATEWAY_USAGE_PURPOSES,
+)
 from preloop.utils.agent_kind import normalize_agent_kind
 from preloop.utils.agent_name import short_hostname
 
@@ -198,9 +202,8 @@ def _latest_agent_models(
     """Return the model of each agent's newest own call, in two statements.
 
     One rule for every read: the newest call the agent made itself, under its
-    principal or in a session it owns, whichever is newer. Each scope is one
-    index-backed ``LIMIT 1`` probe (a LATERAL per principal and per owned
-    session), so the statement count does not grow with the number of agents.
+    principal or in a session it owns, whichever is newer. Probe each base
+    principal once, then rank all owned sessions together by owner.
 
     Args:
         db: Active database session.
@@ -287,28 +290,34 @@ def _latest_agent_models(
         newer = []
         if owners <= newest.keys():
             newer.append(ApiUsage.timestamp > min(newest[key][0] for key in owners))
+        # A timestamp-ordered LIMIT per session can walk the account's
+        # history once for each empty run. Join the sessions as a set and
+        # keep only the newest qualifying row per owner, breaking ties by id.
+        owner = (owned.c.owner_type, owned.c.owner_id)
         session_latest = (
-            select(*_own_call_columns())
+            select(*owner, *_own_call_columns())
+            .select_from(
+                owned.join(
+                    ApiUsage, ApiUsage.runtime_session_id == owned.c.owned_session_id
+                )
+            )
             .where(
-                ApiUsage.runtime_session_id == owned.c.owned_session_id,
                 *_session_usage_filter(
                     account_id=account_id,
                     known_principals=ownership.known_principals,
                     start_date=start_date,
                     end_date=end_date,
                 ),
+                # The published partial index covers a superset of agent
+                # traffic. Keep the current purpose exclusions as well.
+                text(AGENT_GATEWAY_INDEX_PREDICATE),
                 _agent_traffic_condition(),
                 *newer,
             )
-            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
-            .limit(1)
-            .lateral("session_latest_own_call")
+            .distinct(*owner)
+            .order_by(*owner, ApiUsage.timestamp.desc(), ApiUsage.id.desc())
         )
-        for row in db.execute(
-            select(owned.c.owner_type, owned.c.owner_id, session_latest).select_from(
-                owned.join(session_latest, true())
-            )
-        ):
+        for row in db.execute(session_latest):
             offer((row.owner_type, row.owner_id), row, 1)
     return {key: (value[3], value[4]) for key, value in newest.items()}
 
@@ -818,8 +827,8 @@ def _session_usage_filter(
     return conditions
 
 
-def _subscription_columns() -> list[Any]:
-    """Sums of subscription-routed rows, as the Cost page computes them.
+def _subscription_rows(*owner: Any) -> Any:
+    """Project the numeric price once per subscription request.
 
     Subscription rows (``cost_source='subscription'``) record $0 marginal
     spend and carry ``meta_data.api_equivalent_cost``, an ESTIMATE of the
@@ -829,22 +838,35 @@ def _subscription_columns() -> list[Any]:
     """
     # Strict mode does not unwrap arrays; silent mode treats absent keys and
     # non-object metadata like the original JSON key lookup. The type filter
-    # yields SQL NULL for every nonnumeric price, so count and sum can use the
-    # same expression without a separate coverage CASE and third extraction.
+    # yields SQL NULL for every nonnumeric price. OFFSET 0 prevents PostgreSQL
+    # from flattening this projection and extracting large JSON metadata
+    # twice, once for coverage and again for the sum.
     equivalent = func.jsonb_path_query_first(
         ApiUsage.meta_data,
         cast('strict $.api_equivalent_cost ? (@.type() == "number")', JSONPATH),
         literal_column("'{}'::jsonb", JSONB),
         True,
     )
+    return select(
+        *owner,
+        ApiUsage.prompt_tokens,
+        ApiUsage.completion_tokens,
+        ApiUsage.total_tokens,
+        ApiUsage.estimated_cost,
+        equivalent.label("equivalent"),
+    ).offset(literal_column("0"))
+
+
+def _subscription_columns(rows: Any) -> list[Any]:
+    """Sum a projected subscription scope, counting zero prices as covered."""
     return [
-        func.count(ApiUsage.id).label("sub_requests"),
-        func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("sub_prompt"),
-        func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label("sub_completion"),
-        func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("sub_total"),
-        func.count(equivalent).label("sub_covered"),
+        func.count().label("sub_requests"),
+        func.coalesce(func.sum(rows.c.prompt_tokens), 0).label("sub_prompt"),
+        func.coalesce(func.sum(rows.c.completion_tokens), 0).label("sub_completion"),
+        func.coalesce(func.sum(rows.c.total_tokens), 0).label("sub_total"),
+        func.count(rows.c.equivalent).label("sub_covered"),
         func.coalesce(
-            func.sum(cast(equivalent, Float)),
+            func.sum(cast(rows.c.equivalent, Float)),
             0.0,
         ).label("sub_equivalent"),
     ]
@@ -1227,25 +1249,46 @@ def _usage_aggregates_for_principals(
         .where(*_principal_usage_filter())
         .lateral("principal_usage_totals")
     )
-    covered = (
-        select(_covered_null_cost_column())
-        .where(
-            *_principal_usage_filter(),
-            ApiUsage.cost_source == literal_column("'subscription'"),
-            ApiUsage.estimated_cost.is_(None),
-            ApiUsage.total_tokens > 0,
+    # Detailed reads already visit every subscription row for the estimate.
+    # Count covered NULL costs in that pass. The list needs only those rows
+    # and must never read the pricing metadata.
+    subscription_filters = [
+        *_principal_usage_filter(),
+        ApiUsage.cost_source == literal_column("'subscription'"),
+    ]
+    if include_subscription_usage:
+        priced = (
+            _subscription_rows()
+            .where(*subscription_filters)
+            .correlate(principal_rows)
+            .subquery()
         )
-        .lateral("principal_covered_null_cost")
-    )
+        subscription = select(
+            *_subscription_columns(priced),
+            func.count()
+            .filter(priced.c.estimated_cost.is_(None), priced.c.total_tokens > 0)
+            .label("covered_null_cost"),
+        ).lateral("principal_subscription_totals")
+    else:
+        subscription = (
+            select(_covered_null_cost_column())
+            .where(
+                *subscription_filters,
+                ApiUsage.estimated_cost.is_(None),
+                ApiUsage.total_tokens > 0,
+            )
+            .lateral("principal_covered_null_cost")
+        )
     usage_query = select(
         principal_rows.c.principal_type,
         principal_rows.c.principal_id,
         totals,
-        (totals.c.null_cost_requests - covered.c.covered_null_cost).label(
+        subscription,
+        (totals.c.null_cost_requests - subscription.c.covered_null_cost).label(
             "unpriced_requests"
         ),
     )
-    usage_from = principal_rows.join(totals, true()).join(covered, true())
+    usage_from = principal_rows.join(totals, true()).join(subscription, true())
     if include_latest_model:
         # Recency includes internal calls; the model comes from the agent's own calls.
         latest = (
@@ -1266,18 +1309,6 @@ def _usage_aggregates_for_principals(
         )
         usage_query = usage_query.add_columns(latest, own_call)
         usage_from = usage_from.outerjoin(latest, true()).outerjoin(own_call, true())
-    # Detailed readers include the API-equivalent price of subscription traffic.
-    if include_subscription_usage:
-        subscription = (
-            select(*_subscription_columns())
-            .where(
-                *_principal_usage_filter(),
-                ApiUsage.cost_source == literal_column("'subscription'"),
-            )
-            .lateral("principal_subscription_totals")
-        )
-        usage_query = usage_query.add_columns(subscription)
-        usage_from = usage_from.join(subscription, true())
     usage_rows = db.execute(usage_query.select_from(usage_from)).all()
     own_calls: dict[tuple[str, str], Any] = {}
     for row in usage_rows:
@@ -1339,8 +1370,8 @@ def _usage_aggregates_for_principals(
             ):
                 results[key]["last_request_at"] = row.last_request_at
         if include_subscription_usage:
-            for row in db.execute(
-                select(owned.c.owner_type, owned.c.owner_id, *_subscription_columns())
+            session_prices = (
+                _subscription_rows(owned.c.owner_type, owned.c.owner_id)
                 .select_from(
                     owned.join(
                         ApiUsage,
@@ -1356,7 +1387,11 @@ def _usage_aggregates_for_principals(
                     ),
                     ApiUsage.cost_source == literal_column("'subscription'"),
                 )
-                .group_by(owned.c.owner_type, owned.c.owner_id)
+                .subquery()
+            )
+            owner = (session_prices.c.owner_type, session_prices.c.owner_id)
+            for row in db.execute(
+                select(*owner, *_subscription_columns(session_prices)).group_by(*owner)
             ).all():
                 key = (row.owner_type, row.owner_id)
                 if key in results:

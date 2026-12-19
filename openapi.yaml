@@ -45919,8 +45919,20 @@ paths:
 
         Reads decision audit rows'' detector summaries (metadata only) from the
 
-        last day; calls no model.'
+        last day by default. Attention needs only the last hour. Calls no model.'
       operationId: get_classifier_status_api_v1_policies_classifiers_status_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: attention
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Limit activity and latency to the last hour for Attention.
+          default: false
+          title: Attention
+        description: Limit activity and latency to the last hour for Attention.
       responses:
         '200':
           description: Successful Response
@@ -45928,14 +45940,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClassifierStatusResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/tools/registry/directory:
     get:

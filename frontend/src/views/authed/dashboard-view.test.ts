@@ -4554,6 +4554,16 @@ describe('DashboardView', () => {
       return element;
     }
 
+    it('skips hidden Inventory breakdowns on Home load and refresh', async () => {
+      mePermissions = ['manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await mountHome();
+      await element['refreshUsageBreakdown'](element['getGatewayStartDate']());
+      const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+      expect(urls.some((url) => url.includes('breakdown=agents'))).to.be.false;
+      expect(urls.some((url) => url.includes('breakdown=flows'))).to.be.false;
+    });
+
     it('keeps other Home steps when the budget list is forbidden', async () => {
       mePermissions = ['manage_agents', 'manage_budgets'];
       homeSession(mePermissions);

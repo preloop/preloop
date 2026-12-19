@@ -614,9 +614,27 @@ def test_model_page_excludes_private_sessions(
     assert page["total"] == 1 and not page["has_more"]
     assert [str(item["id"]) for item in page["items"]] == [str(shared.id)]
     assert crud_runtime_session.count_active_sessions(db, account_id=account_id) == 1
-    assert crud_runtime_session.count_active_sessions_by_model(
-        db, account_id=account_id, ai_model_ids=[str(host.ai_model_id)]
-    ) == {str(host.ai_model_id): 1}
+
+    def counts() -> dict[str, int]:
+        return crud_runtime_session.count_active_sessions_by_model(
+            db, account_id=account_id, ai_model_ids=[str(host.ai_model_id)]
+        )
+
+    assert counts() == {str(host.ai_model_id): 1}
+    # Even an ordinary execution can inherit a private parent's veto.
+    # A cycle on the other lineage edge must not loop or grant visibility.
+    crud_runtime_session.update(
+        db,
+        db_obj=shared,
+        obj_in={"parent_session_id": private.id, "root_session_id": shared.id},
+    )
+
+    assert counts() == {}
+    # Only the canonical private binding is eligible for the owner exception.
+    with patch.object(
+        agent_settings, "history_owner", return_value=(test_user.id, host.id)
+    ):
+        assert counts() == {str(host.ai_model_id): 1}
 
 
 def test_page_recovers_terminal_states(

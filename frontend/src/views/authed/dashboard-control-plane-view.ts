@@ -4130,6 +4130,9 @@ export class DashboardView extends AuthedElement {
     gatewayStartDate: string,
     range: string = this.gatewayTimeRange
   ): Promise<void> {
+    // Home embeds only Next steps. None of its guide inputs use the
+    // Inventory or top-model breakdowns, including on background refresh.
+    if (this.briefing && this.stepsOnly) return;
     await Promise.all([
       this.fetchGatewayBreakdown(gatewayStartDate, range),
       this.fetchModelUsage(gatewayStartDate, range),

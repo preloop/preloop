@@ -1162,5 +1162,5 @@ def test_subscription_numeric_filter_preserves_metadata_types_and_attribution(
     assert result["estimated_cost"] == pytest.approx(0.16)
     assert len(statements) == 2
     for statement, _ in statements:
-        assert statement.count("jsonb_path_query_first(") == 2
+        assert statement.count("jsonb_path_query_first(") == 1
         assert "jsonb_typeof(" not in statement
