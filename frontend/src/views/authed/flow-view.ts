@@ -1044,10 +1044,13 @@ export class FlowView extends LitElement {
       this.checkingDraft = undefined;
       this.inert = false;
     }
+    // A reattached detail needs a fresh read before its actions can run.
+    this.initialized = false;
+    this.permissionsKnown = false;
+    this.canEditFlows = this.canCreateFlows = false;
+    this.canRunFlows = this.canDeleteFlows = false;
     if (this.isEditing || (this.isNew && !isNewConsole())) {
-      this.initialized = false;
-      this.permissionsKnown = this.flowReady = false;
-      this.canEditFlows = this.canCreateFlows = false;
+      this.flowReady = false;
       this.resetEdit();
       this.flow = { name: '', agent_type: 'codex' };
     }
@@ -1075,7 +1078,7 @@ export class FlowView extends LitElement {
           this.detailAction.reader = profile;
         else this.dismissAction(true);
       }
-      this.reconcileClassic(profile);
+      this.reconcileFlowReader(profile);
       if (this.verificationRead) this.verificationRead.reader ??= profile;
       if (!this.costPermitted()) this.withdrawCost();
       else this.requestUpdate();
@@ -1117,8 +1120,12 @@ export class FlowView extends LitElement {
     this.canDeleteFlows = hasPermission(permissions, 'delete_flows');
     this.canEditFlows =
       hasPermission(permissions, 'view_flows') &&
-      hasPermission(permissions, 'edit_flows');
-    this.canCreateFlows = hasPermission(permissions, 'create_flows');
+      hasPermission(permissions, 'edit_flows') &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, 'edit_flows');
+    this.canCreateFlows =
+      hasPermission(permissions, 'create_flows') &&
+      hasPermission(profile.permissions, 'create_flows');
   }
 
   private sameFlowReader(before: UserProfile, profile: UserProfile): boolean {
@@ -1141,14 +1148,14 @@ export class FlowView extends LitElement {
     );
   }
 
-  /** Classic details without verification also survive a scope replacement. */
-  private reconcileClassic(profile: UserProfile): void {
+  /** Recheck a retained read even when the frame keeps the same cache. */
+  private reconcileFlowReader(profile: UserProfile): void {
     const read = this.verificationRead;
+    const cache = currentConsoleSession()?.cache;
     if (
       !read?.reader ||
-      isNewConsole() ||
-      (this.sessionBoundFlow &&
-        (read.cache || this.costScope || currentConsoleSession()))
+      this.checkingDraft ||
+      (this.sessionBoundFlow && (read.cache?.disposed || read.cache !== cache))
     )
       return;
     const before = read.reader;
@@ -1164,19 +1171,28 @@ export class FlowView extends LitElement {
       return;
     }
     const editing = this.isEditing || this.isNew;
-    const permitted = hasPermission(
-      profile.permissions,
-      this.isNew ? 'create_flows' : 'edit_flows'
-    );
-    if (editing && (!permitted || !this.sameDraftAccess(before, profile))) {
-      const readOnly = !this.isNew && !permitted;
-      this.discardFlow(readOnly);
-      if (readOnly) this.applyPermissions(profile);
+    const sameAccess = this.sameDraftAccess(before, profile);
+    const editDenied = this.permissionsKnown && !this.canEditFlows;
+    this.applyPermissions(profile);
+    const permitted = this.isNew ? this.canCreateFlows : this.canEditFlows;
+    if (this.isEditing && !this.isNew && editDenied && permitted) {
+      // Start over from the server. Never restore the withdrawn draft.
+      void this.loadFlowData();
       return;
     }
-    read.reader = profile;
-    read.cache = currentConsoleSession()?.cache;
-    this.applyPermissions(profile);
+    if (editing && (!permitted || !sameAccess)) {
+      const readOnly = !this.isNew && !permitted;
+      this.discardFlow(readOnly);
+      if (readOnly) {
+        this.applyPermissions(profile);
+        this.verificationRead = { ...read, reader: profile, confirmed: false };
+      }
+      return;
+    }
+    // A later grant must not revive controls from before its withdrawal.
+    if (read.cache !== cache || !sameAccess)
+      this.verificationRead = { ...read, reader: profile, cache };
+    else read.reader = profile;
   }
 
   private readPermissions(): void {
@@ -1857,14 +1873,14 @@ export class FlowView extends LitElement {
       },
       {
         onRun: () => current() && void this.testRun(),
-        onToggleEnabled: () => void this.toggleFlowEnabled(),
+        onToggleEnabled: () => current() && void this.toggleFlowEnabled(),
         onDelete: () => current() && void this.deleteFlow(),
         // Retirement is part of the new console. A flow already retired
         // can be restored from either frame, so nobody is stuck with it.
         onRetire: isNewConsole()
           ? () => current() && void this.retireFlow()
           : undefined,
-        onRestore: () => void this.restoreFlow(),
+        onRestore: () => current() && void this.restoreFlow(),
       }
     );
   }
@@ -2151,32 +2167,33 @@ export class FlowView extends LitElement {
       action.isCurrent() &&
       !this.flow.retired_at
     )
-      await this.applyLifecycle(action);
+      await this.applyLifecycle(action, 'retire');
     if (this.detailAction === action) this.dismissAction();
   }
 
   /** Restore a retired flow. It comes back paused and needs its own Resume. */
   private async restoreFlow(): Promise<void> {
-    if (!this.flowId || !this.flow?.retired_at) return;
-    await this.applyLifecycle('restore');
+    if (!this.flow?.retired_at) return;
+    const action = this.beginAction('edit_flows');
+    if (!action) return;
+    await this.applyLifecycle(action, 'restore');
+    if (this.detailAction === action) this.dismissAction();
   }
 
   private async applyLifecycle(
-    action: DetailAction | 'restore'
+    action: DetailAction,
+    operation: 'retire' | 'restore'
   ): Promise<void> {
-    const id = this.flowId;
-    if (!id) return;
-    const retiring = action !== 'restore';
-    const current = retiring ? action.isCurrent : () => id === this.flowId;
+    const retiring = operation === 'retire';
+    const { id, isCurrent: current } = action;
     try {
       const { retireFlow, restoreFlow } = await import('../../run-groups-api');
       if (!current()) return;
-      const result = retiring
-        ? await retireFlow(action.id, action.revision ?? null, {
-            isCurrent: current,
-            noReplay: true,
-          })
-        : await restoreFlow(id, this.flow.revision ?? null);
+      const change = retiring ? retireFlow : restoreFlow;
+      const result = await change(id, action.revision ?? null, {
+        isCurrent: current,
+        noReplay: true,
+      });
       if (!current()) return;
       this.flow = {
         ...this.flow,
@@ -2484,6 +2501,18 @@ export class FlowView extends LitElement {
     };
   }
 
+  /** A child may outlive this read while its save or conflict reload settles. */
+  private reviewAccess(): (atSubmit?: boolean) => boolean {
+    const read = this.verificationRead;
+    const revision = this.flow.revision;
+    return (atSubmit = false) =>
+      read === this.verificationRead &&
+      revision === this.flow.revision &&
+      !this.isNew &&
+      (!atSubmit || this.actionProfileReady()) &&
+      this.canWriteFlow();
+  }
+
   /** "Post review on the pull request", for read-only review flows only. */
   private renderPlatformReviewCard() {
     if (!this.isCiOnlyReview) {
@@ -2492,6 +2521,7 @@ export class FlowView extends LitElement {
     return html`<flow-platform-review-card
       .flow=${this.flow}
       .editable=${this.canEditFlows}
+      .checkAccess=${this.reviewAccess()}
       @flow-updated=${(e: CustomEvent) => {
         this.applyConfiguration(e.detail.flow);
       }}
@@ -2820,6 +2850,7 @@ export class FlowView extends LitElement {
         this.canEditFlows
           ? html`<flow-review-grant
               .flowId=${this.flowId}
+              .checkAccess=${this.reviewAccess()}
               .loadFlows=${this.isEditing ? this.loadEditorFlows : getAllFlowSummaries}
             ></flow-review-grant>`
           : nothing
@@ -3715,6 +3746,7 @@ export class FlowView extends LitElement {
     const flowId = this.flowId;
     if (!flowId) return;
     if (this.editStep !== 2 || this.editSaving) return;
+    if (!this.actionProfileReady() || !this.canWriteFlow()) return;
     if (this.editStale) {
       this.editRead?.abort();
       const controller = (this.editRead = new AbortController());
@@ -3751,8 +3783,15 @@ export class FlowView extends LitElement {
   /** Step 2 → 3: the conditional save, then read the revision back. */
   private async saveEdit(): Promise<void> {
     const flowId = this.flowId;
-    if (!flowId || !this.editDraft || !this.canSaveEdit) return;
-    const session = currentConsoleSession();
+    if (
+      !flowId ||
+      !this.editDraft ||
+      !this.canSaveEdit ||
+      !this.actionProfileReady() ||
+      !this.canWriteFlow()
+    )
+      return;
+    const read = this.verificationRead;
     const draft = this.editDraft;
     const revision = this.editBaseRevision;
     if (revision == null) return;
@@ -3768,7 +3807,8 @@ export class FlowView extends LitElement {
       );
       if (
         controller.signal.aborted ||
-        session !== currentConsoleSession() ||
+        read !== this.verificationRead ||
+        !this.canWriteFlow() ||
         this.editStep !== 2 ||
         this.editDraft !== draft
       )
@@ -3784,8 +3824,9 @@ export class FlowView extends LitElement {
       }
       const saved = await updateFlow(flowId, draft, {
         revision,
+        noReplay: true,
       });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !this.canWriteFlow()) return;
       this.editMarkSaved?.();
       currentConsoleSession()?.cache.invalidate('flow', 'flows');
       // Only the conditional PUT receipt identifies our write. A subsequent
@@ -3797,7 +3838,7 @@ export class FlowView extends LitElement {
         this.shadowRoot?.querySelector<HTMLElement>('.edit-step-title')?.focus()
       );
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !this.canWriteFlow()) return;
       this.editReview = null;
       if (error instanceof FlowRevisionConflictError) this.editStale = true;
       else
@@ -3853,6 +3894,9 @@ export class FlowView extends LitElement {
     )
       return this.renderEditDenied();
     const step = this.editStep;
+    const draft = this.editDraft;
+    const currentReview = () =>
+      this.editStep === 2 && this.editDraft === draft && !this.editSaving;
     const flowHref = `/console/flows/${encodeURIComponent(this.flowId || '')}`;
     return html`<div class="flow-page flow-edit">
       <header class="flow-head">
@@ -3881,12 +3925,13 @@ export class FlowView extends LitElement {
                 ?stale=${this.editStale}
                 error=${this.editError}
                 flowName=${this.flow.name || 'This flow'}
-                @flow-compare-again=${() => void this.compareEdit()}
+                @flow-compare-again=${() => currentReview() && void this.compareEdit()}
               ></flow-edit-review>
               <footer class="edit-foot">
                 <sl-button
                   ?disabled=${this.editSaving}
                   @click=${() => {
+                    if (!currentReview()) return;
                     this.editRead?.abort();
                     this.editStep = 1;
                     void this.updateComplete.then(() =>
@@ -3905,7 +3950,7 @@ export class FlowView extends LitElement {
                   data-testid="edit-save"
                   ?disabled=${!this.canSaveEdit}
                   ?loading=${this.editSaving}
-                  @click=${() => void this.saveEdit()}
+                  @click=${() => currentReview() && void this.saveEdit()}
                   >Save changes</sl-button
                 >
               </footer>
@@ -4936,8 +4981,10 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     }
   }
 
-  async toggleFlowEnabled() {
-    if (!this.flowId) return;
+  async toggleFlowEnabled(): Promise<void> {
+    if (this.flow.retired_at) return;
+    const action = this.beginAction('edit_flows');
+    if (!action) return;
 
     try {
       // Toggle the enabled state
@@ -4945,9 +4992,14 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
 
       // Update the flow on the backend; use the response so computed
       // fields (e.g. schedule_state for scheduled flows) stay fresh.
-      const updated = await updateFlow(this.flowId, {
-        is_enabled: newEnabledState,
-      });
+      const updated = await updateFlow(
+        action.id,
+        {
+          is_enabled: newEnabledState,
+        },
+        { revision: action.revision, noReplay: true }
+      );
+      if (!action.isCurrent()) return;
 
       // Update local state
       this.applyConfiguration({
@@ -4963,12 +5015,15 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         'success'
       );
     } catch (error) {
+      if (!action.isCurrent()) return;
       console.error('Failed to toggle flow enabled state:', error);
       const detail = readableError(
         error,
         'Failed to update flow. Please try again.'
       );
       showToast(detail, 'danger');
+    } finally {
+      if (this.detailAction === action) this.dismissAction();
     }
   }
 
@@ -5219,22 +5274,31 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   /** A submit can arrive before Lit removes the old controls. Never queue it. */
-  private canSubmitClassic(event: CustomEvent): boolean {
+  private canSubmitForm(event: CustomEvent): boolean {
     const profile = currentUserProfile();
-    const read = this.verificationRead;
-    const session = currentConsoleSession();
     if (!this.flowLogin || this.flowLogin !== getConsoleReaderIdentity()) {
       this.discardFlow();
       return false;
     }
     if (!profile) {
       const form = event.target as { formError?: string };
-      form.formError =
-        'Nothing was sent. Try saving again after the access check.';
+      form.formError = 'Nothing was sent. Try again after the access check.';
       void getUserProfile().catch(() => null);
       return false;
     }
+    return (this.isNew || this.isEditing) && this.canWriteFlow();
+  }
+
+  /** Check the live reader even when Lit has not removed the old control yet. */
+  private canWriteFlow(): boolean {
+    const profile = currentUserProfile();
+    const read = this.verificationRead;
+    const session = currentConsoleSession();
     return (
+      this.isConnected &&
+      !!profile &&
+      !!this.flowLogin &&
+      this.flowLogin === getConsoleReaderIdentity() &&
       this.flowReady &&
       this.permissionsKnown &&
       !this.loadError &&
@@ -5250,13 +5314,12 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         ? this.canCreateFlows &&
           hasPermission(session?.permissions, 'create_flows') &&
           hasPermission(profile.permissions, 'create_flows')
-        : this.isEditing &&
-          this.canEditFlows &&
+        : this.canEditFlows &&
+          (!this.isEditing || !this.flow.retired_at) &&
           read.confirmed &&
           this.flow.id === read.id &&
           (!this.flow.account_id ||
             this.flow.account_id === profile.account_id) &&
-          !this.flow.retired_at &&
           hasPermission(session?.permissions, 'view_flows') &&
           hasPermission(session?.permissions, 'edit_flows') &&
           hasPermission(profile.permissions, 'view_flows') &&
@@ -5288,11 +5351,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
           @flow-submit=${(e: CustomEvent) => {
             // Hand the save back so the form's button stays busy until the
             // request settles; a double click must not create two flows.
-            if (
-              !current(e) ||
-              this.editSaving ||
-              (!editable && !this.canSubmitClassic(e))
-            )
+            if (!current(e) || this.editSaving || !this.canSubmitForm(e))
               return;
             const save = this.saveFlowFromForm(e);
             e.detail.waitUntil?.(save);

@@ -3158,7 +3158,9 @@ export class PreloopFlowForm extends LitElement {
           !signal.aborted &&
           !this.newEditor &&
           !this.formError &&
-          outcomes.every((result) => result.status === 'fulfilled')
+          outcomes.every(
+            (result) => result.status === 'fulfilled' && result.value !== false
+          )
         )
           this.markSaved(submittedSnapshot);
       }
