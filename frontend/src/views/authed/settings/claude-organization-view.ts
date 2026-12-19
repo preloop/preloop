@@ -1,6 +1,8 @@
 import '../../../components/claude-org-seats';
 import {
   deliveryOptions,
+  settingsPreview,
+  pasteGuide,
   deliveryPreview,
   deviceTable,
 } from './claude-org-delivery';
@@ -37,8 +39,6 @@ import type {
 } from '../../../services/claude-org-api';
 
 const ADMIN_ONLY = 'Only account admins can manage Claude organizations.';
-/** Where the admin pastes the JSON; the same path Extension enforcement names. */
-const CLAUDE_ADMIN_URL = 'https://claude.ai/admin-settings/claude-code';
 const BAD_ORG_ID =
   'Enter the organization UUID, for example 1b2c3d4e-0000-4000-8000-000000000000. You can paste the claude.ai admin URL or the Organization line from Claude Code /status.';
 
@@ -708,7 +708,7 @@ export class ClaudeOrganizationView extends LitElement {
           >Copy</sl-button
         >
       </div>
-      <pre data-block=${block}><code>${text}</code></pre>
+      ${settingsPreview(block, label, text)}
     </div>`;
   }
 
@@ -733,7 +733,7 @@ export class ClaudeOrganizationView extends LitElement {
           >Copy</sl-button
         >
       </div>
-      <pre data-block="hooks"><code>${hooks}</code></pre>
+      ${settingsPreview('hooks', 'Approval hooks', hooks)}
     </sl-details>`;
   }
 
@@ -749,14 +749,6 @@ export class ClaudeOrganizationView extends LitElement {
     ) {
       return html`<section class="settings" aria-label="Managed settings">
         ${this.renderStepHead(2, 'Choose what to deliver, then paste one block')}
-        <p>
-          As an organization owner, open
-          <a href=${CLAUDE_ADMIN_URL} target="_blank" rel="noopener"
-            >Claude Code › Managed settings</a
-          >
-          in claude.ai. This block replaces the whole configuration. Merge any
-          keys you added yourself before saving.
-        </p>
         ${deliveryOptions(connection, (changes) => void this.saveChoices(changes), this.busy)}
         ${
           this.settingsError
@@ -807,18 +799,7 @@ export class ClaudeOrganizationView extends LitElement {
       return html`<p role="status">Loading managed settings…</p>`;
     return html`<section aria-label="Managed settings" class="settings">
       ${this.renderStepHead(2, 'Paste one block into claude.ai')}
-      <ol class="how">
-        <li>
-          Sign in to claude.ai as an organization owner and open
-          <a href=${CLAUDE_ADMIN_URL} target="_blank" rel="noopener"
-            >Organization settings › Claude Code › Managed settings</a
-          >.
-        </li>
-        <li>
-          Copy the tool governance block below, merge it with any settings
-          already there, and save. Start here.
-        </li>
-      </ol>
+      ${pasteGuide('the tool governance block below')}
       ${this.renderSettingsBlock(
         'Tool governance only',
         'tool-governance',
@@ -1127,7 +1108,20 @@ export class ClaudeOrganizationView extends LitElement {
       }
       /* A copyable block is the one box allowed inside a card. Long values
          (the signed routing header) wrap instead of running off the edge. */
+      pre .hljs-attr {
+        color: var(--sl-color-primary-700);
+        font-weight: 600;
+      }
+      pre .hljs-string {
+        color: var(--sl-color-success-800);
+      }
+      pre .hljs-number,
+      pre .hljs-literal {
+        color: var(--sl-color-warning-800);
+      }
       pre {
+        max-height: min(18rem, 40vh);
+        overflow: auto;
         background: var(--console-page);
         border-radius: var(--sl-border-radius-medium);
         padding: var(--sl-spacing-small) var(--sl-spacing-medium);

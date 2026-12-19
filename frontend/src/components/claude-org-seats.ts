@@ -145,16 +145,22 @@ export class ClaudeOrgSeats extends LitElement {
       >`;
     if (this.pending.some((row) => row.email === seat.email))
       return html`Invitation pending`;
+    const reason = !this.connection.enabled
+      ? 'Enable this connection to invite seats.'
+      : seat.identity_state === 'claimed' && !this.connection.invite_claimed
+        ? 'This email is unverified. Verify the seat or turn on “Invite claimed seats too” above.'
+        : '';
     return html`Not in Preloop
     ${
       seat.email
         ? html`<sl-button
-            size="small"
-            variant="text"
-            ?disabled=${this.busy || !this.connection.enabled || (seat.identity_state === 'claimed' && !this.connection.invite_claimed)}
-            @click=${() => this.invite(seat.email!)}
-            >Invite</sl-button
-          >`
+              size="small"
+              variant="text"
+              ?disabled=${this.busy || !!reason}
+              @click=${() => this.invite(seat.email!)}
+              >Invite</sl-button
+            >
+            ${reason ? html`<div class="meta">${reason}</div>` : nothing}`
         : nothing
     }`;
   }
@@ -168,11 +174,15 @@ export class ClaudeOrgSeats extends LitElement {
         ?disabled=${this.busy}
         @sl-change=${(event: Event) => this.save({ auto_invite: (event.target as HTMLInputElement).checked })}
       >
-        Invite Claude Team members who are not in Preloop yet</sl-switch
+        Automatically invite Claude Team members who are not in Preloop
+        yet</sl-switch
       >
       <p class="meta">
-        Invitations use your account’s verified email domains. If you have none,
-        choose which domains can receive invitations below.
+        For a single invitation, leave automatic invitations off and click
+        Invite next to the seat. “Invite claimed seats too” applies to both
+        manual and automatic invitations. Only invite device-reported addresses
+        you recognize. Invitations use your account’s verified email domains. If
+        you have none, choose which domains can receive invitations below.
       </p>
       <div class="options">
         <sl-switch
