@@ -1,6 +1,7 @@
 import { flowGroups, type FlowGroupBy } from '../../run-groups-api';
 import type { FlowGroupVisit } from './grouped-flows';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
+import { readPagedList } from '../../utils/console-snapshot';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
@@ -238,24 +239,29 @@ export function rangeStartDate(range: FlowRange): string {
   return date.toISOString();
 }
 
-async function read(
+function read(
   path: string,
   signal: AbortSignal,
   onUsageDenied?: () => void
 ): Promise<Response> {
-  const response = await fetchWithAuth(flows + path, { signal, passive: true });
-  if (response.status === 403 && onUsageDenied) {
-    const body = await response.json().catch(() => null);
-    signal.throwIfAborted();
-    if (body?.detail === 'Cost access required') {
-      // Only this sort was refused. A general 403 still retires the cache.
-      onUsageDenied();
-      throw new Error('Cost access required');
+  return readPagedList('flows', signal, async () => {
+    const response = await fetchWithAuth(flows + path, {
+      signal,
+      passive: true,
+    });
+    // Only an explicit refusal of the ordering leaves the list authorized.
+    if (response.status === 403 && refuseUsage) {
+      const body = await response.json().catch(() => null);
+      signal.throwIfAborted();
+      if (body?.detail === 'Cost access required') {
+        refuseUsage();
+        throw new SectionRefused();
+      }
     }
-  }
-  if (!response.ok)
-    throw new ApiError('Could not load flows.', response.status);
-  return response;
+    if (!response.ok)
+      throw new ApiError('Could not load flows.', response.status);
+    return response;
+  });
 }
 
 function total(response: Response): number | undefined {
@@ -393,12 +399,14 @@ export function warmFlowsList(session: FlowListSession): () => void {
         const intent = { by, since: rangeStartDate(initial.range) };
         warming.set(cache, intent);
         try {
-          return await flowGroups(
-            by,
-            { stats_since: intent.since },
-            null,
-            CONSOLE_PAGE_SIZE,
-            signal
+          return await readPagedList('flows', signal, () =>
+            flowGroups(
+              by,
+              { stats_since: intent.since },
+              null,
+              CONSOLE_PAGE_SIZE,
+              signal
+            )
           );
         } finally {
           if (warming.get(cache) === intent) warming.delete(cache);
