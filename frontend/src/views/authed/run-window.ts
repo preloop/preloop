@@ -80,8 +80,10 @@ export class RunWindow {
       ({ index, height }) => {
         if (index >= 0) return render(rows[index], index);
         const style = 'height:' + height + 'px';
+        // The trailing spacer moves as rows mount. If it anchors the
+        // viewport, a large scroll can skip the newly rendered rows.
         return columns
-          ? html`<tbody>
+          ? html`<tbody style="overflow-anchor: none">
               <tr aria-hidden="true">
                 <td colspan=${columns} style=${style}></td>
               </tr>
