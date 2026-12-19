@@ -85,6 +85,17 @@ def reserve(
     return key
 
 
+def hosted_actual(
+    db: Session, *, account_id: UUID, reservation_id: UUID
+) -> Decimal | None:
+    """Read only the confirmed USD charge for this exact hosted attempt."""
+    return db.scalar(
+        select(models.HostedSpendReservation.actual).filter_by(
+            id=reservation_id, account_id=account_id, status="settled"
+        )
+    )
+
+
 def settle(db: Session, key: UUID, measured: Decimal | None) -> None:
     """Unknown usage remains reserved until a trusted measurement is available."""
     if measured is None or not measured.is_finite() or measured < 0:

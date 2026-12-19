@@ -1661,6 +1661,8 @@ class OpenAIGatewayService:
         # keeps it request-scoped under the same discipline as the retry count.
         self._gateway_request_id = uuid.uuid4().hex
         self._agent_reservation: uuid.UUID | None = None
+        self._agent_hosted_id: uuid.UUID | None = None
+        self._strict_dispatches = None
         self._first_model_response_at = None
         # Per-hop latency for runner-bound models (usage meta_data).
         self._request_perf_start = time.perf_counter()
@@ -8777,6 +8779,7 @@ class OpenAIGatewayService:
         def _attempt() -> Any:
             from preloop.plugins import get_plugin_manager
 
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
             call = (
@@ -8791,6 +8794,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, call)
             return (
                 call.invoke(_perform, stream=False) if call is not None else _perform()
             )
@@ -8868,6 +8872,7 @@ class OpenAIGatewayService:
         def _attempt() -> Any:
             from preloop.plugins import get_plugin_manager
 
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             meter = get_plugin_manager().get_service("hosted_spend")
             call = (
@@ -8882,6 +8887,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, call)
             try:
                 response = _perform(call)
                 if response is None and call is not None:
@@ -9926,6 +9932,7 @@ class OpenAIGatewayService:
             return self.upstream_backend.completion(**call_kwargs)
 
         def _invoke() -> Any:
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             from preloop.plugins import get_plugin_manager
 
@@ -9941,6 +9948,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, reservation)
             if reservation is not None:
                 return reservation.invoke(_completion, stream=stream)
             return _completion()
@@ -10098,6 +10106,7 @@ class OpenAIGatewayService:
             return self.upstream_backend.embedding(**call_kwargs)
 
         def _invoke() -> Any:
+            self._reserve_agent_retry(ai_model, payload)
             self.release_db_for_wait(ai_model)
             from preloop.plugins import get_plugin_manager
 
@@ -10113,6 +10122,7 @@ class OpenAIGatewayService:
                 if meter is not None
                 else None
             )
+            self._bind_agent_hosted_call(ai_model, reservation)
             if reservation is not None:
                 return reservation.invoke(_embedding, stream=False)
             return _embedding()
@@ -12892,23 +12902,19 @@ class OpenAIGatewayService:
             str(usage_identity[0]) if usage_identity is not None else str(usage_row.id)
         )
         observed_at = usage_row.timestamp
-        reservation = getattr(self, "_agent_reservation", None)
-        if (
-            reservation is not None
-            and not usage_estimated
-            and status_code == 200
-            and prompt_tokens
-            and estimated_cost is not None
-            and any(
-                isinstance(data, dict) and data.get(key) is not None
-                for data in (usage, usage_details)
-                for key in ("output_tokens", "completion_tokens")
+        if getattr(self, "_agent_reservation", None) is not None:
+            measured = (
+                not usage_estimated
+                and status_code == 200
+                and prompt_tokens
+                and (ai_model.account_id is not None or not pricing_override)
+                and any(
+                    isinstance(data, dict) and data.get(key) is not None
+                    for data in (usage, usage_details)
+                    for key in ("output_tokens", "completion_tokens")
+                )
             )
-        ):
-            from decimal import Decimal
-            from preloop.models.crud import agent_reservation
-
-            agent_reservation.settle(self.db, reservation, Decimal(str(estimated_cost)))
+            self._settle_agent_request(ai_model, estimated_cost if measured else None)
 
         if rate_limit_snapshot is not None and (
             self._last_upstream_credential_type == "oauth"
@@ -13791,6 +13797,68 @@ class OpenAIGatewayService:
                 request_id=getattr(self, "_gateway_request_id", None),
                 cause=exc.first_cause.to_dict() if exc.first_cause else None,
             ) from exc
+
+    def _reserve_agent_retry(
+        self, model: GatewayModel, payload: dict[str, Any]
+    ) -> None:
+        """A retry or native fallback cannot reuse a dispatched daily hold."""
+        if getattr(self, "_agent_hosted_id", None) is None:
+            return
+        from preloop.services.model_gateway_budget_enforcer import reserve_agent_request
+
+        key = reserve_agent_request(self.db, self.auth_context, model, payload)
+        if key is None:
+            raise budget_denial_error("openai", None, "Cannot verify the agent budget.")
+        self._agent_reservation = key
+        self._agent_hosted_id = None
+
+    def _bind_agent_hosted_call(self, model: GatewayModel, call: Any) -> None:
+        """Bind an agent hold only to the meter's own physical reservation."""
+        if getattr(self, "_agent_reservation", None) is None:
+            return
+        from preloop.services.model_gateway_budget_enforcer import (
+            uses_agent_hosted_tariff,
+        )
+
+        if not uses_agent_hosted_tariff(model):
+            return
+        identifier = getattr(call, "identifier", None)
+        if not isinstance(identifier, uuid.UUID):
+            raise ModelGatewayAPIError(
+                provider="openai",
+                status_code=503,
+                message="Cannot verify the hosted agent reservation.",
+                terminal=True,
+            )
+        self._agent_hosted_id = identifier
+
+    def _settle_agent_request(
+        self, model: GatewayModel, estimate: float | None
+    ) -> None:
+        """Only a committed hosted charge can replace a verified daily maximum."""
+        from decimal import Decimal
+
+        from preloop.models.crud import agent_reservation
+        from preloop.plugins.account_hooks import billing_account_id
+        from preloop.services.model_gateway_budget_enforcer import (
+            uses_agent_hosted_tariff,
+        )
+
+        if self._agent_reservation is None:
+            return
+        hosted_id = getattr(self, "_agent_hosted_id", None)
+        if hosted_id is not None:
+            actual = agent_reservation.hosted_actual(
+                self.db,
+                account_id=billing_account_id(self.db, self.auth_context.account_id),
+                reservation_id=hosted_id,
+            )
+        elif uses_agent_hosted_tariff(model):
+            return
+        else:
+            actual = Decimal(str(estimate)) if estimate is not None else None
+        if actual is not None:
+            agent_reservation.settle(self.db, self._agent_reservation, actual)
 
     def _check_budget(
         self,
