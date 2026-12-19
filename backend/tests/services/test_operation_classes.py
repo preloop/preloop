@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import yaml
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from sqlalchemy.orm import Session
@@ -131,6 +132,111 @@ def test_explicit_plugin_reviews() -> None:
     document["paths"][key[1]]["get"]["operationId"] = "renamed"
     with pytest.raises(ValueError, match="Unreviewed"):
         build_manifest(document, plugins=plugins).require_coverage()
+
+
+def _extension_app() -> FastAPI:
+    """Mount an inert extension with one FastAPI ID shared across five methods."""
+    app = FastAPI()
+    router = APIRouter()
+
+    @router.api_route("/sample", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    def sample() -> None:
+        raise AssertionError("Unexpected request")
+
+    app.include_router(router, prefix="/extension")
+    return app
+
+
+def test_bridge_excludes_unreviewed_multi_method_route() -> None:
+    """No verb wins, even with an explicit allowlist containing the shared ID."""
+    app = _extension_app()
+    ordinary, kind = CORE_ROUTES["GET", "/api/v1/teams"]
+
+    @app.get("/api/v1/teams", operation_id=ordinary)
+    def teams() -> None:
+        raise AssertionError("Unexpected request")
+
+    schema = deepcopy(app.openapi())
+    methods = schema["paths"]["/extension/sample"]
+    assert set(methods) == {"get", "post", "put", "patch", "delete"}
+    (shared,) = {spec["operationId"] for spec in methods.values()}
+    with pytest.raises(ValueError, match="duplicate"):
+        build_manifest(schema)
+
+    admit = AsyncMock()
+    bridge = ManagementBridge(app, admit)
+    assert app.openapi() == schema
+    assert set(bridge.manifest.operations) == {ordinary}
+    assert shared not in bridge.http.handlers
+    allowed = frozenset({ordinary, shared})
+    assert bridge.checked_operation(ordinary, allowed).kind == kind
+    with pytest.raises(ToolError, match="unsupported"):
+        bridge.checked_operation(shared, allowed)
+    for exact in (False, True):
+        with pytest.raises(ValueError, match="Unreviewed") as error:
+            bridge.manifest.require_coverage(exact=exact)
+        assert shared in str(error.value)
+    admit.assert_not_called()
+
+
+def test_bridge_validates_excluded_methods() -> None:
+    """Partial matches, missing IDs and dangling references still fail startup."""
+    app = _extension_app()
+    spec = app.openapi()["paths"]["/extension/sample"]["patch"]
+    shared = spec["operationId"]
+    spec["operationId"] = "different"
+    with pytest.raises(ValueError, match="duplicate"):
+        ManagementBridge(app, AsyncMock())
+    spec["operationId"] = shared
+    spec["responses"] = {"200": {"$ref": "#/components/schemas/Missing"}}
+    with pytest.raises(ValueError, match="Unresolved"):
+        ManagementBridge(app, AsyncMock())
+    del spec["operationId"]
+    with pytest.raises(ValueError, match="Missing or duplicate operation ID: PATCH"):
+        ManagementBridge(app, AsyncMock())
+
+
+def test_bridge_rejects_reviewed_ambiguity() -> None:
+    """Review drift, protected methods and reserved IDs must fail closed."""
+    app = _extension_app()
+    path = "/extension/sample"
+    shared = app.openapi()["paths"][path]["get"]["operationId"]
+    for plugins in (
+        {("POST", path): ("renamed", Kind.READ)},
+        {("GET", "/other"): (shared, Kind.WRITE)},
+        {("GET", path): (shared, Kind.PROTECTED)},
+        {("GET", "/other"): ("reviewed", Kind.READ)},
+    ):
+        with pytest.raises(ValueError, match="duplicate"):
+            ManagementBridge(app, AsyncMock(), plugins=plugins)
+
+    protected = "/api/v1/access-bindings"
+    reserved, kind = CORE_ROUTES["PUT", protected]
+    assert kind == Kind.PROTECTED
+    for template, operation_id in ((protected, "renamed"), (path, reserved)):
+        app = FastAPI()
+
+        @app.api_route(template, methods=["GET", "PUT"], operation_id=operation_id)
+        def sample() -> None:
+            raise AssertionError("Unexpected request")
+
+        with pytest.raises(ValueError, match="duplicate"):
+            ManagementBridge(app, AsyncMock())
+
+
+@pytest.mark.parametrize("path", ["/extension/sample", "/other"])
+def test_bridge_rejects_separate_routes_with_same_id(path: str) -> None:
+    """A collision between handlers cannot be attributed to one api_route."""
+    app = _extension_app()
+    shared = app.openapi()["paths"]["/extension/sample"]["get"]["operationId"]
+
+    @app.head(path, operation_id=shared)
+    def other() -> None:
+        raise AssertionError("Unexpected request")
+
+    app.openapi_schema = None
+    with pytest.raises(ValueError, match="duplicate"):
+        ManagementBridge(app, AsyncMock())
 
 
 def test_ambiguous_operation_or_missing_type() -> None:
