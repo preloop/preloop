@@ -11,7 +11,7 @@ import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
-import './grouped-runs';
+import { disclosureScrollDelta } from './grouped-runs';
 
 describe('Grouped Runs member table', () => {
   const memberCount = 50;
@@ -115,6 +115,30 @@ describe('Grouped Runs member table', () => {
 
   const member = (selector: string): HTMLElement | null =>
     root.querySelector<HTMLElement>(`[data-window="run-1"] ${selector}`);
+
+  it('leaves room for the focus outline at either edge on transfer', () => {
+    const button = member('.detail-toggle')!;
+    const rect = sinon.stub(button, 'getBoundingClientRect');
+    const { top, bottom } = outlet.getBoundingClientRect();
+    for (const [gap, correction] of [
+      [-0.5, 5],
+      [0, 4],
+      [1, 3],
+      [1.5, 3],
+      [2, 2],
+      [2.5, 2],
+      [3, 1],
+      [4, 0],
+      [5, 0],
+    ]) {
+      rect.returns(new DOMRect(0, top + gap, 80, 32));
+      expect(disclosureScrollDelta(button, outlet)).to.equal(-correction);
+      rect.returns(new DOMRect(0, bottom - gap - 32, 80, 32));
+      expect(disclosureScrollDelta(button, outlet)).to.equal(correction);
+      // Prior visibility only requires the button itself to fit.
+      expect(disclosureScrollDelta(button, outlet, 0) === 0).to.equal(gap >= 0);
+    }
+  });
 
   async function resize(width: number, selector: string): Promise<void> {
     await setViewport({ width, height: 560 });
