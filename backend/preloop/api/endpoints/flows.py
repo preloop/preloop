@@ -1523,8 +1523,8 @@ def _attach_flow_stats(
         )
         flow_ids = visible_run_flow_ids(flows, current_user.account_id, owner)
         visible = set(flow_ids)
-        # Shared definitions keep the existing empty list projection. Local
-        # definitions outside the creator scope carry no statistics at all.
+        # Shared definitions keep the window marker for older list readers.
+        # Local definitions outside the creator scope carry no statistics.
         for flow in flows:
             _clear_flow_history(flow)
         flows = [
@@ -1608,7 +1608,8 @@ def _attach_flow_stats(
             flow.execution_stats = stats_map.get(
                 flow.id,
                 {
-                    "total_execs": 0,
+                    # A missing aggregate means zero only for a queried flow.
+                    **({"total_execs": 0} if flow.id in visible else {}),
                     "running_execs": 0,
                     "last_seen_at": None,
                     "estimated_cost": None,
