@@ -37,7 +37,7 @@ import {
 } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
 import '../../components/view-header';
-import '../../components/add-model';
+import { accountAliases } from '../../components/add-model';
 import { modelAccess } from '../../components/model-access';
 import { hasPermission } from '../../permissions';
 import type { AIModel, AIModelUsedByResponse } from '../../types';
@@ -147,7 +147,10 @@ export class ModelDirectory extends LitElement {
   @state() private columns = ['provider', 'tokens', 'cost'];
   @state() private choosing = false;
   @state() private selected = new Set<string>();
-  @state() private adding = false;
+  @state() private adding?: {
+    aliases: ReadonlySet<string>;
+    source?: ReturnType<typeof modelSource>;
+  };
   private startingConnection?: ModelRow;
   @state() private editing?: AIModel;
   @state() private review?: Review;
@@ -286,7 +289,7 @@ export class ModelDirectory extends LitElement {
     this.review?.controller.abort();
     this.review = undefined;
     this.editing = undefined;
-    this.adding = false;
+    this.adding = undefined;
     super.disconnectedCallback();
   }
   route(): void {
@@ -406,14 +409,31 @@ export class ModelDirectory extends LitElement {
       },
       { once: true }
     );
-    this.adding = true;
+    // A provider group, filtered result or partial page can omit the binding
+    // that owns the default alias. Freeze the available routes at Add.
+    const pager = this.pager;
+    const complete =
+      !this.providers &&
+      !Object.keys(this.filters).length &&
+      pager?.ready &&
+      pager.countConfirmed &&
+      pager.rows.length === pager.count?.total &&
+      !pager.loading &&
+      !pager.pageFailed &&
+      !pager.hasMore;
+    this.adding ??= {
+      aliases: accountAliases(pager?.rows ?? []),
+      source: complete
+        ? undefined
+        : modelSource({ gateway: 'enabled' }, this.range, 'name'),
+    };
     await this.updateComplete;
     await this.renderRoot.querySelector<LitElement>('add-model')
       ?.updateComplete;
   }
   private close(): void {
     this.startingConnection = undefined;
-    this.adding = false;
+    this.adding = undefined;
     this.editing = undefined;
     this.review?.controller.abort();
     this.review = undefined;
@@ -1229,7 +1249,18 @@ export class ModelDirectory extends LitElement {
               ></console-windowed-list>`
             )
     }
-    ${this.adding ? html`<add-model open .startingConnection=${this.startingConnection} @close-modal=${() => this.close()} @model-created=${saved}></add-model>` : nothing}
+    ${
+      this.adding
+        ? html`<add-model
+            open
+            .startingConnection=${this.startingConnection}
+            .takenGatewayAliases=${this.adding.aliases}
+            .aliasSource=${this.adding.source}
+            @close-modal=${() => this.close()}
+            @model-created=${saved}
+          ></add-model>`
+        : nothing
+    }
     ${this.editing ? html`<add-ai-model-modal open model-only .model=${this.editing} @close-modal=${() => this.close()} @model-updated=${saved}></add-ai-model-modal>` : nothing}
     ${this.review ? this.renderReview(this.review) : nothing}`;
   }
