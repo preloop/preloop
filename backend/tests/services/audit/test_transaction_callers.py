@@ -11,9 +11,11 @@ from uuid import uuid4
 import pytest
 
 from preloop.models import models
+from preloop.models.crud import crud_user
 from preloop.models.schemas.approval_request import ApprovalRequestUpdate
 from preloop.services import approval_service, policy_evaluator
 from preloop.services.audit import service as audit
+from tests.permission_helpers import grant_permission
 
 
 @pytest.mark.asyncio
@@ -183,6 +185,9 @@ async def test_creation_and_decision_commit_intents_together(
 ) -> None:
     data = committed_data
     with data.factory() as db:
+        user = crud_user.get(db, id=data.user_id, account_id=str(data.account_id))
+        assert user is not None
+        grant_permission(db, user, "decide_approvals")
         service = approval_for(db, monkeypatch)
         request = await create_request(service, data)
         await service.approve_request(

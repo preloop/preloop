@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
@@ -39,6 +40,7 @@ from preloop.services.product_provenance import (
     enforce_saved_publication_approval,
     publication_candidate,
 )
+from tests.permission_helpers import grant_permission
 
 FIRMWARE = "https://github.com/example/firmware.git"
 APP = "https://github.com/example/companion-app.git"
@@ -97,7 +99,7 @@ async def _async_session():
         await engine.dispose()
 
 
-def _seed(db_engine):
+def _seed(db_engine: Engine, *, human_approver: bool = False) -> SimpleNamespace:
     """Commit account, human, default async workflow, flow, and two executions."""
     suffix = uuid.uuid4().hex[:12]
     with Session(db_engine) as db:
@@ -121,6 +123,8 @@ def _seed(db_engine):
                 "user_source": "local",
             },
         )
+        if human_approver:
+            grant_permission(db, user, "decide_approvals")
         crud_approval_workflow.create(
             db,
             obj_in=ApprovalWorkflowCreate(
@@ -230,7 +234,7 @@ class TestSupportedPublicationApproval:
     async def test_mcp_request_approval_then_human_decision_then_pre_mint(
         self, db_engine
     ):
-        seed = _seed(db_engine)
+        seed = _seed(db_engine, human_approver=True)
         candidates = [_candidate(FIRMWARE, SHA_A), _candidate(APP, SHA_B)]
         try:
             raw = await _call_request_approval(seed, publication_candidates=candidates)
@@ -310,7 +314,7 @@ class TestSupportedPublicationApproval:
     async def test_ordinary_request_approval_does_not_authorize_publication(
         self, db_engine
     ):
-        seed = _seed(db_engine)
+        seed = _seed(db_engine, human_approver=True)
         try:
             raw = await _call_request_approval(seed)
             payload = json.loads(raw)
@@ -338,7 +342,7 @@ class TestSupportedPublicationApproval:
             _drop(db_engine, seed.account_id)
 
     async def test_context_json_does_not_create_publication_scope(self, db_engine):
-        seed = _seed(db_engine)
+        seed = _seed(db_engine, human_approver=True)
         nested = _candidate(FIRMWARE, SHA_A)
         try:
             raw = await _call_request_approval(
