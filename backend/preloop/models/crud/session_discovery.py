@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 from typing import Any, Sequence
 from uuid import UUID
 
-from sqlalchemy import String, case, cast, false, func, or_, select
+from sqlalchemy import String, case, cast, false, func, or_, select, true
+from sqlalchemy.dialects.postgresql import ARRAY, UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -120,50 +121,71 @@ def opening_prompts(
     session_ids: Sequence[str],
     since: datetime | None = None,
 ) -> dict[str, str]:
-    """Read one opening prompt per session in a single bounded query."""
+    """Probe the first transcript per session, then documents for missing IDs."""
     if not session_ids:
         return {}
+
+    def requested(ids: Sequence[str]) -> Any:
+        """Expose a batch of unique keys for correlated index probes."""
+        keys = [UUID(str(key)) for key in dict.fromkeys(ids)]
+        return select(func.unnest(cast(keys, ARRAY(PG_UUID()))).label("id")).subquery()
+
+    sessions = requested(session_ids)
     activity = models.RuntimeSessionActivity
-    query = db.query(
-        activity.runtime_session_id,
-        func.substr(activity.summary, 1, 1000),
-        activity.timestamp,
-    ).filter(
-        activity.account_id == account_id,
-        activity.runtime_session_id.in_(session_ids),
-        activity.activity_type == "transcript_message",
-        activity.metadata_["role"].astext == "user",
-        activity.summary.isnot(None),
+    transcript = (
+        select(
+            func.substr(activity.summary, 1, 1000).label("prompt"),
+            activity.timestamp,
+        )
+        .where(
+            activity.account_id == account_id,
+            activity.runtime_session_id == sessions.c.id,
+            activity.activity_type == "transcript_message",
+            activity.metadata_["role"].astext == "user",
+            activity.summary.isnot(None),
+        )
+        .order_by(activity.timestamp, activity.id)
+        .limit(1)
+        .correlate(sessions)
+        .lateral()
     )
-    rows = (
-        query.distinct(activity.runtime_session_id)
-        .order_by(activity.runtime_session_id, activity.timestamp, activity.id)
-        .all()
+    rows = list(
+        db.execute(
+            select(
+                sessions.c.id, transcript.c.prompt, transcript.c.timestamp
+            ).select_from(sessions.join(transcript, true()))
+        )
     )
+    # Apply the history cutoff only after choosing the opening prompt. An
+    # expired transcript still takes precedence over a later captured request.
     seen = {str(row[0]) for row in rows}
     missing = [session_id for session_id in session_ids if session_id not in seen]
     if missing:
+        sessions = requested(missing)
         document = models.SessionSearchDocument
-        rows += (
-            db.query(
-                document.runtime_session_id,
-                func.substr(document.content, 1, 1000),
+        captured = (
+            select(
+                func.substr(document.content, 1, 1000).label("prompt"),
                 document.occurred_at,
             )
-            .filter(
+            .where(
                 document.account_id == account_id,
-                document.runtime_session_id.in_(missing),
+                document.runtime_session_id == sessions.c.id,
                 document.role == "user",
                 document.chunk_index == 0,
                 document.redaction_state.in_(("clear", "redacted")),
             )
-            .distinct(document.runtime_session_id)
-            .order_by(
-                document.runtime_session_id,
-                document.occurred_at,
-                document.id,
+            .order_by(document.occurred_at, document.id)
+            .limit(1)
+            .correlate(sessions)
+            .lateral()
+        )
+        rows.extend(
+            db.execute(
+                select(
+                    sessions.c.id, captured.c.prompt, captured.c.occurred_at
+                ).select_from(sessions.join(captured, true()))
             )
-            .all()
         )
     cutoff = since.replace(tzinfo=UTC) if since and since.tzinfo is None else since
     return {

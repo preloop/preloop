@@ -1145,6 +1145,32 @@ describe('RuntimeSessionsView', () => {
       .be.empty;
   });
 
+  it('resumes one pending list read when the tab is visible again', async () => {
+    const el = await fixture<RuntimeSessionsView>(
+      html`<runtime-sessions-view></runtime-sessions-view>`
+    );
+    await waitUntil(() => !(el as any).listLoadInFlight);
+    const read = sinon.stub(el as any, 'loadSessions').resolves();
+    let concealed = false;
+    const hidden = sinon.stub(document, 'hidden').get(() => concealed);
+    const clock = sinon.useFakeTimers({ now: Date.now() });
+    try {
+      (el as any).scheduleRefresh();
+      concealed = true;
+      await clock.tickAsync(30_000);
+      (el as any).scheduleRefresh();
+      expect(read.called).to.equal(false);
+      concealed = false;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await clock.tickAsync(250);
+      expect(read.calledOnce).to.equal(true);
+    } finally {
+      clock.restore();
+      hidden.restore();
+      read.restore();
+    }
+  });
+
   it('coalesces a burst of live events into at most one list refresh (#1584)', async () => {
     const element = (await fixture(
       html`<runtime-sessions-view></runtime-sessions-view>`
