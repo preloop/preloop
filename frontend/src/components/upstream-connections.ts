@@ -1,4 +1,7 @@
-import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
+import {
+  getConsoleAuthIdentity,
+  getConsoleReaderIdentity,
+} from '../utils/console-auth-identity';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
   LitElement,
@@ -66,6 +69,21 @@ interface Connection {
   provider_identity?: string;
   assignments: Assignment[];
 }
+
+export type MemberStatus = Pick<Connection, 'server_id' | 'sign_in_error'> & {
+  state: ConnectionState | null;
+};
+
+function matchesService(server: MCPServer, row: Connection): boolean {
+  return (
+    server.id === row.server_id &&
+    server.name === row.name &&
+    server.auth_type === row.auth_type &&
+    // The self endpoint omits the revision for non-administrators.
+    (row.grant_revision == null || row.grant_revision === server.grant_revision)
+  );
+}
+
 type SignInTarget = Pick<
   Connection,
   | 'server_id'
@@ -186,6 +204,12 @@ export class UpstreamConnections extends LitElement {
   /** Inventory summaries need no per-card requests. */
   @property({ attribute: false }) summary?: MCPServer;
   @property({ attribute: false }) inventory?: MCPServer[];
+  /** Return the exact inventory updated by this list's own read. */
+  @property({ attribute: false }) reconcileMembers?: (
+    inventory: MCPServer[],
+    states: MemberStatus[]
+  ) => MCPServer[] | undefined;
+  private reflectedInventory?: MCPServer[];
   @property() serverId = '';
   /** Home supplies one permitted provider, without loading the admin roster. */
   @property({ attribute: false }) personal?: SignInTarget;
@@ -477,6 +501,10 @@ export class UpstreamConnections extends LitElement {
   };
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    // A genuinely fresh inventory must recheck identity, even with equal states.
+    const reflected =
+      this.inventory && this.inventory === this.reflectedInventory;
+    if (changed.has('inventory')) this.reflectedInventory = undefined;
     if (
       ![
         'summary',
@@ -488,7 +516,11 @@ export class UpstreamConnections extends LitElement {
         'sourceKey',
         'ownerId',
         'focusServer',
-      ].some((key) => changed.has(key as keyof UpstreamConnections))
+      ].some(
+        (key) =>
+          changed.has(key as keyof UpstreamConnections) &&
+          !(key === 'inventory' && reflected)
+      )
     )
       return;
     if (this.disposed || !this.isConnected) return;
@@ -508,6 +540,7 @@ export class UpstreamConnections extends LitElement {
       prior.id === this.summary.id &&
       prior.name === this.summary.name &&
       prior.auth_type === this.summary.auth_type &&
+      prior.grant_revision === this.summary.grant_revision &&
       prior.url === this.summary.url &&
       personalServer(this.summary) &&
       knownState(this.summary.member_connection_state)
@@ -524,11 +557,9 @@ export class UpstreamConnections extends LitElement {
         this.rows.every((row) =>
           inventory.some(
             (server) =>
-              server.id === row.server_id &&
+              matchesService(server, row) &&
               personalServer(server) &&
-              knownState(server.member_connection_state) &&
-              server.auth_type === row.auth_type &&
-              server.name === row.name
+              knownState(server.member_connection_state)
           )
         )
       )
@@ -579,6 +610,7 @@ export class UpstreamConnections extends LitElement {
 
   private clear(): void {
     this.generation++;
+    this.reflectedInventory = undefined;
     this.lifetime.abort();
     this.reviewedAssignment = undefined;
     this.clearRows();
@@ -631,6 +663,26 @@ export class UpstreamConnections extends LitElement {
     }
   }
 
+  /** Recheck a changed directory status without flashing it over a confirmed row. */
+  async refreshMembers(
+    inventory: MCPServer[],
+    changes: MemberStatus[],
+    signal: AbortSignal
+  ): Promise<boolean> {
+    if (
+      !this.reconcileMembers ||
+      inventory !== this.inventory ||
+      this.interactionActive ||
+      this.loading ||
+      !changes.every(({ server_id }) =>
+        this.rows.some((row) => row.server_id === server_id)
+      )
+    )
+      return false;
+    await this.load(signal);
+    return true;
+  }
+
   private matchesTarget(binding: Assignment): boolean {
     if (
       (binding.kind && binding.kind !== this.kind) ||
@@ -647,6 +699,10 @@ export class UpstreamConnections extends LitElement {
   private async load(poll?: AbortSignal): Promise<void> {
     const generation = this.generation;
     const read = ++this.read;
+    const inventory = this.inventory;
+    const selfList =
+      !!this.reconcileMembers && !this.principalId && !this.serverId;
+    const reader = selfList ? getConsoleReaderIdentity() : null;
     const signal = poll
       ? AbortSignal.any([poll, this.lifetime.signal])
       : this.lifetime.signal;
@@ -654,7 +710,9 @@ export class UpstreamConnections extends LitElement {
       generation === this.generation &&
       read === this.read &&
       !signal.aborted &&
-      (!poll || (!this.busy && !this.editing && this.current(generation)));
+      (!poll || !this.interactionActive) &&
+      (!(poll || selfList) || this.current(generation)) &&
+      (!selfList || reader === getConsoleReaderIdentity());
     const previous = this.rows.map((r) => r.server_id);
     if (!poll) this.loading = true;
     try {
@@ -682,13 +740,16 @@ export class UpstreamConnections extends LitElement {
       if (!current()) return;
       const eligible =
         !this.principalId &&
-        this.inventory?.filter(
+        inventory?.filter(
           (s) => personalServer(s) && knownState(s.member_connection_state)
         );
       const rows = all.filter(
         (r) =>
           !!r.server_id &&
-          (!eligible || eligible.some((s) => s.id === r.server_id)) &&
+          (!eligible ||
+            eligible.some((s) =>
+              selfList ? matchesService(s, r) : s.id === r.server_id
+            )) &&
           (!requestedServer || r.server_id === requestedServer) &&
           (this.principalId ? r.can_administer === true : knownState(r.state))
       );
@@ -770,6 +831,7 @@ export class UpstreamConnections extends LitElement {
         }
         if (!current()) return;
       }
+      if (selfList && inventory !== this.inventory) return;
       const params = new URLSearchParams(location.search);
       const target = this.principalId
         ? this.focusServer || params.get('assign')
@@ -807,6 +869,8 @@ export class UpstreamConnections extends LitElement {
         this.reportPoll(previous);
         return;
       }
+      if (inventory && selfList && !this.busy && rows.length)
+        this.publishStates([], inventory);
       if (
         target &&
         match &&
@@ -824,7 +888,7 @@ export class UpstreamConnections extends LitElement {
       }
     } catch (e) {
       if (poll && temporarySignInFailure(e)) return;
-      if (current()) {
+      if (current() && (!selfList || inventory === this.inventory)) {
         this.rows = [];
         this.machines = [];
         this.members = {};
@@ -849,22 +913,34 @@ export class UpstreamConnections extends LitElement {
         })
       );
     } else if (!this.principalId && !this.serverId)
-      this.publishStates(previous);
+      this.publishStates(previous, this.inventory);
   }
 
-  private publishStates(previous: string[]): void {
+  private publishStates(previous: string[], inventory?: MCPServer[]): void {
     // A removed row or refused refresh cannot leave a previous grant
     // on the card. Only invalidate servers this panel represented.
     const states = new Map(this.rows.map((row) => [row.server_id, row]));
+    const reconcile = inventory && this.reconcileMembers;
+    const ids = reconcile
+      ? [...new Set([...previous, ...states.keys()])]
+      : previous;
+    const detail = ids.map((server_id) => ({
+      server_id,
+      state: states.get(server_id)?.state ?? null,
+      sign_in_error: states.get(server_id)?.sign_in_error ?? null,
+    }));
+    if (reconcile && inventory) {
+      if (detail.length) {
+        const updated = reconcile(inventory, detail);
+        if (updated !== inventory) this.reflectedInventory = updated;
+      }
+      return;
+    }
     this.dispatchEvent(
       new CustomEvent('member-connections-changed', {
         bubbles: true,
         composed: true,
-        detail: previous.map((server_id) => ({
-          server_id,
-          state: states.get(server_id)?.state ?? null,
-          sign_in_error: states.get(server_id)?.sign_in_error ?? null,
-        })),
+        detail,
       })
     );
   }
