@@ -1,7 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
-import './flow-view';
+import { FlowView } from './flow-view';
 import {
   ApiError,
   getUserProfile,
@@ -10,7 +10,7 @@ import {
   onUserProfileRead,
 } from '../../api';
 import { Router } from '../../router';
-import type { PreloopFlowForm } from '../../components/preloop-flow-form';
+import { PreloopFlowForm } from '../../components/preloop-flow-form';
 import { FlowEditPreviewError } from '../../flow-edit-api';
 import { readableError } from '../../utils/read-error';
 import {
@@ -21,7 +21,6 @@ import {
 } from '../../utils/console-preferences';
 import { setConsoleSession } from '../../console-session';
 import { ConsoleReadCache } from '../../console-read-cache';
-import type { FlowView } from './flow-view';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 
 /** Synthetic data only. */
@@ -2401,33 +2400,127 @@ describe('FlowView flow editors', () => {
     expect(preview.callCount).to.equal(1);
   });
 
-  it('starts fresh after edit returns without a preference service', async () => {
+  async function regrantClassicEdit(reply: Response): Promise<{
+    el: FlowView;
+    original: PreloopFlowForm;
+    fresh: PreloopFlowForm | null;
+  }> {
     resetConsolePreferencesForTest();
-    const api: Api = { preference: 'failed' };
+    const api: Api = {
+      preference: 'failed',
+      flow: { ...FLOW, account_id: 'a' },
+    };
     fetch = stubApi(api);
     await setConsoleFramesAvailable(true);
-    const el = await mount('?edit=true');
-    const original = await classicForm(el);
-    change(original, '[data-field=name]', 'Discard on withdrawal');
-    expect(original.isDirty).true;
-    api.permissions = ['view_flows'];
-    invalidateUserProfileCache();
-    await getUserProfile();
-    await el.updateComplete;
-    expect(original.isConnected).false;
-    api.flow = { ...FLOW, revision: 5 };
-    api.permissions = ['view_flows', 'edit_flows'];
-    invalidateUserProfileCache();
-    await getUserProfile();
-    // Regrant starts a separate read. Wait for the replacement editor's fields.
-    const fresh = await classicForm(el);
+    expect(isNewConsole()).false;
+
+    const sandbox = sinon.createSandbox();
+    try {
+      // Profile publication starts the load. The form establishes its clean
+      // snapshot only after its own reference data and first render.
+      const loads = sandbox.spy(
+        FlowView.prototype as unknown as {
+          loadFlowData: FlowView['loadFlowData'];
+        },
+        'loadFlowData'
+      );
+      const references = sandbox.spy(
+        PreloopFlowForm.prototype,
+        'loadReferenceData'
+      );
+      const el = await mount('?edit=true');
+      const form = (): PreloopFlowForm | null =>
+        el.shadowRoot!.querySelector<PreloopFlowForm>('preloop-flow-form');
+      const loadedForm = async (
+        load: Promise<void>
+      ): Promise<PreloopFlowForm | null> => {
+        await load;
+        await el.updateComplete;
+        const editor = form();
+        if (editor) {
+          expect(references.lastCall.thisValue).to.equal(editor);
+          await references.lastCall.returnValue;
+          await editor.updateComplete;
+          expect(q(editor, '[data-field=name]')).to.exist;
+        }
+        return editor;
+      };
+
+      await getUserProfile();
+      const original = (await loadedForm(loads.firstCall.returnValue))!;
+      expect(original).to.exist;
+      expect(original.flow.revision).to.equal(FLOW.revision);
+      change(original, '[data-field=name]', 'Discard on withdrawal');
+      expect(original.isDirty).true;
+      api.permissions = ['view_flows'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await el.updateComplete;
+      expect(original.isConnected).false;
+      expect(form()).null;
+
+      // The view-only check cannot supply the editor, even for the same flow.
+      let release!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => (release = resolve));
+      api.flow = () => pending;
+      api.permissions = ['view_flows', 'edit_flows'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await el.updateComplete;
+      const whilePending = form();
+      release(reply);
+      const reads = fetch
+        .getCalls()
+        .filter(
+          ({ args }) =>
+            (args[1]?.method ?? 'GET') === 'GET' &&
+            new URL(args[0], location.origin).pathname ===
+              '/api/v1/flows/flow-1'
+        );
+      expect(reads).to.have.length(3);
+      const [, viewOnly, regranted] = reads;
+      expect(viewOnly.args[1].signal.aborted).true;
+      expect(regranted.args[1].signal).to.be.instanceOf(AbortSignal);
+      expect(regranted.args[1].signal.aborted).false;
+      expect(whilePending).null;
+      const fresh = await loadedForm(loads.thirdCall.returnValue);
+      expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PUT'))
+        .false;
+      return { el, original, fresh };
+    } finally {
+      sandbox.restore();
+    }
+  }
+
+  it('starts fresh after edit returns without a preference service', async () => {
+    const { original, fresh } = await regrantClassicEdit(
+      json({ ...FLOW, account_id: 'a', revision: 5 })
+    );
     expect(fresh).to.exist;
     expect(fresh).not.to.equal(original);
-    expect(fresh.flow.name).to.equal(FLOW.name);
-    expect(fresh.flow.revision).to.equal(5);
-    expect(fresh.isDirty).false;
-    expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PUT'))
-      .false;
+    expect(fresh!.flow.id).to.equal(FLOW.id);
+    expect(fresh!.flow.account_id).to.equal('a');
+    expect(fresh!.flow.name).to.equal(FLOW.name);
+    expect(fresh!.flow.revision).to.equal(5);
+    expect(fresh!.isDirty).false;
+  });
+
+  it('keeps Classic editing closed when the fresh flow has no account', async () => {
+    const { el, fresh } = await regrantClassicEdit(
+      json({ ...FLOW, revision: 5 })
+    );
+    expect(fresh).null;
+    expect(text(q(el, '[data-flow-load-error]'))).to.contain(
+      'outside your access'
+    );
+  });
+
+  it('keeps Classic editing closed when the fresh read is refused', async () => {
+    const { el, fresh } = await regrantClassicEdit(json({}, 403));
+    expect(fresh).null;
+    expect(text(q(el, '[data-flow-load-error]'))).to.contain(
+      'outside your access'
+    );
   });
 
   it('does not save the next draft with a canceled review button', async () => {
