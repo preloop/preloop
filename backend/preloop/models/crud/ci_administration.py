@@ -884,6 +884,8 @@ class CRUDCiAdministration:
                     name=project.name if project is not None else None,
                     repository_slug=project.slug if project is not None else None,
                     identities=int(counts.get(project_id, 0)),
+                    trigger_selected=str(project_id)
+                    in (flow.trigger_project_ids or []),
                 )
             )
         return CiSharedFlowRead(

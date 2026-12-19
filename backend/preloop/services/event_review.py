@@ -609,13 +609,19 @@ def is_native_review_recovery_key(key: str | None, execution_id: UUID) -> bool:
 
 
 def authorize_event_review(
-    db: Session, execution: models.FlowExecution
+    db: Session,
+    execution: models.FlowExecution,
+    *,
+    paused_project_revision: int | None = None,
+    operator_id: UUID | None = None,
 ) -> EventReviewBinding:
     """Re-check that an event review may still be posted.
 
     Args:
         db: Database session.
         execution: Execution whose binding is version 2.
+        paused_project_revision: Owner-confirmed revision when reserving a recovery.
+        operator_id: Authenticated requester for that reservation.
 
     Returns:
         The parsed binding.
@@ -672,23 +678,53 @@ def authorize_event_review(
                 "source": "tracker_event",
                 "recovery_requested_by": None,
                 "recovery_automatic": False,
+                "paused_project_revision": None,
             }
         ):
             raise PlatformReviewError("admission_revoked")
     elif execution.retry_of_execution_id is not None:
         raise PlatformReviewError("admission_revoked")
-    flow = crud.crud_flow.get(db, id=binding.flow_id, account_id=binding.account_id)
+    flow = crud.crud_flow.get(
+        db,
+        id=binding.flow_id,
+        account_id=binding.account_id,
+        refresh=binding.paused_project_revision is not None,
+    )
     if (
         flow is None
         or not flow.is_enabled
         or str(flow.account_id) != str(binding.account_id)
         or str(flow.trigger_event_source or "") != str(binding.tracker_id)
         or binding.event_type not in list(flow.trigger_event_types or [])
-        or str(binding.project_id)
-        not in [str(item) for item in (flow.trigger_project_ids or [])]
         or (binding.source == "operator_recovery" and flow.runner_pool != "server")
         or not project_in_posting_scope(flow.git_clone_config, binding.project_id)
     ):
+        raise PlatformReviewError("admission_revoked")
+    if binding.source == "operator_recovery":
+        paused_project_revision = binding.paused_project_revision
+        operator_id = binding.recovery_requested_by
+    projects = flow.trigger_project_ids or []
+    selected = str(binding.project_id) in [str(item) for item in projects]
+    if paused_project_revision is not None:
+        # Only the original trigger membership can be waived. Recheck the
+        # recorded owner and revision at launch and publication as well.
+        account = crud.crud_account.get(db, id=binding.account_id)
+        config = flow.git_clone_config or {}
+        if (
+            selected
+            or not projects
+            or operator_id is None
+            or account is None
+            or account.primary_user_id != operator_id
+            or paused_project_revision != flow.config_revision
+            or flow.runner_pool != "server"
+            or config.get("enabled") is not True
+            or config.get("ci_project_selection") is not True
+            or config.get("publication_mode") != "read_only"
+            or binding.fork_label_event_id is not None
+        ):
+            raise PlatformReviewError("admission_revoked")
+    elif not selected:
         raise PlatformReviewError("admission_revoked")
     repositories = [
         repo

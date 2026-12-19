@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { Router } from './router';
 import {
   fetchWithAuth,
+  recoverNativeReview,
   signOut,
   isSameOriginPath,
   invalidateApiCaches,
@@ -87,6 +88,20 @@ describe('api', () => {
     fetchStub.restore();
     routerGoStub.restore();
     localStorage.clear();
+  });
+
+  it('only confirms a paused review for the supplied revision', async () => {
+    fetchStub.callsFake(
+      async () => new Response(JSON.stringify({ id: 'run' }))
+    );
+    await recoverNativeReview('original');
+    await recoverNativeReview('original', 42);
+    const path = '/api/v1/flows/executions/original/recover-native-review';
+    expect(fetchStub.firstCall.args[0]).to.equal(path);
+    expect(fetchStub.lastCall.args[0]).to.equal(
+      path + '?paused_project_revision=42'
+    );
+    expect(fetchStub.lastCall.args[1].method).to.equal('POST');
   });
 
   describe('getAccountRuntimeSessions', () => {

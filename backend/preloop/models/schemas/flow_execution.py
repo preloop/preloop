@@ -504,6 +504,7 @@ class ForwardedCIEventReceipt(BaseModel):
 
 class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
     native_review_recoverable: bool = False
+    paused_project_revision: int | None = None
     refinalization: Optional[Dict[str, Any]] = Field(
         None,
         description="Controller audit mark: when and by whom this stored review was re-finalized.",

@@ -28159,6 +28159,14 @@ paths:
           type: string
           format: uuid
           title: Execution Id
+      - name: paused_project_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Paused Project Revision
       responses:
         '200':
           description: Successful Response
@@ -47790,14 +47798,18 @@ components:
         identities:
           type: integer
           title: Identities
+        trigger_selected:
+          type: boolean
+          title: Trigger Selected
       type: object
       required:
       - project_id
       - name
       - repository_slug
       - identities
+      - trigger_selected
       title: CiSharedFlowProject
-      description: One admitted project and how many live identities are bound to
+      description: One checkout project and how many live identities are bound to
         it.
     CiSharedFlowRead:
       properties:
@@ -58912,6 +58924,11 @@ components:
           type: boolean
           title: Native Review Recoverable
           default: false
+        paused_project_revision:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Paused Project Revision
         refinalization:
           anyOf:
           - additionalProperties: true

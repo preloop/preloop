@@ -1640,6 +1640,17 @@ base commits. Fix the cause first, such as a missing inspection tool.
 Preloop preserves the original evidence and never automatically retries
 that error. A completed review requesting changes remains ineligible.
 
+If the project was removed from automatic triggers but remains in the
+checkout list of a hosted shared read-only flow with other trigger projects,
+the account owner can confirm one recovery in the console. The confirmation
+names the current flow revision. Changing that revision invalidates it.
+The project must still be in publication scope. This exception applies only
+to the failed review and leaves automatic triggers and CI access unchanged.
+
+The shared-flow API and `preloop ci shared-flow` show `trigger_selected` for
+each checkout project. Restricted CI requires the two project lists to match.
+Replacing the lists to make a grant work can restart automatic reviews.
+
 The PR must still be open in the original repository, with the original head,
 base commit, base branch and draft state. The flow may have been edited since
 the failed run, such as a project added to or removed from a shared flow. The
