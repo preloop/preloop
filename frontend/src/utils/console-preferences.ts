@@ -107,8 +107,27 @@ let checkingViews = 0;
 let stale = false;
 let pending: 'overview' | 'switch' | undefined;
 let returnTo: { from: string; to: string } | undefined;
+let comparison = consumeClassicComparison();
 /** Tests only: a choice that a mounted shell's own read cannot overwrite. */
 let testChoice: boolean | null = null;
+
+/** Consume the document's flag before the router sees it. A clean reload exits. */
+function consumeClassicComparison(): { scope?: string } | undefined {
+  const { pathname, search, hash } = location;
+  if (!/^\/console(?:\/|$)/.test(pathname) || !search) return;
+
+  // Count encoded keys too, but accept only one literal ui=classic. Keep the
+  // other fields verbatim, including repeated filters and their escaping.
+  const fields = search.slice(1).split('&');
+  const keep = fields.filter(
+    (field) => !new URLSearchParams('?' + field).has('ui')
+  );
+  if (keep.length === fields.length) return;
+  const query = keep.length ? '?' + keep.join('&') : '';
+  history.replaceState(history.state, '', pathname + query + hash);
+  if (keep.length + 1 === fields.length && fields.includes('ui=classic'))
+    return {};
+}
 
 export function getConsolePreferences(): Readonly<ConsolePreferences> {
   let snapshot = preferences;
@@ -124,7 +143,13 @@ export function getConsolePreferences(): Readonly<ConsolePreferences> {
 
 export function isNewConsole(): boolean {
   if (testChoice !== null) return testChoice;
-  return framesReady && preferences.new_console === true;
+  return !comparison && framesReady && preferences.new_console === true;
+}
+
+/** A comparison has a known frame even though its switch is hidden. */
+export function isClassicConsoleKnown(): boolean {
+  if (comparison) return framesReady;
+  return !isNewConsole() && consoleSwitchState() !== 'hidden';
 }
 
 /** Run the leave guard without starting Briefing on the way to Classic. */
@@ -138,7 +163,7 @@ export function getNavigation(): ConsoleNavigation | null {
 
 export function consoleSwitchState():
   'hidden' | 'loading' | 'ready' | 'saving' {
-  if (!framesReady) return 'hidden';
+  if (comparison || !framesReady) return 'hidden';
   if (!preferences.scope) return reading ? 'loading' : 'hidden';
   return pending ? 'saving' : 'ready';
 }
@@ -299,6 +324,7 @@ export function loadConsolePreferences(
 ): Promise<void> {
   if (reading) return reading;
   if (!localStorage.getItem('accessToken')) {
+    comparison = undefined;
     if (preferences.scope) reset();
     return Promise.resolve();
   }
@@ -333,6 +359,11 @@ export function loadConsolePreferences(
         reset('preferences');
         return;
       }
+      // Remember the first scope even across an unavailable preference read.
+      if (comparison) {
+        comparison.scope ??= data.scope;
+        if (comparison.scope !== data.scope) comparison = undefined;
+      }
       if (preferences.scope && preferences.scope !== data.scope) {
         reset();
         preferences = data;
@@ -349,8 +380,10 @@ export function loadConsolePreferences(
     })
     .catch((error: unknown) => {
       if (signal.aborted || start !== version) return;
-      if (error instanceof ApiError && error.status === 401) reset();
-      else if (
+      if (error instanceof ApiError && error.status === 401) {
+        comparison = undefined;
+        reset();
+      } else if (
         needsChoice ||
         (error instanceof ApiError && error.status === 403)
       )
@@ -475,6 +508,8 @@ export async function refreshPersonalViews(
 export function updateConsolePreferences(
   patch: ConsolePreferenceUpdate
 ): Promise<void> {
+  if (comparison)
+    return Promise.reject(new Error('Console preferences unavailable.'));
   const { signal } = identity;
   // Sidebar reveals and the reversible overlay respond immediately. Frame changes
   // wait for confirmation because they may replace the surrounding chrome.
@@ -773,6 +808,7 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
 window.addEventListener('auth-change', (event) => {
   // A token refresh is the same person: keep the frame and the snapshot.
   if (isTokenRefresh(event)) return;
+  comparison = undefined;
   boot = undefined;
   reset();
   // The shell will read the next person's choice after verifying membership.
