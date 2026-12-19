@@ -649,6 +649,7 @@ class ModelGatewayUsageService:
                 failure_groups, asked_since=failed_since is not None
             ),
             token_usage=GatewayTokenUsage.from_row(totals),
+            unpriced_requests=totals.get("unpriced_requests", 0),
             cost_withheld=not can_view_cost,
             estimated_cost=totals.get("estimated_cost") if can_view_cost else None,
             unpriced_request_count=totals.get("unpriced_requests", 0),
@@ -745,6 +746,7 @@ class ModelGatewayUsageService:
         limit: int = 20,
         offset: int = 0,
         include_total: bool = True,
+        result: Optional[str] = None,
         model_cost_visible: bool | None = None,
         session_scope: ModelSessionScope | None = None,
     ) -> AccountGatewayUsageSearchResponse:

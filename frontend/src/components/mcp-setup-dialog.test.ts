@@ -15,6 +15,106 @@ describe('Connect an agent', () => {
     localStorage.removeItem('accessToken');
   });
 
+  for (const selected of [true, false]) {
+    it(
+      'uses the scoped setup projection on passive refresh, selected ' +
+        selected,
+      async () => {
+        const session = {
+          enabled: true,
+          permissions: null,
+          cache: new ConsoleReadCache({
+            person: 'self',
+            effectivePerson: 'self',
+            account: 'account',
+            scope: 'account',
+            accessRevision: 'one',
+          }),
+        };
+        setConsoleSession(session);
+        const access = { can_manage: true, assignments: [] };
+        const server = {
+          id: 'calendar',
+          name: 'Calendar',
+          auth_type: 'oauth',
+          connection_mode: 'per_member',
+          member_connection_state: 'connecting',
+        };
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        const reads: string[] = [];
+        sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+          const path = String(url);
+          reads.push(path);
+          if ((init?.method ?? 'GET') !== 'GET')
+            throw new Error('Unexpected request');
+          if (path.endsWith('/users/me'))
+            return Response.json({
+              id: 'self',
+              account_id: 'account',
+              permissions: null,
+            });
+          if (path.endsWith('/tool-sets/mine')) return Response.json(access);
+          if (
+            path.endsWith(
+              '/connections/setup' + (selected ? '?selection=set' : '')
+            )
+          )
+            return Response.json({
+              member: 'self',
+              bound: null,
+              slug: selected ? 'limited' : null,
+              sets: [{ id: 'set', slug: 'limited' }],
+              servers: [
+                {
+                  id: 'calendar',
+                  name: 'Calendar',
+                  auth: 'oauth',
+                  mode: 'per_member',
+                  state: 'reconnect_required',
+                  sign_in_error: 'expired',
+                },
+              ],
+            });
+          throw new Error('Unscoped read');
+        });
+        try {
+          const el = await fixture<MCPSetupDialog>(
+            html`<mcp-setup-dialog
+              open
+              .clientSession=${session}
+              .clientAccess=${access}
+              .servers=${[server]}
+              .setId=${selected ? 'set' : ''}
+              .setSlug=${selected ? 'limited' : ''}
+            ></mcp-setup-dialog>`
+          );
+          await clock.tickAsync(30050);
+          for (
+            let i = 0;
+            i < 12 && el.servers[0].member_connection_state === 'connecting';
+            i++
+          )
+            await clock.tickAsync(10);
+          expect(
+            el.shadowRoot!.querySelector('upstream-connections')?.shadowRoot
+              ?.textContent
+          ).to.contain('Request expired');
+          expect(
+            reads.filter((path) => path.includes('/connections/setup'))
+          ).to.have.length(1);
+          await clock.tickAsync(60000);
+          expect(reads.some((path) => path.includes('/mcp-servers'))).to.be
+            .false;
+        } finally {
+          clock.restore();
+          setConsoleSession(null);
+        }
+      }
+    );
+  }
+
   it('opens the managed custom wizard and discards it on close', async () => {
     const fetch = sinon
       .stub(window, 'fetch')
@@ -413,6 +513,39 @@ describe('Connect an agent', () => {
       expect(root.querySelector('pre')!.textContent).to.equal(code);
       expect(root.textContent).to.include(instructions);
     }
+  });
+
+  it('retires the prior command and key when an open selection loses authority', async () => {
+    const fetch = sinon
+      .stub(window, 'fetch')
+      .rejects(new Error('Unexpected request'));
+    const dialog = await fixture<MCPSetupDialog>(
+      html`<mcp-setup-dialog
+        open
+        setSlug="docs"
+        setId="selection"
+      ></mcp-setup-dialog>`
+    );
+    const root = dialog.shadowRoot!;
+    Object.assign(dialog, { key: 'synthetic' });
+    await dialog.updateComplete;
+    expect(root.querySelector('[data-command]')?.textContent).to.include(
+      '/sets/docs'
+    );
+    dialog.setupBlocker = 'Checking tool set access…';
+    await dialog.updateComplete;
+    expect(
+      root.querySelector(
+        'pre,sl-select,[data-create-key],preloop-deploy-wizard'
+      )
+    ).to.be.null;
+    dialog.setId = dialog.setSlug = dialog.setupBlocker = '';
+    await dialog.updateComplete;
+    expect(root.querySelector('[role=alert]')).to.exist;
+    expect(root.querySelector('pre,[data-create-key],sl-copy-button')).to.be
+      .null;
+    expect(dialog['key']).to.equal('');
+    expect(fetch.called).false;
   });
 
   it('withholds the command if the instance returns a broader key', async () => {

@@ -1,3 +1,4 @@
+import { setViewport } from '@web/test-runner-commands';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import '../../setup-tests';
@@ -17,6 +18,7 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import './settings/ai-models-view';
 import './settings/ai-model-detail-view';
 import '../../components/budget-policy-editor';
+import type { AIModelDetailView } from './settings/ai-model-detail-view';
 import type { AIModelsView } from './settings/ai-models-view';
 import type { LitElement } from 'lit';
 
@@ -95,6 +97,12 @@ describe('Scoped model directory and budgets', () => {
   let countGate: Promise<void> | undefined;
   let refuseCostSort: boolean;
   let connectionVeto: boolean;
+  let alertRead:
+    | ((
+        path: string,
+        params: URLSearchParams
+      ) => Response | Promise<Response> | undefined)
+    | undefined;
   let paths: string[];
   let writes: { path: string; data: Payload }[];
   let priceEnabled: boolean;
@@ -126,6 +134,7 @@ describe('Scoped model directory and budgets', () => {
     countGate = undefined;
     refuseCostSort = false;
     connectionVeto = false;
+    alertRead = undefined;
     paths = [];
     writes = [];
     priceEnabled = true;
@@ -141,6 +150,8 @@ describe('Scoped model directory and budgets', () => {
       const path = url.pathname;
       paths.push(path + url.search);
       const params = url.searchParams;
+      const alert = alertRead?.(path, params);
+      if (alert) return alert;
       const data = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
       if (init?.method && init.method !== 'GET')
         writes.push({ path: path + url.search, data });
@@ -254,10 +265,34 @@ describe('Scoped model directory and budgets', () => {
               preview_token: 'preview',
             })
           : json({}, 409);
-      if (path.endsWith('/budget/directory'))
-        return json({ total: 0, matched: 0, items: [], next_cursor: null });
-      if (path.endsWith('/budget/policies'))
-        return json({ ...data, id: 'budget', current_spend_usd: 0 });
+      const budget = {
+        id: 'budget',
+        name: 'Account',
+        subject_type: 'account',
+        scope: 'account',
+        period: 'monthly',
+        hard_limit_usd: 200,
+        soft_limit_usd: 160,
+        current_spend_usd: 0,
+        state: 'Active',
+        receipts: [],
+        gaps: [],
+      };
+      if (path.endsWith('/budget/page'))
+        return json({
+          items: params.has('policy') ? [budget] : [],
+          nextCursor: null,
+        });
+      if (path.endsWith('/budget/count')) return json({ matched: 0, total: 0 });
+      if (path.endsWith('/budget/review'))
+        return json({
+          token: 'review',
+          saved: data.token ? budget : null,
+          current: 0,
+          recipients: 0,
+          other_limits: 0,
+          sample_refused: false,
+        });
       if (path.endsWith('/agents')) return json({ items: [] });
       if (path.includes('dismissal')) return json([]);
       return json({});
@@ -324,6 +359,452 @@ describe('Scoped model directory and budgets', () => {
       () => !second.shadowRoot!.querySelector('console-windowed-list')
     );
   });
+  describe('failures since acknowledgement', () => {
+    const start = '2026-09-01T00:00:00Z';
+    const end = '2026-09-15T00:00:00Z';
+    const marked = '2026-09-14T09:00:00';
+    const latest = '2026-09-14T12:00:00';
+    const alias = 'custom/former';
+    const group = (name = alias, time = latest) => ({
+      alias: name,
+      last_failure_at: time,
+      failed_requests: 4,
+      failed_requests_since: null as number | null,
+    });
+    const marker = (name = alias, time = marked, reason = 'fixed') => ({
+      item_id: 'model:' + name,
+      fingerprint: 'last:' + time,
+      reason,
+    });
+    const failure = {
+      ...row,
+      requests: 9,
+      failures: 4,
+      health: 'Failing',
+      last_failure: latest,
+      alias_failures: [group()],
+      cost: 16.78,
+      unpriced: 0,
+    };
+    let markers: ReturnType<typeof marker>[];
+    let groups: ReturnType<typeof group>[];
+    let batch: () => Response | Promise<Response>;
+    let fallback: () => Response | Promise<Response>;
+    const batches = (): URL[] =>
+      paths
+        .filter((p) => p.includes('/failure-counts?'))
+        .map((p) => new URL(p, location.origin));
+    const mount = (): Promise<LitElement> =>
+      fixture(html`<model-directory></model-directory>`);
+    const table = (el: Element): Element =>
+      el.shadowRoot!.querySelector('console-windowed-list')!;
+    const since = (el: Element): string | undefined =>
+      el
+        .shadowRoot!.querySelector('[data-testid="since-marker"]')
+        ?.textContent?.replace(/\s+/g, ' ')
+        .trim();
+    const click = (el: Element, label: string): void =>
+      [...el.shadowRoot!.querySelectorAll('button')]
+        .find((b) => b.textContent!.trim() === label)!
+        .click();
+    const usage = async (): Promise<AIModelDetailView> => {
+      at(
+        '/console/models/model?tab=usage&back=%2Fconsole%2Fmodels%3Fhealth%3DFailing'
+      );
+      return fixture(
+        html`<ai-model-detail-view modelId="model"></ai-model-detail-view>`
+      );
+    };
+    function hold(): (response: Response) => void {
+      let release!: (response: Response) => void;
+      const gate = new Promise<Response>((resolve) => (release = resolve));
+      batch = () => gate;
+      return release;
+    }
+    beforeEach(() => {
+      session(['view_ai_models', 'view_cost']);
+      entries = [failure];
+      totals = { cost: 16.78, prior_cost: 8.9, cost_withheld: false };
+      pageFacts = {
+        period_start: start,
+        period_end: end,
+        cost_withheld: false,
+      };
+      markers = [marker()];
+      groups = [group()];
+      batch = () => Response.json({ model: 2 });
+      fallback = () => Response.json({ models: [] });
+      alertRead = (path, params) => {
+        if (path.endsWith('/attention/dismissals'))
+          return Response.json({ items: markers });
+        if (path.endsWith('/overview/failure-counts')) return batch();
+        if (path.endsWith('/overview')) return fallback();
+        if (path.endsWith('/summary'))
+          return Response.json({
+            ...summary,
+            ...pageFacts,
+            failed_requests: 4,
+            total_requests: 6,
+            last_failure_alias: alias,
+            last_failure_at: latest,
+            alias_failures: groups,
+            unpriced_requests: 1,
+            failed_requests_since: params.has('failed_since') ? 2 : null,
+          });
+        return undefined;
+      };
+    });
+
+    it('holds the matching count in rows and cards with one scoped batch', async () => {
+      markers = [marker(alias, marked, 'expected'), marker('other')];
+      entries.push(
+        { ...failure, id: 'second', alias_failures: [group('other')] },
+        { ...failure, id: 'shared', ownership: 'Shared' },
+        { ...failure, id: 'unmarked', alias_failures: [group('different')] }
+      );
+      const el = await mount();
+      const list = table(el);
+      const text = '2 failed since marked expected';
+      await waitUntil(() => since(list) === text, 'initial row count');
+      const [request] = batches();
+      expect(request.searchParams.getAll('failed_since')).to.deep.equal([
+        'model:' + marked,
+        'second:' + marked,
+      ]);
+      expect(request.searchParams.get('start_date')).to.equal(start);
+      expect(request.searchParams.get('end_date')).to.equal(end);
+      const height = (): number =>
+        list.shadowRoot!.querySelector('tr.data')!.getBoundingClientRect()
+          .height;
+      const rowHeight = height();
+      const release = hold();
+      click(el, 'Refresh');
+      await waitUntil(() => batches().length === 2);
+      expect(since(list)).to.equal(text);
+      expect(height()).to.equal(rowHeight);
+      click(el, 'Cards view');
+      try {
+        await waitUntil(() => content(list).includes('Details and actions'));
+        const cardHeight = height();
+        expect(since(list)).to.equal(text);
+        release(Response.json({ model: 3 }));
+        await waitUntil(() => since(list)?.startsWith('3 failed') === true);
+        expect(height()).to.equal(cardHeight);
+        expect(content(list)).to.include('4 of 9');
+      } finally {
+        click(el, 'List view');
+      }
+      await waitUntil(() => !content(list).includes('Details and actions'));
+      expect(since(list)).to.equal('3 failed since marked expected');
+      expect(height()).to.equal(rowHeight);
+      expect(batches()).to.have.length(2);
+      expect(paths.some((p) => /\/summary|\/overview\?/.test(p))).to.be.false;
+    });
+
+    it('keeps Usage steady through a refresh and drops the count on range change', async () => {
+      const el = await usage();
+      await waitUntil(() => since(el) === '2 failed since fix');
+      const height = (): number =>
+        el.shadowRoot!.querySelector('.badge-row')!.getBoundingClientRect()
+          .height;
+      const before = height();
+      const release = hold();
+      const refreshing = el['loadData']();
+      await waitUntil(() => batches().length === 2, 'targeted count refresh');
+      expect(since(el)).to.equal('2 failed since fix');
+      expect(height()).to.equal(before);
+      release(Response.json({ model: 3 }));
+      await refreshing;
+      await el.updateComplete;
+      expect(since(el)).to.equal('3 failed since fix');
+      expect(height()).to.equal(before);
+      expect(el.shadowRoot!.querySelector('[data-testid=unpriced-attention]'))
+        .to.exist;
+      expect(el.shadowRoot!.querySelector('[data-testid=dismiss-model]')).to
+        .exist;
+      expect(paths.filter((p) => p.includes('/summary?'))).to.have.length(2);
+      expect(paths.some((p) => /interactions|runtime-sessions/.test(p))).to.be
+        .false;
+      const next = hold();
+      el.shadowRoot!.querySelector('time-range-select')!.dispatchEvent(
+        new CustomEvent('range-change', { detail: { value: 'last-7' } })
+      );
+      await waitUntil(() => batches().length === 3);
+      expect(since(el)).to.be.undefined;
+      expect(
+        el.shadowRoot!.querySelector('a[slot=top]')?.getAttribute('href')
+      ).to.equal('/console/models?health=Failing');
+      next(Response.json({ model: 0 }));
+      await waitUntil(() => since(el) === '0 failed since fix');
+    });
+
+    it('matches only the active alias and marker and prefers an explicit zero', async () => {
+      const el = await mount();
+      const list = table(el);
+      await waitUntil(() => since(list) === '2 failed since fix');
+      const changed = '2026-09-14T10:00:00';
+      markers = [marker(alias, changed, 'snoozed')];
+      const first = hold();
+      click(el, 'Refresh');
+      await waitUntil(() => batches().length === 2);
+      expect(since(list)).to.be.undefined;
+      first(Response.json({ model: 1 }));
+      await waitUntil(() => since(list) === '1 failed since snooze');
+
+      // The newest alias is already fixed. Another one still needs attention.
+      markers = [marker(alias, latest), marker('other', changed)];
+      const other = group('other', '2026-09-14T11:00:00');
+      entries = [{ ...failure, alias_failures: [group(), other] }];
+      const second = hold();
+      click(el, 'Refresh');
+      await waitUntil(() => batches().length === 3);
+      expect(since(list)).to.be.undefined;
+      expect(batches()[2].searchParams.get('failed_since')).to.equal(
+        'model:' + changed
+      );
+      second(Response.json({ model: 4 }));
+      await waitUntil(() => since(list) === '4 failed since fix');
+
+      other.failed_requests_since = 0;
+      click(el, 'Refresh');
+      await waitUntil(() => since(list) === '0 failed since fix');
+      markers = [marker(alias, latest), marker('other', other.last_failure_at)];
+      click(el, 'Refresh');
+      await waitUntil(() => since(list) === undefined);
+      expect(batches()).to.have.length(3);
+      expect(content(list)).to.include('Failing');
+    });
+
+    it('removes omitted and failed counts and ignores a late fallback veto', async () => {
+      const el = await mount();
+      const list = table(el);
+      await waitUntil(() => since(list) === '2 failed since fix');
+      batch = () => Response.json({});
+      click(el, 'Refresh');
+      await waitUntil(() => since(list) === undefined);
+      let release!: (response: Response) => void;
+      const gate = new Promise<Response>((resolve) => (release = resolve));
+      batch = () => Response.json({}, { status: 404 });
+      fallback = () => gate;
+      click(el, 'Refresh');
+      await waitUntil(() => paths.some((p) => p.includes('/overview?')));
+      batch = () => Response.json({ model: 3 });
+      click(el, 'Refresh');
+      await waitUntil(() => since(list) === '3 failed since fix');
+      const late = Response.json({
+        cost_withheld: true,
+        models: [{ ai_model_id: 'model', failed_requests_since: 9 }],
+      });
+      release(late);
+      await waitUntil(() => late.bodyUsed);
+      expect(since(list)).to.equal('3 failed since fix');
+      expect(content(el)).to.include('$8.90 prior period');
+      batch = () => Response.json({}, { status: 503 });
+      click(el, 'Refresh');
+      await waitUntil(() => since(list) === undefined);
+      expect(content(list)).to.include('Failing');
+      expect(content(el)).to.include('$8.90 prior period');
+    });
+
+    it('honors a current fallback veto and count refusals across both periods', async () => {
+      const el = await mount();
+      const list = table(el);
+      await waitUntil(() => since(list) === '2 failed since fix');
+      expect(content(el)).to.include('$8.90 prior period');
+      batch = () => Response.json({}, { status: 404 });
+      fallback = () =>
+        Response.json({
+          models: [
+            {
+              ai_model_id: 'model',
+              failed_requests_since: 0,
+              cost_withheld: true,
+            },
+          ],
+        });
+      click(el, 'Refresh');
+      await waitUntil(() => since(list) === '0 failed since fix');
+      const withheld = (): void => {
+        expect(content(el)).to.include('Cost withheld');
+        expect(content(el) + content(list)).not.to.include('$');
+        expect(content(el)).not.to.include('prior period');
+        expect(content(list)).to.include('Failing');
+      };
+      withheld();
+      for (const status of [401, 403]) {
+        const release = hold();
+        click(el, 'Refresh');
+        await waitUntil(() => content(el).includes('$8.90 prior period'));
+        release(Response.json({ error: {} }, { status }));
+        await waitUntil(() => content(el).includes('Cost withheld'));
+        expect(since(list)).to.be.undefined;
+        withheld();
+      }
+    });
+
+    it('skips provider totals and old rows without recorded aliases', async () => {
+      at('/console/models/providers');
+      const providers = await mount();
+      await waitUntil(() => content(table(providers)).includes('Review model'));
+      at('/console/models');
+      entries = [{ ...row, failures: 4, last_failure: latest }];
+      const el = await mount();
+      await waitUntil(() => content(table(el)).includes('Review model'));
+      expect(paths.some((p) => /dismissals|overview|summary/.test(p))).to.be
+        .false;
+    });
+
+    it('rejects late Usage replies after a marker change or scope loss', async () => {
+      const el = await usage();
+      await waitUntil(() => since(el) === '2 failed since fix');
+      const late = hold();
+      const old = el['loadData']();
+      await waitUntil(() => batches().length === 2);
+      groups = [group('other')];
+      markers = [marker('other')];
+      const next = hold();
+      const current = el['loadData']();
+      await waitUntil(() => batches().length === 3);
+      expect(since(el)).to.be.undefined;
+      next(Response.json({ model: 4 }));
+      await current;
+      late(Response.json({}, { status: 403 }));
+      await old;
+      await el.updateComplete;
+      expect(since(el)).to.equal('4 failed since fix');
+      expect(content(el)).to.include('$1.00');
+      markers = [marker('other', '2026-09-14T11:00:00')];
+      const finish = hold();
+      const stale = el['loadData']();
+      await waitUntil(() => batches().length === 4);
+      expect(since(el)).to.be.undefined;
+      session([]);
+      finish(Response.json({ model: 8 }));
+      await stale;
+      await el.updateComplete;
+      expect(since(el)).to.be.undefined;
+      expect(content(el)).not.to.include('review runs');
+    });
+
+    it('keeps Usage alerts independent of omitted counts and withheld spend', async () => {
+      groups[0].failed_requests_since = 0;
+      const el = await usage();
+      await waitUntil(() => since(el) === '0 failed since fix');
+      expect(batches()).to.be.empty;
+      groups = [group()];
+      batch = () => Response.json({});
+      await el['loadData']();
+      await el.updateComplete;
+      expect(since(el)).to.be.undefined;
+      batch = () => Response.json({ model: 2 });
+      await el['loadData']();
+      await el.updateComplete;
+      expect(since(el)).to.equal('2 failed since fix');
+      batch = () => Response.json({}, { status: 403 });
+      await el['loadData']();
+      await el.updateComplete;
+      expect(since(el)).to.be.undefined;
+      expect(content(el)).to.include('Withheld');
+      expect(content(el)).not.to.include('$1.00');
+      expect(el.shadowRoot!.querySelector('[data-testid=unpriced-attention]'))
+        .to.exist;
+      markers = [marker(alias, latest, 'expected')];
+      await el['loadData']();
+      await el.updateComplete;
+      expect(batches()).to.have.length(3);
+      expect(el.shadowRoot!.querySelector('sl-menu-item[value=fixed]')).to.be
+        .null;
+      expect(
+        el.shadowRoot!.querySelector('sl-menu-item[value=unpriced-expected]')
+      ).to.exist;
+    });
+
+    it('counts only appended rows and combines their markers on refresh', async () => {
+      markers.push(marker('second'));
+      pageFacts.next_cursor = 'next';
+      const originalRead = alertRead!;
+      alertRead = (path, params) =>
+        path.endsWith('/directory') && params.has('cursor')
+          ? Response.json({
+              ...pageFacts,
+              next_cursor: null,
+              items: [
+                { ...failure, id: 'later', alias_failures: [group('second')] },
+              ],
+            })
+          : originalRead(path, params);
+      batch = () => Response.json({ model: 2, later: 1 });
+      const el = await mount();
+      const list = table(el);
+      await waitUntil(() => since(list) === '2 failed since fix');
+      click(list, 'Load more');
+      await waitUntil(() => content(list).includes('1 failed'));
+      expect(batches()[1].searchParams.getAll('failed_since')).to.deep.equal([
+        'later:' + marked,
+      ]);
+      expect(paths.filter((p) => p.includes('/dismissals'))).to.have.length(1);
+      const release = hold();
+      click(el, 'Refresh');
+      await waitUntil(() => batches().length === 3);
+      expect(batches()[2].searchParams.getAll('failed_since')).to.deep.equal([
+        'model:' + marked,
+        'later:' + marked,
+      ]);
+      expect(content(list)).to.include('1 failed');
+      release(Response.json({ later: 5 }));
+      await waitUntil(() => content(list).includes('5 failed'));
+      expect(content(list)).not.to.include('2 failed');
+      expect(batches()).to.have.length(3);
+    });
+
+    it('does not fall back after leaving the directory account', async () => {
+      const release = hold();
+      const el = await mount();
+      await waitUntil(() => batches().length === 1);
+      session([]);
+      const late = Response.json({}, { status: 404 });
+      release(late);
+      await el.updateComplete;
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve())
+      );
+      expect(content(el)).to.include('You cannot view models');
+      expect(paths.some((p) => p.includes('/overview?'))).to.be.false;
+    });
+
+    it('reads a scoped Usage fallback only on the Usage tab', async () => {
+      at('/console/models/model');
+      const el = await fixture<AIModelDetailView>(
+        html`<ai-model-detail-view modelId="model"></ai-model-detail-view>`
+      );
+      await waitUntil(() => content(el).includes('Review usage'));
+      expect(paths.some((p) => /dismissals|overview/.test(p))).to.be.false;
+      batch = () => Response.json({}, { status: 404 });
+      fallback = () =>
+        Response.json({
+          cost_withheld: true,
+          models: [{ ai_model_id: 'model', failed_requests_since: 2 }],
+        });
+      el.onBeforeEnter({ params: { modelId: 'model' }, search: '?tab=usage' });
+      await waitUntil(() => since(el) === '2 failed since fix');
+      expect(content(el)).to.include('Withheld');
+      expect(content(el)).not.to.include('$1.00');
+      const overview = paths.find((p) => p.includes('/overview?'))!;
+      expect(new URL(overview, location.origin).search).to.equal(
+        batches()[0].search
+      );
+      expect(batches()[0].searchParams.get('start_date')).to.equal(start);
+      const release = hold();
+      const late = el['loadData']();
+      await waitUntil(() => batches().length === 2);
+      expect(since(el)).to.equal('2 failed since fix');
+      release(Response.json({ model: 3 }));
+      await late;
+      await el.updateComplete;
+      expect(since(el)).to.equal('3 failed since fix');
+    });
+  });
+
   describe('directory spend', () => {
     const table = (el: Element) =>
       el.shadowRoot!.querySelector('console-windowed-list')!;
@@ -839,6 +1320,35 @@ describe('Scoped model directory and budgets', () => {
     toggle.click();
     await directory.updateComplete;
   });
+  for (const [width, pane] of [
+    [768, 732],
+    [820, 724],
+    [1199, 1103],
+    [1200, 904],
+    [1440, 550],
+  ]) {
+    it(`keeps sign-in and price facts in expanded provider details at ${width}px in a ${pane}px pane`, async () => {
+      await setViewport({ width, height: 900 });
+      at('/console/models/providers');
+      const directory = await fixture(
+        html`<model-directory
+          style=${'display:block;width:' + pane + 'px'}
+        ></model-directory>`
+      );
+      const table = () =>
+        directory.shadowRoot!.querySelector('console-windowed-list')
+          ?.shadowRoot;
+      const button = () =>
+        table()?.querySelector<HTMLButtonElement>('button[aria-expanded]');
+      await waitUntil(() => !!button());
+      button()!.click();
+      await waitUntil(() => !!table()?.querySelector('.details'));
+      const details = table()!.querySelector<HTMLElement>('.details')!;
+      expect(details.innerText).to.contain('Sign-in · 1 stored credential');
+      expect(details.innerText).to.contain('Price source · No price');
+    });
+  }
+
   it('expands one provider and checks the selected credential after replacement', async () => {
     at('/console/models/providers');
     const directory = await fixture(html`<model-directory></model-directory>`);
@@ -1083,6 +1593,11 @@ describe('Scoped model directory and budgets', () => {
     expect(
       view.shadowRoot!.querySelector('a[slot=top]')?.getAttribute('href')
     ).to.equal(providers);
+    const finding = '/console/reports/weekly-review/findings/finding-1';
+    at(
+      '/console/models/model?pricing=edit&back=' + encodeURIComponent(finding)
+    );
+    expect(returnToCase()).to.equal(finding);
     for (const invalid of [
       'https://example.com/console/runs/run',
       '/console/settings',
@@ -1151,35 +1666,49 @@ describe('Scoped model directory and budgets', () => {
   });
   it('recomputes percentage after Back, reviews the stop and verifies the returned budget', async () => {
     at('/console/spend/budgets?dialog=set');
-    const el = await fixture<LitElement>(
-      html`<budget-policy-editor></budget-policy-editor>`
+    const host = await fixture<LitElement>(
+      html`<budget-policy-editor .page=${true}></budget-policy-editor>`
     );
-    await waitUntil(() => content(el).includes('Step 1'));
-    button(el, 'Next').click();
-    await waitUntil(() => content(el).includes('Step 2'));
-    field(el, '[label="Warning unit"]', 'percent');
+    const el = host.shadowRoot!.querySelector<LitElement>('budgets-view')!;
+    const limit = (amount: string) => {
+      const field =
+        el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!;
+      field.value = amount;
+      field.dispatchEvent(new Event('input'));
+    };
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('[aria-label="Warning unit"]')
+    );
+    const unit = el.shadowRoot!.querySelector<HTMLSelectElement>(
+      '[aria-label="Warning unit"]'
+    )!;
+    unit.value = 'percent';
+    unit.dispatchEvent(new Event('change'));
+    limit('0');
     await el.updateComplete;
-    field(el, '[label="Warning (%)"]', '80');
-    field(el, '[label="Hard limit (USD)"]', '0');
     button(el, 'Review').click();
     await el.updateComplete;
     expect(content(el)).to.include('positive hard limit');
-    field(el, '[label="Hard limit (USD)"]', '100');
+    limit('100');
     button(el, 'Review').click();
-    await el.updateComplete;
+    await waitUntil(() => content(el).includes('What this allows'));
     expect(content(el)).to.include('$80');
     button(el, 'Back').click();
     await el.updateComplete;
-    field(el, '[label="Hard limit (USD)"]', '200');
+    limit('200');
     button(el, 'Review').click();
-    await el.updateComplete;
+    await waitUntil(() => content(el).includes('What this allows'));
     expect(content(el)).to.include('$160');
-    expect(writes.length).to.equal(0);
-    button(el, 'Save budget').click();
-    await waitUntil(() => content(el).includes('Budget saved'));
-    expect(writes[0].data).to.include({
+    expect(
+      writes.every((w) => w.path.endsWith('/budget/review') && !w.data.token)
+    ).to.be.true;
+    button(el, 'Set a budget').click();
+    await waitUntil(() => content(el).includes('Budget saved and verified.'));
+    expect(writes.filter((w) => w.data.token)).to.have.length(1);
+    expect(writes.at(-1)!.data).to.include({
       soft_limit_usd: 160,
       hard_limit_usd: 200,
+      token: 'review',
     });
     expect(content(el)).to.include('No confirmed crossing');
   });
@@ -1187,10 +1716,14 @@ describe('Scoped model directory and budgets', () => {
     session(['view_cost']);
     at('/console/spend/budgets?policy=budget&dialog=set');
     const el = await fixture(
-      html`<budget-policy-editor></budget-policy-editor>`
+      html`<budget-policy-editor .page=${true}></budget-policy-editor>`
     );
-    await waitUntil(() => paths.some((p) => p.includes('policy_id=budget')));
-    expect(content(el)).to.include('You cannot save');
+    await waitUntil(() => paths.some((p) => p.includes('policy=budget')));
+    const nested = el.shadowRoot!.querySelector('budgets-view')!;
+    await waitUntil(() => content(nested).includes('Delivery'));
+    expect(content(nested)).to.include('You cannot save');
+    expect(content(nested)).not.to.include('Edit budget');
+    expect(writes).to.be.empty;
     expect(el.shadowRoot!.querySelector('[data-console-form]')).to.be.null;
   });
 });

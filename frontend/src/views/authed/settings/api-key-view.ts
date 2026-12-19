@@ -15,7 +15,7 @@ import type { Connection } from '../connections-view';
 import { assignableKey, boundAgent, readKeyFacts } from './key-facts';
 import { settingsStyles } from './settings-sections';
 import { consoleHref } from '../../../console-route-aliases';
-import { keyPrincipal } from '../../../components/upstream-connections';
+import '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
@@ -325,7 +325,8 @@ export class ApiKeyView extends LitElement {
         Provider assignment unavailable. Ask an account admin to check the key
         and service in Connections.
       </p>`;
-    return isNewConsole()
+    return isNewConsole() &&
+      row.user_id !== currentConsoleSession()?.cache.scope.effectivePerson
       ? html`<a href=${assignmentHref(row.id, this.assignmentTarget)}
           >Review provider assignments in Connections</a
         >`
@@ -388,7 +389,7 @@ export class ApiKeyView extends LitElement {
     // Say why there are no examples rather than leave a silent gap.
     const why = this.isRetired()
       ? 'No example calls: this key is revoked or expired and cannot call tools.'
-      : !key.scopes?.includes('mcp:write')
+      : !key.canCallTools
         ? 'No example calls: this key has no tool access, so it cannot call any tool.'
         : !hasPermission(session.permissions, 'manage_account')
           ? 'Example calls are shown to account admins. An account admin can preview what this key may call.'
@@ -455,6 +456,14 @@ export class ApiKeyView extends LitElement {
     this.error = null;
 
     try {
+      if (this.assignmentTarget) {
+        // Assignment links use the administrator's scoped directory, never
+        // the creator's activity, cost, credentials or governance endpoints.
+        const row = await managedConnection('key:' + id);
+        if (version === this.generation && id === this.keyId)
+          this.recovery = row;
+        return;
+      }
       let startDate: string | undefined;
       const now = new Date();
       if (this.budgetTimeRange === 'day') {
@@ -531,17 +540,6 @@ export class ApiKeyView extends LitElement {
       }
     } catch (err: any) {
       if (version !== this.generation) return;
-      if (
-        this.assignmentTarget &&
-        hasPermission(session?.permissions, 'manage_account')
-      ) {
-        const row = await managedConnection('key:' + id).catch(() => undefined);
-        if (version !== this.generation || id !== this.keyId) return;
-        // Only a different owner's visible row needs the management route.
-        // Never restore the caller's own controls after a failed detail read.
-        if (row && row.user_id !== session?.cache.scope.effectivePerson)
-          this.recovery = row;
-      }
       this.apiKey = null;
       if (session?.enabled) {
         session.cache.invalidate('api-key', 'api-keys', 'api-keys.count');
@@ -975,6 +973,15 @@ export class ApiKeyView extends LitElement {
       `;
     }
 
+    if (this.assignmentTarget)
+      return html`<div class="container">
+        <view-header headerText="API key"></view-header>
+        ${this.renderRecovery()}
+        <sl-button href=${consoleHref('/console/settings/api-keys')}
+          >Back to API keys</sl-button
+        >
+      </div>`;
+
     if (this.error) {
       return html`
         <div class="container">
@@ -982,14 +989,7 @@ export class ApiKeyView extends LitElement {
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <strong>Error loading API key</strong><br />
             ${this.error}
-            ${
-              new URLSearchParams(location.search).has('assign')
-                ? html`<p>
-                    Ask the key owner and an account administrator to check the
-                    assignment.
-                  </p>`
-                : nothing
-            }
+            ${isNewConsole() ? html`<sl-button @click=${this.loadData}>Retry</sl-button>` : nothing}
           </sl-alert>
           ${this.renderRecovery()}
           <div style="margin-top: var(--sl-spacing-medium)">
@@ -1008,9 +1008,6 @@ export class ApiKeyView extends LitElement {
     }
 
     const displayName = apiKeyDisplayName(this.apiKey.name);
-    const principal =
-      this.apiKey.id === this.keyId ? keyPrincipal(this.apiKey) : null;
-    const returnedToKey = new URLSearchParams(location.search).has('assign');
     return html`
       <div class="container">
         <view-header headerText=${displayName.name}>
@@ -1056,7 +1053,7 @@ export class ApiKeyView extends LitElement {
                 <div class="settings-row">
                   <strong>Tool calls</strong
                   ><span
-                    >${this.isRetired() ? 'Blocked' : this.apiKey.scopes?.includes('mcp:read') && !this.apiKey.scopes.includes('mcp:write') ? 'Discovery only' : 'Check tool rules'}</span
+                    >${this.isRetired() ? 'Blocked' : this.apiKey.canCallTools ? 'Check tool rules' : this.apiKey.scopes?.includes('mcp:read') ? 'Discovery only' : 'Blocked'}</span
                   ><small
                     >${this.apiKey.tool_set_id ? 'Tools outside this set are excluded.' : 'Account rules apply.'}</small
                   >
@@ -1179,39 +1176,36 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
+            ${this.renderAssignment()}
             ${
-              principal && this.keyId
-                ? principal !== this.keyId && returnedToKey
-                  ? html`<p role="status">
-                      This key now uses an agent assignment.
-                      <a
-                        href=${consoleHref('/console/agents/' + encodeURIComponent(principal) + '?tab=tools')}
-                        >Review the agent’s connections</a
-                      >
-                    </p>`
-                  : html`<upstream-connections
-                      .kind=${principal === this.keyId ? 'key' : 'agent'}
-                      .sourceKeyId=${this.keyId}
-                      .principalId=${principal}
-                    ></upstream-connections>`
-                : nothing
+              isNewConsole() &&
+              this.usageSummary &&
+              !this.usageSummary.usage_by_session?.length
+                ? html`<sl-card data-observer-empty>
+                    <h2 class="section-header">Session observer</h2>
+                    <p class="quiet-panel">
+                      No sessions used this key in the selected range. Sessions
+                      appear here once a call is made with it.
+                    </p>
+                  </sl-card>`
+                : html`<sl-card>
+                    <h2 class="section-header">Session observer</h2>
+                    <preloop-session-observer
+                      scope="api_key"
+                      .scopeId=${this.keyId || ''}
+                      .sessions=${this.usageSummary?.usage_by_session || []}
+                      layout="embedded"
+                      defaultReplayMode="timeline"
+                      .features=${{
+                        summaries: true,
+                        optimization:
+                          this.featureFlags.session_optimization === true,
+                        auditLinks: true,
+                        liveFollow: true,
+                      }}
+                    ></preloop-session-observer>
+                  </sl-card>`
             }
-            <sl-card>
-              <h2 class="section-header">Session observer</h2>
-              <preloop-session-observer
-                scope="api_key"
-                .scopeId=${this.keyId || ''}
-                .sessions=${this.usageSummary?.usage_by_session || []}
-                layout="embedded"
-                defaultReplayMode="timeline"
-                .features=${{
-                  summaries: true,
-                  optimization: this.featureFlags.session_optimization === true,
-                  auditLinks: true,
-                  liveFollow: true,
-                }}
-              ></preloop-session-observer>
-            </sl-card>
           </div>
 
           <div

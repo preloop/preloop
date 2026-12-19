@@ -36,7 +36,6 @@ export interface BuiltinTool {
   read_only_hint?: boolean | null;
 }
 
-
 const summary = '/tools/summary';
 const labels: Record<string, string> = {
   enabled: 'Enabled',
@@ -143,7 +142,10 @@ export class BuiltinTools extends LitElement {
       },
       (error: unknown) => {
         if (observer.signal.aborted) return;
-        if (error instanceof DirectoryError && [401, 403].includes(error.status))
+        if (
+          error instanceof DirectoryError &&
+          [401, 403].includes(error.status)
+        )
           this.denied = true;
         else this.failed = true;
       }
@@ -339,7 +341,9 @@ export class BuiltinTools extends LitElement {
         }
         ${
           filtered
-            ? html`<a href="/console/tools?mcp_server=preloop">Clear filters</a>`
+            ? html`<a href="/console/tools?mcp_server=preloop"
+                >Clear filters</a
+              >`
             : nothing
         }
         <span class="count" role="status" aria-live="polite"

@@ -6,6 +6,7 @@ import {
   unsafeCSS,
   type TemplateResult,
 } from 'lit';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../../components/view-header';
@@ -25,6 +26,8 @@ import {
   onApiCachesInvalidated,
   tokenSubject,
 } from '../../../api';
+import { currentConsoleSession } from '../../../console-session';
+import { accessChanged } from '../../../services/people-access';
 import { REST_API_PREFIX } from '../../../api-path';
 import { hasPermission, type UserPermissions } from '../../../permissions';
 import type { Role, RoleListResponse } from '../../../types';
@@ -46,7 +49,7 @@ function sameRole(saved: Role | undefined, expected: Role): boolean {
   );
 }
 
-@customElement('roles-view')
+@customElement('classic-roles-view')
 export class RolesView extends LitElement {
   @state() private catalog?: RoleListResponse;
   @state() private loading = true;
@@ -169,7 +172,27 @@ export class RolesView extends LitElement {
         background: var(--sl-color-primary-600);
         color: var(--sl-color-neutral-0);
       }
-      @media (max-width: 720px) {
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button {
+          --sl-input-height-small: 44px;
+          --sl-input-height-medium: 44px;
+        }
+        label,
+        button,
+        input:not([type='checkbox']),
+        summary,
+        a {
+          min-height: 44px;
+        }
+        a {
+          display: inline-flex;
+          align-items: center;
+        }
+        summary {
+          line-height: 44px;
+        }
+      }
+      @media (max-width: 767px) {
         form {
           display: block;
         }
@@ -304,70 +327,6 @@ export class RolesView extends LitElement {
     } finally {
       if (generation === this.generation) this.loading = false;
     }
-    this.catalog = catalog;
-    return true;
-  }
-
-  private reset(): void {
-    ++this.generation;
-    this.session?.dispose();
-    this.session = undefined;
-    this.confirming = undefined;
-    this.catalog = undefined;
-    this.editing = undefined;
-    this.selected = new Set();
-    this.held = [];
-    this.search = '';
-    this.actor = undefined;
-    this.error = '';
-    this.loading = this.busy = false;
-  }
-
-  private async load(): Promise<void> {
-    this.reset();
-    const generation = this.generation;
-    const session = new EditorSession(
-      (active) => this.renew(active),
-      () => this.reset()
-    );
-    this.session = session;
-    const current = () =>
-      this.isConnected && generation === this.generation && session.current;
-    if (!session.current) return;
-    this.loading = true;
-    try {
-      const access = await session.read(async (fresh) => {
-        if ((await getFeatures()).features?.rbac !== true || !fresh()) return;
-        const profile = await getUserProfile();
-        if (
-          !fresh() ||
-          !profile?.id ||
-          !profile.account_id ||
-          profile.enroll_only ||
-          !hasPermission(profile.permissions, 'view_users') ||
-          (tokenSubject(localStorage.getItem('accessToken')) &&
-            !session.matches(profile))
-        )
-          return;
-        return { profile, catalog: await getRoles(fresh, true) };
-      });
-      if (!access || !current()) return;
-      const { profile, catalog } = access;
-      this.actor = editorIdentity(profile);
-      this.held = profile.permissions;
-      this.catalog = catalog;
-    } catch (error) {
-      if (current()) this.error = (error as Error).message;
-    } finally {
-      if (generation === this.generation) this.loading = false;
-    }
-  }
-
-  private get canManage(): boolean {
-    return (
-      this.catalog?.can_manage === true &&
-      Array.isArray(this.catalog.permissions)
-    );
   }
 
   private get canManage(): boolean {
@@ -459,14 +418,15 @@ export class RolesView extends LitElement {
     const generation = this.generation;
     const session = this.session;
     if (!session) return;
-    const current = () =>
+    const activeEditor = () =>
       this.isConnected &&
       this.canManage &&
+      !currentConsoleSession()?.cache.disposed &&
       generation === this.generation &&
-      session.current &&
       (form
         ? this.editing === role
         : this.catalog?.roles.includes(role) === true);
+    const current = () => activeEditor() && session.current;
     if (!current()) return;
     if (!form) {
       this.confirming = role;
@@ -493,23 +453,32 @@ export class RolesView extends LitElement {
     try {
       // Check the original role as well as the proposed grants. An unchanged
       // ID does not imply the same access after another administrator's edit.
-      const allowed = await session.read(async (fresh) => {
-        invalidateUserProfileCache();
-        const profile = await getUserProfile();
-        if (!fresh() || !current()) return false;
-        if (
-          this.actor !== editorIdentity(profile) ||
-          !hasPermission(profile.permissions, 'view_users')
-        )
-          throw new Error('Access changed. Reload before editing roles.');
-        const latest = await getRoles(() => fresh() && current(), true);
-        return this.canSave(
-          role,
-          form ? permissionNames(expected) : undefined,
-          latest,
-          profile.permissions
-        );
-      });
+      const verify = () =>
+        session.read(async (fresh) => {
+          invalidateUserProfileCache();
+          if ((await getFeatures()).features?.rbac !== true || !fresh())
+            return false;
+          const profile = await getUserProfile().catch(() => undefined);
+          if (!fresh() || !current()) return false;
+          if (
+            !profile ||
+            profile.enroll_only ||
+            this.actor !== editorIdentity(profile) ||
+            !hasPermission(profile.permissions, 'view_users')
+          ) {
+            this.reset();
+            this.error = 'Access changed. Reload before editing roles.';
+            return false;
+          }
+          const latest = await getRoles(() => fresh() && current(), true);
+          return this.canSave(
+            role,
+            form ? permissionNames(expected) : undefined,
+            latest,
+            profile.permissions
+          );
+        });
+      const allowed = await verify();
       if (!current()) return;
       if (!allowed)
         throw new Error(
@@ -520,8 +489,19 @@ export class RolesView extends LitElement {
           '/roles' +
           (role.id ? '/' + encodeURIComponent(role.id) : ''),
         {
-          isCurrent: current,
-          retryAuth: false,
+          isCurrent: activeEditor,
+          retryAuth: 'step-up',
+          verifySession: async () => {
+            // A successful step-up replaces the token. Recheck the actor,
+            // original role and every grant before the single permitted retry.
+            if (session.acceptStepUp() && (await verify().catch(() => false)))
+              return true;
+            if (activeEditor()) {
+              this.reset();
+              this.error = 'Access changed. Reload before editing roles.';
+            }
+            return false;
+          },
           method: form ? (role.id ? 'PUT' : 'POST') : 'DELETE',
           headers: { 'Content-Type': 'application/json' },
           body: form
@@ -546,6 +526,8 @@ export class RolesView extends LitElement {
       if (!(await session.verified()) || !current()) return;
       const actor = this.actor;
       invalidateUserProfileCache();
+      currentConsoleSession()?.cache.invalidate('roles');
+      accessChanged();
       await this.load();
       if (
         !this.isConnected ||
@@ -667,6 +649,10 @@ export class RolesView extends LitElement {
   }
 
   render(): TemplateResult {
+    return html`${isNewConsole() ? html`<a href="/console/people/roles">Back to Roles</a>` : nothing}${this.catalogue()}`;
+  }
+
+  private catalogue(): TemplateResult {
     if (this.loading) return html`<p role="status">Loading roles…</p>`;
     const catalog = this.catalog;
     if (!catalog)
@@ -675,7 +661,11 @@ export class RolesView extends LitElement {
       </main>`;
     if (
       !catalog.permissions?.length ||
-      catalog.roles.some((role) => typeof role.is_system_role !== 'boolean')
+      catalog.roles.some(
+        (role) =>
+          typeof role.is_system_role !== 'boolean' ||
+          !Array.isArray(role.permissions)
+      )
     )
       return html`<view-header headerText="Roles" width="narrow"></view-header>
         <main>
@@ -688,7 +678,7 @@ export class RolesView extends LitElement {
         width="narrow"
         headerText=${this.editing ? (this.editing.id ? 'Edit role' : 'Create role') : 'Roles'}
       >
-        ${this.canManage && !this.editing ? html`<sl-button slot="main-column" variant="primary" @click=${() => this.open()}>Create role</sl-button>` : nothing}
+        ${this.canManage && !this.editing ? html`<sl-button slot="main-column" variant="primary" ?disabled=${this.busy} @click=${() => this.open()}>Create role</sl-button>` : nothing}
       </view-header>
       <main>
         ${
@@ -714,7 +704,8 @@ export class RolesView extends LitElement {
                                 <p>${role.description}</p>
                                 <details>
                                   <summary>
-                                    ${permissionNames(role).length} permissions
+                                    ${permissionNames(role).length}
+                                    ${permissionNames(role).length === 1 ? 'permission' : 'permissions'}
                                   </summary>
                                   ${this.preview(new Set(permissionNames(role)))}
                                 </details>
@@ -723,6 +714,7 @@ export class RolesView extends LitElement {
                                 !system && this.canManage
                                   ? html`<sl-button
                                         size="small"
+                                        ?disabled=${this.busy}
                                         data-edit
                                         @click=${() => this.open(role)}
                                         >Edit</sl-button

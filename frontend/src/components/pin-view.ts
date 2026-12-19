@@ -18,6 +18,12 @@ import consoleStyles from '../styles/console-styles.css?inline';
 export function readPinOptions(page: PinPage): Record<string, string> {
   if (!isNewConsole()) return {};
   const params = new URLSearchParams(location.search);
+  // Flows parses both pinned and shareable status and range values itself.
+  // Leave them out of pin validation so e.g. 7d cannot discard view and sort.
+  if (page === 'flows') {
+    params.delete('status');
+    params.delete('range');
+  }
   const input = Object.fromEntries(
     Object.keys(choices[page])
       .filter((key) => params.has(key))

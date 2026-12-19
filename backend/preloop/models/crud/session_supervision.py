@@ -11,7 +11,6 @@ from sqlalchemy import String, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_session_id
 
 
 def now() -> datetime:
@@ -310,10 +309,6 @@ def _worker_query(
         .outerjoin(outcome, outcome.id == latest)
         .where(
             spawn.account_id == account_id,
-            ordinary_session_id(
-                func.coalesce(spawn.runtime_session_id, spawn.parent_session_id),
-                account_id,
-            ),
             or_(finalized, outcome.id.is_not(None)),
             *_visible_spawns(db, account_id),
         )
@@ -467,10 +462,7 @@ def tree_sessions(
         children = children.where(session.id.in_(_owned_sessions(account_id, owner_id)))
     tree = tree.union(children)
     return db.scalars(
-        select(session)
-        .join(tree, session.id == tree.c.id)
-        .where(ordinary_session_id(session.id, account_id))
-        .order_by(session.started_at)
+        select(session).join(tree, session.id == tree.c.id).order_by(session.started_at)
     ).all()
 
 

@@ -4,7 +4,11 @@ import {
 } from '../../controllers/classic-prices';
 import { getNavigation, isNewConsole } from '../../utils/console-preferences';
 import '../../components/inbox-needs-you';
-import { currentConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import { inboxWaiting } from '../../console-inbox-item';
 import { isHistoryUnavailable } from '../../utils/history-window';
@@ -97,7 +101,10 @@ import {
   getDiscoveryCandidates,
   getFeatures,
   getUserProfile,
+  hasConsoleIdentity,
   hasPermission,
+  onUserProfileRead,
+  type UserProfile,
   type UserPermissions,
 } from '../../api';
 import { holdKillSwitchPoll } from '../../services/kill-switch-store';
@@ -835,6 +842,10 @@ export class DashboardView extends AuthedElement {
   @state() private edition: Edition = 'oss';
   @state() private isAdmin = false;
   @state() private profileUserId = '';
+  private profileAccountId = '';
+  private guideLogin: string | null = null;
+  private stopGuideProfile?: () => void;
+  @state() private guidePermissions: UserPermissions = undefined;
   @state() private ownerEmail = '';
 
   @state() private budgetPolicies: BudgetPolicy[] = [];
@@ -1604,6 +1615,15 @@ export class DashboardView extends AuthedElement {
         .slot-delivery {
           order: 2;
         }
+        :host([briefing]) .slot-delivery {
+          order: 5;
+        }
+        :host([briefing]) .slot-inventory {
+          order: 3;
+        }
+        :host([briefing]) .slot-usage {
+          order: 2;
+        }
         .slot-usage {
           order: 3;
         }
@@ -1968,6 +1988,10 @@ export class DashboardView extends AuthedElement {
       return;
     }
     this.loadDismissedState();
+    this.guideLogin = getConsoleReaderIdentity();
+    this.stopGuideProfile = onUserProfileRead((user) =>
+      this.checkGuideReader(user)
+    );
     this.attentionSource = currentConsoleSession()?.cache;
     this.unsubscribeAttentionReset = this.attentionSource?.onDispose(() =>
       this.resetAttention()
@@ -1977,6 +2001,7 @@ export class DashboardView extends AuthedElement {
       this.ownerEmail = '';
       ++this.ownerRequest;
       this.snapshots = {};
+      this.resetAttention();
       ++this.modelUsageRequest;
       ++this.modelBreakdownRequest;
       this.fetchingModelUsage = false;
@@ -2008,17 +2033,32 @@ export class DashboardView extends AuthedElement {
 
   private ownerRequest = 0;
 
+  /** A profile read elsewhere can narrow the guide before the frame remounts. */
+  private checkGuideReader(user: UserProfile): void {
+    this.guidePermissions =
+      hasConsoleIdentity(user) &&
+      matchesConsoleReader(user) &&
+      user.id === this.profileUserId &&
+      user.account_id === this.profileAccountId &&
+      !(Array.isArray(this.permissions) && user.permissions === null)
+        ? user.permissions
+        : undefined;
+  }
+
   private async fetchAdminStatus() {
     const request = ++this.ownerRequest;
     try {
       const user = await getUserProfile();
       this.isAdmin = user?.is_superuser || false;
       this.profileUserId = String(user?.id ?? '');
+      this.profileAccountId = String(user?.account_id ?? '');
       if (request === this.ownerRequest)
         this.ownerEmail = user?.is_account_owner ? user.email || '' : '';
       this.permissions = user?.permissions ?? null;
+      this.checkGuideReader(user);
     } catch (error) {
       if (request === this.ownerRequest) this.ownerEmail = '';
+      this.profileUserId = this.profileAccountId = '';
       console.error('Failed to fetch user profile:', error);
       this.isAdmin = false;
       this.permissions = null;
@@ -4631,7 +4671,6 @@ export class DashboardView extends AuthedElement {
         if (this.prices.denied) inputs.usageSummary = null;
       }
       this.attentionInputs = inputs;
-      publishInboxAdvisories(this, source, this.attentionItems);
       this.publishAttentionCounts();
     } catch (error) {
       console.error('Failed to load attention inputs', error);
@@ -4728,10 +4767,34 @@ export class DashboardView extends AuthedElement {
   }
 
   private get canGuideBudgets(): boolean {
-    return (
-      this.budgetPoliciesReadable &&
-      hasPermission(this.permissions, 'view_cost') &&
-      hasPermission(this.permissions, 'manage_budgets')
+    if (
+      !this.budgetPoliciesReadable ||
+      !this.profileUserId ||
+      !this.guideLogin ||
+      this.guideLogin !== getConsoleReaderIdentity()
+    )
+      return false;
+    const session = currentConsoleSession();
+    // Home embeds this card in the current reader's cache. Classic can run
+    // without a preferences service, using just its own profile.
+    if (this.briefing && this.stepsOnly && !session?.enabled) return false;
+    if (this.attentionSource !== session?.cache) return false;
+    if (session) {
+      const { account, effectivePerson } = session.cache.scope;
+      if (
+        account !== this.profileAccountId ||
+        effectivePerson !== this.profileUserId ||
+        (session.permissions !== null && this.permissions == null)
+      )
+        return false;
+    }
+    const grants = [this.permissions, this.guidePermissions];
+    if (session) grants.push(session.permissions);
+    return grants.every(
+      (permissions) =>
+        permissions !== undefined &&
+        hasPermission(permissions, 'view_cost') &&
+        hasPermission(permissions, 'manage_budgets')
     );
   }
 

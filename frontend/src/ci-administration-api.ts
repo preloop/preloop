@@ -129,6 +129,8 @@ export interface SharedBinding {
     name: string | null;
     repository_slug: string | null;
     identities: number;
+    /** Older servers list checkout projects without reporting trigger selection. */
+    trigger_selected?: boolean;
   }[];
   revision: number;
 }

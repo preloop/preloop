@@ -216,6 +216,43 @@ describe('ApprovalView in the new console', () => {
       .to.exist;
   });
 
+  it('keeps intent visible once above the folded argument evidence', async () => {
+    const reason = 'Review <em>the statement</em> before running it.';
+    stubFetch(
+      request({
+        agent_reasoning: reason,
+        summary: 'Check the statement',
+        tool_name: 'execute_sql',
+        tool_args: { query: 'SELECT 1' },
+        rule_context: {
+          sql_inspection: {
+            language: 'sql',
+            argument: 'query',
+            statements: [{ kind: 'SELECT', relations: [] }],
+            complete: true,
+          },
+        },
+      }),
+      caseOf({ tool_name: 'execute_sql' })
+    );
+    const { frame } = await mount();
+    const details = frame.querySelector<HTMLDetailsElement>('.case-details')!;
+    expect(details.open).to.be.false;
+    const intent = frame.querySelector<HTMLElement>('[slot="intent"]')!;
+    expect(text(intent)).to.include(reason);
+    expect(text(frame).split(reason).length).to.equal(2);
+    expect(intent.querySelectorAll('em').length).to.equal(0);
+    const calls = frame.shadowRoot!.querySelector('[data-step="calls"]')!;
+    expect(intent.getBoundingClientRect().bottom).to.be.at.most(
+      calls.getBoundingClientRect().top
+    );
+    expect(text(details)).not.to.include(reason);
+    expect(
+      text(details.querySelector('section.content-section code'))
+    ).to.include('SELECT');
+    expect(decisions).to.deep.equal([]);
+  });
+
   it('preserves refusal when the desktop needs another approver', async () => {
     stubFetch(request(), caseOf({ can_decide: true, can_approve: false }));
     const { view } = await mount();
@@ -345,6 +382,8 @@ describe('ApprovalView in the new console', () => {
     stubFetch(request(), 500);
     const { frame } = await mount();
     expect(frame.error).to.equal('The latest decision is unavailable.');
+    expect(text(frame.shadowRoot)).to.include('the case record did not load');
+    expect(text(frame.shadowRoot)).not.to.include('Checking how long');
     expect(frame.heading).to.equal('Example agent asked to run create_refund');
   });
 

@@ -199,10 +199,10 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Using governed tools',
       'Rollback and offboarding',
       'Deliver through Claude organization managed settings',
+      'Invite one Claude seat',
       'Install the organization plugin',
       'Headless runs, containers and read-only plugin directories',
       'Seat model routing',
-      'Organization devices',
     ],
     excerpt:
       "How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safety Layer with the preloop CLI.",
@@ -960,6 +960,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Step 1: Open Tools',
       'Step 2: Configure Server',
       'Step 3: Scan for Tools',
+      'Let reads run without approval',
       'Example: Adding the Example MCP Server',
       'Configuration',
       'Available Tools',
@@ -975,7 +976,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Prelooping External Tools',
       'Option 1: Via Web UI',
       'Option 2: Via Policy-as-Code (YAML)',
-      'Option 3: Via API',
     ],
     excerpt:
       'Add external MCP servers to Preloop and wrap their tools with approval workflows.',
@@ -984,7 +984,11 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     title: 'Upstream connection modes',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/tools/upstream-connection-modes/',
-    headings: ['Agents and API keys'],
+    headings: [
+      'Agents and API keys',
+      'Upgrading an instance',
+      'Reviewed connection API',
+    ],
     excerpt:
       'In the New UI, open Tools → Servers and choose Connect a server or open a server and choose More → Edit server. In Classic, add an MCP server in Tools or open Connection → Edit connection.',
   },
@@ -994,7 +998,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/tools/member-connections/',
     headings: ['Personal provider sign-in', 'Why a call was refused'],
     excerpt:
-      'In the New UI, open Agents → Connections → My provider sign-ins. In Classic, open Tools → Your connections.',
+      'In the New UI, open Tools → Servers and choose a server’s Connections tab. To review all your sign-ins, open Agents → Connections → My provider sign-ins. In Classic, open Tools → Your connections.',
   },
   {
     title: 'Tool sets',
@@ -1774,7 +1778,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'Check the route before sending content',
       'Preflight for a user or managed agent',
-      'Pin the reviewer',
+      'Run one text review with the CLI',
+      'Pin a custom Responses client',
       'Check the evidence',
       'Find a request in the Gateway traffic CSV',
       '403 refusals and zero attempts',
@@ -3082,6 +3087,9 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/users/roles/',
     headings: [
       'Overview',
+      'Create a custom role',
+      'Let developers manage their own resources',
+      'Request a rule change',
       'System Roles',
       '1. Owner',
       '2. Admin',
@@ -3102,9 +3110,6 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'How Team Roles Work',
       'Assigning a Role to a Team',
       'Permission Hierarchies',
-      'Role Hierarchy',
-      'Permission Combination',
-      'Approval Permissions',
     ],
     excerpt:
       'Assign roles to users and teams to control what they can do in your Preloop account. Roles and every other access control between users of an account are part of Preloop Cloud and Preloop Enterprise.',

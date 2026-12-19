@@ -236,6 +236,18 @@ def test_reported_capacity_below_configured_limit(
         json={"paused": True, "expected_revision": impact["revision"]},
     )
     assert paused.status_code == 409
+    retire = f"/api/v1/runners/{mine.id}/retire"
+    stale = client.post(retire, json={"expected_revision": impact["revision"]})
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "runner_changed"
+    assert crud_flow_runner.get(db_session, id=mine.id).retired_at is None
+    reviewed = _impact(client, mine)
+    assert (
+        client.post(
+            retire, json={"expected_revision": reviewed["revision"]}
+        ).status_code
+        == 200
+    )
 
 
 def test_scoped_reads_count_hidden_flows(

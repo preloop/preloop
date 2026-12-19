@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.app import create_app
 from preloop.api.auth.jwt import create_access_token, get_current_active_user
-from preloop.api.endpoints import teams
+from preloop.api.endpoints import account, teams
 from preloop.models import models
 from preloop.models.crud import agent_hold, crud_api_key, crud_audit_log, crud_team
 from preloop.models.db.session import get_db_session
@@ -74,6 +74,25 @@ def test_drift(schema: dict[str, Any], path: str, method: str) -> None:
     assert classify(method, path) == Kind.PROTECTED
     assert candidate.operations["unreviewed"].kind == Kind.PROTECTED
     assert not candidate.operations["unreviewed"].reviewed
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/api/v1/agents/{agent_id}/credentials/{credential_id}/first-use"),
+        ("POST", "/api/v1/invitations/accept/existing"),
+        ("POST", "/api/v1/policies/proposals"),
+        (
+            "POST",
+            "/api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm",
+        ),
+        ("GET", "/api/v1/upstream-connections/{server_id}/machines"),
+        ("GET", "/api/v1/upstream-connections/{server_id}/mode-change"),
+    ],
+)
+def test_console_decisions_are_person_only(method: str, path: str) -> None:
+    """Membership, caller and proposal decisions stay human-only."""
+    assert classify(method, path) == Kind.PERSON_ONLY
 
 
 def test_deployed_schema() -> None:
@@ -262,6 +281,7 @@ def test_ambiguous_operation_or_missing_type() -> None:
 @pytest.mark.parametrize(
     ("expected", "route"),
     [
+        (Kind.READ, "GET tool-sets/mine"),
         (Kind.READ, "POST runtime-sessions/search"),
         (Kind.READ, "POST sessions/query"),
         (Kind.READ, "GET sessions/resolve"),
@@ -269,6 +289,8 @@ def test_ambiguous_operation_or_missing_type() -> None:
         (Kind.READ, "GET actions"),
         (Kind.READ, "GET console/me"),
         (Kind.PERSON_ONLY, "PATCH console/me"),
+        (Kind.READ, "GET agents/{agent_id}/activity"),
+        (Kind.READ, "GET agents/extension-policy/{agent_kind}/receipts"),
         (Kind.READ, "POST flows/{flow_id}/precheck/evaluate"),
         (Kind.WRITE, "PUT flows/{flow_id}"),
         (Kind.WRITE, "POST account/kill-switch/activate"),
@@ -279,6 +301,18 @@ def test_ambiguous_operation_or_missing_type() -> None:
         (Kind.PROTECTED, "POST invitations"),
         (Kind.PERSON_ONLY, "GET flows/{flow_id}/review-grant"),
         (Kind.PERSON_ONLY, "GET flow-change-proposals"),
+        (Kind.READ, "GET policies/current"),
+        (Kind.READ, "GET policies/history"),
+        (Kind.READ, "GET policies/access-directory"),
+        (Kind.READ, "GET policies/sensitive-data/directory"),
+        (Kind.READ, "GET tools/registry/directory"),
+        (Kind.READ, "POST policies/access-preview"),
+        (Kind.READ, "POST policies/review"),
+        (Kind.PROTECTED, "POST policies/prune-plan"),
+        (Kind.PROTECTED, "POST policies/apply-reviewed"),
+        (Kind.PERSON_ONLY, "GET policies/proposals"),
+        (Kind.PERSON_ONLY, "POST policies/proposals/{pid}/apply"),
+        (Kind.PERSON_ONLY, "POST policies/proposals/{pid}/decline"),
         (Kind.PERSON_ONLY, "POST approval-requests/decide-batch"),
         (Kind.PERSON_ONLY, "POST approval-requests/{request_id}/approve"),
         (Kind.PERSON_ONLY, "POST agents/items/{item_id}/terminal-answer"),
@@ -445,6 +479,24 @@ def host(
         team_id,
     )
     return result
+
+
+@pytest.mark.asyncio
+async def test_first_use_is_unavailable_to_management(host: Host) -> None:
+    """An explicit operation grant cannot expose a member's credential receipt."""
+    app = FastAPI()
+    app.include_router(account.router, prefix="/api/v1")
+    host.bridge = ManagementBridge(app, host.bridge.admit)
+    route = "/api/v1/agents/{agent_id}/credentials/{credential_id}/first-use"
+    operation = CORE_ROUTES["GET", route][0]
+    host.grant = replace(host.grant, operations=frozenset({operation}))
+    with pytest.raises(ToolError, match="role"):
+        await host.find(operation_id=operation, schema=True)
+    with pytest.raises(ToolError, match="Only a person"):
+        await host.call(
+            operation_id=operation,
+            path={"agent_id": str(uuid4()), "credential_id": str(uuid4())},
+        )
 
 
 @pytest.mark.asyncio

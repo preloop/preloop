@@ -81,9 +81,7 @@ class WorkSelectionItem(Base):
         UniqueConstraint(
             "selection_id", "target_id", name="uq_work_selection_item_target"
         ),
-        Index(
-            "ix_work_selection_item_selection_position", "selection_id", "position"
-        ),
+        Index("ix_work_selection_item_selection_position", "selection_id", "position"),
     )
 
     selection_id: Mapped[uuid.UUID] = mapped_column(

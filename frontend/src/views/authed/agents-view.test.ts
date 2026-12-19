@@ -252,13 +252,6 @@ describe('AgentsView', () => {
     fetchStub = sinon.stub(window, 'fetch');
     defaultFetch = async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === '/api/v1/auth/users/me')
-        return Response.json({
-          id: 'member',
-          account_id: 'example',
-          permissions: null,
-        });
-
       if (url.includes('/discovery-extensions/count'))
         return new Response(JSON.stringify({ count: 74 }));
       if (url.includes('/agents/discovery-candidates'))
@@ -418,7 +411,7 @@ describe('AgentsView', () => {
         'Claude Code Workspace'
       );
       expect(second.shadowRoot?.textContent).to.contain('Showing saved agents');
-      expect(second.shadowRoot?.textContent).to.contain('Withheld');
+      expect(second.shadowRoot?.textContent).not.to.contain('$9.99');
       expect(second.shadowRoot?.textContent).to.not.contain('Fresh agent');
     } finally {
       release();
@@ -432,6 +425,7 @@ describe('AgentsView', () => {
   });
 
   describe('agent spend compatibility', () => {
+    const originalUrl = location.href;
     const priced = {
       estimated_cost: 12.34,
       subscription_usage_computed: true,
@@ -476,6 +470,7 @@ describe('AgentsView', () => {
     });
 
     afterEach(() => {
+      history.replaceState(history.state, '', originalUrl);
       setConsoleSession(null);
       resetConsolePreferencesForTest();
     });
@@ -485,6 +480,18 @@ describe('AgentsView', () => {
       await waitForAgents(el);
       return el;
     }
+
+    it('rechecks the Classic profile on renewal with no frame choice', async () => {
+      const el = await mount();
+      expect(el.shadowRoot!.textContent).to.contain('$12.34');
+      invalidateApiCaches('refresh');
+      await waitUntil(() => !!el['agents']?.items.length);
+      expect(el['getListRows']()[0].spend.kind).to.equal('amount');
+      profile = null;
+      invalidateApiCaches('refresh');
+      await waitUntil(() => !!el['agents']?.items.length);
+      expect(el['getListRows']()[0].spend.kind).to.equal('withheld');
+    });
 
     it('rechecks expired access on mounted list refresh and restores fresh prices', async () => {
       const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
@@ -534,7 +541,7 @@ describe('AgentsView', () => {
           type: 'model_gateway_call',
           payload: { managed_agent_id: 'agent-1', ...fields },
         });
-        expect(row().spend).to.equal(null);
+        expect(row().spend.kind).to.equal('withheld');
         expect(row().withoutSubscriptions).to.equal(null);
         expect(el['subscriptionEstimates'].size).to.equal(0);
       }
@@ -627,7 +634,7 @@ describe('AgentsView', () => {
       writeConsoleSnapshot(scope, 'other-list-v1:all', 'keep');
       agentItems = [{ ...agentItems[0], cost_withheld: true }];
       const el = await mount();
-      expect(el.shadowRoot!.textContent).to.contain('Withheld');
+      expect(el.shadowRoot!.textContent).to.contain('Cost not shown to you');
       const savedKey = Object.keys(localStorage).find((key) =>
         key.endsWith('agents-list-v2:all')
       )!;
@@ -637,7 +644,9 @@ describe('AgentsView', () => {
       listStatus = 503;
       const fallback = await mount();
       await waitUntil(() => !!fallback['error']);
-      expect(fallback.shadowRoot!.textContent).to.contain('Withheld');
+      expect(fallback.shadowRoot!.textContent).to.contain(
+        'Cost not shown to you'
+      );
       expect(localStorage.getItem(savedKey)).to.equal(saved);
       const fresh = JSON.stringify(
         readConsoleSnapshot(scope, 'agents-list-v2:all')
@@ -665,9 +674,9 @@ describe('AgentsView', () => {
           items: agentItems,
         });
         const el = await mount();
-        expect(el.shadowRoot!.textContent).to.contain('Withheld');
+        expect(el.shadowRoot!.textContent).to.contain('Cost not shown to you');
         expect(el.shadowRoot!.textContent).not.to.contain('$');
-        expect(el['getListRows']()[0].spend).to.equal(null);
+        expect(el['getListRows']()[0].spend.kind).to.equal('withheld');
         expect(el['subscriptionEstimates'].size).to.equal(0);
         for (const rows of [
           el['agents'],
@@ -689,7 +698,7 @@ describe('AgentsView', () => {
       listStatus = 503;
       const el = await mount();
       await waitUntil(() => !!el['error']);
-      expect(el.shadowRoot!.textContent).to.contain('Withheld');
+      expect(el.shadowRoot!.textContent).to.contain('Cost not shown to you');
       expect(el.shadowRoot!.textContent).not.to.contain('$');
       for (const version of ['v1', 'v2'])
         expect(
@@ -781,8 +790,11 @@ describe('AgentsView', () => {
       beginConsoleSession();
       try {
         profile!.permissions = ['view_agents'];
-        const el = await mount();
-        expect(el.shadowRoot!.textContent).to.contain('Withheld');
+        const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+        expect(el.shadowRoot!.textContent).not.to.contain('$');
+        settleConsoleSession();
+        await waitForAgents(el);
+        expect(el.shadowRoot!.textContent).to.contain('Cost not shown to you');
         expect(el.shadowRoot!.textContent).not.to.contain('$');
       } finally {
         settleConsoleSession();
@@ -802,6 +814,13 @@ describe('AgentsView', () => {
 
     for (const enabled of [false, true]) {
       it(`respects the active cost grant and a separate row veto with frame ${enabled}`, async () => {
+        // The New usage view shares this reader. The default directory has its own data source.
+        if (enabled)
+          history.replaceState(
+            history.state,
+            '',
+            '/console/agents?view=metrics'
+          );
         setNewConsoleForTest(enabled);
         const frame = (permissions: string[]): void =>
           setConsoleSession({
@@ -820,7 +839,7 @@ describe('AgentsView', () => {
         expect(el.shadowRoot!.textContent).to.contain('$12.34');
         agentItems[0].cost_withheld = true;
         await el['loadAgents']();
-        expect(el['getListRows']()[0].spend).to.equal(null);
+        expect(el['getListRows']()[0].spend.kind).to.equal('withheld');
         delete agentItems[0].cost_withheld;
         await el['loadAgents']();
         expect(el['getListRows']()[0].spend).to.deep.include({
@@ -1885,7 +1904,8 @@ describe('AgentsView', () => {
     const rows = Array.from(el.shadowRoot!.querySelectorAll('tbody tr'));
     const text = (name: string) =>
       rows.find((row) => row.textContent?.includes(name))!.textContent;
-    expect(text('Shared')).to.contain('No spend recorded');
+    expect(text('Shared')).to.contain('Cost not shown to you');
+    expect(text('Shared')).not.to.contain('$');
     for (const name of ['Missing amount', 'Null amount']) {
       expect(text(name)).to.contain('Unpriced');
       expect(text(name)).not.to.contain('$');
@@ -2728,7 +2748,13 @@ describe('AgentsView', () => {
         agentItems = [fields.is_shared ? fields : { ...row, ...fields }];
         await (view as any).loadAgents();
         await view.updateComplete;
-        expect(text()).to.contain(label);
+        const spend = (view as any).getListRows()[0].spend;
+        if (label === 'Shared' || label === 'Withheld')
+          expect(spend.kind).to.equal('withheld');
+        else if (label === 'Not read') expect(spend.kind).to.equal('unknown');
+        else if (label === 'Unchecked')
+          expect(spend).to.deep.equal({ kind: 'unpriced', count: null });
+        else expect(text()).to.contain(label);
         if (!label.includes('$')) expect(text()).not.to.contain('$');
       }
     });
@@ -2753,7 +2779,7 @@ describe('AgentsView', () => {
       const row = element.shadowRoot!.querySelector(
         'table.agents-table tbody tr'
       )!;
-      expect(row.textContent).to.contain('Withheld');
+      expect((element as any).getListRows()[0].spend.kind).to.equal('withheld');
       expect(row.textContent).not.to.contain('$');
     } finally {
       setConsoleSession(null);
@@ -2790,8 +2816,8 @@ describe('AgentsView', () => {
       ).to.equal(null);
     await element.updateComplete;
     expect(view.getListRows()).to.have.length(2);
-    expect(view.getListRows()[0].spend).to.equal(null);
-    expect(element.shadowRoot!.textContent).to.contain('Withheld');
+    expect(view.getListRows()[0].spend.kind).to.equal('withheld');
+    expect(view.agents.items[0].estimated_cost).to.equal(null);
     await view.loadMoreAgents();
     await element.updateComplete;
     expect(view.agents).to.equal(null);

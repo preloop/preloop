@@ -1,7 +1,10 @@
+import { pinControl } from './pin-view';
 import { html, css, nothing } from 'lit';
 import { customElement, state, property } from 'lit/decorators.js';
 import {
   AgentCollection,
+  deviceGaps,
+  type DeviceGaps,
   when,
   summaryPath,
   statusChip,
@@ -127,11 +130,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   @state() private excluded = 0;
   @state() private waiting?: number;
   @state() private first?: Key;
-  @state() private fleet?: {
-    machines?: number;
-    failed?: number;
-    missing?: number;
-  };
+  @state() private fleet?: DeviceGaps;
   @state() private failed = false;
   @state() private settings?: ExtensionContentSettings;
   @state() private collecting?: boolean;
@@ -242,10 +241,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       }
     );
     const fleet = cache.read({ resource: summaryPath }, (signal) =>
-      request<{ machines?: number; failed?: number; missing?: number }>(
-        summaryPath,
-        { signal }
-      )
+      request<DeviceGaps>(summaryPath, { signal })
     );
     if (read.hit) {
       this.waiting = read.hit.value.count.matched;
@@ -298,20 +294,20 @@ export class ExtensionDirectory extends AgentCollection<Row> {
             n +
               (n === 1 ? ' extension needs' : ' extensions need') +
               ' a decision.',
-          s?.failed &&
-            s.failed + (s.failed === 1 ? ' write' : ' writes') + ' failed.',
-          s?.missing &&
-            s.missing +
-              (s.missing === 1 ? ' machine has' : ' machines have') +
-              ' not reported.',
         ]
           .filter(Boolean)
           .join(' ')}</span
-      ><a
-        @pointerdown=${pressConsoleLink}
-        href=${this.first ? inventory + route(this.first) + '?review=1' : '/console/devices'}
-        >Review</a
       >
+      ${
+        n
+          ? html`<a
+              @pointerdown=${pressConsoleLink}
+              href=${this.first ? inventory + route(this.first) + '?review=1' : inventory + '?state=waiting'}
+              >Review</a
+            >`
+          : nothing
+      }
+      ${deviceGaps(s)}
     </aside>`;
   }
   private action(panel: Panel): void {
@@ -707,6 +703,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
                 @click=${() => this.change('group', grouped ? '' : 'kind')}
                 >${grouped ? 'Ungroup' : 'Group by kind'}</sl-button
               >
+              ${pinControl('extensions', { ...f, query: undefined })}
               ${this.filtered ? html`<sl-button size="small" variant="text" @click=${this.clear}>Clear filters</sl-button>` : nothing}
               <span class="count" aria-live="polite"
                 >${

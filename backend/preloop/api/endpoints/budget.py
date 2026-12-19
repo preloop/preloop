@@ -280,7 +280,11 @@ def _validate_delivery(
 def _save_and_warn(db: Session, policy: models.BudgetPolicy) -> BudgetPolicyResponse:
     """Publish the policy and any immediate crossing atomically."""
     result = _policy_to_response(db, policy)
-    if policy.notify_on_soft and policy.soft_limit_usd is not None:
+    if (
+        policy.reviewed_delivery
+        and policy.notify_on_soft
+        and policy.soft_limit_usd is not None
+    ):
         if result.current_spend_usd is None:
             db.rollback()
             raise HTTPException(503, "Could not verify current spend.")
@@ -972,6 +976,7 @@ def review_budget(
         updates = {
             k: v for k, v in fields.items() if k in BudgetPolicyUpdate.model_fields
         }
+        updates["reviewed_delivery"] = True
         if existing.subject_type == "ai_model":
             updates.update(subject_type=kind, subject_id=subject, model_alias=alias)
         policy = crud_budget_policy.update(
@@ -979,6 +984,7 @@ def review_budget(
         )
     else:
         fields.update(
+            reviewed_delivery=True,
             subject_type=kind,
             subject_id=subject,
             model_alias=alias,

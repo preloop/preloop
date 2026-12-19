@@ -13,7 +13,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
-from preloop.models.crud.completion_visibility import can_emit_completion
+from sqlalchemy.exc import SQLAlchemyError
+
+from preloop.models.crud.realtime_visibility import routing_savepoint
 from preloop.services.event_webhooks import outbox
 from preloop.services.event_webhooks.events import (
     EVENT_AGENT_DISCOVERED,
@@ -306,13 +308,18 @@ def emit_session_ended(db: Any, session: Any, *, reason: str) -> None:
     session_id = getattr(session, "id", None)
     if session_id is None:
         return
-    account_id = getattr(session, "account_id", None)
     data = session_ended_data(session, reason=reason)
-    if not can_emit_completion(db, account_id, data):
+    try:
+        # A failed routing lookup must not roll back session retirement.
+        with routing_savepoint(db):
+            if not ordinary_session_end(db, session.account_id, session_id, data):
+                return
+    except SQLAlchemyError:
+        logger.warning("Session event scope unavailable")
         return
     outbox.enqueue_event(
         db,
-        account_id=account_id,
+        account_id=getattr(session, "account_id", None),
         event_type=EVENT_SESSION_ENDED,
         data=data,
         occurred_at=getattr(session, "ended_at", None),
@@ -506,14 +513,13 @@ def emit_flow_execution_finished(
 ) -> outbox.EnqueueResult | None:
     """Enqueue ``flow.execution.finished`` in the caller's transaction."""
     execution_id = getattr(execution, "id", None)
-    account_id = getattr(flow, "account_id", None)
-    flow_id = getattr(flow, "id", None)
+    # Both the orchestrator and the stop writer supply the persisted pair.
     if (
         execution_id is None
-        or flow_id is None
-        or not can_emit_completion(
-            db, account_id, {"execution_id": execution_id, "flow_id": flow_id}
-        )
+        or getattr(flow, "builtin_agent", None) is not False
+        or not getattr(flow, "account_id", None)
+        or not getattr(flow, "id", None)
+        or getattr(execution, "flow_id", None) != flow.id
     ):
         return
     data = flow_execution_finished_data(
@@ -521,7 +527,7 @@ def emit_flow_execution_finished(
     )
     return outbox.enqueue_event(
         db,
-        account_id=account_id,
+        account_id=getattr(flow, "account_id", None),
         event_type=EVENT_FLOW_EXECUTION_FINISHED,
         data=data,
         occurred_at=getattr(execution, "end_time", None),

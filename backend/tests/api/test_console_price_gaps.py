@@ -387,22 +387,23 @@ def test_priced_and_zero_rows_are_not_gaps(db_session, test_user) -> None:
 
 
 def test_historical_pricing_is_exact_and_bounded(db_session, test_user) -> None:
-    built_in = model(db_session, None)
-    unpriced(db_session, test_user, ai_model_id=built_in.id)
+    own = model(db_session, test_user.account_id, meta={"retired": True})
+    unpriced(db_session, test_user, ai_model_id=own.id)
     unpriced(
         db_session,
         test_user,
-        ai_model_id=built_in.id,
+        ai_model_id=own.id,
         at=DAY + timedelta(days=3, microseconds=500),
     )
     [gap] = gaps(db_session, test_user, deployment_readable(test_user))
+    assert gap.cause == "retired"
     offer = price_gap.historical_pricing(
         gap, can_edit_prices=True, can_reprice=True, overrides=True
     )
     assert offer["available"] is True
     assert offer["provider"] == "example-provider"
     assert offer["model_alias"] == "example/legacy-model"
-    assert offer["ai_model_id"] == str(built_in.id)
+    assert offer["ai_model_id"] == str(own.id)
     assert offer["start"] == "2026-11-02T09:30:00+00:00"
     assert offer["end"] == "2026-11-05T09:30:01+00:00"
     for kwargs, reason in (

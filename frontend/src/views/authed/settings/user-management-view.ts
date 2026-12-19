@@ -1,4 +1,6 @@
 import { isNewConsole } from '../../../utils/console-preferences';
+import '../members-view';
+import { keyed } from 'lit/directives/keyed.js';
 import {
   focusFormTitle,
   type FormRequest,
@@ -62,8 +64,8 @@ export class UserManagementView extends LitElement {
   @property({ attribute: false }) location?: { pathname: string };
 
   private get rolesLink(): boolean {
-    return (
-      normalizePath(this.location?.pathname ?? '') === '/console/people/roles'
+    return ['/console/people/roles', '/console/settings/roles'].includes(
+      normalizePath(this.location?.pathname ?? '')
     );
   }
 
@@ -75,7 +77,7 @@ export class UserManagementView extends LitElement {
       this.users = [];
       this.roles = [];
       this.subaccounts = [];
-      if (!keepEditor) this.inviting = false;
+      if (!keepEditor) this.closeInvitation();
       this.isCreateModalOpen =
         this.isEditModalOpen =
         this.isRoleModalOpen =
@@ -301,9 +303,72 @@ export class UserManagementView extends LitElement {
   @state()
   private subaccounts: Subaccount[] = [];
 
+  @state() private initialEmail = '';
+
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const { id, email, signal } = request;
+    if (this.combinedDirectory) {
+      await this.updateComplete;
+      if (this.isConnected && !signal.aborted)
+        await this.renderRoot
+          .querySelector('members-view')
+          ?.openConsoleForm(request);
+      return;
+    }
+    if (
+      id !== 'person.invite' ||
+      signal.aborted ||
+      !this.editPermissions.current(this.editPermissions.generation) ||
+      !this.editPermissions.allows('invite_users')
+    )
+      return;
+    this.initialEmail = email ?? '';
+    this.inviting = true;
+    signal.addEventListener('abort', this.closeInvitation, { once: true });
+    await focusFormTitle(this, signal, 'preloop-invite-dialog');
+  }
+
+  private closeInvitation = (): void => {
+    this.initialEmail = '';
+    this.inviting = false;
+  };
+
+  private get combinedDirectory(): boolean {
+    const params = new URLSearchParams(location.search);
+    return (
+      !this.rolesLink &&
+      isNewConsole() &&
+      params.get('classic') !== '1' &&
+      !params.has('user')
+    );
+  }
+
+  private directoryLocation = '';
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.directoryLocation = '';
+    this.onAfterEnter();
+  }
+
+  /** Back and same-page actions reuse this route host. */
+  onAfterEnter(): void {
+    const next = location.pathname + location.search;
+    if (
+      this.directoryLocation === next ||
+      (this.directoryLocation && !isNewConsole())
+    )
+      return;
+    const changed = !!this.directoryLocation;
+    this.directoryLocation = next;
+    this.requestUpdate();
+    if (changed) this.editPermissions.reload();
+  }
+
   private async loadDirectory(
     featuresResponse?: FeaturesResponse
   ): Promise<void> {
+    if (this.combinedDirectory) return;
     const generation = this.editPermissions.generation;
     this.featureEnabled =
       !featuresResponse || !!featuresResponse.features?.user_management;
@@ -337,6 +402,12 @@ export class UserManagementView extends LitElement {
       this.fetchUsers(),
       this.advancedRolesEnabled ? this.fetchRoles() : Promise.resolve(),
     ]);
+    if (!this.editPermissions.current(generation)) return;
+    if (this.advancedRolesEnabled && isNewConsole()) {
+      const id = new URLSearchParams(location.search).get('roleFor');
+      const target = this.users.find((user) => user.id === id);
+      if (target) await this.openRoleModal(target);
+    }
     // The existing disclosure follows the entire members table.
     if (this.rolesLink && this.advancedRolesEnabled) {
       await this.updateComplete;
@@ -356,7 +427,8 @@ export class UserManagementView extends LitElement {
       !this.editPermissions.current(generation)
     )
       return;
-    this.isLoading = true;
+    this.isLoading =
+      !this.inviting && !this.renderRoot.querySelector('preloop-invite-dialog');
     this.error = null;
     try {
       const response = await getUsers(0, 100, () =>
@@ -823,6 +895,9 @@ export class UserManagementView extends LitElement {
   }
 
   render() {
+    // The new console folds members and invitations into one People list.
+    if (this.combinedDirectory)
+      return keyed(this.directoryLocation, html`<members-view></members-view>`);
     const canInvite =
       this.featureEnabled &&
       this.editPermissions.allows('view_users') &&
@@ -833,8 +908,9 @@ export class UserManagementView extends LitElement {
         canInvite || this.editPermissions.keepEditor
           ? html`<preloop-invite-dialog
               resume="users"
+              .initialEmail=${this.initialEmail}
               ?open=${this.inviting}
-              @close=${() => (this.inviting = false)}
+              @close=${this.closeInvitation}
               @invitations-sent=${() =>
                 this.renderRoot
                   .querySelector<InvitationManagementView>(
@@ -847,7 +923,7 @@ export class UserManagementView extends LitElement {
     `;
   }
 
-  private renderDirectory(canInvite: boolean) {
+  private renderDirectory(canInvite: boolean): ReturnType<typeof html> {
     if (this.isLoading) {
       return html`
         <div class="loading">

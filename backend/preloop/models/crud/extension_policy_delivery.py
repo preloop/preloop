@@ -1,9 +1,9 @@
 """Tenant-scoped per-device overlay delivery reports; callers own transactions."""
 
 from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -20,12 +20,8 @@ def record(
     policy_revision_hash: str | None,
     reason: str | None,
     target_path: str | None,
-    source_ref: UUID | None = None,
-    runner: bool = False,
-    event_id: UUID | None = None,
-    observed_at: datetime | None = None,
-    current: str | None = None,
-    revision: int | None = None,
+    reported_at: datetime | None = None,
+    receipt_id: UUID | None = None,
 ) -> models.ExtensionPolicyDelivery:
     """Replace the device's latest delivery report.
 
@@ -39,20 +35,12 @@ def record(
         policy_revision_hash: Hash of the bytes written, when any.
         reason: Why delivery failed, when it did.
         target_path: Where the device wrote or tried to write.
-        source_ref: Authenticated reporter id, when available.
-        runner: Whether the reporter is bound to this device.
-        event_id: Stable id for replay detection from newer reporters.
-        observed_at: Reported event time for out-of-order detection.
-        current: Current rendered hash when verifying a repair.
-        revision: Account policy revision for that render.
+        reported_at: Server time shared with the receipt for this snapshot.
+        receipt_id: Exact report that advanced the snapshot, when recorded.
 
     Returns:
         The stored row.
     """
-    from . import device_evidence
-    from .expected_device import crud_expected_device
-
-    crud_expected_device.lock_account(db, account_id=account_id)
     model = models.ExtensionPolicyDelivery
     row = db.scalar(
         select(model).where(
@@ -61,61 +49,6 @@ def record(
             model.workstation_fingerprint == workstation_fingerprint,
         )
     )
-    received = datetime.now(UTC)
-    if source_ref:
-        event = models.DiscoveryReceipt
-        stream = select(event).where(
-            event.account_id == account_id,
-            event.workstation_fingerprint == workstation_fingerprint,
-        )
-        prior = (
-            db.scalar(
-                stream.where(event.source_ref == source_ref, event.event_id == event_id)
-            )
-            if event_id
-            else None
-        )
-        if prior:
-            if row is None or (
-                prior.runner,
-                prior.observed_at,
-                prior.platform,
-                prior.state,
-                prior.policy_hash,
-            ) != (runner, observed_at, platform, state, policy_revision_hash):
-                raise ValueError("This event already has a different receipt.")
-            return row
-        last = (
-            db.scalar(
-                stream.order_by(
-                    func.coalesce(event.observed_at, event.received_at).desc()
-                ).limit(1)
-            )
-            if observed_at
-            else None
-        )
-        db.add(
-            event(
-                account_id=account_id,
-                workstation_fingerprint=workstation_fingerprint,
-                runner=runner,
-                source_ref=source_ref,
-                event_id=event_id or uuid4(),
-                observed_at=observed_at,
-                received_at=received,
-                platform=platform,
-                state=state,
-                policy_hash=policy_revision_hash,
-            )
-        )
-        if (
-            row
-            and observed_at
-            and observed_at
-            <= ((last.observed_at or last.received_at) if last else row.reported_at)
-        ):
-            db.flush()
-            return row
     if row is None:
         row = model(
             account_id=account_id,
@@ -128,17 +61,9 @@ def record(
     row.policy_revision_hash = policy_revision_hash
     row.reason = reason
     row.target_path = target_path
-    row.reported_at = received
+    row.reported_at = reported_at or datetime.now(UTC)
+    row.receipt_id = receipt_id
     db.flush()
-    device_evidence.received(
-        db,
-        account_id,
-        workstation_fingerprint,
-        receipt=row,
-        observed_at=observed_at,
-        current=current,
-        revision=revision,
-    )
     return row
 
 

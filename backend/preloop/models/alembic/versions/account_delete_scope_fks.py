@@ -8,7 +8,7 @@ of each reference have been removed. Any surviving reference still fails.
 from alembic import op
 
 revision = "account_delete_scope_fks"
-down_revision = "compliance_check"
+down_revision = "work_08"
 branch_labels = None
 depends_on = None
 

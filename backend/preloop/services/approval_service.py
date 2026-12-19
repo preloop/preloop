@@ -796,14 +796,18 @@ class ApprovalService:
             if extra_data:
                 update_data = {**extra_data, **update_data}
 
-            from preloop.services.realtime_visibility import can_share_event
+            # A linked run may have a narrower audience than this topic.
+            # Webhooks and the stored decision are independent of live delivery.
+            from preloop.services.realtime_visibility import event_visible
 
-            encoded = json.dumps(update_data, default=str).encode()
-            if not await can_share_event(
-                json.loads(encoded), str(approval_request.account_id)
-            ):
+            if not await event_visible(update_data, str(approval_request.account_id)):
                 return
-            await task_publisher.nc.publish("approval-updates", encoded)
+
+            # Publish to NATS subject for approval updates
+            subject = "approval-updates"
+            await task_publisher.nc.publish(
+                subject, json.dumps(update_data, default=str).encode()
+            )
 
             logger.info(
                 f"Broadcasted approval {event_type} for request {approval_request.id}"

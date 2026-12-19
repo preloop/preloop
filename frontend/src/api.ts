@@ -160,7 +160,10 @@ let featuresCache: TimedCacheEntry<FeaturesResponse> | null = null;
 let featuresInflight: Promise<FeaturesResponse> | null = null;
 let featuresEpoch = 0;
 interface ProfileEntry extends TimedCacheEntry<UserProfile> {
-  bootAccount?: { pathname: string; details: AccountOrganization };
+  bootAccount?: {
+    pathname: string;
+    details: Promise<AccountOrganization | null>;
+  };
 }
 let userProfileCache: ProfileEntry | null = null;
 let userProfileInflight: Promise<UserProfile> | null = null;
@@ -611,10 +614,14 @@ export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
   /** Only join reads started under the same profile. */
   profileScoped?: boolean;
+  /** A reviewed write needs another explicit action after authentication. */
+  noReplay?: boolean;
   /** A superseded operation must not be replayed after authentication. */
   isCurrent?: () => boolean;
-  /** A reviewed write must not be replayed under a refreshed session. */
-  retryAuth?: boolean;
+  /** Revalidate a scoped operation before replaying a rejected request. */
+  verifySession?: () => Promise<boolean>;
+  /** 'step-up' permits only an explicit challenge followed by revalidation. */
+  retryAuth?: boolean | 'step-up';
 }
 
 /**
@@ -779,6 +786,8 @@ export async function fetchWithAuth(
     !options.body &&
     !options.signal &&
     !options.isCurrent &&
+    !options.verifySession &&
+    !options.noReplay &&
     options.retryAuth !== false &&
     !options.headers &&
     options.cache !== 'reload' &&
@@ -859,7 +868,9 @@ async function performFetchWithAuth(
   const {
     passive: isPassive,
     profileScoped: _profileScoped,
+    noReplay,
     isCurrent,
+    verifySession,
     retryAuth = true,
     ...options
   } = requested;
@@ -898,6 +909,8 @@ async function performFetchWithAuth(
     !options.signal &&
     !options.body &&
     !requested.headers &&
+    !noReplay &&
+    !verifySession &&
     retryAuth &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store'
@@ -920,10 +933,19 @@ async function performFetchWithAuth(
     // original membership and the exact token before any replay.
     const retryWith = async (token: string | null): Promise<Response> => {
       if (
+        noReplay ||
         !token ||
         !current() ||
         !sameTokenMembership(accessToken, token) ||
         localStorage.getItem('accessToken') !== token
+      )
+        return response;
+      const refresh = localStorage.getItem('refreshToken');
+      if (verifySession && !(await verifySession())) return response;
+      if (
+        !current() ||
+        localStorage.getItem('accessToken') !== token ||
+        localStorage.getItem('refreshToken') !== refresh
       )
         return response;
       headers.set('Authorization', `Bearer ${token}`);
@@ -939,9 +961,14 @@ async function performFetchWithAuth(
       if (!current() || !unchanged()) return response;
       if (!(await requestStepUp(errorData.detail.methods || ['enroll'])))
         return response;
+      // A reviewed write needs another explicit action after step-up.
+      if (noReplay || (retryAuth === 'step-up' && !verifySession))
+        return response;
       return retryWith(localStorage.getItem('accessToken'));
     }
     if (
+      noReplay ||
+      retryAuth === 'step-up' ||
       ['invalid_code', 'challenge_expired', 'challenge_locked'].includes(
         errorData?.detail?.code
       ) ||
@@ -1080,9 +1107,17 @@ export async function startCheckout(
   planId: string,
   interval: 'month' | 'year',
   returnTo?: string,
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  verifySession?: () => Promise<boolean>
 ): Promise<CheckoutOutcome | null> {
-  return runCheckout(planId, interval, returnTo, false, isCurrent);
+  return runCheckout(
+    planId,
+    interval,
+    returnTo,
+    false,
+    isCurrent,
+    verifySession
+  );
 }
 
 /**
@@ -1108,7 +1143,8 @@ async function runCheckout(
   interval: 'month' | 'year',
   returnTo: string | undefined,
   anonymous: boolean,
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  verifySession?: () => Promise<boolean>
 ): Promise<CheckoutOutcome | null> {
   if (_checkoutInFlight) return null; // double-click guard: one Stripe tab
   _checkoutInFlight = true;
@@ -1129,7 +1165,7 @@ async function runCheckout(
         )
       : await fetchWithAuth(
           REST_API_PREFIX + '/billing/create-checkout-session',
-          { ...request, isCurrent }
+          { ...request, isCurrent, verifySession }
         );
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -1151,6 +1187,7 @@ async function runCheckout(
       typeof result?.message === 'string' && result.message.trim()
         ? result.message
         : '';
+    if (verifySession && !(await verifySession())) return null;
     if (isCurrent && !isCurrent()) return null;
     const outcome: CheckoutOutcome = {
       action: typeof result?.action === 'string' ? result.action : '',
@@ -1836,11 +1873,12 @@ export const DISMISSALS_UNSUPPORTED = 'unsupported' as const;
  * the endpoint. A console pointed at an older instance must show its inbox
  * without dismiss controls rather than an error.
  */
-export async function getAttentionDismissals(): Promise<
-  AttentionDismissal[] | typeof DISMISSALS_UNSUPPORTED
-> {
+export async function getAttentionDismissals(
+  signal?: AbortSignal
+): Promise<AttentionDismissal[] | typeof DISMISSALS_UNSUPPORTED> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/attention/dismissals'
+    REST_API_PREFIX + '/attention/dismissals',
+    signal ? { signal, passive: true } : undefined
   );
   if (response.status === 404 || response.status === 405) {
     return DISMISSALS_UNSUPPORTED;
@@ -5390,14 +5428,17 @@ export async function getUserProfile(): Promise<UserProfile> {
 // ordinary request or its sign-in challenge.
 export function shareBootAccount(
   profile: UserProfile,
-  details: AccountOrganization
+  details: Promise<AccountOrganization | null>
 ): void {
-  if (userProfileCache?.data === profile && profile.account_id === details.id) {
+  if (userProfileCache?.data === profile) {
     userProfileCache.bootAccount = { pathname: location.pathname, details };
   }
 }
 
+let bootAccountRevision = 0;
+
 export function clearBootAccount(): void {
+  bootAccountRevision++;
   if (userProfileCache) delete userProfileCache.bootAccount;
 }
 
@@ -5408,22 +5449,29 @@ if (typeof window !== 'undefined') {
   });
 }
 
-function takeBootAccount(): AccountOrganization | undefined {
-  const first = userProfileCache?.bootAccount;
-  clearBootAccount();
+async function takeBootAccount(): Promise<AccountOrganization | undefined> {
+  const entry = userProfileCache;
+  if (!entry?.bootAccount) return;
+  const { pathname, details } = entry.bootAccount;
+  delete entry.bootAccount;
+  const revision = bootAccountRevision;
+  if (pathname !== location.pathname) return;
+  const result = await details;
   if (
-    first &&
-    first.pathname === location.pathname &&
-    userProfileCache &&
-    userProfileCache.expiresAt > Date.now() &&
+    revision === bootAccountRevision &&
+    entry === userProfileCache &&
+    result?.id === entry.data.account_id &&
+    pathname === location.pathname &&
+    entry.expiresAt > Date.now() &&
+    localStorage.getItem('accessToken') &&
     userProfileIdentity &&
     userProfileIdentity === getConsoleReaderIdentity()
   )
-    return first.details;
+    return result;
 }
 
 export async function getAccountDetails(options?: { passive: boolean }) {
-  const first = !options?.passive && takeBootAccount();
+  const first = !options?.passive && (await takeBootAccount());
   if (first) return first;
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/account/details',
@@ -5627,7 +5675,7 @@ export async function getApiKey(
 ): Promise<ApiKey> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/auth/api-keys/${keyId}`,
-    { cache: 'no-store', signal }
+    { cache: 'no-store', signal, passive: !!signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch API key');
@@ -6002,7 +6050,8 @@ export async function getAIModelsOverview(
   params: GatewayUsageSummaryParams & {
     /** Also return the prior window's spend, in the same request (#1694). */
     includePriorPeriod?: boolean;
-  } = {}
+  } = {},
+  signal?: AbortSignal
 ): Promise<AIModelsOverviewResponse> {
   const { includePriorPeriod, ...usageParams } = params;
   let query = buildGatewayUsageQuery(usageParams);
@@ -6010,7 +6059,8 @@ export async function getAIModelsOverview(
     query += `${query ? '&' : '?'}include_prior_period=true`;
   }
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/ai-models/overview${query}`
+    `${REST_API_PREFIX}/ai-models/overview${query}`,
+    signal ? { signal, passive: true } : undefined
   );
   if (!response.ok) {
     throw new ApiError('Failed to fetch AI models overview', response.status);
@@ -6020,13 +6070,16 @@ export async function getAIModelsOverview(
 
 export async function getAIModelsFailureCounts(
   params: GatewayUsageSummaryParams,
-  onFallback?: (overview: AIModelsOverviewResponse) => void
+  onFallback?: (overview: AIModelsOverviewResponse) => void,
+  signal?: AbortSignal
 ): Promise<Record<string, number>> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/ai-models/overview/failure-counts${buildGatewayUsageQuery(params)}`
+    `${REST_API_PREFIX}/ai-models/overview/failure-counts${buildGatewayUsageQuery(params)}`,
+    signal ? { signal, passive: true } : undefined
   );
   if (response.status === 404) {
-    const overview = await getAIModelsOverview(params);
+    signal?.throwIfAborted();
+    const overview = await getAIModelsOverview(params, signal);
     onFallback?.(overview);
     return Object.fromEntries(
       overview.models.flatMap(({ ai_model_id, failed_requests_since }) =>
@@ -6469,8 +6522,12 @@ export async function rotateFlowWebhookSecret(flowId: string): Promise<{
   return response.json();
 }
 
-export async function getFlow(flowId: string): Promise<any> {
+export async function getFlow(
+  flowId: string,
+  signal?: AbortSignal
+): Promise<any> {
   const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`, {
+    signal,
     profileScoped: true,
   });
   if (!response.ok) {
@@ -6558,7 +6615,7 @@ export class FlowRevisionConflictError extends Error {
   }
 }
 
-export interface FlowWriteOptions {
+export interface FlowWriteOptions extends Pick<AuthFetchOptions, 'noReplay'> {
   /**
    * The flow revision the change was made against. When set, the write is
    * sent with `If-Match` and refused with FlowRevisionConflictError if the
@@ -6579,6 +6636,7 @@ export async function updateFlow(
     headers['If-Match'] = `"${options.revision}"`;
   }
   const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`, {
+    noReplay: options.noReplay,
     method: 'PUT',
     headers,
     body: JSON.stringify(flow),
@@ -6810,7 +6868,7 @@ export interface ExecutionRollup {
   total: number;
   by_status: Record<string, number>;
   completed: number;
-  total_tokens: number;
+  total_tokens?: number | null;
   total_estimated_cost?: number | null;
   total_tool_calls: number;
 }
@@ -6831,10 +6889,12 @@ export interface ExecutionTree {
 }
 
 export async function getExecutionTree(
-  executionId: string
+  executionId: string,
+  signal?: AbortSignal
 ): Promise<ExecutionTree> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/tree`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/tree`,
+    { signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch the execution tree');
@@ -6894,12 +6954,18 @@ export async function publishExecutionPlatformReview(
 
 /** Small authoritative state and cursor, for realtime gap recovery. */
 export async function getFlowExecutionLifecycle(
-  executionId: string
+  executionId: string,
+  signal?: AbortSignal
 ): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flow-executions/${executionId}/lifecycle`
+    `${REST_API_PREFIX}/flow-executions/${executionId}/lifecycle`,
+    { signal }
   );
-  if (!response.ok) throw new Error('Failed to recover execution lifecycle');
+  if (!response.ok)
+    throw new ApiError(
+      'Failed to recover execution lifecycle',
+      response.status
+    );
   return response.json();
 }
 
@@ -7000,8 +7066,11 @@ export async function getFlowExecutionMetrics(
     output_tokens: number;
   };
   estimated_cost: number | null;
-  has_pricing?: boolean;
+  has_pricing: boolean;
   cost_withheld?: boolean;
+  execution_id?: string;
+  flow_id?: string;
+  cost_is_partial?: boolean;
 }> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/executions/${executionId}/metrics`,
@@ -7021,6 +7090,7 @@ export async function getFlowExecutionLogs(
     limit?: number;
     /** Leave out model call rows (read from the gateway-events endpoint). */
     excludeModelCalls?: boolean;
+    signal?: AbortSignal;
   }
 ): Promise<{
   logs: any[];
@@ -7039,9 +7109,9 @@ export async function getFlowExecutionLogs(
   const queryString = params.toString();
   const url = `${REST_API_PREFIX}/flows/executions/${executionId}/logs${queryString ? `?${queryString}` : ''}`;
 
-  const response = await fetchWithAuth(url);
+  const response = await fetchWithAuth(url, { signal: options?.signal });
   if (!response.ok) {
-    throw new Error('Failed to fetch execution logs');
+    throw new ApiError('Failed to fetch execution logs', response.status);
   }
   return response.json();
 }
@@ -7068,10 +7138,12 @@ export interface HostExecSessionsResponse {
 }
 
 export async function getFlowExecutionHostSessions(
-  executionId: string
+  executionId: string,
+  signal?: AbortSignal
 ): Promise<HostExecSessionsResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/host-sessions`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/host-sessions`,
+    { signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch host execution sessions');
@@ -7095,6 +7167,7 @@ export async function getFlowExecutionGatewayEvents(
     historyWindow?: number;
     /** Keyset cursor: only rows older than this event id. */
     before?: string;
+    signal?: AbortSignal;
   } = {}
 ): Promise<FlowGatewayEventsResponse> {
   const params = new URLSearchParams();
@@ -7108,23 +7181,32 @@ export async function getFlowExecutionGatewayEvents(
   const paramsStr = params.toString() ? `?${params.toString()}` : '';
 
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events${paramsStr}`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events${paramsStr}`,
+    { signal: page.signal }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch execution gateway events');
+    throw new ApiError(
+      'Failed to fetch execution gateway events',
+      response.status
+    );
   }
   return response.json();
 }
 
 export async function getFlowExecutionGatewayEvent(
   executionId: string,
-  eventId: string
+  eventId: string,
+  signal?: AbortSignal
 ): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events/${eventId}`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/gateway-events/${eventId}`,
+    { signal }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch execution gateway event');
+    throw new ApiError(
+      'Failed to fetch execution gateway event',
+      response.status
+    );
   }
   return response.json();
 }
@@ -7896,10 +7978,11 @@ export async function sendCommandToExecution(
 export async function recoverNativeReview(
   executionId: string,
   signal: AbortSignal,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  pausedProjectRevision?: number | null
 ): Promise<{ id: string; flow_id: string }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review`,
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review${pausedProjectRevision == null ? '' : `?paused_project_revision=${pausedProjectRevision}`}`,
     { method: 'POST', signal, retryAuth: false, isCurrent }
   );
   if (!response.ok) {
@@ -7918,11 +8001,17 @@ export async function recoverNativeReview(
 
 export async function retryFlowExecution(
   executionId: string,
-  isCurrent?: () => boolean
-): Promise<{ id?: string; flow_id?: string }> {
+  isCurrent: () => boolean
+): Promise<{ id?: string; flow_id?: string; retry_of_execution_id?: string }> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/retry`,
-    { method: 'POST', retryAuth: false, isCurrent }
+    {
+      method: 'POST',
+      redirect: 'error',
+      noReplay: true,
+      retryAuth: false,
+      isCurrent,
+    }
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
@@ -9410,7 +9499,7 @@ export async function getMCPServers(
     options
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch MCP servers');
+    throw new ApiError('Failed to fetch MCP servers', response.status);
   }
   return response.json();
 }
@@ -9423,6 +9512,7 @@ export async function createMCPServer(
     method: 'POST',
     noReplay: true,
     retryAuth: false,
+    redirect: 'error',
     isCurrent,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(server),
@@ -9476,7 +9566,7 @@ export async function updateMCPServer(
       signal: impact?.signal,
       noReplay: true,
       retryAuth: false,
-      ...(reviewed ? { redirect: 'error' } : {}),
+      redirect: 'error',
       isCurrent,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(server),
@@ -9500,6 +9590,8 @@ export async function deleteMCPServer(serverId: string): Promise<void> {
     `${REST_API_PREFIX}/mcp-servers/${serverId}`,
     {
       method: 'DELETE',
+      noReplay: true,
+      redirect: 'error',
     }
   );
   if (response.status === 403)
@@ -9514,6 +9606,8 @@ export async function scanMCPServer(serverId: string): Promise<any> {
     `${REST_API_PREFIX}/mcp-servers/${serverId}/scan`,
     {
       method: 'POST',
+      noReplay: true,
+      redirect: 'error',
     }
   );
   if (response.status === 403)
@@ -10342,7 +10436,7 @@ export interface AccountOrganization {
 export async function getAccountOrganization(
   signal?: AbortSignal
 ): Promise<AccountOrganization> {
-  const first = takeBootAccount();
+  const first = await takeBootAccount();
   if (first) return first;
   const response = await fetchWithAuth(REST_API_PREFIX + '/account/details', {
     signal,

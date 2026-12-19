@@ -26,7 +26,9 @@ def split_ids(value: Optional[str]) -> list[uuid.UUID]:
     Returns:
         The ids in stored order.
     """
-    return [uuid.UUID(part.strip()) for part in (value or "").split(",") if part.strip()]
+    return [
+        uuid.UUID(part.strip()) for part in (value or "").split(",") if part.strip()
+    ]
 
 
 @contextmanager

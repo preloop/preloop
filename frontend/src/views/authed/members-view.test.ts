@@ -1,3 +1,4 @@
+import { invalidateApiCaches } from '../../api';
 import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -484,6 +485,13 @@ describe('members-view', () => {
     const modal = el.shadowRoot!.querySelector('member-create-dialog')!;
     await waitUntil(() => modal.shadowRoot?.activeElement?.matches('.title'));
     expect(location.search).to.contain('dialog=create');
+    el.shadowRoot!.querySelector('member-create-dialog')!.dispatchEvent(
+      new CustomEvent('member-create-close')
+    );
+    await el.updateComplete;
+    expect(
+      skeleton.shadowRoot!.activeElement?.matches('.more summary')
+    ).to.equal(true);
     localStorage.removeItem('accessToken');
   });
 

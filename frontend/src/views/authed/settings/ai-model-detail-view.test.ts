@@ -676,17 +676,23 @@ describe('AIModelDetailView', () => {
     expect(text).not.to.contain('private');
   });
 
-  it('offers a content-free route check only on an eligible Codex model', async () => {
+  function configureCodexRoute(): void {
     Object.assign(modelPayload, {
       provider_name: 'openai-codex',
       credential_type: 'oauth_openai_codex',
       api_endpoint: 'https://chatgpt.com/backend-api/codex',
+      endpoint_type: 'direct',
+      runner_id: null,
       route: {
         requested_model: 'example',
         credential_source: 'account',
         openrouter: false,
       },
     });
+  }
+
+  it('offers a content-free route check only on an eligible Codex model', async () => {
+    configureCodexRoute();
     for (const [alias, enabled, expected] of [
       ['openai/example', true, 'openai/example'],
       ['unsafe $(example)', true, 'ALIAS'],
@@ -708,6 +714,57 @@ describe('AIModelDetailView', () => {
         `preloop models private-review-preflight ${expected} --credential-file /absolute/path/to/permission_hook.json`
       );
       expect(hint!.textContent).to.contain('store: false');
+    }
+  });
+
+  it('limits New pricing preflight to direct account routes with the saved alias', async () => {
+    setNewConsoleForTest(true);
+    try {
+      for (const changes of [
+        {},
+        { endpoint_type: 'runner' },
+        { runner_id: 'runner' },
+        { is_shared: true },
+        { is_built_in: true },
+      ]) {
+        configureCodexRoute();
+        Object.assign(
+          modelPayload,
+          { is_shared: false, is_built_in: false },
+          changes
+        );
+        modelPayload.meta_data.gateway.model_alias = 'openai/saved';
+        setConsoleSession({
+          enabled: true,
+          permissions: ['view_ai_models'],
+          cache: new ConsoleReadCache({
+            person: 'member',
+            effectivePerson: 'member',
+            account: 'account',
+            scope: 'own',
+            accessRevision: '1',
+          }),
+        });
+        const el = await fixture<AIModelDetailView>(
+          html`<ai-model-detail-view
+            .modelId=${'model-1'}
+          ></ai-model-detail-view>`
+        );
+        const root = el.shadowRoot!;
+        await waitUntil(() => !!root.querySelector('[data-model-route]'));
+        expect(root.querySelector('.model-tabs')).to.exist;
+        const hint = root.querySelector('[data-private-review]');
+        if (Object.keys(changes).length) expect(!!hint).to.equal(false);
+        else
+          expect(hint?.querySelector('code')?.textContent).to.contain(
+            'private-review-preflight openai/saved '
+          );
+        el.remove();
+      }
+      expect(modelWrites).to.be.empty;
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
     }
   });
 

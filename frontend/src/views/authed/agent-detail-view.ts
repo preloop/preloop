@@ -1,9 +1,9 @@
 import { canReviewToolRule } from '../../utils/rule-authority';
-import { forgetAgentSnapshots } from './agent-spend';
 import '../../components/builtin-agent-settings';
 import '../../components/agent-page-activity';
 import { takeAgentPageReturn } from '../../components/agent-page-activity';
 import {
+  AgentPageReadError,
   invalidateAgentPage,
   readAgentActivity,
   readNewestSession,
@@ -49,14 +49,17 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import { parseUTCDate } from '../../utils/date';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
-  agentSpend,
+  aggregateSpend,
+  modelSpendOf,
+  modelSpendWords,
+  spendWords,
+} from '../../utils/agent-spend';
+import {
   type AgentAccess,
   readAgentAccess,
   visibleAgent,
   watchAgentAccess,
   forgetAgentSnapshots,
-  renderSpend,
-  spendFigure,
 } from './agent-spend';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
 import {
@@ -97,7 +100,10 @@ import '../../components/resource-actions.ts';
 import '../../components/agent-notes-tab';
 import '../../components/agent-credentials-card';
 import '../../components/upstream-connections';
-import type { AgentCredentialsCard } from '../../components/agent-credentials-card';
+import {
+  credentialStatus,
+  type AgentCredentialsCard,
+} from '../../components/agent-credentials-card';
 import type { ManagedAgentCredentialCreateResult } from '../../api';
 import type { AgentNotesTab } from '../../components/agent-notes-tab';
 import { NOTES_FIRST_PAGE } from '../../components/agent-notes-tab';
@@ -436,6 +442,7 @@ export class AgentDetailView extends LitElement {
   @state() private desktopEndpoints: DesktopEndpoint[] = [];
   @state() private canControlDesktop = false;
   /** `manage_agents`: may enable a desktop on the agent's host (#1566). */
+  @state() private primaryAdmin = false;
   @state() private canManageAgents = false;
   @state() private canViewApprovalReadiness = false;
 
@@ -1451,14 +1458,21 @@ export class AgentDetailView extends LitElement {
       // The new page has no second session viewer: an old session-selected
       // link opens that session in Live, replacing this address.
       const session = params.get('session');
-      if (session && /^[A-Za-z0-9_.:-]{1,200}$/.test(session)) {
+      if (
+        session &&
+        this.pagePermission('view_runtime_sessions') &&
+        /^[A-Za-z0-9_.:-]{1,200}$/.test(session)
+      ) {
         const target = sessionCaseHref(session, { mode: 'live' });
         window.history.replaceState(window.history.state, '', target);
         window.dispatchEvent(new PopStateEvent('popstate'));
         return;
       }
       const place = agentPagePlace(params.get('tab'));
-      this.activeTab = place.classic;
+      this.activeTab =
+        place.tab === 'cost' && !this.pagePermission('view_cost')
+          ? 'sessions'
+          : place.classic;
       this.pageIdentity = false;
       this.pageRange = readAgentRange(params.toString());
       const status = params.get('status');
@@ -1471,7 +1485,12 @@ export class AgentDetailView extends LitElement {
       return;
     }
     this.selectedSessionId = params.get('session');
-    const requestedTab = params.get('tab');
+    const requestedTab =
+      isNewConsole() &&
+      nextAgentId !== 'preloop_agent' &&
+      params.get('tab') === 'access'
+        ? 'tools'
+        : params.get('tab');
     this.builtinTab = requestedTab || 'activity';
     if (this.selectedSessionId) this.activeTab = 'sessions';
     const validTabs = [
@@ -1740,7 +1759,9 @@ export class AgentDetailView extends LitElement {
       ? this.loadData(true)
       : Promise.all([
           sections.has('sessions')
-            ? this.loadSessions({ refresh: true })
+            ? isNewConsole()
+              ? this.refreshPageSessions()
+              : this.loadSessions({ refresh: true })
             : Promise.resolve(),
           sections.has('spend') ? this.loadSpend() : Promise.resolve(),
         ]).then(() => undefined);
@@ -1885,15 +1906,17 @@ export class AgentDetailView extends LitElement {
     });
     void this.loadSpend();
     if (isNewConsole()) {
-      void this.loadPageActivity();
-      void this.loadNewestSession();
-      if (!isSoftRefresh) void this.loadHeaderFacts();
+      void this.refreshPageSessions();
+      void this.loadHeaderFacts();
     }
     try {
       await Promise.all([
         identity.then(async (detail) => {
           const verified = await access;
           if (generation !== this.detailLoadGeneration) return;
+          if (detail.agent.id !== this.agentId)
+            throw Error('Agent unavailable.');
+          this.assignmentStatus = 'ready';
           this.checkAccess(detail, verified);
           this.agent = visibleAgent(detail.agent, !this.spendWithheld);
           this.devices = detail.devices ?? [];
@@ -1935,6 +1958,7 @@ export class AgentDetailView extends LitElement {
     } catch (error) {
       const verified = await access;
       if (generation !== this.detailLoadGeneration) return;
+      this.assignmentStatus = 'unavailable';
       this.checkAccess(null, verified);
       this.clearSpend();
       forgetAgentSnapshots(verified.scope);
@@ -1975,6 +1999,11 @@ export class AgentDetailView extends LitElement {
 
   private async loadSpend(): Promise<void> {
     const generation = ++this.spendGeneration;
+    if (isNewConsole() && !this.pagePermission('view_cost')) {
+      this.aggregate = null;
+      this.spendLoading = false;
+      return;
+    }
     const agentId = this.agentId;
     this.spendLoading = true;
     this.spendError = null;
@@ -2020,7 +2049,11 @@ export class AgentDetailView extends LitElement {
   private loadActiveTabData(refresh = false): Promise<void> {
     // The new page lists five sessions through its own read; it never pages
     // the classic session history behind a viewer.
-    if (isNewConsole() && this.activeTab === 'sessions')
+    if (
+      isNewConsole() &&
+      (this.activeTab === 'sessions' ||
+        (this.activeTab === 'models' && !this.pagePermission('view_cost')))
+    )
       return Promise.resolve();
     const section =
       this.activeTab === 'sessions'
@@ -2196,7 +2229,11 @@ export class AgentDetailView extends LitElement {
    * lacks `view_cost`.
    */
   private modelCostVisible(): boolean {
-    if (this.modelCostWithheld || this.agent?.cost_withheld === true)
+    if (
+      this.spendWithheld ||
+      this.modelCostWithheld ||
+      this.agent?.cost_withheld === true
+    )
       return false;
     return isNewConsole()
       ? this.pagePermission('view_cost')
@@ -2617,12 +2654,7 @@ export class AgentDetailView extends LitElement {
     aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
     if (!this.agent) return nothing;
-    // Lightweight identity omits lifetime usage even when a separate
-    // window was measured. Only that window can supply this strip.
-    const spend = this.hideCost
-      ? agentSpend({ ...this.agent, cost_withheld: true })
-      : spendFigure(aggregate?.estimated_cost, aggregate?.unpriced_requests);
-    const requests = aggregate?.total_requests ?? 0;
+    const requests = aggregate?.total_requests;
     const reference = this.agent.session_reference;
     return html`
       <div class="summary-strip" role="region" aria-label="Agent summary">
@@ -2666,19 +2698,14 @@ export class AgentDetailView extends LitElement {
                 : '— tokens'
             }
           </span>
-          <span class="strip-value">${renderSpend(spend)}</span>
-          ${
-            spend.complete && spend.amount !== null
-              ? this.renderWithoutSubscriptions(
-                  spend.amount,
-                  aggregate?.subscription_usage
-                )
-              : nothing
-          }
+          <span class="strip-value"
+            >${aggregate ? this.renderAggregateSpend(aggregate) : '—'}</span
+          >
+          ${this.renderWithoutSubscriptions(aggregate)}
           <span
             class="strip-requests"
-            title=${aggregate ? `${formatCountExact(requests)} request${requests === 1 ? '' : 's'}` : 'Usage unavailable'}
-            >${aggregate ? formatCount(requests) : '—'}
+            title=${requests != null ? `${formatCountExact(requests)} request${requests === 1 ? '' : 's'}` : 'Usage unavailable'}
+            >${requests != null ? formatCount(requests) : '—'}
             request${requests === 1 ? '' : 's'}</span
           >
           <time-range-select
@@ -2701,12 +2728,34 @@ export class AgentDetailView extends LitElement {
    * spend would have been at pay-per-use prices, as an estimate with the
    * coverage the Cost page uses. Nothing for an agent with no subscription use.
    */
+  /** The strip's spend: a lower bound or "Unpriced", never a false zero. */
+  private renderAggregateSpend(aggregate: ManagedAgentUsageAggregate) {
+    const words = spendWords(
+      aggregateSpend(aggregate),
+      formatUsd,
+      formatUsdExact
+    );
+    return html`<span data-testid="agent-spend" title=${words.title}
+      >${words.text}</span
+    >`;
+  }
+
   private renderWithoutSubscriptions(
-    amount: number,
-    usage: ManagedAgentUsageAggregate['subscription_usage']
+    aggregate: ManagedAgentUsageAggregate | null
   ): TemplateResult | typeof nothing {
-    if (!usage?.request_count) return nothing;
-    const estimate = subscriptionEstimate(amount, usage);
+    if (
+      !aggregate?.subscription_usage?.request_count ||
+      this.spendWithheld ||
+      aggregate.unpriced_requests === null ||
+      aggregate.unpriced_requests ||
+      !Number.isFinite(aggregate.estimated_cost) ||
+      aggregate.estimated_cost == null
+    )
+      return nothing;
+    const estimate = subscriptionEstimate(
+      aggregate.estimated_cost,
+      aggregate.subscription_usage
+    );
     return html`<span
       class="strip-estimate"
       data-testid="agent-without-subscriptions"
@@ -2969,8 +3018,41 @@ export class AgentDetailView extends LitElement {
         For an agent whose config file is read-only or managed for you, for
         example in a container: the change to apply by hand.
       </p>
-      ${panel}
+      ${this.renderOnboardResume(agent, readOnly)} ${panel}
     </section>`;
+  }
+
+  /**
+   * New console: a CLI agent still waiting for its settings resumes in Onboard
+   * agents. Only the agent id goes in the address; the key stays in memory.
+   *
+   * @param agent - The agent shown on this page.
+   * @param readOnly - Whether this person sees the agent read-only.
+   * @returns The link, or nothing when the agent or person is not eligible.
+   */
+  private renderOnboardResume(
+    agent: { id: string; onboarding_state?: string | null },
+    readOnly: boolean
+  ): TemplateResult | typeof nothing {
+    if (
+      !isNewConsole() ||
+      !currentConsoleSession()?.enabled ||
+      readOnly ||
+      !this.canManageAgents ||
+      agent.onboarding_state !== WAITING_FOR_LOCAL_CONFIG
+    )
+      return nothing;
+    const params = new URLSearchParams({
+      dialog: 'onboard',
+      source: 'cli',
+      step: '2',
+      agent: agent.id,
+    });
+    return html`<p>
+      <a data-onboard-resume href=${'/console/agents?' + params.toString()}
+        >Continue in Onboard agents</a
+      >
+    </p>`;
   }
 
   private handleManualSetupCancelled = (
@@ -3023,7 +3105,9 @@ export class AgentDetailView extends LitElement {
     ]);
     if (generation !== this.detailLoadGeneration) return;
     this.desktopEndpoints = endpoints;
+    this.profilePermissions = profile ? (profile.permissions ?? null) : [];
     this.canControlDesktop = canTakeDesktopControl(profile);
+    this.primaryAdmin = !!(profile?.is_account_owner || profile?.is_superuser);
     this.canManageAgents =
       !!profile && hasPermission(profile.permissions, 'manage_agents');
     this.canViewApprovalReadiness =
@@ -3144,7 +3228,23 @@ export class AgentDetailView extends LitElement {
           priced && typeof subtotal === 'number' && Number.isFinite(subtotal)
             ? subtotal + price
             : subtotal,
-        unpriced_requests: priced ? this.aggregate.unpriced_requests : null,
+        // A call with tokens and no price is not a free call.
+        unpriced_requests:
+          // An explicit null; a payload masked for a reader without
+          // view_cost has no figure at all and is not counted.
+          'estimated_cost' in payload &&
+          payload.estimated_cost === null &&
+          Number(payload.total_tokens ?? 0) > 0 &&
+          payload.cost_source !== 'subscription' &&
+          typeof this.aggregate.unpriced_requests === 'number'
+            ? this.aggregate.unpriced_requests + 1
+            : !priced &&
+                'estimated_cost' in payload &&
+                payload.cost_source !== 'subscription' &&
+                (payload.estimated_cost !== null ||
+                  Number(payload.total_tokens ?? 0) > 0)
+              ? null
+              : this.aggregate.unpriced_requests,
         last_request_at: nextActivityAt ?? this.aggregate.last_request_at,
         latest_model_alias:
           (payload.model_alias as string | null) ??
@@ -3178,6 +3278,104 @@ export class AgentDetailView extends LitElement {
   @state() private currentUserId: string | null = null;
   @state() private savingSessionConsent = false;
   @state() private sessionConsentError = '';
+
+  /**
+   * New console: a session permission change waits for Save, checked against
+   * the saved access revision. Cancel discards it without a write.
+   */
+  @state() private consentReview: {
+    value: SessionStartConsent;
+    loading: boolean;
+    revision: string;
+    error: string;
+    /** The revision cannot be read here: save as before, without it. */
+    unavailable: boolean;
+  } | null = null;
+  private consentReviewRead?: AbortController;
+  /** Bumped on cancel so the select shows the saved value again. */
+  @state() private consentResets = 0;
+
+  private discardConsentReview(): void {
+    this.consentReviewRead?.abort();
+    this.consentReviewRead = undefined;
+    this.consentReview = null;
+    this.consentResets++;
+  }
+
+  private async reviewSessionConsent(
+    value: SessionStartConsent,
+    error = ''
+  ): Promise<void> {
+    if (!this.agentId) return;
+    this.consentReviewRead?.abort();
+    const read = new AbortController();
+    this.consentReviewRead = read;
+    const agentId = this.agentId;
+    this.sessionConsentError = '';
+    this.consentReview = {
+      value,
+      loading: true,
+      revision: '',
+      error,
+      unavailable: false,
+    };
+    try {
+      const saved = await readSavedAgentAccess(agentId, read.signal);
+      if (read.signal.aborted || agentId !== this.agentId) return;
+      this.consentReview = {
+        ...this.consentReview,
+        loading: false,
+        revision: saved.revision,
+      };
+    } catch (failure) {
+      if (read.signal.aborted || agentId !== this.agentId) return;
+      const status = failure instanceof AgentAccessError ? failure.status : 0;
+      const unavailable = status === 403 || status === 404;
+      this.consentReview = {
+        ...this.consentReview,
+        loading: false,
+        unavailable,
+        error: unavailable
+          ? error
+          : failure instanceof Error
+            ? failure.message
+            : 'Could not load a reliable preview.',
+      };
+    }
+  }
+
+  private async saveReviewedConsent(): Promise<void> {
+    const review = this.consentReview;
+    if (!this.agentId || !review || review.loading) return;
+    if (!review.revision && !review.unavailable) return;
+    this.savingSessionConsent = true;
+    try {
+      await this.updateAgent({
+        others_may_start_sessions: review.value,
+        ...(review.revision ? { access_revision: review.revision } : {}),
+      });
+      this.consentReview = null;
+      await this.loadData();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        // Saved access moved since the review: read it again, keep the edit.
+        void this.reviewSessionConsent(
+          review.value,
+          'Access changed since you reviewed it. Check the change again.'
+        );
+      } else if (this.consentReview === review) {
+        this.consentReview = {
+          ...review,
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Could not change who may start sessions',
+        };
+      }
+    } finally {
+      this.savingSessionConsent = false;
+    }
+  }
 
   private async updateAgent(
     changes: Parameters<typeof updateAccountAgent>[1]
@@ -5180,6 +5378,13 @@ export class AgentDetailView extends LitElement {
   };
 
   /** Writes the open tab to `?tab=` so a reload or a shared link keeps it. */
+  private tabHref(tab: string): string {
+    const url = new URL(location.href);
+    url.searchParams.set('tab', tab);
+    url.searchParams.delete('session');
+    return url.search + url.hash;
+  }
+
   private rememberTab(tab: string): void {
     // The new page writes its own tab names; old names are read, not written.
     if (isNewConsole()) tab = agentPagePlace(tab).value;
@@ -5321,6 +5526,14 @@ export class AgentDetailView extends LitElement {
     return panels;
   }
 
+  private async refreshPageSessions(): Promise<void> {
+    await Promise.all([
+      this.loadPageActivity(),
+      this.loadNewestSession(),
+      this.renderRoot.querySelector('agent-page-activity')?.loadSessions(),
+    ]);
+  }
+
   /** Range facts and the first five cases; a saved answer paints at once. */
   private async loadPageActivity(): Promise<void> {
     const agentId = this.agentId;
@@ -5348,13 +5561,23 @@ export class AgentDetailView extends LitElement {
       if (generation !== this.pageGeneration || agentId !== this.agentId)
         return;
       this.pageActivity = value;
-    } catch {
+    } catch (error) {
       if (
         generation !== this.pageGeneration ||
         agentId !== this.agentId ||
         controller.signal.aborted
       )
         return;
+      if (
+        error instanceof AgentPageReadError &&
+        [401, 403, 404].includes(error.status)
+      ) {
+        this.pageActivity = null;
+        this.newestSession = null;
+        this.newestLoaded = false;
+        this.aggregate = null;
+        invalidateAgentPage();
+      }
       this.pageActivityError = 'Could not load this agent’s activity.';
     } finally {
       if (generation === this.pageGeneration) this.pageActivityLoading = false;
@@ -5379,12 +5602,16 @@ export class AgentDetailView extends LitElement {
         this.newestLoaded = true;
       }
       const page = await read.refresh;
-      if (agentId !== this.agentId) return null;
+      if (agentId !== this.agentId || generation !== this.newestGeneration)
+        return null;
       this.newestSession = page.items[0] ?? null;
       this.newestLoaded = true;
       return this.newestSession;
     } catch {
-      if (agentId === this.agentId) this.newestLoaded = true;
+      if (agentId === this.agentId && generation === this.newestGeneration) {
+        this.newestLoaded = false;
+        this.newestSession = null;
+      }
       return null;
     }
   }
@@ -5396,7 +5623,12 @@ export class AgentDetailView extends LitElement {
       getAgentGovernance(agentId),
       listManagedAgentCredentials(agentId),
     ]);
-    if (agentId !== this.agentId) return;
+    if (
+      agentId !== this.agentId ||
+      !this.isConnected ||
+      currentConsoleSession()?.cache.disposed
+    )
+      return;
     if (governance.status === 'fulfilled') {
       const rules = normalizeScopedToolRules(
         governance.value.config.tool_rules
@@ -5408,7 +5640,7 @@ export class AgentDetailView extends LitElement {
     }
     if (keys.status === 'fulfilled')
       this.headerConnections = keys.value.filter(
-        (key) => key.status !== 'revoked'
+        (key) => credentialStatus(key) === 'Active'
       ).length;
   }
 
@@ -5473,6 +5705,8 @@ export class AgentDetailView extends LitElement {
 
   private setPageRange(choice: AgentRangeChoice): void {
     this.pageRange = choice;
+    this.pageActivity = null;
+    this.aggregate = null;
     this.pageCustomDraft = null;
     this.rememberPageQuery();
     void this.loadPageActivity();
@@ -5523,7 +5757,9 @@ export class AgentDetailView extends LitElement {
     )
       return;
     event.preventDefault();
+    const agent = this.agentId;
     await this.loadNewestSession(true);
+    if (!this.isConnected || this.agentId !== agent) return;
     if (!this.canTalk) {
       this.pageNotice =
         'You can no longer talk to this agent. An account admin can review your access.';
@@ -5585,7 +5821,7 @@ export class AgentDetailView extends LitElement {
     if (this.headerConnections !== null)
       links.push(
         html`<a
-          href="?tab=access"
+          href=${this.tabHref('access')}
           data-testid="agent-connections-link"
           @click=${(event: MouseEvent) => this.followTab(event, 'access')}
           >${this.headerConnections}
@@ -5595,7 +5831,7 @@ export class AgentDetailView extends LitElement {
     if (this.headerRules !== null)
       links.push(
         html`<a
-          href="?tab=rules"
+          href=${this.tabHref('rules')}
           data-testid="agent-rules-link"
           @click=${(event: MouseEvent) => this.followTab(event, 'rules')}
           >${this.headerRules} ${this.headerRules === 1 ? 'rule' : 'rules'}</a
@@ -5604,7 +5840,7 @@ export class AgentDetailView extends LitElement {
     if (agent.tool_set_name)
       links.push(
         html`<a
-          href="?tab=access"
+          href=${this.tabHref('access')}
           @click=${(event: MouseEvent) => this.followTab(event, 'access')}
           >${agent.tool_set_name}</a
         >`
@@ -5916,7 +6152,12 @@ export class AgentDetailView extends LitElement {
       !!this.pageActivity?.cases_visible;
     const aggregate = canSpend ? this.aggregate : null;
     const activity = this.pageActivity;
-    const ready = !!aggregate && !!activity;
+    const ready =
+      !!activity && (!canSpend || !!aggregate || !this.spendLoading);
+    const count = (
+      value: number | null | undefined,
+      permitted: boolean
+    ): string => (permitted && value != null ? formatCount(value) : '—');
     const busy = this.spendLoading || this.pageActivityLoading;
     const unknown = !!this.spendError || !!this.pageActivityError;
     const seen = [
@@ -5955,10 +6196,10 @@ export class AgentDetailView extends LitElement {
       data-testid="agent-facts"
     >
       <dl>
-        ${fact('Sessions', formatCount(aggregate?.session_count ?? 0))}
-        ${fact('Tool calls', formatCount(activity?.totals.tool_calls ?? 0))}
-        ${fact('Held', formatCount(activity?.totals.held ?? 0))}
-        ${fact('Denied', formatCount(activity?.totals.denied ?? 0))}
+        ${fact('Sessions', count(activity?.totals.sessions, canSeeSessions))}
+        ${fact('Tool calls', count(activity?.totals.tool_calls, canSeeSessions))}
+        ${fact('Held', count(activity?.totals.held, canSeeCases))}
+        ${fact('Denied', count(activity?.totals.denied, canSeeSessions && canSeeCases))}
         ${fact(
           'Estimated cost',
           !aggregate
@@ -5971,7 +6212,11 @@ export class AgentDetailView extends LitElement {
         )}
         ${fact(
           'Last seen',
-          seen ? formatRelativeTime(seen) : 'Not in this range',
+          seen
+            ? formatRelativeTime(seen)
+            : activity?.totals.sessions == null && !canSeeCases
+              ? '—'
+              : 'Not in this range',
           seen ? this.formatDateTime(seen) : ''
         )}
       </dl>
@@ -5997,7 +6242,7 @@ export class AgentDetailView extends LitElement {
   private onTabKey(event: KeyboardEvent): void {
     const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
     if (!keys.includes(event.key)) return;
-    const tabs = AGENT_PAGE_TABS.map((tab) => tab.id);
+    const tabs = this.pageTabs.map((tab) => tab.id);
     const current = Math.max(0, tabs.indexOf(this.pageTab ?? 'activity'));
     const next =
       event.key === 'Home'
@@ -6023,14 +6268,14 @@ export class AgentDetailView extends LitElement {
       aria-label="Agent"
       @keydown=${(event: KeyboardEvent) => this.onTabKey(event)}
     >
-      ${AGENT_PAGE_TABS.map(
+      ${this.pageTabs.map(
         (tab) =>
           html`<a
             role="tab"
             class="ap-tab"
             data-tab=${tab.id}
             id=${'ap-tab-' + tab.id}
-            href=${'?tab=' + tab.id}
+            href=${this.tabHref(tab.id)}
             aria-selected=${active === tab.id ? 'true' : 'false'}
             aria-controls="ap-panel"
             tabindex=${active === tab.id || (!active && tab.id === 'activity') ? '0' : '-1'}
@@ -6249,7 +6494,7 @@ export class AgentDetailView extends LitElement {
         </dl>
       </section>
       <div class="ap-tabs" role="presentation">
-        ${AGENT_PAGE_TABS.map((tab) => html`<span class="ap-tab">${tab.label}</span>`)}
+        ${this.pageTabs.map((tab) => html`<span class="ap-tab">${tab.label}</span>`)}
       </div>
       <section class="ap-card">
         <header class="ap-card-head"><h2>Recent cases</h2></header>
@@ -6291,7 +6536,7 @@ export class AgentDetailView extends LitElement {
           aria-labelledby=${this.pageTab ? 'ap-tab-' + this.pageTab : nothing}
           aria-label=${this.pageTab ? nothing : 'Agent details'}
         >
-          ${this.renderPageBody()}
+          ${this.renderPageBody()} ${this.renderCredentialPanel()}
         </div>
       </div>
       ${this.renderDialogs()}`;
@@ -6339,7 +6584,10 @@ export class AgentDetailView extends LitElement {
       );
     }
 
-    const aggregate = this.aggregate;
+    const aggregate =
+      this.spendWithheld || !this.classicPermission('view_cost')
+        ? null
+        : this.aggregate;
     return html`
       <view-header headerText=${this.agent.display_name}>
         <div slot="top" style="margin-bottom: var(--sl-spacing-small);">
@@ -6556,30 +6804,73 @@ export class AgentDetailView extends LitElement {
               </sl-tab-group>
             </div>
 
-            ${this.activeTab === 'sessions' ? this.renderSessionsTab() : nothing}
-            ${
-              this.activeTab === 'tools' &&
-              this.agent?.id &&
-              !this.agent.is_shared
-                ? html`<upstream-connections
-                    .principalId=${this.agent.id}
-                  ></upstream-connections>`
-                : nothing
-            }
-            ${
-              (this.activeTab === 'tools' || this.activeTab === 'models') &&
-              !this.editorContextReady
-                ? html`<p role="status">
-                    ${this.editorContextError || 'Loading governance and model settings…'}
-                  </p>`
-                : nothing
-            }
-            ${
-              this.activeTab === 'tools' && this.editorContextReady
-                ? html`
-                    <sl-card
-                      class="tools-card"
-                      style="width: 100%; overflow: auto; max-height: 800px; display: flex; flex-direction: column; border: none; box-shadow: 0 10px 32px rgba(19,27,46,0.03); border-radius: var(--sl-border-radius-large);"
+            ${this.renderTabBodies()}
+          `;
+        })()}
+      </div>
+
+      ${this.renderDialogs()}
+    `;
+  }
+
+  private providerAssignments(): TemplateResult | typeof nothing {
+    const agent = this.agent;
+    if (
+      !agent ||
+      agent.id !== this.agentId ||
+      agent.is_shared ||
+      agent.lifecycle_state !== 'active' ||
+      (isNewConsole() && this.pageIdentity)
+    )
+      return nothing;
+    if (this.assignmentStatus !== 'ready')
+      return this.assignmentStatus === 'checking'
+        ? html`<sl-skeleton></sl-skeleton>`
+        : html`<p role="status">
+            Provider assignments unavailable.
+            <sl-button size="small" @click=${() => this.loadData(true)}
+              >Check again</sl-button
+            >
+          </p>`;
+    return html`<upstream-connections
+      .principalId=${agent.id}
+      .focusServer=${this.assignmentTarget}
+      .ownerId=${agent.owner_user_id ?? null}
+    ></upstream-connections>`;
+  }
+
+  /** Both console frames render the open tab here. */
+  private renderTabBodies(): TemplateResult {
+    if (!this.agent) return html``;
+    const allowedModelAliases = this.getAllowedModelAliases();
+    return html`
+      ${this.activeTab === 'sessions' ? this.renderSessionsTab() : nothing}
+      ${
+        (this.activeTab === 'tools' || this.activeTab === 'models') &&
+        !this.editorContextReady
+          ? html`<p role="status">
+                ${this.editorContextError || 'Loading governance and model settings…'}
+              </p>
+              ${this.activeTab === 'tools' && this.editorContextError ? this.providerAssignments() : nothing}`
+          : nothing
+      }
+      ${
+        this.activeTab === 'tools' && this.editorContextReady
+          ? html`
+              <sl-card
+                class="tools-card"
+                style="width: 100%; overflow: auto; max-height: 800px; display: flex; flex-direction: column; border: none; box-shadow: 0 10px 32px rgba(19,27,46,0.03); border-radius: var(--sl-border-radius-large);"
+              >
+                <div
+                  class="stack"
+                  style="overflow-y: auto; overflow-x: hidden; height: 100%; padding: var(--sl-spacing-large);"
+                >
+                  <div
+                    class="hero"
+                    style="flex-shrink: 0; margin-bottom: var(--sl-spacing-medium);"
+                  >
+                    <div
+                      style="display: flex; justify-content: space-between; align-items: center; width: 100%;"
                     >
                       <div>
                         <div class="hero-title">Tools & governance</div>
@@ -6587,222 +6878,6 @@ export class AgentDetailView extends LitElement {
                           Agent-specific configurations overrides applying only
                           to this agent.
                         </div>
-
-                        <div
-                          class="stat-card"
-                          style="display: flex; flex-direction: column; gap: var(--sl-spacing-small); flex-shrink: 0; margin-bottom: var(--sl-spacing-medium);"
-                        >
-                          <div
-                            style="display: flex; align-items: center; justify-content: space-between; gap: var(--sl-spacing-medium);"
-                          >
-                            <div>
-                              <div
-                                class="stat-label"
-                                style="display: flex; align-items: center; gap: 6px;"
-                              >
-                                <sl-icon name="shield-lock"></sl-icon>
-                                Native tool approvals
-                              </div>
-                              <div class="meta-line">
-                                Whether this agent's native tool calls (e.g.
-                                shell commands, file edits) require human
-                                approval, and which workflow decides. The
-                                account default is configured in
-                                <a href="/console/tools">Tools</a>.
-                              </div>
-                            </div>
-                            <div
-                              style="display: flex; align-items: center; gap: var(--sl-spacing-medium); flex-shrink: 0;"
-                            >
-                              <sl-select
-                                aria-label="Native tool approval mode"
-                                id="agent-native-tool-approvals-mode"
-                                size="small"
-                                hoist
-                                style="min-width: 250px;"
-                                .value=${
-                                  this.governance.native_tool_approvals ?? ''
-                                }
-                                @sl-change=${(e: Event) => {
-                                  this.saveNativeToolApprovalsMode(
-                                    (e.target as HTMLSelectElement).value
-                                  );
-                                }}
-                              >
-                                <sl-option value="">
-                                  Inherit account default
-                                  (${
-                                    this.accountNativeApprovalDefault === 'off'
-                                      ? 'currently: Off'
-                                      : this.accountNativeApprovalDefault ===
-                                          'enforce'
-                                        ? 'currently: Enforce'
-                                        : 'Enforce'
-                                  })
-                                </sl-option>
-                                <sl-option value="enforce">
-                                  Enforce: always require approval
-                                </sl-option>
-                                <sl-option value="off">
-                                  Off: auto-approve (recorded)
-                                </sl-option>
-                              </sl-select>
-                              <sl-select
-                                aria-label="Approval workflow"
-                                id="agent-approval-workflow-select"
-                                size="small"
-                                hoist
-                                style=${
-                                  this.effectiveNativeToolApprovals() === 'off'
-                                    ? 'min-width: 280px; opacity: 0.5;'
-                                    : 'min-width: 280px;'
-                                }
-                                ?disabled=${
-                                  this.effectiveNativeToolApprovals() === 'off'
-                                }
-                                .value=${
-                                  this.governance.approval_workflow_id ?? ''
-                                }
-                                @sl-change=${(e: Event) => {
-                                  const value = (e.target as HTMLSelectElement)
-                                    .value;
-                                  this.saveApprovalWorkflowSelection(
-                                    value || null
-                                  );
-                                }}
-                              >
-                                <sl-option value=""
-                                  >Account default workflow</sl-option
-                                >
-                                ${this.approvalWorkflows.map(
-                                  (workflow: any) => html`
-                                    <sl-option value=${workflow.id}>
-                                      ${workflow.name}${
-                                        workflow.is_default
-                                          ? ' (account default)'
-                                          : ''
-                                      }
-                                    </sl-option>
-                                  `
-                                )}
-                              </sl-select>
-                            </div>
-                          </div>
-                          ${
-                            this.canViewApprovalReadiness
-                              ? html`<approval-readiness
-                                  .agentId=${this.agentId}
-                                  .workflowId=${this.governance.approval_workflow_id || ''}
-                                  .enforced=${this.effectiveNativeToolApprovals() !== 'off'}
-                                ></approval-readiness>`
-                              : nothing
-                          }
-                          ${
-                            this.effectiveNativeToolApprovals() === 'off'
-                              ? html`
-                                  <sl-alert
-                                    id="agent-native-tool-approvals-off-note"
-                                    variant="warning"
-                                    open
-                                  >
-                                    <sl-icon
-                                      slot="icon"
-                                      name="exclamation-triangle"
-                                    ></sl-icon>
-                                    Approvals are bypassed server-side: Preloop
-                                    now auto-approves this agent's escalated
-                                    tool calls without asking anyone. They are
-                                    still recorded in Approvals, marked
-                                    auto-approved and excluded from your
-                                    approval stats, so you keep the audit trail.
-                                    ${
-                                      // The local hook, and the command that
-                                      // removes it, only exist for agents the
-                                      // CLI onboarded. A custom agent has no
-                                      // hook to disable, so telling its owner
-                                      // to re-onboard would send them at a
-                                      // command that cannot find it.
-                                      isCliOnboardableAgentKind(
-                                        this.agent?.agent_kind ||
-                                          this.agent?.session_source_type
-                                      )
-                                        ? html`The local hook installed at
-                                            onboarding still adds a network
-                                            round-trip to Preloop on every tool
-                                            call.
-                                            <sl-details
-                                              summary="How to fully disable the hook locally"
-                                              style="margin-top: var(--sl-spacing-small);"
-                                            >
-                                              <div class="meta-line">
-                                                Re-onboard without approvals:
-                                                <code
-                                                  >preloop agents offboard
-                                                  &lt;agent&gt;</code
-                                                >
-                                                then
-                                                <code
-                                                  >preloop agents onboard
-                                                  &lt;agent&gt;</code
-                                                >
-                                                without
-                                                <code>--approvals</code>. Or
-                                                remove the hook entry by hand:
-                                                delete the Preloop PreToolUse
-                                                entry from
-                                                <code
-                                                  >~/.claude/settings.json</code
-                                                >
-                                                (Claude Code), or the Preloop
-                                                entries in
-                                                <code
-                                                  >~/.cursor/hooks.json</code
-                                                >
-                                                (Cursor) /
-                                                <code>~/.codex/hooks.json</code>
-                                                (Codex CLI).
-                                              </div>
-                                            </sl-details>`
-                                        : html`This agent is started by you, so
-                                          there is no Preloop hook on a machine
-                                          to remove.`
-                                    }
-                                  </sl-alert>
-                                `
-                              : nothing
-                          }
-                        </div>
-
-                        <tools-editor-component
-                          mode="scoped"
-                          ?collapseByDefault=${true}
-                          .tools=${this.toolCatalog}
-                          .mcpServers=${this.mcpServers}
-                          .scopedToolRules=${this.scopedToolRules}
-                          .toolEnabledOverrides=${this.toolEnabledOverrides}
-                          .approvalPolicies=${this.approvalWorkflows}
-                          .features=${this.featureFlags}
-                          @save-rule=${(e: CustomEvent) =>
-                            this.saveScopedToolRule(
-                              e.detail.tool.name,
-                              e.detail.existingRule || e.detail.rule,
-                              e.detail.formData,
-                              e.detail
-                            )}
-                          @delete-rule=${(e: CustomEvent) =>
-                            this.deleteScopedToolRule(
-                              e.detail.tool.name,
-                              e.detail.rule.id
-                            )}
-                          @reorder-rules=${(e: CustomEvent) =>
-                            this.reorderScopedToolRules(
-                              e.detail.tool.name,
-                              e.detail.reorderedRules
-                            )}
-                          @toggle-enabled=${this.toggleToolEnabledOverride}
-                          @revert-tool=${this.revertScopedTool}
-                          @policy-created=${() => this.loadData()}
-                        ></tools-editor-component>
                       </div>
                     </div>
                   </div>
@@ -7081,71 +7156,82 @@ export class AgentDetailView extends LitElement {
                           class="meta-line"
                           data-testid="model-cost-withheld"
                         >
-                          ${this.getDisplayedAgentModels().map(
-                            (model: string) => {
-                              const currentBudgets =
-                                this.getParsedModelBudgets();
-                              const budget = currentBudgets[model] || {};
-                              const usage = this.hideCost
-                                ? null
-                                : this.getUsageForDisplayedModel(model);
-                              const figure =
-                                usage &&
-                                spendFigure(
-                                  usage.estimated_cost,
-                                  usage.subscription_request_count === null &&
-                                    !usage.unpriced_request_count
-                                    ? null
-                                    : usage.unpriced_request_count
-                                );
-                              const modelId = this.getDisplayedModelId(model);
-                              return html`
-                                <div
-                                  class="stat-card"
-                                  style="display: flex; gap: var(--sl-spacing-medium); align-items: center; justify-content: space-between;"
+                          Spend per model is not shown to you.
+                        </p>`
+                  }
+                  <div class="stack" style="gap: var(--sl-spacing-medium);">
+                    ${this.getDisplayedAgentModels().map((model: string) => {
+                      const currentBudgets = this.getParsedModelBudgets();
+                      const budget = currentBudgets[model] || {};
+                      const isConfiguredModel =
+                        model === this.agent?.configured_model_alias;
+                      const costVisible = this.modelCostVisible();
+                      const usage = costVisible
+                        ? this.getUsageForDisplayedModel(model)
+                        : null;
+                      const modelId = this.getDisplayedModelId(model);
+                      const loaded = this.loadedSections.has('usage_by_model');
+                      // Spend shows for a model with usage, and as "No use"
+                      // for the configured one once the read came back.
+                      const spend =
+                        costVisible && (usage || (isConfiguredModel && loaded))
+                          ? modelSpendOf(usage, true, loaded)
+                          : null;
+                      const words = spend
+                        ? modelSpendWords(spend, formatUsd, formatUsdExact)
+                        : null;
+                      // A budget is a limit someone set, not usage: shown to
+                      // a reader who may see cost or may manage budgets.
+                      const budgetLimit =
+                        budget.monthly_usd_limit &&
+                        (costVisible || this.budgetManager())
+                          ? budget.monthly_usd_limit
+                          : null;
+                      return html`
+                        <div
+                          class="stat-card"
+                          data-model-row=${model}
+                          style="display: flex; flex-wrap: wrap; gap: var(--sl-spacing-small) var(--sl-spacing-medium); align-items: center; justify-content: space-between;"
+                        >
+                          <div class="stat-label">
+                            <sl-icon
+                              name="robot"
+                              style="margin-right: 4px;"
+                            ></sl-icon>
+                            ${
+                              modelId
+                                ? html`<a
+                                    href=${consoleHref(
+                                      `/console/ai-models/${encodeURIComponent(
+                                        modelId
+                                      )}`
+                                    )}
+                                    class="session-link"
+                                    style="font-weight: 500;"
+                                    >${model}</a
+                                  >`
+                                : html`<span style="font-weight: 500;"
+                                    >${model}</span
+                                  >`
+                            }
+                          </div>
+                          ${
+                            usage || words || budgetLimit
+                              ? html`<div
+                                  style="font-size: 0.9em; text-align: right;"
+                                  data-model-spend=${spend?.kind ?? 'budget'}
                                 >
                                   <!-- Tokens lead the cost here too. -->
                                   ${
-                                    usage || budget.monthly_usd_limit
-                                      ? html`<div style="font-size: 0.9em;">
-                                          <!-- Tokens lead the cost here too. -->
-                                          ${
-                                            usage
-                                              ? html`<token-figures
-                                                    .usage=${
-                                                      usage.token_usage ?? null
-                                                    }
-                                                  ></token-figures
-                                                  ><span
-                                                    style="color: var(--console-meta-color);"
-                                                  >
-                                                    ·
-                                                  </span>`
-                                              : ''
-                                          }
-                                          ${
-                                            figure
-                                              ? html`<span
-                                                  style="color: var(--sl-color-primary-600); font-weight: 600;"
-                                                  >${renderSpend(figure)}${figure.amount === null ? nothing : ' spent'}</span
-                                                >`
-                                              : ''
-                                          }
-                                          ${
-                                            usage && budget.monthly_usd_limit
-                                              ? ' / '
-                                              : ''
-                                          }
-                                          ${
-                                            budget.monthly_usd_limit
-                                              ? html`<span
-                                                  style="color: var(--sl-color-neutral-600);"
-                                                  >${html`<span title=${formatUsdExact(budget.monthly_usd_limit)}>${formatUsd(budget.monthly_usd_limit)}</span>`}
-                                                  budget</span
-                                                >`
-                                              : ''
-                                          }
-                                        </div>`
+                                    usage
+                                      ? html`<token-figures
+                                            .usage=${usage.token_usage ?? null}
+                                          ></token-figures
+                                          ><span
+                                            style="color: var(--console-meta-color);"
+                                          >
+                                            ·
+                                          </span>`
                                       : ''
                                   }
                                   ${
@@ -7305,11 +7391,18 @@ export class AgentDetailView extends LitElement {
       ${this.activeTab === 'associated-flows' ? this.renderFlowsTab() : nothing}
       ${this.activeTab === 'notes' ? this.renderNotesTab() : nothing}
       ${this.extensionsOpened ? this.renderExtensions() : nothing}
+      ${isNewConsole() ? nothing : this.renderCredentialPanel()}
+    `;
+  }
+
+  /** Preserve a one-time credential result while switching tabs on this agent. */
+  private renderCredentialPanel(): TemplateResult {
+    return html`
       ${
         this.credentialsOpened
           ? html`<section
               data-credentials-tab
-              ?hidden=${this.activeTab !== 'credentials'}
+              ?hidden=${this.activeTab !== 'credentials' || (isNewConsole() && this.pageIdentity)}
             >
               ${
                 this.agent?.is_shared

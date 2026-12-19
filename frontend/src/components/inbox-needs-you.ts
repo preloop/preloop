@@ -16,6 +16,7 @@ import {
 import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
+  INBOX_KINDS,
   InboxCountEvent,
   routedInboxBadge,
   inboxCountKey,
@@ -40,7 +41,7 @@ import { isOld } from './inbox-notice';
 /** Home shows this many items open; above it, the first ones and the total. */
 export const NEEDS_YOU_LIMIT = 3;
 
-const SHAPES = ['agent', 'decision', 'discovery', 'notice'];
+const SHAPES = ['agent', 'decision', 'ruled', 'discovery', 'notice'];
 
 /**
  * Where the shapes of the last visit's rows are kept, per person, account
@@ -620,9 +621,16 @@ export class InboxNeedsYou extends LitElement {
           grid-row: 1;
         }
       }
+      /* Allow for the rule explanation when it accompanies a request. */
+      .reserved article.ruled {
+        padding-block-end: calc(
+          var(--sl-spacing-small) + 2 * var(--console-text-meta) * 1.45
+        );
+      }
       /* An agent notice: title and links on one line, one meta sentence. */
       .reserved article.agent span.line {
         width: 70%;
+        height: calc(var(--console-text-meta) * 1.25);
       }
       @container (min-width: 36rem) {
         .reserved article.agent {
@@ -674,6 +682,21 @@ export class InboxNeedsYou extends LitElement {
         /* The 44 px link line already carries the space below the row. */
         article.agent {
           padding-bottom: 0;
+        }
+        .reserved article.agent span.act {
+          margin-top: 0;
+        }
+        .reserved .notice span.short {
+          margin-bottom: 0;
+        }
+        /* Keep the count or time on its own line in the phone column. */
+        @container (max-width: 24rem) {
+          .notice .title time {
+            flex-basis: 100%;
+          }
+          .reserved .notice span.short {
+            margin-bottom: var(--console-text-meta);
+          }
         }
         .reserved .notice span.act {
           height: 44px;
@@ -885,8 +908,7 @@ export class InboxNeedsYou extends LitElement {
     });
   }
 
-  // A count can establish a uniform queue. For a mixed queue only the
-  // ordered page establishes which shapes to reserve above the fold.
+  // Use only sizes for the first paint. The ordered page supplies actual rows.
   private reserve(counts: InboxCounts): void {
     if (this.loaded || counts.partial) return;
     const n = Math.min(NEEDS_YOU_LIMIT, Math.max(0, counts.waiting));
@@ -902,19 +924,26 @@ export class InboxNeedsYou extends LitElement {
         );
       return;
     }
-    const kind = Object.entries(counts.by_kind ?? {}).find(
-      ([, n]) => n === counts.waiting
-    )?.[0];
-    const shape =
-      kind === 'limits'
-        ? 'notice'
-        : kind === 'discoveries'
-          ? 'discovery'
-          : 'decision';
-    this.shapes = Array(n).fill(shape);
+    // Failures include setup, agent and flow notices. Reserve two lines
+    // until the ordered page tells us the exact type of each advisory.
+    const sizes: Record<string, string> = {
+      approvals: 'ruled',
+      limits: 'notice',
+      failures: 'agent',
+      discoveries: 'discovery',
+    };
+    const estimate: string[] = [];
+    for (const [kind] of INBOX_KINDS) {
+      const count = counts.by_kind?.[kind] ?? 0;
+      for (let i = 0; i < count && estimate.length < n; i++)
+        estimate.push(sizes[kind] ?? 'decision');
+    }
+    while (estimate.length < n) estimate.push('decision');
+    this.shapes = estimate;
   }
 
   private shape(row: InboxRow): string {
+    if (row.kind === 'approvals' && row.evidence.rule) return 'ruled';
     if (row.kind === 'discoveries') return 'discovery';
     if (row.evidence.source === 'agent') return 'agent';
     return ['approvals', 'questions', 'access'].includes(row.kind) ||
@@ -1216,18 +1245,20 @@ export class InboxNeedsYou extends LitElement {
       >`;
     }
     const left = timeLeft(row.deadline);
-    if (
-      !left &&
-      row.evidence.source === 'agent' &&
-      row.evidence.failed &&
-      row.requested_at &&
-      isOld(row.requested_at)
-    )
+    if (!left && row.evidence.source === 'agent' && row.evidence.failed) {
+      // The queue is ordered by session activity, including successful calls.
+      const failedAt = row.evidence.last_failed_at;
+      if (
+        typeof failedAt !== 'string' ||
+        !Number.isFinite(Date.parse(failedAt))
+      )
+        return nothing;
       return html`<time
-        datetime=${row.requested_at}
-        title=${formatLocalDateTime(row.requested_at)}
-        >last failed ${formatRelativeTime(row.requested_at)}</time
+        datetime=${failedAt}
+        title=${formatLocalDateTime(failedAt)}
+        >${isOld(failedAt) ? 'last failed ' : ''}${formatRelativeTime(failedAt)}</time
       >`;
+    }
     if (left) return html`<time datetime=${row.deadline ?? ''}>${left}</time>`;
     if (!row.requested_at) return nothing;
     return html`<time

@@ -709,9 +709,27 @@ async def test_original_until_decided_keeps_raw_args_sealed_until_decision(
     from preloop.api.endpoints import approval_requests as api
 
     request.status = "pending"
-    mocker.patch.object(api.crud_approval_request, "get_visible", return_value=request)
-    user = MagicMock()
-    user.account_id = request.account_id
+    visible = mocker.patch.object(
+        api.crud_approval_request, "get_visible", return_value=request
+    )
+    user = models.User(id=uuid.uuid4(), account_id=request.account_id, is_active=True)
+    vars(user)["_auth_session_digest"] = "example-approver-session"
+    db = MagicMock()
+    db.query.return_value.filter_by.return_value.populate_existing.return_value.first.return_value = request
+    route = models.ApprovalWorkflow(
+        id=workflow_id,
+        account_id=account_id,
+        name="Review",
+        approver_user_ids=[uuid.uuid4()],
+    )
+    db.scalar.return_value = route
+    with pytest.raises(HTTPException) as unrouted:
+        api.get_approval_original_args(request.id, Response(), current_user=user, db=db)
+    assert unrouted.value.status_code == 404
+    visible.assert_called_once_with(
+        db, request_id=request.id, account_id=user.account_id, viewer_id=user.id
+    )
+    route.approver_user_ids = [user.id]
     response = Response()
     shown = api.get_approval_original_args(
         request.id, response, current_user=user, db=db

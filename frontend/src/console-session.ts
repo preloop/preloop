@@ -16,10 +16,8 @@ export interface ConsoleSession {
   enabled: boolean;
   permissions: string[] | null;
   cache: ConsoleReadCache;
-  /** Server total for the new frame. Missing until the scoped read succeeds. */
+  /** Decision subtotal for the approval preview. Missing until the scoped read succeeds. */
   waiting?: number;
-  /** Distinct non-decision items surfaced by Home or Inbox in this scope. */
-  advisories?: number;
 }
 
 let current: ConsoleSession | null = null;
@@ -36,12 +34,9 @@ let frameReader: {
   requiresList: boolean;
 } | null = null;
 
-// While mounted, the shell handles identity changes itself. Outside the
-// shell, forget the reader on a session reset, including sign-out.
-let frameMounted = false;
-onApiCachesInvalidated((reason) => {
-  if (!frameMounted && reason !== 'refresh') frameReader = null;
-});
+// A detached shell can reopen in the same document. Only keep its reader
+// until sign-out or a new login. The mounted shell handles resets itself.
+let stopWatchingReset: (() => void) | undefined;
 
 export function setConsoleReader(profile: UserProfile | null): void {
   if (!profile) {
@@ -65,11 +60,11 @@ export function hasCurrentConsoleLogin(): boolean {
   );
 }
 
-/** Legacy omission and explicit OSS null are valid until RBAC is known. */
+/** Only explicit OSS null can stand in for a list, and only before RBAC is known. */
 export function acceptsConsoleProfile(profile: UserProfile): boolean {
   const permissions = profile.permissions;
   if (
-    permissions != null &&
+    permissions !== null &&
     (!Array.isArray(permissions) ||
       !permissions.every((p) => typeof p === 'string' && p.trim().length > 0))
   )
@@ -95,7 +90,7 @@ export function matchesConsoleReader(profile: UserProfile): boolean {
   )
     return false;
   if (!current) return true;
-  // An omitted field on a known RBAC frame cannot switch it to OSS.
+  // A known RBAC session cannot switch to OSS on a null reply.
   if (current.permissions !== null && profile.permissions == null) return false;
   const { scope } = current.cache;
   return (
@@ -110,41 +105,6 @@ export function matchesConsoleReader(profile: UserProfile): boolean {
 /** The live session, or null before identity resolves or after sign-out. */
 export function currentConsoleSession(): ConsoleSession | null {
   return current && !current.cache.disposed ? current : null;
-}
-
-/** Combine the independent decision total with the advisory groups on the page. */
-export function inboxTotal(): number | undefined {
-  const session = currentConsoleSession();
-  if (!session?.enabled) return;
-  if (
-    session.waiting === undefined &&
-    (session.permissions === null ||
-      session.permissions.includes('view_approvals'))
-  )
-    return;
-  return (session.waiting ?? 0) + (session.advisories ?? 0);
-}
-
-/** Keep only the number of visible groups. Never reuse persisted attention
- * data or let a late response from a previous scope change the badge. */
-export function publishInboxAdvisories(
-  page: HTMLElement,
-  source: ConsoleReadCache | undefined,
-  items: readonly { kind: string; id: string }[]
-): void {
-  const session = currentConsoleSession();
-  if (!session?.enabled || source !== session.cache || !page.isConnected)
-    return;
-  const groups = new Set(
-    items
-      .filter((item) => item.kind !== 'approval' && item.kind !== 'mcp')
-      .map((item) => item.id)
-  );
-  if (groups.size === session.advisories) return;
-  session.advisories = groups.size;
-  page.dispatchEvent(
-    new Event('inbox-advisories-changed', { bubbles: true, composed: true })
-  );
 }
 
 /** Called by the shell only. Disposes the previous cache when it changes. */
@@ -172,14 +132,17 @@ let settle: (() => void) | null = null;
 
 /** The shell starts resolving identity and the frame choice. */
 export function beginConsoleSession(): void {
-  frameMounted = true;
+  stopWatchingReset?.();
+  stopWatchingReset = undefined;
   if (resolving) return;
   resolving = new Promise((resolve) => (settle = resolve));
 }
 
 /** Dispose scoped data while keeping the login's permission shape. */
 export function endConsoleSession(): void {
-  frameMounted = false;
+  stopWatchingReset ??= onApiCachesInvalidated((reason) => {
+    if (reason !== 'refresh') frameReader = null;
+  });
   setConsoleSession(null);
   settleConsoleSession();
 }

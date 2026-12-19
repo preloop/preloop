@@ -184,6 +184,19 @@ describe('Fix and run again', () => {
     expect(root(el).querySelector('pre')!.textContent).to.equal('Review it');
   });
 
+  it('shows estimates only while the case grants cost access', async () => {
+    const el = await open({ canViewCost: true });
+    await choose(el, 'Already fixed elsewhere');
+    await toReview(el);
+    expect(root(el).textContent).to.include('$0.04');
+    el.canViewCost = false;
+    await el.updateComplete;
+    expect(root(el).textContent).not.to.include('$0.04');
+    expect(root(el).textContent).not.to.include('Average of 9');
+    expect(root(el).textContent).to.include('Original event');
+    expect(applies()).to.be.empty;
+  });
+
   it('saves the change and opens the linked new case', async () => {
     const el = await open();
     const applied = sinon.spy();

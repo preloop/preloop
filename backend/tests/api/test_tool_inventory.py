@@ -136,7 +136,7 @@ def test_discovery_sign_in_summary(
                 status=status,
                 last_error=error,
                 auth_type="oauth",
-                connection_mode="per_member" if index == 1 else "shared",
+                connection_mode="per_member" if index == 1 or foreign else "shared",
                 last_scan_at="2026-01-01T00:00:00Z",
             ),
         )
@@ -161,10 +161,11 @@ def test_discovery_sign_in_summary(
         rows = page["items"] + rest["items"]
         counts = client.get(INVENTORY, params={"count": True, "state": "error"}).json()
     assert [row["sign_in_issue"] for row in rows] == [case[3] for case in cases]
-    assert rows[1]["personal_state"] is None
+    assert rows[1]["personal_state"] == "disconnected"
     assert rows[3]["status"] == "error" and rows[3]["no_rule"] is None
     assert rows[5]["status"] == "disabled"
     assert rows[-1]["shared"] is True
+    assert rows[-1]["personal_state"] is None
     assert counts["matched"] == 10
     assert "sign_in_issue" not in counts
     assert all(
@@ -478,6 +479,34 @@ def test_review_changes(
         ).status_code
         == 201
     )
+    conditional = {
+        **draft,
+        "slug": "conditional",
+        "name": "Conditional",
+        "approve_changes": True,
+        "rules": [{**check["rules"][0], "preset": "code_no_delete"}],
+    }
+    reviewed = client.post(path + "/review", json=conditional).json()
+    assert reviewed["rules"] == conditional["rules"]
+    assert reviewed["held"] == 1
+    confirmed = client.post(
+        path, params={"review": reviewed["review"]}, json=conditional
+    )
+    assert confirmed.status_code == 201
+    read_path = path + "/selection/" + confirmed.json()["id"]
+    saved = client.get(read_path).json()
+    assert saved["approve_changes"] and saved["rules"] == conditional["rules"]
+    changed = {**conditional, "rules": [{**check["rules"][0], "preset": "code_writes"}]}
+    assert client.put(path + "/" + saved["id"], json=changed).status_code == 200
+    assert client.get(read_path).json()["revision"] != saved["revision"]
+    assert (
+        client.post(
+            path + "/review",
+            params={"set_id": saved["id"], "revision": saved["revision"]},
+            json=conditional,
+        ).status_code
+        == 409
+    )
     whole = {**draft, "name": "All", "slug": "all", "members": [route]}
     assert client.post(review, json=whole).status_code == 409
     before = client.post(path + "/review", json=whole).json()
@@ -561,7 +590,7 @@ def test_server_impact_and_scoped_connections(
     summary = client.get(INVENTORY, params={"server_id": str(server.id)}).json()[
         "items"
     ][0]
-    assert summary["personal_state"] is None
+    assert summary["personal_state"] == "disconnected"
     assert "auth_config" not in summary and "url" not in summary
     base = f"{ROOT}/{server.id}"
     data = {"name": server.name, "url": server.url, "tool_prefix": "new"}
@@ -703,3 +732,142 @@ def test_multi_select_bookmarks(
     assert either["matched"] == 2
     assert client.get(INVENTORY + "?coverages=nope").status_code == 422
     assert client.get(INVENTORY + "?servers=not-an-id").status_code == 422
+
+
+def test_member_inventory_display_states(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Compare visible summaries and self reads using metadata only."""
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from preloop.models.crud import crud_user, tool_inventory, upstream_connections
+
+    expected: dict[str, str | None] = {}
+    for index, (version, lifetime, state) in enumerate(
+        [
+            (2, 60, "connecting"),
+            (2, -60, "reconnect_required"),
+            (1, 60, "reconnect_required"),
+            (0, 0, "connected"),
+            (0, 0, None),
+        ]
+    ):
+        server = crud_mcp_server.create(
+            db_session,
+            obj_in=dict(
+                account_id=test_user.account_id,
+                name=f"Service {index}",
+                url="https://example.com/mcp",
+                auth_type="oauth",
+                status="disabled" if state is None else "active",
+                connection_mode="per_member",
+            ),
+        )
+        expected[str(server.id)] = state
+        crud_mcp_tool.replace_inventory(
+            db_session,
+            server_id=server.id,
+            tools=[dict(name="lookup", input_schema={}, discovered_at="2026-01-01")],
+        )
+        owner = dict(server_id=server.id, account_id=test_user.account_id)
+        CRUDBase(models.UpstreamMCPOAuthConnection).create(
+            db_session, obj_in=dict(**owner, state="connected", config_digest="fixture")
+        )
+        member = CRUDBase(models.UpstreamConnection).create(
+            db_session,
+            obj_in=dict(
+                server_id=server.id,
+                user_id=test_user.id,
+                state="connecting" if version else "connected",
+                version=2,
+            ),
+        )
+        if version:
+            CRUDBase(models.UpstreamMCPOAuthTransaction).create(
+                db_session,
+                obj_in=dict(
+                    **owner,
+                    connection_id=member.id,
+                    user_id=test_user.id,
+                    auth_generation=1,
+                    version=version,
+                    state_hash=uuid4().hex,
+                    browser_hash="fixture",
+                    issuer="https://example.com",
+                    redirect_uri="https://example.com/",
+                    context_encrypted="fixture",
+                    expires_at=datetime.now(UTC) + timedelta(seconds=lifetime),
+                ),
+            )
+    with patch.object(
+        upstream_connections, "member_states", wraps=upstream_connections.member_states
+    ) as batch:
+        rows = client.get(INVENTORY).json()["items"]
+        assert {s["id"]: s["personal_state"] for s in rows} == expected
+        reasons = {
+            key: "expired" if state == "reconnect_required" else None
+            for key, state in expected.items()
+        }
+        assert {s["id"]: s["personal_sign_in_error"] for s in rows} == reasons
+        assert client.get(INVENTORY, params={"count": True}).status_code == 200
+        batch.assert_called_once()
+        listed = client.get(ROOT).json()
+        assert {s["id"]: s["member_connection_state"] for s in listed} == expected
+        assert {s["id"]: s["member_sign_in_error"] for s in listed} == reasons
+        assert batch.call_count == 2
+    own = client.get("/api/v1/upstream-connections").json()
+    assert {s["server_id"]: s["state"] for s in own} == {
+        key: value for key, value in expected.items() if value is not None
+    }
+    handle = uuid4().hex
+    other = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username=handle,
+            email=f"{handle}@example.com",
+            is_active=True,
+        ),
+    )
+    second = tool_inventory.inventory(db_session, other)["items"]
+    assert {str(row["id"]): row["personal_state"] for row in second} == {
+        key: "disconnected" if state else None for key, state in expected.items()
+    }
+
+    setup = "/api/v1/agents/connections/setup"
+    assert {row["id"]: row["state"] for row in client.get(setup).json()["servers"]} == {
+        key: value for key, value in expected.items() if value is not None
+    }
+    assert {
+        row["id"]: row["sign_in_error"] for row in client.get(setup).json()["servers"]
+    } == {key: reasons[key] for key, state in expected.items() if state is not None}
+    # Disable the only route for one server. Identically named tools on other
+    # servers remain in scope.
+    first = next(iter(expected))
+    crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate.model_validate(
+            dict(
+                tool_name="lookup",
+                tool_source="mcp",
+                account_id=str(test_user.account_id),
+                mcp_server_id=first,
+                is_enabled=False,
+            )
+        ),
+    )
+    assert {row["id"] for row in client.get(setup).json()["servers"]} == {
+        key for key, value in expected.items() if key != first and value is not None
+    }
+    # The authentication dependency can resolve an inventory key to its owner.
+    with patch.object(test_user, "_auth_api_key", object(), create=True):
+        machine = client.get(INVENTORY)
+        assert machine.status_code == 200
+        assert all(s["personal_state"] is None for s in machine.json()["items"])
+        assert client.get(setup).status_code == 403
+        assert client.get("/api/v1/upstream-connections").status_code == 403
+        assert all(
+            s["member_connection_state"] is None for s in client.get(ROOT).json()
+        )
+        assert client.get(f"{ROOT}/{first}").json()["member_connection_state"] is None

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.alembic.versions import console_flow_index as migration
+from preloop.models.alembic.versions import console_flow_index_forward as forward
 from preloop.models.crud import crud_api_usage
 from preloop.models.gateway_usage import CUSTOMER_GATEWAY_PREDICATE
 
@@ -99,6 +100,9 @@ def test_flow_index_upgrade_replay_repair_and_downgrade(db_engine: Engine) -> No
                 assert original[1:] == (True, expected)
                 migration.upgrade()
                 assert _index(connection) == original
+                forward.upgrade()
+                forward.downgrade()
+                assert _index(connection) == original
                 migration.downgrade()
                 assert (
                     connection.scalar(
@@ -107,18 +111,27 @@ def test_flow_index_upgrade_replay_repair_and_downgrade(db_engine: Engine) -> No
                     is None
                 )
 
+                # Previously upgraded consoles skipped the owning revision.
+                forward.upgrade()
+                repaired = _index(connection)
+                assert repaired[1:] == (True, expected)
+                forward.upgrade()
+                assert _index(connection) == repaired
+
                 # Both retained rows have the same endpoint. A failed unique
                 # build leaves the same invalid state as an interrupted build.
-                with context.autocommit_block(), pytest.raises(IntegrityError):
-                    connection.execute(
-                        text(
-                            f"CREATE UNIQUE INDEX CONCURRENTLY {migration.INDEX} "
-                            "ON api_usage (endpoint)"
+                for upgrade in (migration.upgrade, forward.upgrade):
+                    migration.downgrade()
+                    with context.autocommit_block(), pytest.raises(IntegrityError):
+                        connection.execute(
+                            text(
+                                f"CREATE UNIQUE INDEX CONCURRENTLY {migration.INDEX} "
+                                "ON api_usage (endpoint)"
+                            )
                         )
-                    )
-                assert _index(connection)[1] is False
-                migration.upgrade()
-                assert _index(connection)[1:] == (True, expected)
+                    assert _index(connection)[1] is False
+                    upgrade()
+                    assert _index(connection)[1:] == (True, expected)
         finally:
             connection.rollback()
             connection.execute(text("RESET search_path"))

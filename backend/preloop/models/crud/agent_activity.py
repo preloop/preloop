@@ -13,12 +13,13 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional, Sequence
+from typing import Any, Optional
 
 from sqlalchemy import String, and_, cast, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from preloop.models import models
+from preloop.models.crud import session_collection
 
 #: Tool-call statuses that mean the gateway refused the call.
 DENIED_STATUSES = ("denied", "refused", "blocked")
@@ -46,20 +47,13 @@ def _aware(value: Optional[datetime]) -> Optional[datetime]:
 
 @dataclass(frozen=True)
 class AgentRangeFacts:
-    """The four range facts this module computes.
+    """Each unavailable source contributes no number, including to mixed totals."""
 
-    Attributes:
-        tool_calls: Distinct tool calls seen in the range, whatever their
-            outcome; a call that was held and later ran counts once.
-        held: Approval requests raised for this agent in the range.
-        denied: Calls refused by a rule plus holds an approver declined.
-        last_seen: Latest observation in the range, or None.
-    """
-
-    tool_calls: int
-    held: int
-    denied: int
-    last_seen: Optional[datetime]
+    sessions: int | None
+    tool_calls: int | None
+    held: int | None
+    denied: int | None
+    last_seen: datetime | None
 
 
 def _call_count(model: Any, metadata: Any) -> Any:
@@ -73,14 +67,15 @@ def _call_count(model: Any, metadata: Any) -> Any:
 def range_facts(
     db: Session,
     *,
-    account_id: Any,
-    agent_id: Any,
-    session_ids: Sequence[Any],
+    account_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    scope: session_collection.ReaderScope | None,
+    cases_visible: bool,
     since: datetime,
     until: datetime,
     include_key_calls: bool = False,
 ) -> AgentRangeFacts:
-    """Count one agent's tool calls, holds and denials in a range.
+    """Count only rows visible to the caller in the half-open range.
 
     Args:
         db: Database session.
@@ -93,7 +88,7 @@ def range_facts(
         until: Exclusive end.
 
     Returns:
-        The range facts.
+        Counts and last visible event, without guessing hidden values.
     """
     observed: list[datetime | None] = []
     calls = holds = None
@@ -104,16 +99,22 @@ def range_facts(
         )
         activity = models.RuntimeSessionActivity
         in_range = and_(visible.c.activity >= since, visible.c.activity < until)
+        # Classic reports individual activity rows, including pending calls.
+        call_count = (
+            _call_count(activity, activity.metadata_)
+            if include_key_calls
+            else func.count(activity.id)
+        )
         calls = db.execute(
             select(
                 func.count(func.distinct(visible.c.id))
                 .filter(in_range)
                 .label("sessions"),
                 func.max(visible.c.activity).filter(in_range).label("seen"),
-                _call_count(activity, activity.metadata_).label("calls"),
-                _call_count(activity, activity.metadata_)
-                .filter(activity.status.in_(DENIED_STATUSES))
-                .label("refused"),
+                call_count.label("calls"),
+                call_count.filter(activity.status.in_(DENIED_STATUSES)).label(
+                    "refused"
+                ),
                 func.max(activity.timestamp).label("latest"),
             )
             .select_from(visible)
@@ -261,7 +262,8 @@ def recent_cases(
             request.account_id == account_id,
             request.managed_agent_id == agent_id,
             request.tool_name != "owner_consent",
-            request.requested_at.between(_naive(since), _naive(until)),
+            request.requested_at >= _naive(since),
+            request.requested_at < _naive(until),
         )
     )
     if credential_id is not None:

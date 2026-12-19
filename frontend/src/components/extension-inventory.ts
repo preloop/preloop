@@ -673,8 +673,9 @@ export class ExtensionInventory extends LitElement {
       !this.finding
     ) {
       const o = readPinOptions('extensions');
-      this.stateFilter = o.state || '';
-      this.sourceFilter = o.source || '';
+      this.stateFilter =
+        o.state === 'waiting' ? 'needs_decision' : o.state || '';
+      this.sourceFilter = o.source_kind || '';
       this.capabilityFilter = o.capability || '';
     }
     if (changes.has('initialFilter') && this.initialFilter) {
@@ -2208,7 +2209,7 @@ export class ExtensionInventory extends LitElement {
             }}
           />
         </label>
-        ${!this.fingerprint && !this.agentKind && !this.finding ? pinControl('extensions', { state: this.stateFilter, source: this.sourceFilter, capability: this.capabilityFilter }) : nothing}
+        ${!this.fingerprint && !this.agentKind && !this.finding ? pinControl('extensions', { state: this.stateFilter === 'needs_decision' ? 'waiting' : this.stateFilter, source_kind: this.sourceFilter, capability: this.capabilityFilter }) : nothing}
         <sl-select
           size="small"
           label="Approval state"

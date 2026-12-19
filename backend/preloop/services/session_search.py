@@ -687,7 +687,7 @@ def search_sessions(
         account_id: The caller's account. Passed to every CRUD query, which
             binds it in SQL; nothing downstream filters by account.
         request: The validated request body.
-        owner_user_id: Limit ranking to work owned by this member.
+        owner_user_id: Restrict candidates to the current work owner before ranking.
         withhold_gateway_cost: Exclude generated gateway prices from keyword matches
             and displayed snippets. This is a server-side reader decision.
         provider: Injected embedding provider for the query vector. Built

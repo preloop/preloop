@@ -508,9 +508,6 @@ export const groupedStyles = [
       font-weight: 600;
       line-height: 1.25;
     }
-    h1[tabindex='-1']:focus {
-      outline: none;
-    }
     .sentence {
       margin: var(--sl-spacing-x-small) 0 0;
       font-size: var(--console-text-meta);

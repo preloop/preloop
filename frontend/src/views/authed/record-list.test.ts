@@ -66,7 +66,7 @@ describe('Record headers', () => {
         <dl class="record-facts">
           <div>
             <dt>Actor</dt>
-            <dd>Jane Doe</dd>
+            <dd>Example member</dd>
           </div>
           <div>
             <dt>Outcome</dt>

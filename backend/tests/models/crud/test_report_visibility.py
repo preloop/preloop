@@ -27,14 +27,8 @@ END = NOW + timedelta(minutes=1)
 
 
 def _reserve(db: Session, flow: models.Flow, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Supply one reserved id on schemas whose ORM has no reservation field."""
-    original = flow_visibility.ordinary_flow
-    hidden_id = flow.id
-    monkeypatch.setattr(
-        flow_visibility,
-        "ordinary_flow",
-        lambda: and_(original(), models.Flow.id != hidden_id),
-    )
+    """Make the current host private without changing historical attribution."""
+    CRUDBase(models.Flow).update(db, db_obj=flow, obj_in={"builtin_agent": True})
 
 
 def _run(

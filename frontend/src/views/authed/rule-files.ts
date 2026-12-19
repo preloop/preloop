@@ -29,7 +29,7 @@ import {
   type SensitiveTarget,
 } from '../../utils/sensitive-data-policy';
 import { type RulePanels, when } from './rule-panels';
-import type { ConsoleReadCache } from '../../console-read-cache';
+import { drafts } from './rule-file-draft';
 
 interface Version {
   id: string;
@@ -133,16 +133,6 @@ const effects: Record<string, string> = {
   require_approval: 'Hold',
   reference: 'Reference only',
 };
-const drafts = new WeakMap<
-  ConsoleReadCache,
-  { text: string; baseline: string }
->();
-export function hasFileDraft(cache?: ConsoleReadCache): boolean {
-  return !!cache && drafts.has(cache);
-}
-export function discardFileDraft(cache?: ConsoleReadCache): void {
-  if (cache) drafts.delete(cache);
-}
 const time = (value: string): unknown => when(value);
 const targets = (items: SensitiveTarget[]): string =>
   items.map((t) => TARGET_LABELS[t]).join(', ');

@@ -14,11 +14,12 @@ import {
   deleteBudgetPolicy,
   extractErrorMessage,
   fetchWithAuth,
-  getAIModels,
+  getAIModel,
   getConfigurationCapabilities,
   getUserProfile,
   hasPermission,
 } from '../../api';
+import { modelSource } from './model-data';
 import { REST_API_PREFIX } from '../../api-path';
 import {
   INBOX_CHANGED_EVENT,
@@ -222,6 +223,14 @@ export class BudgetsView extends LitElement {
   private release?: () => void;
   private controller = new AbortController();
   private selectionRequest = 0;
+  private activeLaunch?: AbortSignal;
+  private modelCursor: string | null = null;
+  private aliasCursor: string | null = null;
+  private aliasSource = modelSource({}, 'last-30', 'name');
+  private choicesSource = this.aliasSource;
+  @state() private loadingAliases = false;
+  @state() private loadingModels = false;
+
   private dialogRequest = 0;
   private timer?: number;
   private opened = false;
@@ -387,7 +396,10 @@ export class BudgetsView extends LitElement {
       if (pager !== this.pager || this.denied || !pager.ready) return;
       if (filters.policy && !this.opened && pager.rows[0]) {
         this.opened = true;
-        void this.inspect(pager.rows[0]);
+        void this.inspect(
+          pager.rows[0],
+          new URLSearchParams(location.search).get('dialog') === 'set'
+        );
       }
     });
   }
@@ -412,9 +424,28 @@ export class BudgetsView extends LitElement {
     if (this.scope === 'account' || this.selected || this.subjectType) return;
     try {
       if (this.scope === 'ai_model') {
-        this.choices = this.models.filter((m) =>
-          m.name.toLowerCase().includes(this.subjectQuery.toLowerCase())
+        if (!append) {
+          this.choicesSource = modelSource(
+            { q: this.subjectQuery },
+            'last-30',
+            'name'
+          );
+          this.modelCursor = null;
+        }
+        this.loadingModels = true;
+        const signal = this.controller.signal;
+        const page = await this.choicesSource.page(
+          this.modelCursor,
+          50,
+          signal
         );
+        if (generation !== this.selectionRequest || signal.aborted) return;
+        this.modelCursor = page.nextCursor;
+        this.moreChoices = !!this.modelCursor;
+        this.choices = [
+          ...this.choices,
+          ...page.items.map((m) => ({ id: m.id, name: m.alias || m.name })),
+        ];
         return;
       }
       const items = await request<Choice[]>(
@@ -436,6 +467,8 @@ export class BudgetsView extends LitElement {
     } catch {
       if (generation === this.selectionRequest)
         this.optionError = 'Could not load these choices.';
+    } finally {
+      if (generation === this.selectionRequest) this.loadingModels = false;
     }
   }
 
@@ -478,26 +511,67 @@ export class BudgetsView extends LitElement {
     }
   }
 
-  private async loadOptions(): Promise<void> {
-    const generation = this.dialogRequest;
+  private loadOptions(): void {
     this.optionsFailure = false;
     if (this.advanced) {
       void this.loadRecipients('user');
       void this.loadRecipients('team');
     }
+    this.aliasSource = modelSource({}, 'last-30', 'name');
+    this.aliasCursor = null;
+    this.models = [];
+    if (!this.selected) void this.loadModels();
+  }
+
+  private async loadModels(): Promise<void> {
+    const generation = this.dialogRequest;
+    const signal = this.controller.signal;
+    this.loadingAliases = true;
     try {
-      const models = await getAIModels({ includeExecutorEligibility: false });
-      if (generation !== this.dialogRequest || this.controller.signal.aborted)
+      if (this.subjectType === 'ai_model' && this.subjectId) {
+        const model = await getAIModel(this.subjectId);
+        if (
+          generation === this.dialogRequest &&
+          !signal.aborted &&
+          model.id === this.subjectId
+        )
+          this.models = [{ id: model.id, name: model.alias || model.name }];
         return;
-      this.models = models.map((m) => ({
-        id: m.id,
-        name: m.alias || m.name,
-        alias: m.alias,
-      }));
-      if (this.scope === 'ai_model') void this.subjects();
+      }
+      const page = await this.aliasSource.page(this.aliasCursor, 50, signal);
+      if (generation !== this.dialogRequest || signal.aborted) return;
+      this.aliasCursor = page.nextCursor;
+      this.models = [
+        ...this.models,
+        ...page.items.map((m) => ({
+          id: m.id,
+          name: m.alias || m.name,
+          alias: m.alias || undefined,
+        })),
+      ];
     } catch {
-      if (generation === this.dialogRequest) this.optionsFailure = true;
+      if (generation === this.dialogRequest && !signal.aborted)
+        this.optionsFailure = true;
+    } finally {
+      if (generation === this.dialogRequest) this.loadingAliases = false;
     }
+  }
+
+  /** Keep cancellation tied to the launcher that opened this editor. */
+  launchEditor(signal: AbortSignal): void {
+    if (signal.aborted || this.readOnly || this.denied) return;
+    this.activeLaunch = signal;
+    signal.addEventListener(
+      'abort',
+      () => {
+        if (this.activeLaunch !== signal) return;
+        this.launch = false;
+        this.pendingEdit = undefined;
+        this.close();
+      },
+      { once: true }
+    );
+    this.openEditor();
   }
 
   /** Fetch destinations on demand. They never enter the page cache. */
@@ -539,6 +613,7 @@ export class BudgetsView extends LitElement {
     }
     this.readingDetail = false;
     this.dialogRequest++;
+    this.selectionRequest++;
     this.selected = row;
     this.review = undefined;
     this.error = '';
@@ -584,6 +659,7 @@ export class BudgetsView extends LitElement {
 
   private close(): void {
     if (this.busy) return;
+    this.activeLaunch = undefined;
     this.dialogRequest++;
     this.selectionRequest++;
     this.dialog = '';
@@ -607,6 +683,8 @@ export class BudgetsView extends LitElement {
       throw Error('Choose a scope.');
     if (!this.warnOnly && (hard === null || !Number.isFinite(hard) || hard < 0))
       throw Error('Enter a nonnegative limit.');
+    if (this.percentage && this.advance && !this.warnOnly && !hard)
+      throw Error('A percentage needs a positive hard limit.');
     if (
       this.advance &&
       (soft === null ||
@@ -906,6 +984,7 @@ export class BudgetsView extends LitElement {
         >Open Spend</a
       >
       ${row.subject_id && ['managed_agent', 'ai_model'].includes(row.subject_type) ? html`<a href=${'/console/' + (row.subject_type === 'ai_model' ? 'models/' : 'agents/') + encodeURIComponent(row.subject_id)}>Open ${scopes[row.subject_type]}</a>` : nothing}
+      ${row.crossing ? html`<a href="/console/inbox?kind=limits">Check Inbox</a>` : html`<p>No confirmed crossing.</p>`}
       <h3>Delivery</h3>
       ${
         this.readingDetail
@@ -1048,6 +1127,7 @@ export class BudgetsView extends LitElement {
                         }}
                     /></label>
                     ${this.pick(scopes[this.scope], this.target, { '': 'Choose…', ...Object.fromEntries(this.choices.map((c) => [c.id, c.name])) }, (v) => (this.target = v))}
+                    ${this.loadingModels && this.scope === 'ai_model' ? html`<span role="status">Loading models…</span>` : nothing}
                     ${this.moreChoices ? html`<sl-button @click=${() => void this.subjects(true)}>Load more</sl-button>` : nothing}
                     ${this.optionError ? html`<p role="alert">${this.optionError} <button @click=${() => void this.subjects()}>Retry</button></p>` : nothing}`
           }
@@ -1144,6 +1224,7 @@ export class BudgetsView extends LitElement {
           }
           ${this.advanced && this.moreUsers ? html`<sl-button size="small" @click=${() => void this.loadRecipients('user', true)}>Load more people</sl-button>` : nothing}
           ${this.advanced && this.moreTeams ? html`<sl-button size="small" @click=${() => void this.loadRecipients('team', true)}>Load more teams</sl-button>` : nothing}
+          ${this.aliasCursor && !this.selected && this.scope !== 'ai_model' ? html`<sl-button ?disabled=${this.loadingAliases} @click=${() => void this.loadModels()}>More models</sl-button>` : nothing}
           ${this.optionsFailure ? html`<p role="alert">Some choices are unavailable. <sl-button size="small" @click=${() => void this.loadOptions()}>Retry</sl-button></p>` : nothing}
           ${this.amount('Try another call · USD', this.sample, (v) => (this.sample = v))}
         </details>

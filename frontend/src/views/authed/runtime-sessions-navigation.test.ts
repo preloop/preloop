@@ -110,6 +110,29 @@ describe('Session route navigation', () => {
     }, `Session heading did not change to ${title}`);
   }
 
+  it('uses the Find address for a row from the older list and drops private search words', async () => {
+    setNewConsoleForTest(true);
+    try {
+      await router.render('/console/runtime-sessions?q=sample&range=last-7', {
+        history: 'push',
+      });
+      const view = outlet.firstElementChild as RuntimeSessionsView;
+      const link = new URL(
+        view['searchSessionHref']('child-session'),
+        location.origin
+      );
+      expect(link.pathname).to.equal('/console/sessions');
+      expect(link.searchParams.get('sessionId')).to.equal('child-session');
+      expect(link.searchParams.get('range')).to.equal('last-7');
+      expect(link.searchParams.has('q')).to.be.false;
+      view['selectSession']('child-session');
+      expect(location.pathname).to.equal('/console/sessions');
+      expect(location.search).not.to.contain('sample');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('focuses the selected title when Find reuses a list or opens a linked reader', async () => {
     for (const fromList of [false, true]) {
       if (fromList) {

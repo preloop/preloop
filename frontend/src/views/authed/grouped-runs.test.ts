@@ -1,3 +1,8 @@
+import {
+  trackInputModality,
+  resetInputModalityForTests,
+} from '../../utils/input-modality';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import {
   type ConsoleRunsPage,
@@ -117,12 +122,15 @@ describe('Runs grouped behind the personal switch', () => {
     history.replaceState(history.state, '', location.pathname);
   });
 
-  const mount = (enabled: boolean, permissions: string[] | null = null) =>
-    fixture<FlowExecutionsView>(
+  const mount = (enabled: boolean, permissions: string[] | null = null) => {
+    const session = { enabled, cache, permissions, transitioned: true };
+    if (!cache.disposed) setConsoleSession(session);
+    return fixture<FlowExecutionsView>(
       html`<flow-executions-view
-        .consoleSession=${{ enabled, cache, permissions, transitioned: true }}
+        .consoleSession=${session}
       ></flow-executions-view>`
     );
+  };
 
   const page = (view: FlowExecutionsView): HTMLElement | null =>
     view.shadowRoot!.querySelector('console-runs-page');
@@ -850,6 +858,7 @@ describe('Runs grouped behind the personal switch', () => {
           root.activeElement === filters &&
           !root.querySelector('sl-drawer[open]')
       );
+      await waitUntil(() => root.querySelector('button.toggle:not(:disabled)'));
       root.querySelector<HTMLButtonElement>('button.toggle')!.click();
       await waitUntil(() => root.querySelector('.member button.icon'));
       const more = root.querySelector<HTMLButtonElement>(
@@ -1184,6 +1193,72 @@ describe('Runs grouped behind the personal switch', () => {
     expect(root.querySelector('.count')?.textContent).to.contain('17 of 20');
   });
 
+  for (const status of [401, 403]) {
+    for (const action of ['Stop', 'Retry']) {
+      it(`retires a held ${action} and its Back entry on a ${status} refresh`, async () => {
+        if (action === 'Stop') {
+          (window.fetch as sinon.SinonStub)
+            .withArgs(sinon.match(/\/runs(?:\?|$)/))
+            .callsFake(async () =>
+              json({
+                items: [
+                  {
+                    ...run(0),
+                    status: 'RUNNING',
+                    outcome: 'running',
+                    end_time: null,
+                    can_stop: true,
+                    can_retry: false,
+                  },
+                ],
+                next_cursor: null,
+              })
+            );
+        }
+        const view = await mount(true);
+        const root = page(view)!.shadowRoot!;
+        await waitUntil(() => root.querySelector('button.toggle'));
+        root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+        await waitUntil(() => root.querySelector('.member .menu button'));
+        root.querySelector<HTMLButtonElement>('.member .menu button')!.click();
+        await waitUntil(() => root.querySelector('.menu-list button'));
+        root.querySelector<HTMLButtonElement>('.menu-list button')!.click();
+        const dialog = document.querySelector('confirm-dialog')!;
+        await waitUntil(
+          () => !!dialog.shadowRoot?.querySelector('sl-dialog[open]')
+        );
+        expect(dialog.shadowRoot!.textContent).to.include(
+          action === 'Stop' ? 'Stop the run' : 'Run again'
+        );
+        const writes: string[] = [];
+        (window.fetch as sinon.SinonStub).callsFake(
+          async (url: string, init?: RequestInit) => {
+            if ((init?.method ?? 'GET') !== 'GET') {
+              writes.push(url);
+              throw new Error('Unexpected write');
+            }
+            return json({ detail: { code: 'challenge_expired' } }, status);
+          }
+        );
+        root.querySelector<HTMLButtonElement>('.refresh')!.click();
+        await waitUntil(() => cache.disposed);
+        await dialog.updateComplete;
+        expect(!!dialog.shadowRoot!.querySelector('sl-dialog[open]')).to.be
+          .false;
+        expect(dialog.shadowRoot!.textContent).not.to.include(
+          'Review every pull request'
+        );
+        expect(root.textContent).not.to.include('Review every pull request');
+        view.remove();
+        const back = await mount(true);
+        expect(page(back)?.shadowRoot?.textContent).not.to.include(
+          'Review every pull request'
+        );
+        expect(writes).to.deep.equal([]);
+        dialog.remove();
+      });
+    }
+  }
   it('previews a retry, keeps it pending and returns focus on refusal', async () => {
     const view = await mount(true);
     await waitUntil(() =>

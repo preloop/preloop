@@ -245,3 +245,25 @@ def test_sessions_that_open_on_a_prompt_keep_their_turns(
     page = client.get(f"/api/v1/runtime-sessions/{runtime.id}/turns").json()
     assert page["total"] == 1
     assert crud_runtime_session.get(db_session, runtime.id) is not None
+
+
+def test_private_consent_filtered_before_session_counts(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only the current owner sees a bound consent among this session's calls."""
+    from preloop.models import crud
+    from tests.api.test_private_approval_reads import _consent
+    from tests.endpoints.test_work_cases import _member
+
+    runtime = _session(db_session, test_user)
+    peer = _member(db_session, test_user.account_id)
+    for owner in (peer, test_user):
+        row = _consent(db_session, owner, test_user)
+        crud.crud_approval_request.update(
+            db_session,
+            db_obj=row,
+            obj_in={"tool_name": "other_label", "runtime_session_id": runtime.id},
+        )
+    rules = client.get(CASE + str(runtime.id)).json()["rules"]
+    assert rules["pending"] == rules["total"] == 1
+    assert [r["href"] for r in rules["rows"]] == [f"/console/approvals/{row.id}"]

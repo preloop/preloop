@@ -7,6 +7,7 @@ fixtures; no provider is called.
 """
 
 import uuid
+from datetime import timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -206,6 +207,14 @@ def test_the_same_request_returns_the_same_reviewer(
     again = _enable(client, tracker, project, model, request_id=request_id).json()
 
     assert again == {"state": "existing", "flow_id": first["flow_id"]}
+    other = _project(db_session, tracker, name="another")
+    assert (
+        _enable(client, tracker, other, model, request_id=request_id).status_code == 409
+    )
+    with patch("preloop.api.endpoints.flows.filter_viewable", return_value=[]):
+        hidden = _enable(client, tracker, project, model, request_id=request_id)
+    assert hidden.status_code == 404
+    assert first["flow_id"] not in hidden.text
 
 
 def test_a_second_admin_gets_the_existing_reviewer_not_a_duplicate(
@@ -351,6 +360,24 @@ def test_coverage_keeps_repository_state_without_cost_access(
     assert limited["repositories"] == visible["repositories"]
     assert limited["estimate"]["per_review"] is None
     assert "access" in limited["estimate"]["basis"]
+    params = {
+        "tracker_id": str(tracker.id),
+        "project_id": str(project.id),
+        "ai_model_id": str(model.id),
+    }
+    with (
+        patch("preloop.services.work_selection.holds_permission", return_value=False),
+        patch.object(review_scope, "comparable_usage") as usage,
+    ):
+        quoted = client.get("/api/v1/flows/review-setup/coverage", params=params).json()
+        receipt = client.get(
+            "/api/v1/flows/review-setup/receipts", params={"flow_id": flow_id}
+        ).json()
+    usage.assert_not_called()
+    assert quoted["estimate"] == limited["estimate"]
+    assert quoted["repositories"][0]["state"] == "covered"
+    assert receipt["first_attempt"]["id"] == str(run.id)
+    assert receipt["first_attempt"]["estimated_cost"] is None
 
 
 def test_only_a_matching_provider_receipt_counts_as_posted(
@@ -643,6 +670,7 @@ def test_cost_scopes_metering_dates_currency_and_bounded_receipts(
     first = _attempt(db_session, flow_id)
     _post(db_session, test_user, first, 3, tracker, project)
     _usage(db_session, test_user, first, 0.00002).action_type = "model_gateway"
+    _usage(db_session, test_user, first, 15).flow_id = preset.id
     _usage(db_session, test_user, first, 20).action_type = "read"
     _usage(db_session, test_user, first, 30).meta_data = {
         "purpose": "replay_validation"
@@ -655,6 +683,14 @@ def test_cost_scopes_metering_dates_currency_and_bounded_receipts(
     week = client.get(url + "7").json()
     assert week["posted"] == week["attempts"] == week["priced_requests"] == 1
     assert week["per_review"] == pytest.approx(0.00002)
+    receipt = client.get(
+        "/api/v1/flows/review-setup/receipts", params={"flow_id": flow_id}
+    ).json()
+    assert receipt["latest_attempt"]["estimated_cost"] == pytest.approx(0.00002)
+    coverage = client.get(
+        "/api/v1/flows/review-setup/coverage", params={"tracker_id": str(tracker.id)}
+    ).json()
+    assert coverage["estimate"]["per_review"] == pytest.approx(0.00002)
     month = client.get(url + "30").json()
     assert month["posted"] == month["attempts"] == 2
     assert month["per_review"] is None and month["unpriced_cases"] == 1

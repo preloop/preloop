@@ -1,7 +1,7 @@
 """Store the outcomes an account chose on Start.
 
 Revision ID: 20270219_console_outcome
-Revises: evidence_job
+Revises: agent_reservation
 """
 
 import sqlalchemy as sa
@@ -9,7 +9,7 @@ from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
 revision = "20270219_console_outcome"
-down_revision = "evidence_job"
+down_revision = "agent_reservation"
 branch_labels = None
 depends_on = None
 

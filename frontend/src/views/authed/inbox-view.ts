@@ -125,29 +125,6 @@ const LIVE_TOPICS = [
   'budget_health',
 ];
 
-/** A pinned-view writer registered by the Home slice. */
-export type InboxPinHandler = (view: {
-  name: string;
-  href: string;
-  filters: InboxFilters;
-}) => Promise<void> | void;
-let pinHandler: InboxPinHandler | null = null;
-/** Let the pinned-views owner offer Pin view here without a hard import. */
-export function registerInboxPinHandler(handler: InboxPinHandler | null): void {
-  pinHandler = handler;
-}
-
-let pinCheck: ((filters: InboxFilters) => boolean) | null = null;
-/**
- * Let the pinned-views owner say whether the current selection is pinned, so
- * the same control reads Unpin view. The handler toggles in that case.
- */
-export function registerInboxPinCheck(
-  check: ((filters: InboxFilters) => boolean) | null
-): void {
-  pinCheck = check;
-}
-
 interface InboxReturn {
   href: string;
   id: string;
@@ -273,6 +250,7 @@ export class InboxView extends LitElement {
   @state() private tick = 0;
   /** Rows picked for a bulk decision, by id; kept across a partial failure. */
   @state() private selected = new Map<string, InboxRow>();
+  private confirmation?: AbortController;
   @state() private reviewing?: Selection[];
   private reviewOpener?: HTMLElement;
   @state() private bulkBusy = false;
@@ -2157,6 +2135,9 @@ export class InboxView extends LitElement {
     const matched = this.counts
       ? matchedCount(this.counts, this.filters)
       : undefined;
+    const hold =
+      this.filters.q.startsWith('governor-hold:') &&
+      this.filters.q === this.linkedItem();
     const tools = new Set(this.counts?.tools ?? []);
     if (this.filters.tool) tools.add(this.filters.tool);
     const history =
@@ -2266,98 +2247,6 @@ export class InboxView extends LitElement {
         }</span
       >
     </div>`;
-  }
-
-  private renderAdvisory(row: InboxRow): unknown {
-    const evidence = row.evidence as Record<string, unknown>;
-    if (row.kind === 'assignments' && evidence.report_id) {
-      return html`<a
-        href=${'/console/reports/delivery/' + encodeURIComponent(String(evidence.report_id))}
-        >Open delivery report</a
-      >`;
-    }
-    if (row.kind === 'failures') {
-      const flowId = encodeURIComponent(String(evidence.flow_id ?? ''));
-      const newest = evidence.newest_at as string | undefined;
-      return html`<p class="facts">
-          ${evidence.flow} failed ${evidence.count}
-          time${evidence.count === 1 ? '' : 's'} in the last 7 days. Cause:
-          ${row.detail.toLowerCase()}.
-          ${
-            newest
-              ? html`Newest
-                  <time datetime=${newest} title=${formatLocalDateTime(newest)}
-                    >${formatRelativeTime(newest)}</time
-                  >.`
-              : nothing
-          }
-        </p>
-        <div class="advisory-actions">
-          <a href=${`/console/flows/executions?flow_id=${flowId}&status=failed`}
-            >Open failed runs</a
-          >
-          <a href=${`/console/flows/${flowId}`}>Open flow</a>
-          ${this.renderDismiss(row)}
-        </div>`;
-    }
-    if (row.kind === 'limits' && evidence.price_gap) {
-      const model = encodeURIComponent(String(evidence.model));
-      const target = evidence.ai_model_id
-        ? `/console/models/${encodeURIComponent(String(evidence.ai_model_id))}?pricing=edit`
-        : `/console/models?search=${model}`;
-      return html`<p class="facts">
-          ${evidence.requests} unpriced requests. These stay here until the
-          rates are applied.
-        </p>
-        <div class="advisory-actions">
-          <a
-            href=${target + '&back=' + encodeURIComponent('/console/spend?group=model')}
-            >Fix price</a
-          >
-          <a href="/console/spend?group=model">Open Spend</a>
-        </div>`;
-    }
-    if (row.kind === 'limits') {
-      const money = (value: unknown) =>
-        typeof value === 'number' ? `$${value.toFixed(2)}` : '—';
-      return html`<p class="facts">
-          ${
-            evidence.test
-              ? 'Test only. No spend changed.'
-              : html` ${evidence.scope} · ${money(evidence.spent_usd)} est. this
-                period.
-                ${evidence.projected != null ? 'Projected ' + money(evidence.projected) + '.' : ''}
-                ${evidence.refused ? 'The call was refused.' : ''}
-                ${evidence.soft_limit_usd != null ? 'Warn at ' + money(evidence.soft_limit_usd) + '.' : ''}
-                ${evidence.hard_limit_usd != null ? 'Refuse priced calls above ' + money(evidence.hard_limit_usd) + '.' : ''}
-                ${evidence.reset ? 'Resets ' + new Date(String(evidence.reset)).toLocaleString() + '.' : 'No reset.'}`
-          }
-        </p>
-        <div class="advisory-actions">
-          <a href="/console/spend">Open Spend</a>
-          <a
-            href=${'/console/spend/budgets?policy=' + encodeURIComponent(String(evidence.policy_id))}
-            >Open budget</a
-          >
-          ${this.renderDismiss(row)}
-        </div>`;
-    }
-    return html`<p class="facts">${row.detail}</p>`;
-  }
-
-  private renderDismiss(row: InboxRow): unknown {
-    if (!row.fingerprint) return nothing;
-    return html`<sl-button
-        size="small"
-        @click=${() => this.dismiss(row, 'expected')}
-        >Expected</sl-button
-      >
-      <sl-button size="small" @click=${() => this.dismiss(row, 'snoozed')}
-        >Snooze 7 days</sl-button
-      >
-      <sl-button size="small" @click=${() => this.dismiss(row, 'fixed')}
-        >Fixed</sl-button
-      >`;
   }
 
   private renderBody(row: InboxRow): unknown {

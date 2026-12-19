@@ -392,8 +392,10 @@ and uses each seat's Claude subscription.
    }
    ```
 
-3. In claude.ai, open **Organization settings > Claude Code > Managed
-   settings** and merge the selected block into your existing settings.
+3. As an organization owner, open **Organization settings > Claude Code**
+   in claude.ai and click **Manage** under **Managed settings**.
+   Saving replaces the whole configuration. Merge the selected block into
+   your existing settings before saving.
    The provided server skips the MCP allowlist check.
    [Managed MCP server precedence](https://code.claude.com/docs/en/managed-mcp#how-provided-servers-load)
 4. Members restart Claude Code and sign in to Preloop once from `/mcp`.
@@ -406,14 +408,7 @@ and uses each seat's Claude subscription.
    verifies it. Joining the account also links inventory already reported.
    **Devices** shows the block revision at the last report. Re-copy and
    paste the block after a change to the managed approvals or enrollment key.
-6. To invite new seats, turn on **Invite Claude Team members who are not in
-   Preloop yet** and choose the invitation role. This is off by default.
-   Verified account domains take precedence. If the account has none, set
-   **Fallback invitation domains** (initially the connection’s allowed
-   domains). **Invite claimed seats too** also permits invitations based on
-   the device’s reported address. The connection can issue ten invitations
-   per hour. Revoke a pending invitation on this page or resend its email
-   from **Settings > Invitations**.
+6. To invite a member, follow [Invite one Claude seat](#invite-one-claude-seat).
 
 Claude Code v2.1.259 or later supports `managedMcpServers`. With a saved
 Team or Enterprise login, Claude Code v2.1.315 or later applies the delivered
@@ -442,6 +437,30 @@ command to run** is selected. A self-hosted operator can set
 `CLAUDE_ORG_AUTO_BOOTSTRAP_PILOT` to the pilot's Claude organization UUID
 to preselect automatic CLI installation for that organization. The admin can
 change the choice before copying the block.
+
+### Invite one Claude seat
+
+Under **Seat invitations**, leave **Automatically invite Claude Team members
+who are not in Preloop yet** off (the default). Check **Invitation role**,
+then find the seat’s email address and click **Invite** in the row marked
+**Not in Preloop**.
+
+If **Invite** is disabled, check that the connection is **Enabled** and wait
+for any update to finish. For a **Claimed** seat, verify the device first or
+select **Invite claimed seats too** only if you recognize the reported
+address. This choice applies to both manual and automatic invitations.
+
+Both methods use the selected role and share a limit of ten invitations per
+connection per hour. Verified account domains take precedence. If the account
+has none, set **Fallback invitation domains** (initially the connection’s
+allowed domains).
+
+To cancel, click **Revoke** under **Pending seat invitations**. To resend
+the email, find the pending invitation in your console.
+
+- In Classic, open **Settings > People & access > Invitations** and choose
+  **Resend invitation** from the row’s menu.
+- In New, open **People > Invitations** and click **Resend**.
 
 ### Install the organization plugin
 

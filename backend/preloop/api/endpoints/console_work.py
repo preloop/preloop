@@ -26,16 +26,16 @@ from preloop.models.crud.flow import CRUDFlow
 from preloop.models.crud.flow_execution import (
     RUN_OUTCOME_STATUSES,
     STOPPABLE_RUN_STATES,
-    RunGroupRow,
     RunGroupFilter,
+    RunGroupRow,
 )
 from preloop.models.crud.work_selection import selection_id_or_none
 from preloop.models.db.session import get_db_session as get_db
+from preloop.models.models.flow_runner import MAX_RUNNER_CONCURRENCY
 from preloop.models.models.user import User
 from preloop.plugins.account_hooks import VISIBLE_FLOW, VISIBLE_RUNNER, filter_viewable
 from preloop.schemas import run_groups as rg
 from preloop.schemas import work_selection as ws
-from preloop.models.models.flow_runner import MAX_RUNNER_CONCURRENCY
 from preloop.services import console_groups, runner_impact, work_selection
 from preloop.services.execution_visibility import mask_execution_usage
 from preloop.services.flow_failure_category import failure_category_label
@@ -284,8 +284,11 @@ def _run_member(row: Any, may_execute: bool) -> rg.RunGroupMember:
             and row.status in TERMINAL
             and row.flow.retired_at is None
             and row.flow.publication_mode != "read_only"
-            and not row.resume_of
-            and not row.park_resume_of,
+            and not row.park_resume_of
+            and (
+                (row.retry_kind == "ordinary" and not row.resume_of)
+                or (row.retry_kind == "manual_repair" and row.flow.is_enabled)
+            ),
         }
     )
 
@@ -520,7 +523,7 @@ def _lifecycle(
     return rg.FlowLifecycleResponse(
         id=flow.id,
         is_enabled=bool(flow.is_enabled),
-        retired_at=flow.retired_at,
+        retired_at=cast(datetime | None, flow.retired_at),
         config_revision=int(flow.config_revision),
     )
 
@@ -843,6 +846,7 @@ def _owned_runner(db: Session, user: User, runner_id: UUID) -> Any:
 @require_permission("execute_flows")
 def retire_runner(
     runner_id: UUID,
+    expected_revision: int | None = Body(None, embed=True, ge=1),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_active_user),
 ) -> Any:
@@ -851,13 +855,20 @@ def retire_runner(
     409 ``last_eligible_runner`` while an enabled flow's pool has no other
     runner. Once its work has finished, the runner's reconnects are refused.
     """
-    from preloop.api.endpoints.runners import _to_response
-    from preloop.models.crud import crud_audit_log
+    from preloop.api.endpoints.runners import _check_expected_revision, _to_response
+    from preloop.models.crud import crud_account, crud_audit_log
 
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = _owned_runner(db, current_user, runner_id)
+    # Serialize the last-eligible check across simultaneous retirements.
+    crud_account.lock_for_update(db, account_id=current_user.account_id)
+    row = crud_flow_runner.lock_for_change(
+        db, id=runner_id, account_id=str(current_user.account_id)
+    )
+    if row is None or not filter_viewable(db, current_user, VISIBLE_RUNNER, [row]):
+        raise HTTPException(404, "Runner not found")
     if str(row.registered_by_user_id) != str(current_user.id):
         raise HTTPException(403, "Only the runner owner can retire it")
+    _check_expected_revision(row, expected_revision)
     if row.retired_at is None:
         if work_selection.last_eligible(db, row, set()):
             raise HTTPException(

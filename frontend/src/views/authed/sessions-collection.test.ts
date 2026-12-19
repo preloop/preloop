@@ -1,3 +1,7 @@
+import {
+  trackInputModality,
+  resetInputModalityForTests,
+} from '../../utils/input-modality';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -202,6 +206,23 @@ describe('Sessions collection', () => {
     invalidateApiCaches();
   });
 
+  it('scopes the page and matched count from an agent All sessions link', async () => {
+    const el = await mount('?agentId=agent-7&range=last-7&status=ended');
+    await waitUntil(
+      () => table(el)?.rows.length && requests.some((q) => q.count_only)
+    );
+    for (const count of [false, true]) {
+      const q = requests.find(
+        (q) => Boolean(q.count_only) === count && q.filters?.state === 'ended'
+      );
+      expect(q?.filters).to.include({
+        agent_id: 'agent-7',
+        relative_minutes: 10080,
+        state: 'ended',
+      });
+    }
+  });
+
   for (const width of [360, 390, 767, 768, 820, 1199, 1200, 1280, 1440]) {
     it(`uses measured two-line slots, real links and compact actions at ${width}px`, async () => {
       await setViewport({ width, height: 844 });
@@ -304,11 +325,26 @@ describe('Sessions collection', () => {
     expect(document.title).to.match(/^Sessions( · .+)?$/);
   });
 
+  it('does not request runners on a deep link without permission to start', async () => {
+    const el = await mount('?dialog=new-session', [
+      'view_runtime_sessions',
+      'control_managed_agent',
+      'view_flows',
+    ]);
+    expect(!!button(el, 'New session')).to.equal(false);
+    expect(
+      (window.fetch as sinon.SinonStub).withArgs(sinon.match(/runners\?/))
+        .called
+    ).to.be.false;
+  });
+
   it('opens the authorized runner picker on a phone without sending a message', async () => {
     await setViewport({ width: 360, height: 844 });
     const el = await mount('', [
       'view_runtime_sessions',
       'control_managed_agent',
+      'view_flows',
+      'execute_flows',
     ]);
     button(el, 'New session').click();
     await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
@@ -487,6 +523,8 @@ describe('Sessions collection', () => {
       const el = await mount(location.search, [
         'view_runtime_sessions',
         'control_managed_agent',
+        'view_flows',
+        'execute_flows',
       ]);
       await waitUntil(() => !!find(el, 'new-runner-session-dialog'));
       const dialog = find(el, 'new-runner-session-dialog');
@@ -511,6 +549,8 @@ describe('Sessions collection', () => {
     const el = await mount('', [
       'view_runtime_sessions',
       'control_managed_agent',
+      'view_flows',
+      'execute_flows',
     ]);
     const trigger = button(el, 'New session');
     trigger.focus();
@@ -543,6 +583,8 @@ describe('Sessions collection', () => {
       const el = await mount('', [
         'view_runtime_sessions',
         'control_managed_agent',
+        'view_flows',
+        'execute_flows',
       ]);
       button(el, 'New session').click();
       await waitUntil(() => !!find(el, '.runner-error'));

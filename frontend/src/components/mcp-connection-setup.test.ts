@@ -433,7 +433,7 @@ describe('MCP connection setup', () => {
       connection_mode: 'per_member' as const,
       member_connection_state: 'disconnected' as const,
     };
-    let state = 'disconnected';
+    let state: 'disconnected' | 'connected' = 'disconnected';
     const connections = '/api/v1/upstream-connections';
     const filtered = connections + '?server_id=' + server.id;
     fetch
@@ -652,6 +652,27 @@ describe('MCP connection setup', () => {
       .false;
   });
 
+  it('excludes a selection whose only readable tool is explicitly denied', async () => {
+    fetch.withArgs('/api/v1/tool-sets').callsFake(async () =>
+      json([
+        {
+          ...readSet,
+          rules: [
+            {
+              mcp_server_id: server.id,
+              tool_name: readTool.upstream_name,
+              decision: 'deny',
+            },
+          ],
+        },
+      ])
+    );
+    const el = await mount();
+    await waitUntil(() => !content(el).includes('Checking tool set access'));
+    expect(content(el)).to.include('No enabled set with individual tools');
+    expect(copy(el)).to.be.null;
+  });
+
   it('recovers from a transient tool-set error on refresh', async () => {
     let fail = true;
     fetch
@@ -667,6 +688,24 @@ describe('MCP connection setup', () => {
     await waitUntil(() => content(el).includes(readSet.name));
     expect(content(el)).not.to.contain('tool sets could not be loaded');
   });
+
+  for (const change of ['service', 'account']) {
+    it(`ignores client activity from a previous ${change}`, async () => {
+      let finish!: (response: Response) => void;
+      fetch
+        .withArgs('/api/v1/connected-mcp-clients')
+        .callsFake(() => new Promise((resolve) => (finish = resolve)));
+      const el = await mount();
+      const pending = el['checkClient']();
+      await waitUntil(() => !!finish);
+      if (change === 'service') el.serverId = 'next';
+      else el.user = { ...user, account_id: 'next' };
+      await el.updateComplete;
+      finish(json([{ client_name: 'Old client', user_id: user.id }]));
+      await pending;
+      expect(el['clients']).to.equal(null);
+    });
+  }
 
   it('recovers from a temporary client activity failure on retry', async () => {
     let fail = true;

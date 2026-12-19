@@ -996,22 +996,6 @@ def _agent_event_payload(summary: dict) -> dict:
     }
 
 
-def _withhold_restricted_agent_cost(
-    db: Session, user: UserModel, summary: dict
-) -> ManagedAgentSummary:
-    """Build one agent summary response with spend the reader may not see removed.
-
-    Args:
-        db: Active database session.
-        user: The reader.
-        summary: Managed-agent summary dict.
-
-    Returns:
-        The response model.
-    """
-    return ManagedAgentSummary(**_withhold_restricted_cost(db, user, [summary])[0])
-
-
 def _build_managed_agent_detail_response(
     db: Session,
     *,
@@ -1742,6 +1726,13 @@ def search_account_gateway_usage(
             "False skips counting every match in the window (the slow part "
             "on a busy account); `total` is then null and `has_more` says "
             "whether another page exists."
+        ),
+    ),
+    result: Optional[Literal["allowed", "failed", "rate_limited", "unpriced"]] = Query(
+        None,
+        description=(
+            "Only allowed requests, failed requests (other than rate limits), "
+            "rate-limited requests, or successful requests with no price."
         ),
     ),
 ) -> AccountGatewayUsageSearchResponse:
@@ -4050,7 +4041,7 @@ async def update_account_managed_agent(
                 if updated.lifecycle_state == "active"
                 else f"managed_agent_{updated.lifecycle_state}"
             ),
-            payload=agent_summary.model_dump(mode="json"),
+            payload=_agent_event_payload(agent_summary.model_dump(mode="json")),
             runtime_session_id=agent_summary.runtime_session_id,
         )
     )
@@ -4672,6 +4663,8 @@ async def list_account_runtime_sessions(
     ),
 ) -> AccountRuntimeSessionListResponse:
     """List sessions. Without cost access, cost sorting uses last activity."""
+    if session_ids and query is not None:
+        raise HTTPException(422, "Exact session lookups cannot include search words")
     if has_artifacts is not None and has_artifacts != "any":
         if has_artifacts not in ARTIFACT_KINDS:
             raise HTTPException(
@@ -4701,7 +4694,8 @@ async def list_account_runtime_sessions(
             limit=limit,
             offset=offset,
             sort="last_activity" if sort == "cost" and not allowed else sort,
-            background_tasks=background_tasks,
+            # Opening filters or row details must not schedule title generation.
+            background_tasks=None if session_ids else background_tasks,
             agent=str(agent_id) if agent_id is not None else agent,
             agent_kind=agent_kind,
             alias=alias,
@@ -5703,7 +5697,7 @@ def _end_runtime_session(
             )
 
     return summary.with_cost_visibility(
-        can_view_cost=can_view_execution_cost(db, current_user)
+        can_view_cost=can_view_session_cost(db, current_user)
     )
 
 

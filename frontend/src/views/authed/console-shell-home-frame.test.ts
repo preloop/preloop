@@ -8,7 +8,7 @@ import {
 } from '../../utils/console-preferences';
 import './console-shell';
 
-// A cold visit mounts the old leaf before the frame choice resolves.
+// Switch an already mounted frame after the membership is known.
 describe('console-shell frame flip on Home', () => {
   let render: sinon.SinonStub;
   const start = window.location.href;
@@ -26,6 +26,7 @@ describe('console-shell frame flip on Home', () => {
   function shell(path: string, child: string) {
     window.history.replaceState(null, '', path);
     const element = document.createElement('console-shell') as any;
+    element._permissionsLoaded = true;
     element._newFrame = false;
     element._currentPath = path;
     element.appendChild(document.createElement(child));

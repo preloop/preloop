@@ -22,7 +22,7 @@ export function duration(seconds: number): string {
   if (seconds == null) return 'Unreported';
   const mins = Math.floor(seconds / 60);
   const days = Math.floor(mins / 1440);
-  if (days >= 7) return `${days} days`;
+  if (days >= 7) return `${days.toLocaleString()} days`;
   if (days) return `${days}d ${Math.floor(mins / 60) % 24}h`;
   return mins >= 60
     ? `${Math.floor(mins / 60)}h ${mins % 60}m`

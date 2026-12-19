@@ -408,6 +408,7 @@ def _approvals_query(
     model = models.ApprovalRequest
     status = "pending" if state == WAITING else None
     cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=user.account_id)
+    visible, routed, requester = _approval_access(db, user, access)
     expired = crud_approval_request._stale_pending(_naive(now), cutoff)
     query = crud_approval_request._account_query(
         db,
@@ -415,12 +416,13 @@ def _approvals_query(
         account_id=str(user.account_id),
         status=status,
         search=search,
-        now=_naive(now) if status else None,
+        now=None,
         halt_cutoff=cutoff if status else None,
     )
     mine = and_(requester, ~routed)
     if state == WAITING:
         query = query.filter(
+            or_(model.expires_at.is_(None), model.expires_at > _naive(now)),
             or_(routed, requester),
             or_(model.responses.is_(None), ~_voted(user)),
         )
@@ -461,9 +463,12 @@ def _approval_entry(
     """Project one request with complete arguments for the decision view."""
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
-    from preloop.services.sensitive_data.reference import strip_sealed_original
+    from preloop.services.sensitive_data.reference import (
+        is_reference_record,
+        strip_sealed_original,
+    )
 
-    arguments, _ = strip_sealed_original(row.tool_args or {})
+    arguments, sealed = strip_sealed_original(row.tool_args or {})
     asked = approval_question_context(row.tool_name, arguments)
     question = bool(row.item_kind) or row.tool_name == "ask_user"
     kind = "questions" if question else "approvals"
@@ -914,7 +919,16 @@ def _limit_entries(
     )
     query = budget_notice.policy_query(db, user.account_id, now)
     state = query.column_descriptions[3]["expr"]
-    rows = query.filter(or_(state.in_(["Warning", "At limit"]), p.id.in_(mine))).all()
+    rows = list(
+        bounded(
+            query.filter(or_(state.in_(["Warning", "At limit"]), p.id.in_(mine)))
+            .order_by(p.id)
+            .limit(GROUP_LIMIT + 1)
+            .all(),
+            GROUP_LIMIT,
+            coverage,
+        )
+    )
     notices = budget_notice.current(
         db,
         account_id=user.account_id,
@@ -1183,6 +1197,8 @@ def _report_entries(
     """Route this week's actual deliveries to their named recipient only."""
     if not access.view_flows or not access.view_projects:
         return []
+    from preloop.services.delivery_schedule import can_receive, project_scope
+
     receipt, schedule = models.DeliveryReceipt, models.DeliverySchedule
     rows = db.execute(
         select(receipt, schedule)
@@ -1195,6 +1211,15 @@ def _report_entries(
             receipt.due_at >= now - timedelta(days=7),
         )
     )
+    visible: dict[str, bool] = {}
+
+    def permitted(name: str) -> bool:
+        """A delivered report does not grant lasting access to the project."""
+        if name not in visible:
+            project = project_scope(db, user.account_id, name)
+            visible[name] = bool(project and can_receive(db, user, project))
+        return visible[name]
+
     return [
         InboxEntry(
             id=f"report:{r.id}",
@@ -1209,6 +1234,7 @@ def _report_entries(
             evidence={"report_id": str(r.execution_id)},
         )
         for r, s in rows
+        if permitted(s.settings["project"])
     ]
 
 
@@ -1223,7 +1249,6 @@ def _grouped(
     coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
     sources = {
-        "assignments": _report_entries,
         "discoveries": _discovery_entries,
         "failures": _failure_entries,
         "limits": _limit_entries,
@@ -1281,6 +1306,24 @@ def _linked_price_gap(
 # --------------------------------------------------------------------------
 
 
+def can_read_access_requests(
+    db: Session, user: models.User, access: InboxAccess, state: str
+) -> bool:
+    """Use the same personal and routed request scopes for Inbox and pins."""
+    from preloop.models.crud import tool_sets
+    from preloop.services.member_scope import can_view_others_work
+
+    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+        return False
+    return state == DECIDED or (
+        state == WAITING
+        and access.view_approvals
+        and access.private_approvals
+        and tool_sets.can_manage(db, user)
+        and can_view_others_work(db, user)
+    )
+
+
 def _access_query(
     db: Session,
     user: models.User,
@@ -1290,11 +1333,9 @@ def _access_query(
     since: datetime | None,
 ) -> Any:
     """Read the current outbox event under today's reviewer authority."""
-    from preloop.models.crud import tool_sets
     from preloop.services import builtin_conversation as agent
-    from preloop.services.member_scope import can_view_others_work
 
-    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+    if not can_read_access_requests(db, user, access, state):
         return None
     r, n, u = models.AccessRequest, models.AccessNotice, models.User
     person = models.Person
@@ -1318,13 +1359,6 @@ def _access_query(
     ):
         query = query.filter(r.agent_access.is_(False))
     if state == WAITING:
-        if (
-            not access.view_approvals
-            or not access.private_approvals
-            or not tool_sets.can_manage(db, user)
-            or not can_view_others_work(db, user)
-        ):
-            return None
         query = query.filter(
             r.state.in_(("pending", "proposed")),
             r.requester_id != user.id,
@@ -1402,9 +1436,17 @@ def _access_rows(
                 eligible=waiting,
                 state=state,
                 decided_at=None if waiting else row.updated_at,
-                title=f"{name} asks for {row.tool_name}" if waiting else result,
+                title=(
+                    f"{name} proposes a rule for {row.tool_name}"
+                    if proposal
+                    else f"{name} asks for {row.tool_name}"
+                )
+                if waiting
+                else result,
                 detail=(
-                    "Review access to the Preloop agent."
+                    "Review future calls. The original decision stays unchanged."
+                    if proposal
+                    else "Review access to the Preloop agent."
                     if row.agent_access
                     else "Review the original refusal."
                 )
@@ -1417,6 +1459,7 @@ def _access_rows(
                     reason=row.reason if waiting else None,
                     agent_access=row.agent_access,
                     refused_case_id=None if row.agent_access else str(row.case_id),
+                    **({"proposal": True} if proposal else {}),
                     state=row.state,
                 ),
             )
@@ -1623,16 +1666,23 @@ def read_counts(
             approvals.with_entities(
                 _is_question().label("question"),
                 mine_flag.label("own"),
+                func.min(model.expires_at),
+                func.count(model.id).filter(_desktop_approvable(user)),
                 func.count(model.id),
             )
             .group_by("question", "own")
             .all()
         )
-        for is_question, own, count in rows:
+        for is_question, own, expiry, preview, count in rows:
             if own:
                 mine += int(count)
                 mine_by_kind["questions" if is_question else "approvals"] = int(count)
             else:
+                # Refusal-only desktop controls stay in Inbox, outside quick approval.
+                preview_count += int(preview)
+                deadline = _aware(expiry)
+                if deadline and (next_expiry is None or deadline < next_expiry):
+                    next_expiry = deadline
                 by_kind["questions" if is_question else "approvals"] += int(count)
         decided_query = _approvals_query(
             db,
@@ -1684,6 +1734,8 @@ def read_counts(
     waiting = sum(by_kind.values())
     return {
         "waiting": waiting,
+        "count": preview_count,
+        "next_expiry": next_expiry,
         "partial": coverage.partial,
         "decided": decided,
         "mine": mine,
@@ -1708,7 +1760,7 @@ def read_dismissed(
         row.item_id.startswith("agent:") for row in dismissals
     ):
         entries.extend(agent_entries(db, user, access, moment))
-    for read in (_failure_entries, _limit_entries, notice_entries):
+    for read in (_failure_entries, _limit_entries, _governor_entries, notice_entries):
         entries.extend(read(db, user, access, moment))
     by_id = {entry.id: entry for entry in entries}
     hidden = []

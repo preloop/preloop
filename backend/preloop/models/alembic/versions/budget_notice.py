@@ -4,11 +4,17 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "budget_notice"
-down_revision = "agent_reservation"
+down_revision = "work_31"
 
 
 def upgrade() -> None:
     """Keep the Inbox item and channel attempts in the same row."""
+    op.add_column(
+        "budget_policies",
+        sa.Column(
+            "reviewed_delivery", sa.Boolean(), nullable=False, server_default=sa.false()
+        ),
+    )
     op.create_table(
         "budget_notice",
         sa.Column("id", sa.UUID, primary_key=True),
@@ -65,3 +71,4 @@ def upgrade() -> None:
 def downgrade() -> None:
     """Remove only the notice ledger."""
     op.drop_table("budget_notice")
+    op.drop_column("budget_policies", "reviewed_delivery")

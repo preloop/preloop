@@ -14436,6 +14436,44 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/effective-access/schema:
+    get:
+      tags:
+      - Tool sets
+      summary: Sample Schema
+      description: Get safe input fields for a single tool visible to this previewer.
+      operationId: sample_schema_api_v1_effective_access_schema_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: tool_id
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 3
+          maxLength: 600
+          title: Tool Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SampleSchema'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/effective-access/preview:
     post:
       tags:
@@ -15793,6 +15831,14 @@ paths:
           type: string
           format: uuid
           title: Server Id
+      - name: impact_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Impact Revision
       requestBody:
         required: true
         content:
@@ -25221,127 +25267,6 @@ paths:
             type: string
           - type: 'null'
           title: Kind
-      - name: q
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            maxLength: 200
-          - type: 'null'
-          title: Q
-      - name: range
-        in: query
-        required: false
-        schema:
-          enum:
-          - 24h
-          - 7d
-          - 30d
-          - 1y
-          type: string
-          default: 30d
-          title: Range
-      - name: cursor
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - type: string
-            maxLength: 512
-          - type: 'null'
-          title: Cursor
-      - name: limit
-        in: query
-        required: false
-        schema:
-          type: integer
-          maximum: 50
-          minimum: 1
-          default: 50
-          title: Limit
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/InboxPage'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      x-restricted-ci: deny
-  /api/v1/console/inbox/count:
-    get:
-      tags:
-      - Console
-      summary: Read Waiting Count
-      description: Count the pending Inbox preview independently of its first page.
-      operationId: read_waiting_count_api_v1_console_inbox_count_get
-      responses:
-        '200':
-          description: Successful Response
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WaitingCount'
-        '401':
-          description: Invalid or expired credential
-        '403':
-          description: Operation or resource denied for restricted CI credentials
-        '503':
-          description: Credential verification unavailable
-      security:
-      - bearerAuth: []
-      x-restricted-ci: deny
-  /api/v1/console/inbox:
-    get:
-      tags:
-      - Console
-      summary: Read Inbox
-      description: 'Return one page of the caller''s routed queue.
-
-
-        Authorization and routing apply before sorting, counting and paging.'
-      operationId: read_inbox_api_v1_console_inbox_get
-      security:
-      - bearerAuth: []
-      parameters:
-      - name: state
-        in: query
-        required: false
-        schema:
-          enum:
-          - waiting
-          - decided
-          type: string
-          default: waiting
-          title: State
-      - name: kind
-        in: query
-        required: false
-        schema:
-          anyOf:
-          - enum:
-            - approvals
-            - questions
-            - access
-            - discoveries
-            - failures
-            - limits
-            - assignments
-            type: string
-          - type: 'null'
-          title: Kind
       - name: status
         in: query
         required: false
@@ -33224,6 +33149,57 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/weekly-findings/owners:
+    get:
+      tags:
+      - Reports
+      summary: Finding Owners
+      description: Offer only owners of findings the caller can see, independent of
+        list paging.
+      operationId: finding_owners_api_v1_weekly_findings_owners_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Finding Owners Api V1 Weekly Findings Owners Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/weekly-findings/{finding_id}:
     get:
       tags:
@@ -39536,6 +39512,15 @@ paths:
             format: date-time
           - type: 'null'
           title: Stats Since
+      - name: include_retired
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Also list retired flows, which are left out by default.
+          default: false
+          title: Include Retired
+        description: Also list retired flows, which are left out by default.
       - name: q
         in: query
         required: false
@@ -41657,16 +41642,15 @@ paths:
       - Flows
       summary: Get Flow Execution Metrics
       description: "Get execution metrics including tool calls, API usage, and costs.\n\
-        \nWithout view_cost the response keeps counters and nonmonetary limits,\n\
-        sets cost_withheld, and omits pricing details and USD limits.\n\nReturns:\n\
-        \    Dictionary with:\n    - tool_calls: Number of MCP tool calls made\n \
-        \   - api_requests: Number of API requests made during execution\n    - token_usage:\
-        \ Token usage statistics\n    - estimated_cost: Estimated cost in USD, or\
-        \ null when no usage could\n      be priced (never a placeholder 0.0, which\
-        \ would misreport real\n      spend as free)\n    - has_pricing: Whether any\
-        \ request could be priced\n    - cost_is_partial: Whether estimated_cost excludes\
-        \ unpriced requests\n    - unpriced_requests: Requests that could not be priced\n\
-        \    - unpriced_tokens: Token volume behind the unpriced requests\n    - limits:\
+        \nRequires ``view_cost`` in addition to ``view_flows``.\n\nReturns:\n    Dictionary\
+        \ with:\n    - tool_calls: Number of MCP tool calls made\n    - api_requests:\
+        \ Number of API requests made during execution\n    - token_usage: Token usage\
+        \ statistics\n    - estimated_cost: Estimated cost in USD, or null when no\
+        \ usage could\n      be priced (never a placeholder 0.0, which would misreport\
+        \ real\n      spend as free)\n    - has_pricing: Whether any request could\
+        \ be priced\n    - cost_is_partial: Whether estimated_cost excludes unpriced\
+        \ requests\n    - unpriced_requests: Requests that could not be priced\n \
+        \   - unpriced_tokens: Token volume behind the unpriced requests\n    - limits:\
         \ Effective per-execution ceilings (only keys that are set),\n      defaults\
         \ included\n    - limit_sources: Where each ceiling came from (``flow``,\n\
         \      ``environment`` or ``default``)\n    - limit_status: Current usage\
@@ -43268,6 +43252,11 @@ paths:
           type: string
           format: uuid
           title: Runner Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Body_retire_runner_api_v1_runners__runner_id__retire_post'
       responses:
         '200':
           description: Successful Response
@@ -54432,6 +54421,15 @@ components:
             - global
           - type: 'null'
           title: Ws Override Source
+        rate_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rate Source
+        unpriced:
+          type: boolean
+          title: Unpriced
+          default: false
         excerpt:
           type: string
           title: Excerpt
@@ -56299,6 +56297,10 @@ components:
         moved to sub-endpoints).
     AccountRuntimeSessionListResponse:
       properties:
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         period_start:
           type: string
           format: date-time
@@ -57243,7 +57245,7 @@ components:
 
         ``cases_visible`` is False when the caller may read the agent but not its
 
-        approval cases; the facts stay, the list says why it is empty.'
+        approval cases. Counts from unavailable sources are null.'
     AgentApprovalSummary:
       properties:
         agent_kind:
@@ -58667,14 +58669,25 @@ components:
       description: One sign-in requirement, including servers outside the five samples.
     AgentRangeTotals:
       properties:
+        sessions:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Sessions
         tool_calls:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Tool Calls
         held:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Held
         denied:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Denied
         estimated_cost:
           anyOf:
@@ -58689,6 +58702,7 @@ components:
           title: Last Seen
       type: object
       required:
+      - sessions
       - tool_calls
       - held
       - denied
@@ -59413,6 +59427,7 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -63670,6 +63685,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -63729,6 +63749,15 @@ components:
           - type: string
           - type: 'null'
           title: Repair Stop Reason
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         park_resume_of:
           anyOf:
           - type: string
@@ -63985,13 +64014,13 @@ components:
           - type: integer
           - type: 'null'
           title: Total Tokens
-          description: Null without view_cost.
-          default: 0
+          description: Omitted when usage is withheld.
         total_estimated_cost:
           anyOf:
           - type: number
           - type: 'null'
           title: Total Estimated Cost
+          description: Reported subtotal. Omitted when withheld or wholly unknown.
         total_tool_calls:
           type: integer
           title: Total Tool Calls
@@ -64211,7 +64240,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -64229,7 +64257,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -64265,7 +64292,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -64277,7 +64303,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -64360,7 +64385,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -64392,7 +64416,6 @@ components:
       properties:
         audio:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -64409,7 +64432,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -64420,7 +64442,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -64431,7 +64452,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -64466,7 +64486,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -64518,6 +64537,116 @@ components:
       - tracker_id
       title: BoundTarget
       description: Require the tracker displayed alongside the target.
+    BriefingSection:
+      properties:
+        section:
+          type: string
+          title: Section
+        scope:
+          type: string
+          title: Scope
+        range:
+          type: string
+          enum:
+          - 24h
+          - 7d
+          - 30d
+          - 1y
+          title: Range
+        since:
+          type: string
+          format: date-time
+          title: Since
+        until:
+          type: string
+          format: date-time
+          title: Until
+        prior_since:
+          type: string
+          format: date-time
+          title: Prior Since
+        prior_until:
+          type: string
+          format: date-time
+          title: Prior Until
+        as_of:
+          type: string
+          format: date-time
+          title: As Of
+        buckets:
+          items:
+            type: string
+            format: date-time
+          type: array
+          title: Buckets
+        visible:
+          type: boolean
+          title: Visible
+        unit:
+          type: string
+          title: Unit
+        headline:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Headline
+        prior:
+          anyOf:
+          - type: integer
+          - type: number
+          - type: 'null'
+          title: Prior
+        series:
+          anyOf:
+          - items:
+              anyOf:
+              - type: integer
+              - type: number
+              - type: 'null'
+            type: array
+          - type: 'null'
+          title: Series
+        coverage:
+          additionalProperties: true
+          type: object
+          title: Coverage
+        details:
+          additionalProperties: true
+          type: object
+          title: Details
+        items:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Next Cursor
+      type: object
+      required:
+      - section
+      - scope
+      - range
+      - since
+      - until
+      - prior_since
+      - prior_until
+      - as_of
+      - buckets
+      - visible
+      - unit
+      - headline
+      - prior
+      - coverage
+      - details
+      - items
+      - next_cursor
+      title: BriefingSection
+      description: A headline and its bounded evidence. Gaps in a series are null.
     BrowserScreenshotIn:
       properties:
         content_type:
@@ -64764,6 +64893,34 @@ components:
       title: BudgetDraft
       description: A proposed change with a reviewed revision and optional custom
         sample.
+    BudgetPage:
+      properties:
+        items:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/BudgetPolicyResponse'
+            type: array
+          - type: 'null'
+          title: Items
+        next_cursor:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Next Cursor
+        matched:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Matched
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+      type: object
+      title: BudgetPage
+      description: A bounded page, or a separately requested count.
     BudgetPeriod:
       type: string
       enum:
@@ -69695,6 +69852,17 @@ components:
       - flow
       title: ConfirmFlowCreation
       description: The exact reviewed request, safe to resubmit after a network failure.
+    Confirmation:
+      properties:
+        authorization_id:
+          type: string
+          format: uuid
+          title: Authorization Id
+      type: object
+      required:
+      - authorization_id
+      title: Confirmation
+      description: The specific provider account the administrator has just reviewed.
     ConfirmedEnrollment:
       properties:
         recovery_codes:
@@ -70866,9 +71034,11 @@ components:
       properties:
         measured:
           type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Measured
         reserved:
           type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Reserved
         requests:
           type: integer
@@ -73111,18 +73281,18 @@ components:
             maxLength: 500
           - type: 'null'
           title: Target Path
-        event_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
-          title: Event Id
         observed_at:
           anyOf:
           - type: string
             format: date-time
           - type: 'null'
           title: Observed At
+        event_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Event Id
       additionalProperties: false
       type: object
       required:
@@ -73665,6 +73835,14 @@ components:
             $ref: '#/components/schemas/DirectoryRow'
           type: array
           title: Items
+        period_start:
+          type: string
+          format: date-time
+          title: Period Start
+        period_end:
+          type: string
+          format: date-time
+          title: Period End
         next_cursor:
           anyOf:
           - type: string
@@ -73679,6 +73857,8 @@ components:
       type: object
       required:
       - items
+      - period_start
+      - period_end
       - next_cursor
       - usage_available
       - cost_withheld
@@ -73789,6 +73969,11 @@ components:
             format: date-time
           - type: 'null'
           title: Last Failure
+        alias_failures:
+          items:
+            $ref: '#/components/schemas/AIModelAliasFailure'
+          type: array
+          title: Alias Failures
         verified:
           anyOf:
           - type: string
@@ -75334,24 +75519,20 @@ components:
           title: End
         q:
           type: string
-          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
-            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
-          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
-          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -75390,30 +75571,25 @@ components:
           default: false
         decision:
           type: string
-          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
-          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
-          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -75427,7 +75603,6 @@ components:
         event_type:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -76009,6 +76184,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -76068,6 +76248,15 @@ components:
           - type: string
           - type: 'null'
           title: Repair Stop Reason
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         park_resume_of:
           anyOf:
           - type: string
@@ -79650,6 +79839,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -79709,6 +79903,15 @@ components:
           - type: string
           - type: 'null'
           title: Repair Stop Reason
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         park_resume_of:
           anyOf:
           - type: string
@@ -79956,6 +80159,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -80618,6 +80826,10 @@ components:
         has_shared:
           type: boolean
           title: Has Shared
+        has_unavailable_runs:
+          type: boolean
+          title: Has Unavailable Runs
+          default: false
         latest_status:
           anyOf:
           - type: string
@@ -80689,9 +80901,10 @@ components:
           - $ref: '#/components/schemas/FlowLastRun'
           - type: 'null'
         total_runs:
-          type: integer
+          anyOf:
+          - type: integer
+          - type: 'null'
           title: Total Runs
-          default: 0
       type: object
       required:
       - id
@@ -83346,7 +83559,7 @@ components:
       required:
       - yaml
       title: GeneratePolicyResponse
-      description: Response from a policy generation endpoint.
+      description: Generated draft and optional alternative for explicit tool decisions.
     GenerateRequest:
       properties:
         selection:
@@ -85501,6 +85714,18 @@ components:
         silently mixed.'
     InboxCount:
       properties:
+        scope:
+          type: string
+          title: Scope
+        count:
+          type: integer
+          title: Count
+        next_expiry:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Next Expiry
         waiting:
           type: integer
           title: Waiting
@@ -85531,6 +85756,9 @@ components:
           title: Mine By Kind
       type: object
       required:
+      - scope
+      - count
+      - next_expiry
       - waiting
       - decided
       - mine
@@ -85927,6 +86155,10 @@ components:
           - type: string
           - type: 'null'
           title: Workflow Name
+        existing_account:
+          type: boolean
+          title: Existing Account
+          default: false
         error_message:
           anyOf:
           - type: string
@@ -86076,7 +86308,7 @@ components:
       required:
       - token
       title: InvitationSsoAccept
-      description: Redeem an invitation without adding a password before SSO sign-in.
+      description: Redeem an invitation before SSO sign-in.
     InviteeInput:
       properties:
         tool_set_id:
@@ -89270,18 +89502,22 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
-          description: Priced subtotal. Null when withheld, unread or unknown.
+          description: 'Spend of the priced requests. Null when cost_withheld (the
+            reader may not see cost), when usage was not read, or when every request
+            with tokens is unpriced: unknown, not zero. 0 is a real zero.'
         cost_unpriced_requests:
           anyOf:
           - type: integer
           - type: 'null'
           title: Cost Unpriced Requests
-          description: Unpriced requests with tokens. Null for unchecked or withheld
-            coverage.
+          description: 'Requests with tokens and no resolved price. With a non-null
+            estimated_cost above 0 the figure is partial: it leaves these out. Null
+            when coverage was not counted or cost is withheld.'
         cost_withheld:
           type: boolean
           title: Cost Withheld
-          description: The reader may not see this agent's spend or subscription estimates.
+          description: The reader lacks view_cost for this agent, so estimated_cost
+            and subscription_usage are withheld. Requests and tokens still show.
           default: false
         subscription_usage:
           anyOf:
@@ -89668,6 +89904,13 @@ components:
           description: Requests that consumed tokens and recorded zero cost, excluding
             subscription-covered requests and client cancellations (HTTP 499).
           default: 0
+        subscription_request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Subscription Request Count
+          description: Requests covered by a subscription. Null when this reader did
+            not check price coverage, so the other counts are not a claim.
         failed_request_count:
           type: integer
           title: Failed Request Count
@@ -89684,6 +89927,106 @@ components:
       - token_usage
       title: ManagedAgentUsageByModel
       description: One agent's model usage with a nullable priced subtotal.
+    MapEdgeOut:
+      properties:
+        source:
+          type: string
+          title: Source
+        target:
+          type: string
+          title: Target
+        relationship:
+          type: string
+          title: Relationship
+        evidence:
+          type: string
+          enum:
+          - configured
+          - effective
+          - observed
+          title: Evidence
+        sign_in:
+          type: string
+          enum:
+          - own
+          - shared
+          - unknown
+          title: Sign In
+      type: object
+      required:
+      - source
+      - target
+      - relationship
+      - evidence
+      - sign_in
+      title: MapEdgeOut
+      description: A relationship with its evidence and whose sign-in carries it.
+    MapNodeOut:
+      properties:
+        id:
+          type: string
+          title: Id
+        kind:
+          type: string
+          enum:
+          - person
+          - device
+          - expected
+          - agent
+          - discovered
+          - rule
+          - server
+          - model
+          - flow
+          title: Kind
+        lane:
+          type: string
+          enum:
+          - people_devices
+          - agents
+          - rules
+          - tools_models
+          - work
+          title: Lane
+        name:
+          type: string
+          title: Name
+        state:
+          type: string
+          title: State
+        detail:
+          type: string
+          title: Detail
+        sign_in:
+          anyOf:
+          - type: string
+            enum:
+            - own
+            - shared
+            - unknown
+          - type: 'null'
+          title: Sign In
+        href:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Href
+        name_is_default:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Name Is Default
+      type: object
+      required:
+      - id
+      - kind
+      - lane
+      - name
+      - state
+      - detail
+      title: MapNodeOut
+      description: One node. ``href`` is the object's page; the client never builds
+        ids.
     Marketplace:
       properties:
         name:
@@ -92354,6 +92697,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -92370,6 +92714,7 @@ components:
       properties:
         amount:
           type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -94989,6 +95334,17 @@ components:
           - type: string
           - type: 'null'
           title: Revision
+        previous:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Previous
+        review:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Review
       type: object
       required:
       - tool_set_id
@@ -98762,93 +99118,7 @@ components:
       - expected_grant_revision
       title: ReviewedAssignmentInput
       description: Match both the server revision and the caller's previous assignment.
-    ReviewedMCPServerUpdate:
-      properties:
-        agent_key_header:
-          type: string
-          maxLength: 128
-          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
-          title: Agent Key Header
-          description: Dedicated keys on OAuth servers use Bearer for Authorization
-            or the raw key for a custom header.
-          default: Authorization
-        connection_mode:
-          type: string
-          enum:
-          - shared
-          - per_member
-          title: Connection Mode
-          default: shared
-        name:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Name
-          description: User-defined name for this MCP server
-        url:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Url
-          description: URL of the external MCP server
-        transport:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Transport
-          description: 'Transport protocol (default: http-streaming)'
-          default: http-streaming
-        auth_type:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Auth Type
-          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
-          default: none
-        auth_config:
-          anyOf:
-          - additionalProperties: true
-            type: object
-          - type: 'null'
-          title: Auth Config
-          description: 'JSON configuration for authentication. Secret values are write-only:
-            responses return them as ''***REDACTED***''. Sending that marker (or {"redacted":
-            true}) keeps the stored value.'
-        status:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Status
-          description: 'Server status: ''active'', ''error'', ''disabled'''
-          default: active
-        tool_prefix:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Tool Prefix
-          description: Optional explicit prefix. When set, this server's tools are
-            exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
-            Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
-            null or an empty string to clear.
-        expected_grant_revision:
-          type: string
-          format: uuid
-          title: Expected Grant Revision
-        expected_connection_review:
-          anyOf:
-          - type: string
-            pattern: ^[0-9a-f]{64}$
-          - type: 'null'
-          title: Expected Connection Review
-          description: Digest from mode-change, required to switch modes or reset
-            individual grants.
-      additionalProperties: false
-      type: object
-      required:
-      - expected_grant_revision
-      title: ReviewedMCPServerUpdate
-      description: Match the server revision and review any reset of individual access.
-    ReviewedRule:
+    ReviewedBulk:
       properties:
         decisions:
           items:
@@ -98860,32 +99130,11 @@ components:
       additionalProperties: false
       type: object
       required:
-      - id
-      - priority
-      - action
-      - condition_expression
-      - condition_type
-      - is_enabled
-      title: ReviewedRule
-      description: The rule or insertion anchor seen in the editor's tool inventory.
-    ReviewedServiceStart:
-      properties:
-        expected_assignment_id:
-          type: string
-          format: uuid
-          title: Expected Assignment Id
-        expected_grant_revision:
-          type: string
-          format: uuid
-          title: Expected Grant Revision
-      additionalProperties: false
-      type: object
-      required:
-      - expected_assignment_id
-      - expected_grant_revision
-      title: ReviewedServiceStart
-      description: Start sign-in for the specific OAuth assignment just reviewed.
-    ReviewedTarget:
+      - decisions
+      title: ReviewedBulk
+      description: Never infer selected identities or hashes from filters at write
+        time.
+    ReviewedInvitationCreate:
       properties:
         email:
           type: string
@@ -99318,6 +99567,51 @@ components:
       - survivor
       title: ReviewedResolution
       description: Keep direction explicit even if the pair was displayed in reverse.
+    ReviewedRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        priority:
+          type: integer
+          title: Priority
+        action:
+          type: string
+          title: Action
+        condition_expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Condition Expression
+        condition_type:
+          type: string
+          title: Condition Type
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        approval_workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Workflow Id
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - priority
+      - action
+      - condition_expression
+      - condition_type
+      - is_enabled
+      title: ReviewedRule
+      description: The rule or insertion anchor seen in the editor's tool inventory.
     ReviewedSelection:
       properties:
         selection:
@@ -99332,6 +99626,92 @@ components:
       - digest
       title: ReviewedSelection
       description: The selector and the digest displayed at review.
+    ReviewedServiceStart:
+      properties:
+        expected_assignment_id:
+          type: string
+          format: uuid
+          title: Expected Assignment Id
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+      additionalProperties: false
+      type: object
+      required:
+      - expected_assignment_id
+      - expected_grant_revision
+      title: ReviewedServiceStart
+      description: Start sign-in for the specific OAuth assignment just reviewed.
+    ReviewedTarget:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Server Id
+        config_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Config Id
+        rule:
+          anyOf:
+          - $ref: '#/components/schemas/ReviewedRule'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: ReviewedTarget
+      description: Identity behind one name-based policy operation.
+    ReviewedText:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        revision:
+          type: string
+          format: date-time
+          title: Revision
+        title:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Title
+        description:
+          type: string
+          title: Description
+      type: object
+      required:
+      - id
+      - revision
+      - title
+      - description
+      title: ReviewedText
+      description: Issue identity and version shown at confirmation.
+    ReviewedWording:
+      properties:
+        revision:
+          type: string
+          format: date-time
+          title: Revision
+        title:
+          type: string
+          maxLength: 255
+          minLength: 1
+          title: Title
+        description:
+          type: string
+          title: Description
+      type: object
+      required:
+      - revision
+      - title
+      - description
+      title: ReviewedWording
+      description: An explicitly reviewed edit, bound to the text it replaces.
     ReviewerAttempt:
       properties:
         id:
@@ -99935,6 +100315,10 @@ components:
             type: string
           type: array
           title: Fields
+        propose_only:
+          type: boolean
+          title: Propose Only
+          default: false
         href:
           type: string
           title: Href
@@ -99944,6 +100328,62 @@ components:
       - href
       title: RuleDraft
       description: Match fields for a new rule. Names only, never values.
+    RuleOperation:
+      properties:
+        op:
+          type: string
+          enum:
+          - add
+          - replace
+          - remove
+          - set_default
+          title: Op
+        server:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Server
+        tool:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Tool
+        tool_set:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+          title: Tool Set
+          description: Tool set slug. Use the upstream tool name.
+        index:
+          anyOf:
+          - type: integer
+            minimum: 0.0
+          - type: 'null'
+          title: Index
+          description: Zero-based condition index. Add appends by default.
+        rule:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Rule
+          description: Tool condition (expression, action) or set rule (decision).
+        defaults:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Defaults
+      additionalProperties: false
+      type: object
+      required:
+      - op
+      title: RuleOperation
+      description: Target an exposed tool, all tools of a named server, or an exact
+        set rule.
     RuleSuggestions:
       properties:
         code_presets:
@@ -100317,6 +100757,15 @@ components:
           type: boolean
           title: Can Retry
           default: false
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
         can_stop:
           type: boolean
           title: Can Stop
@@ -100549,6 +100998,16 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_is_partial:
+          type: boolean
+          title: Cost Is Partial
+          description: The estimated subtotal excludes unpriced requests.
+          default: false
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -100707,6 +101166,20 @@ components:
           type: boolean
           title: Can Retry
           default: false
+        retry_kind:
+          anyOf:
+          - type: string
+            enum:
+            - ordinary
+            - manual_repair
+            - blocked
+          - type: 'null'
+          title: Retry Kind
+        repair_stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Repair Stop Reason
       type: object
       required:
       - id
@@ -102898,6 +103371,15 @@ components:
             - global
           - type: 'null'
           title: Ws Override Source
+        rate_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rate Source
+        unpriced:
+          type: boolean
+          title: Unpriced
+          default: false
         excerpt:
           type: string
           title: Excerpt
@@ -104268,6 +104750,11 @@ components:
           type: integer
           title: Unpriced Request Count
           default: 0
+        subscription_request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Subscription Request Count
         zero_priced_request_count:
           anyOf:
           - type: integer
@@ -113703,6 +114190,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
@@ -114399,7 +114887,8 @@ components:
       additionalProperties: false
       type: object
       title: ViewFilters
-      description: Finite filters only. No user-authored strings or identifiers.
+      description: Structured selections only. Never persist search text, cursors
+        or rows.
     WebhookCatalogue:
       properties:
         version:

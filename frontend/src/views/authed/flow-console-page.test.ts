@@ -89,7 +89,7 @@ describe('flow console page helpers', () => {
 
   it('states the range of cases with the server total only', () => {
     expect(casesRangeText(0, 25, 1412)).to.equal('1–25 of 1,412');
-    expect(casesRangeText(1, 3, null)).to.equal('26–28');
+    expect(casesRangeText(1, 3, null)).to.equal('51–53');
     expect(casesRangeText(0, 0, 0)).to.equal('No cases');
   });
 

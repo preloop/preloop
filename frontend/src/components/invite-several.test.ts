@@ -1,8 +1,34 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { invalidateApiCaches } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import type { InvitePerson } from './invite-person';
 import { InviteSeveral, MAX_ADDRESSES, parseAddresses } from './invite-several';
 import './invite-several';
+
+const permissions = [
+  'invite_users',
+  'view_users',
+  'view_teams',
+  'manage_billing',
+];
+const profile = { id: 'm', person_id: 'p', account_id: 'a', permissions };
+
+function beginSession(): void {
+  localStorage.setItem('accessToken', 'local');
+  setConsoleSession({
+    enabled: true,
+    permissions,
+    cache: new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'm',
+      account: 'a',
+      scope: 'account',
+      accessRevision: 'one',
+    }),
+  });
+}
 
 const roles = [
   {
@@ -41,7 +67,9 @@ function stubApi(
         email_sent: true,
       },
       201
-    )
+    ),
+  readProfile: () => Response | Promise<Response> = () => json(profile),
+  checkout?: (request: RequestInit) => Response
 ) {
   const posts: { email: string; role_ids?: string[]; team_ids?: string[] }[] =
     [];
@@ -145,6 +173,8 @@ describe('invite-several', () => {
   beforeEach(beginSession);
   afterEach(() => {
     sinon.restore();
+    setConsoleSession(null);
+    invalidateApiCaches();
     localStorage.removeItem('accessToken');
   });
 

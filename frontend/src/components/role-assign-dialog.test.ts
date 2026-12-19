@@ -181,6 +181,35 @@ describe('role-assign-dialog', () => {
     await waitUntil(() => text(el).includes('Roles saved for Jane Doe.'));
   });
 
+  for (const failedRead of ['/features', '/roles', '/users/u1/roles']) {
+    it(`requires a successful read of ${failedRead} before editing roles`, async () => {
+      session(['assign_roles']);
+      const calls = server();
+      const fetch = window.fetch as sinon.SinonStub;
+      const attempt = ['/features', '/roles', '/users/u1/roles'].indexOf(
+        failedRead
+      );
+      fetch.onCall(attempt).resolves(new Response(null, { status: 503 }));
+      const el = await fixture<RoleAssignDialog>(
+        html`<role-assign-dialog
+          .subject=${{ kind: 'user', id: 'u1', name: 'Member' }}
+        ></role-assign-dialog>`
+      );
+      await waitUntil(
+        () =>
+          el.shadowRoot!.querySelector('[role=alert]') ||
+          text(el).includes('Preloop Enterprise')
+      );
+      expect(text(el)).not.to.contain('Preloop Enterprise');
+      expect(el.shadowRoot!.querySelectorAll('sl-checkbox').length).to.equal(0);
+      expect(Boolean(button(el, 'Save roles'))).to.be.false;
+      button(el, 'Try again').click();
+      await waitUntil(() => el.shadowRoot!.querySelector('sl-checkbox'));
+      expect(box(el, 'Member (Executor)').checked).to.equal(true);
+      expect(calls.every((c) => c.startsWith('GET'))).to.be.true;
+    });
+  }
+
   it('asks again before removing a role', async () => {
     session(['assign_roles']);
     const calls = server();
@@ -201,6 +230,37 @@ describe('role-assign-dialog', () => {
     expect(confirm.getAttribute('variant')).to.equal('danger');
     confirm.click();
     await waitUntil(() => calls.includes('DELETE /users/u1/roles/r2'));
+  });
+
+  it('stops before the next change when the membership changes during save', async () => {
+    session(['assign_roles']);
+    const calls = server();
+    const el = await fixture<RoleAssignDialog>(
+      html`<role-assign-dialog
+        .subject=${{ kind: 'user', id: 'u1', name: 'Member' }}
+      ></role-assign-dialog>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('sl-checkbox'));
+    for (const title of ['Admin', 'Member (Executor)']) {
+      const field = box(el, title);
+      field.checked = !field.checked;
+      field.dispatchEvent(new Event('sl-change'));
+    }
+    await el.updateComplete;
+    button(el, 'Save roles').click();
+    await el.updateComplete;
+    expect(button(el, 'Remove and save')).to.exist;
+    const writes: string[] = [];
+    (window.fetch as sinon.SinonStub).callsFake(async (_url, init) => {
+      if (init?.method === 'POST' || init?.method === 'DELETE')
+        writes.push(init.method);
+      if (init?.method === 'POST') setConsoleSession(null);
+      return Response.json([]);
+    });
+    await el['save']();
+    await el.updateComplete;
+    expect(writes).to.deep.equal(['POST']);
+    expect(calls.filter((c) => c.startsWith('DELETE'))).to.be.empty;
   });
 
   it('uses the team endpoints and the team permission', async () => {

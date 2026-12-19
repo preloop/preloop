@@ -1,10 +1,11 @@
 import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
+import { pressConsoleLink } from '../../console-transition';
 import {
-  canReadCost,
-  executionPermissions,
-  visibleExecution,
-} from './execution-cost';
-import { hasPermission } from '../../permissions';
+  isNewConsole,
+  preparedConsoleFrame,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
+import { visibleExecution } from './execution-cost';
 import { consoleHref } from '../../console-route-aliases';
 import { hasPermission } from '../../permissions';
 import { currentConsoleSession } from '../../console-session';
@@ -16,23 +17,26 @@ import { flowRuntimeLabel } from '../../utils/flow-runtime';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { REST_API_PREFIX } from '../../api-path';
 import { router } from '../../router';
-import {
-  consoleSessionReady,
-  currentConsoleSession,
-} from '../../console-session';
-import { subscribeConsolePreferences } from '../../utils/console-preferences';
 import {
   ApiError,
   AuthedElement,
+  fetchWithAuth,
+  type UserProfile,
   getAccountOrganization,
   getFlowExecutionsPage,
   getAllFlowSummaries,
+  getUserProfile,
+  hasConsoleIdentity,
   onApiCachesInvalidated,
   sendCommandToExecution,
 } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
-import { confirmStopExecution } from '../../actions/flow-execution-actions';
+import {
+  confirmStopExecution,
+  isManualRepair,
+} from '../../actions/flow-execution-actions';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -130,11 +134,15 @@ interface FlowExecution {
   token_usage?: GatewayTokenUsage | null;
   estimated_cost?: number | null;
   cost_withheld?: boolean;
+  cost_is_partial?: boolean;
+  cost_priced_at?: string | null;
   /**
    * Publishing execution this repair resumes. Absent on a first publication.
    * Distinct from parent_execution_id (delegation tree).
    */
   resume_of?: string | null;
+  retry_kind?:
+    import('../../actions/flow-execution-actions').ExecutionRetryKind | null;
   repair_stop_reason?: string | null;
   park_resume_of?: string | null;
   /**
@@ -583,6 +591,8 @@ export class FlowExecutionsView extends AuthedElement {
       agent_type?: string;
       ai_model_name?: string | null;
       ci_only?: boolean;
+      is_enabled?: boolean;
+      retired_at?: string | null;
     }
   >();
 
@@ -658,35 +668,103 @@ export class FlowExecutionsView extends AuthedElement {
 
   /** Shared by the catalogue, pool and prompts across ordinary page reads. */
   private access = new AbortController();
+  @state() private retrying?: FlowExecution;
   private retryAllowed = () => false;
-  @state() private retryPending = false;
-  private unbindScope?: () => void;
   private unbindApi?: () => void;
-  private unbindPreferences?: () => void;
+  private viewer?: { id: string; account_id: string };
+
+  /** Set before connection by the frame; the new console mounts grouped Runs. */
+  consoleSession?: FlowListSession;
+  @state() private grouped?: FlowListSession;
+  @state() private classicPermissions?: string[] | null;
+  private listPath = '';
+  private accessGeneration = 0;
+  private unbindAccess?: () => void;
+
+  private get canViewFlows(): boolean {
+    return (
+      this.classicPermissions !== undefined &&
+      !this.consoleSession?.cache.disposed &&
+      hasPermission(this.classicPermissions, 'view_flows')
+    );
+  }
+
+  private get canViewCost(): boolean {
+    return (
+      this.canViewFlows &&
+      hasPermission(this.classicPermissions, 'view_cost') &&
+      !this.executions.some((row) => row.cost_withheld)
+    );
+  }
+
+  protected willUpdate(): void {
+    // The shell replaces the cache whenever access changes. Recreate the
+    // grouped page so no visited rows or sort state cross that boundary.
+    if (!this.consoleSession?.cache.disposed) return;
+    const session = currentConsoleSession();
+    if (session?.enabled && this.grouped) {
+      this.consoleSession = this.grouped = session;
+    } else if (
+      !this.grouped &&
+      session &&
+      !session.enabled &&
+      session.cache.scope.account === this.consoleSession.cache.scope.account &&
+      session.cache.scope.effectivePerson ===
+        this.consoleSession.cache.scope.effectivePerson &&
+      session.cache.scope.person === this.consoleSession.cache.scope.person
+    ) {
+      this.startClassic(session);
+    }
+  }
 
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
-    this.unbindApi = onApiCachesInvalidated((reason) => {
-      // Renewal can happen inside the page request that is about to resume.
-      if (reason !== 'refresh') this.scopeChanged();
-    });
-    this.unbindPreferences = subscribeConsolePreferences((reason) => {
-      if (reason === 'revoked') this.scopeChanged();
-    });
-    const generation = this.requestGeneration;
-    const session = await consoleSessionReady();
-    if (!this.isConnected || generation !== this.requestGeneration) return;
-    const permissions = session
-      ? session.permissions
-      : await executionPermissions();
-    if (!this.isConnected || generation !== this.requestGeneration) return;
-    if (
-      session?.cache !== currentConsoleSession()?.cache ||
-      !hasPermission(permissions, 'view_flows')
-    ) {
-      this.scopeChanged();
+    this.listPath = location.pathname;
+    const generation = ++this.accessGeneration;
+    // Wait for the frame's choice on a cold load, as the Flows list does.
+    const session = this.consoleSession ?? (await resolvedFlowListSession());
+    if (!this.isConnected || generation !== this.accessGeneration) return;
+    if (session?.enabled) {
+      this.consoleSession = this.grouped = session;
       return;
     }
+    this.unbindApi = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh') this.scopeChanged();
+    });
+    if (session) {
+      this.startClassic(session);
+      return;
+    }
+
+    // Classic can have a verified membership without a preference scope.
+    // Never turn a missing profile into the explicit null used by OSS.
+    this.unbindAccess = subscribeConsolePreferences((change) => {
+      if (change === 'reset') this.scopeChanged();
+    });
+    const frame = preparedConsoleFrame();
+    const user = frame
+      ? frame.profile
+      : await getUserProfile().catch(() => null);
+    if (!this.isConnected || generation !== this.accessGeneration) return;
+    if (hasConsoleIdentity(user))
+      this.viewer = { id: user.id, account_id: user.account_id };
+    this.classicPermissions =
+      hasConsoleIdentity(user) && !user.enroll_only ? user.permissions : [];
+    this.startClassic();
+  }
+
+  private startClassic(session?: FlowListSession): void {
+    if (session) {
+      this.consoleSession = session;
+      this.classicPermissions = session.permissions;
+      this.viewer = {
+        id: session.cache.scope.effectivePerson,
+        account_id: session.cache.scope.account,
+      };
+      this.unbindAccess = session.cache.onDispose(this.scopeChanged);
+    }
+    if (!this.canViewFlows) return;
+    this.retryAllowed = bindRetryAccess(this.classicPermissions);
     this.applyQueryParams();
     if (this.access.signal.aborted) this.access = new AbortController();
     this.connectWebSocket();
@@ -695,15 +773,52 @@ export class FlowExecutionsView extends AuthedElement {
   }
 
   private readonly scopeChanged = (): void => {
-    this.unbindScope?.();
-    this.unbindScope = undefined;
-    this.clearList();
+    this.clearClassic();
     this.flowIdFilter = null;
     this.searchQuery = '';
     clearFlowExecutionFilters();
     this.writeFiltersToUrl();
-    this.loadError = 'Your access changed.';
   };
+
+  /** A refused list may only recover after a fresh check of the same viewer. */
+  private async verifyRetry(signal: AbortSignal): Promise<boolean> {
+    const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me', {
+      cache: 'no-store',
+      signal,
+    });
+    if (!response.ok)
+      throw new ApiError('Could not verify access.', response.status);
+    const user: UserProfile = await response.json();
+    if (signal.aborted) return false;
+    if (
+      !hasConsoleIdentity(user) ||
+      user.enroll_only ||
+      user.id !== this.viewer?.id ||
+      user.account_id !== this.viewer.account_id
+    ) {
+      this.scopeChanged();
+      return false;
+    }
+    const session = this.consoleSession;
+    if (
+      !hasPermission(user.permissions, 'view_flows') ||
+      (session &&
+        (session.cache.disposed ||
+          !hasPermission(session.permissions, 'view_flows')))
+    ) {
+      this.loadError = 'You cannot see runs in this scope.';
+      return false;
+    }
+    // A cached frame cannot restore permissions that the fresh profile lost.
+    this.classicPermissions =
+      !session || session.permissions === null
+        ? user.permissions
+        : session.permissions.filter((permission) =>
+            hasPermission(user.permissions, permission)
+          );
+    this.retryAllowed = bindRetryAccess(this.classicPermissions);
+    return true;
+  }
 
   /** `?status=FAILED&flow_id=<id>` preselects the filters on entry. */
   private applyQueryParams(): void {
@@ -817,6 +932,8 @@ export class FlowExecutionsView extends AuthedElement {
 
   /** Mirror the filters into the URL the way the flow select already did. */
   private writeFiltersToUrl(): void {
+    // A refusal or scope reset can arrive between navigation and disconnect.
+    if (!this.isConnected || location.pathname !== this.listPath) return;
     const filters = this.currentFilters();
     const url = new URL(window.location.href);
     url.searchParams.delete('flow');
@@ -897,6 +1014,8 @@ export class FlowExecutionsView extends AuthedElement {
             agent_type: flow.agent_type,
             ai_model_name: flow.ai_model_name,
             ci_only: flow.ci_only,
+            is_enabled: flow.is_enabled,
+            retired_at: flow.retired_at,
           },
         ])
       );
@@ -942,9 +1061,16 @@ export class FlowExecutionsView extends AuthedElement {
    * The error is caught, shown, and retryable instead.
    */
   async loadExecutions(): Promise<void> {
-    if (!this.isConnected) return;
-    const session = currentConsoleSession();
-    this.unbindScope ??= session?.cache.onDispose(this.scopeChanged);
+    if (
+      !this.isConnected ||
+      this.grouped ||
+      (!this.canViewFlows && !this.loadError)
+    )
+      return;
+    if (!localStorage.getItem('accessToken')) {
+      this.scopeChanged();
+      return;
+    }
     const generation = ++this.requestGeneration;
     this.executionsAbort?.abort();
     const controller = new AbortController();
@@ -954,11 +1080,12 @@ export class FlowExecutionsView extends AuthedElement {
     window.clearTimeout(this.liveRefreshTimer);
     this.liveRefreshTimer = undefined;
     try {
-      if (!hasPermission(session?.permissions, 'view_flows')) {
-        this.scopeChanged();
+      if (
+        this.access.signal.aborted &&
+        !(await this.verifyRetry(controller.signal))
+      )
         return;
-      }
-      const permissions = executionPermissions();
+      if (!this.canViewFlows || generation !== this.requestGeneration) return;
       const page = await getFlowExecutionsPage({
         limit: this.pageSize + 1,
         skip: (this.currentPage - 1) * this.pageSize,
@@ -969,17 +1096,11 @@ export class FlowExecutionsView extends AuthedElement {
         startedAfter: this.startedAfter,
         signal: controller.signal,
       });
-      const resolved = await permissions;
-      if (generation !== this.requestGeneration) return;
-      if (
-        session?.cache !== currentConsoleSession()?.cache ||
-        !hasPermission(resolved, 'view_flows')
-      ) {
-        this.scopeChanged();
-        return;
-      }
-      const allowed = canReadCost(resolved);
-      this.retryAllowed = bindRetryAccess(resolved);
+      if (generation !== this.requestGeneration || !this.canViewFlows) return;
+      const allowed =
+        hasPermission(this.classicPermissions, 'view_cost') &&
+        !page.rows.some((row) => row.cost_withheld);
+      if (!allowed) this.clearUsageSort();
       if (this.access.signal.aborted) {
         this.access = new AbortController();
         this.connectWebSocket();
@@ -1015,13 +1136,12 @@ export class FlowExecutionsView extends AuthedElement {
       this.syncDurationTicker();
     } catch (error) {
       if (generation !== this.requestGeneration) return;
-      // The client redirects before returning an HTTP response if signed out.
       if (!localStorage.getItem('accessToken')) {
         this.scopeChanged();
         return;
       }
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
-        this.clearList();
+        this.clearClassic(false);
         this.writeFiltersToUrl();
         this.loadError =
           error.status === 401
@@ -1317,9 +1437,16 @@ export class FlowExecutionsView extends AuthedElement {
         numeric: true,
         sort: 'number',
         value: (row) => row.estimated_cost ?? null,
-        cellTitle: (row) =>
-          row.cost_withheld ? 'Spend is restricted' : undefined,
-        cell: (row) => formatEstimatedCost(row.estimated_cost),
+        cell: (row) => {
+          if (
+            row.estimated_cost === 0 &&
+            row.cost_priced_at &&
+            !row.cost_is_partial
+          )
+            return '$0.00';
+          const amount = formatEstimatedCost(row.estimated_cost);
+          return row.cost_is_partial ? amount + ' (partial)' : amount;
+        },
       },
     ];
   }
@@ -1370,6 +1497,14 @@ export class FlowExecutionsView extends AuthedElement {
     });
   }
 
+  private clearUsageSort(): void {
+    this.table.setSorting(
+      this.table.sorting.filter(
+        ({ id }) => id !== 'cost' && !id.startsWith('tokens')
+      )
+    );
+  }
+
   handleWebSocketMessage(message: any) {
     // Handle status updates
     if (message.type === 'status_update' && message.execution_id) {
@@ -1378,6 +1513,23 @@ export class FlowExecutionsView extends AuthedElement {
       );
 
       if (executionIndex >= 0) {
+        const row = this.executions[executionIndex]!;
+        if (
+          !message.payload ||
+          (message.flow_id && message.flow_id !== row.flow_id) ||
+          (message.payload?.flow_id &&
+            message.payload.flow_id !== row.flow_id) ||
+          (message.payload?.execution_id &&
+            message.payload.execution_id !== row.id)
+        )
+          return;
+        if (message.payload.cost_withheld) {
+          this.clearUsageSort();
+          this.executions = this.executions.map((item) =>
+            visibleExecution(item, false)
+          );
+        }
+        if (!message.payload.status) return;
         // Update existing execution
         const updated = [...this.executions];
         updated[executionIndex] = {
@@ -1409,15 +1561,19 @@ export class FlowExecutionsView extends AuthedElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.unbindApi?.();
-    this.unbindPreferences?.();
-    this.unbindScope?.();
-    this.unbindScope = undefined;
-    this.clearList();
-    this.loadError = null;
+    this.clearClassic();
+    this.consoleSession = this.grouped = undefined;
   }
 
-  /** Retire the page, its metadata and any work still tied to those rows. */
-  private clearList(): void {
+  private clearClassic(dispose = true): void {
+    if (dispose) {
+      this.unbindAccess?.();
+      this.unbindAccess = undefined;
+      this.viewer = undefined;
+    }
+    this.accessGeneration++;
+    this.classicPermissions = [];
+    this.loadError = null;
     this.access.abort();
     this.executions = [];
     this.table.data = [];
@@ -1427,6 +1583,7 @@ export class FlowExecutionsView extends AuthedElement {
     this.accountDefaultPool = null;
     this.flowOptions = [];
     this.flowMap.clear();
+    this.retrying = undefined;
     this.totalCount = null;
     this.currentPage = 1;
     this.hasNextPage = false;
@@ -1542,15 +1699,18 @@ export class FlowExecutionsView extends AuthedElement {
   private getRowActions(execution: FlowExecution): ResourceAction[] {
     return actionsFor('flow-execution', execution, {
       includeOpen: true,
+      permissions: this.classicPermissions,
       canExecute: this.retryAllowed(),
       missingFlow: !this.flowMap.has(execution.flow_id),
-      busy: this.retryPending,
+      busy: !!this.retrying,
       readOnlyReview: this.flowMap.get(execution.flow_id)?.ci_only,
       // From the list, the run's own transcript is the conversation, one page
       // closer than the sessions list.
       sessionHref: () => `${this.executionUrl(execution)}?tab=transcript`,
       onCancel: () => void this.cancelExecution(execution),
-      onRetry: () => void this.retryExecution(execution),
+      onRetry: this.retryAllowedForFlow(execution)
+        ? () => void this.retryExecution(execution)
+        : undefined,
     });
   }
 
@@ -1562,11 +1722,12 @@ export class FlowExecutionsView extends AuthedElement {
     if (!this.executions.includes(execution)) return;
     const { signal } = this.access;
     const confirmed = await confirmStopExecution(execution, signal);
-    if (!confirmed || signal.aborted) return;
+    if (!confirmed || signal.aborted || !this.executions.includes(execution))
+      return;
 
     try {
       await sendCommandToExecution(execution.id, 'stop');
-      if (signal.aborted) return;
+      if (signal.aborted || !this.executions.includes(execution)) return;
       // Say so at once: a run stopped before it was ever dispatched has no
       // runtime to publish a status update, so waiting for one leaves the row
       // reading PENDING until a reload.
@@ -1582,33 +1743,42 @@ export class FlowExecutionsView extends AuthedElement {
     }
   }
 
+  private retryAllowedForFlow(run: FlowExecution): boolean {
+    const flow = this.flowMap.get(run.flow_id);
+    return (
+      !flow?.retired_at && (!isManualRepair(run) || flow?.is_enabled !== false)
+    );
+  }
+
   private async retryExecution(execution: FlowExecution): Promise<void> {
-    if (this.retryPending) return;
     const { signal } = this.access;
     const flow = this.flowMap.get(execution.flow_id);
     const allowed = this.retryAllowed;
-    this.retryPending = true;
+    if (!flow || this.retrying) return;
+    this.retrying = execution;
     try {
-      await retryDisplayedRun(
-        execution,
-        flow,
+      await retryDisplayedRun(execution, flow, {
         signal,
-        () =>
+        current: () =>
           this.isConnected &&
+          location.pathname === this.listPath &&
+          this.canViewFlows &&
+          this.retryAllowed === allowed &&
+          allowed() &&
           this.executions.includes(execution) &&
           this.flowMap.get(execution.flow_id) === flow &&
-          allowed(),
-        () => !!flow?.ci_only,
-        (id) => {
+          this.retryAllowedForFlow(execution),
+        readOnly: () => !!flow.ci_only,
+        open: (id) => {
           window.location.href = router.urlForPath(
             consoleHref(`/console/flows/executions/${id}`)
           );
         },
-        (message) => this.showToast(message),
-        () => void this.loadExecutions()
-      );
+        fail: (message) => this.showToast(message),
+        refresh: () => void this.loadExecutions(),
+      });
     } finally {
-      this.retryPending = false;
+      if (this.retrying === execution) this.retrying = undefined;
     }
   }
 
@@ -1827,9 +1997,11 @@ export class FlowExecutionsView extends AuthedElement {
       return html`
         <view-header headerText="Flow executions" width="wide"></view-header>
         ${
-          this.classicPermissions === undefined
-            ? nothing
-            : html`<p role="alert">You cannot see runs in this scope.</p>`
+          this.loadError
+            ? this.renderLoadError()
+            : this.classicPermissions === undefined
+              ? nothing
+              : html`<p role="alert">You cannot see runs in this scope.</p>`
         }
       `;
     const showTable = !this.narrowViewport || this.mobileTableExpanded;

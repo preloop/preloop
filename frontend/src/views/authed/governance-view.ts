@@ -861,7 +861,7 @@ export class GovernanceView extends LitElement {
   }
   private findingList(rows: GovernanceFinding[], dismissed = false) {
     const filtered = rows.filter((row) =>
-      `${findingTitle(row.title)} ${row.rule_ref ?? ''} ${row.suggestion}`
+      `${row.title} ${row.rule_ref ?? ''} ${row.suggestion}`
         .toLowerCase()
         .includes(this.search.toLowerCase())
     );
@@ -900,7 +900,7 @@ export class GovernanceView extends LitElement {
                   <td>
                     <a
                       href=${consoleHref(`/console/governance/findings/${encodeURIComponent(row.id)}`)}
-                      >${findingTitle(row.title)}</a
+                      >${row.title}</a
                     >
                   </td>
                   <td title=${KIND_HELP[row.kind] ?? ''}>
@@ -951,7 +951,7 @@ export class GovernanceView extends LitElement {
             html`<article class="finding-card">
               <a
                 href=${consoleHref(`/console/governance/findings/${encodeURIComponent(row.id)}`)}
-                >${findingTitle(row.title)}</a
+                >${row.title}</a
               >
               <p>
                 ${humanize(row.kind)} · ${humanize(row.severity)} ·
@@ -1201,7 +1201,7 @@ export class GovernanceView extends LitElement {
   private detailView(row: GovernanceFinding) {
     const week = this.runs.find((run) => run.id === row.run_id);
     return html`<a href=${consoleHref('/console/governance')}>All findings</a>
-      <h2>${findingTitle(row.title)}</h2>
+      <h2>${row.title}</h2>
       ${week ? html`<p class="muted">Week of ${day(week.window_start)} to ${day(week.window_end)} (UTC)</p>` : nothing}
       <dl>
         <dt>Kind</dt>
@@ -1406,7 +1406,7 @@ export class GovernanceView extends LitElement {
                         </select></label
                       >
                       <span slot="count"
-                        >${!this.findings.length && this.selectedRun?.model_analysis_enabled !== false && (!this.selectedRun || this.selectedRun.sessions_summarized === 0) ? 'Not yet reviewed' : `${this.findings.filter((row) => `${findingTitle(row.title)} ${row.rule_ref ?? ''} ${row.suggestion}`.toLowerCase().includes(this.search.toLowerCase())).length} of ${this.findings.length} findings on this page`}${this.offset ? ` · starting at ${this.offset + 1}` : ''}</span
+                        >${!this.findings.length && this.selectedRun?.model_analysis_enabled !== false && (!this.selectedRun || this.selectedRun.sessions_summarized === 0) ? 'Not yet reviewed' : `${this.findings.filter((row) => `${row.title} ${row.rule_ref ?? ''} ${row.suggestion}`.toLowerCase().includes(this.search.toLowerCase())).length} of ${this.findings.length} findings on this page`}${this.offset ? ` · starting at ${this.offset + 1}` : ''}</span
                       >
                     </list-toolbar>
                     ${
@@ -1502,6 +1502,37 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
   private prices = false;
   private value = false;
   private runError = false;
+  private owners: Record<string, string> = {};
+  private ownerCursor: string | null = null;
+  private loadingOwners = false;
+  private ownerError = false;
+
+  private loadOwners = async (): Promise<void> => {
+    if (!this.active || this.loadingOwners) return;
+    this.loadingOwners = true;
+    this.changed();
+    try {
+      const cursor = this.ownerCursor
+        ? '&cursor=' + encodeURIComponent(this.ownerCursor)
+        : '';
+      const page = await recordRead<{
+        items: { id: string; name: string }[];
+        nextCursor: string | null;
+      }>(FINDINGS + '/owners?limit=50' + cursor);
+      if (!this.active) return;
+      this.owners = {
+        ...this.owners,
+        ...Object.fromEntries(page.items.map(({ id, name }) => [id, name])),
+      };
+      this.ownerCursor = page.nextCursor;
+      this.ownerError = false;
+    } catch {
+      this.ownerError = true;
+    } finally {
+      this.loadingOwners = false;
+      if (this.active) this.changed();
+    }
+  };
   private params = new URLSearchParams(location.search);
   constructor(
     host: LitElement,
@@ -1532,6 +1563,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
         'preloop.governance.view_mode'
       );
       void this.loadRuns();
+      void this.loadOwners();
     }
     void getFeatures()
       .then((response) => {
@@ -1711,7 +1743,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
                         ${e.spend ? this.spend(e.spend) : e.tool ? this.tool(e.tool) : nothing}
                         ${e.audit_event_id && this.can('view_audit_logs') ? html`<a href=${auditHref({ event: e.audit_event_id })}>Open event</a>` : nothing}
                         ${e.api_usage_id && this.can('view_cost') ? html`<a href=${'/console/spend/gateway?request=' + encodeURIComponent(e.api_usage_id)}>Gateway request</a>` : nothing}
-                        ${price && e.source ? html`<a href="/console/models">Fix price</a>` : nothing}
+                        ${price && e.source ? html`<a href=${e.ai_model_id ? '/console/models/' + encodeURIComponent(e.ai_model_id) + '?pricing=edit&back=' + encodeURIComponent(WEEKLY + '/findings/' + encodeURIComponent(row.id)) : '/console/models'}>Fix price</a>` : nothing}
                       </article>`
                   )
                 : html`<p>Evidence unavailable</p>`
@@ -1796,7 +1828,8 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
           ${filter('Kind', 'kind', { '': 'All kinds', anomaly: 'Anomalies', ...(policy ? { violation: 'Violations' } : {}), ...(cost ? { inefficiency: 'Inefficiencies' } : {}) })}
           ${filter('Week', 'run_id', { '': 'All weeks', ...Object.fromEntries(this.runs.map((r) => [r.id, day(r.window_start)])) })}
           ${filter('Severity', 'severity', { '': 'All severities', high: 'High', medium: 'Medium', low: 'Low' })}
-          ${filter('Owner', 'user_id', { '': 'All owners', ...Object.fromEntries((this.list?.pager?.rows ?? []).filter((r) => r.user_id).map((r) => [r.user_id, r.user_name ?? 'Member'])) })}
+          ${filter('Owner', 'user_id', { '': 'All owners', ...this.owners })}
+          ${this.ownerCursor || this.ownerError ? html`<button ?disabled=${this.loadingOwners} @click=${this.loadOwners}>${this.ownerError ? 'Retry owners' : 'More owners'}</button>` : nothing}
           ${filter('Sort', 'sort', { '': 'Newest first', oldest: 'Oldest first', title: 'Finding', severity: 'Severity' })}
         </div>
       </details>`;

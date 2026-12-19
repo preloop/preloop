@@ -1,16 +1,24 @@
 """Verify the forward repair on both sides of the console migration chain."""
 
+from types import ModuleType
+
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import String, inspect, text
 from sqlalchemy.orm import Session
 
-from preloop.models.alembic.versions import console_sign_in_repair as repair
+from preloop.models.alembic.versions import (
+    console_sign_in_forward,
+    console_sign_in_repair,
+)
 
 
+@pytest.mark.parametrize("repair", [console_sign_in_repair, console_sign_in_forward])
 @pytest.mark.parametrize("existing", [False, True])
-def test_sign_in_repair_preserves_grants(db_session: Session, existing: bool) -> None:
+def test_sign_in_repair_preserves_grants(
+    db_session: Session, existing: bool, repair: ModuleType
+) -> None:
     """Check only the active schema and leave existing diagnostics in place."""
     db_session.execute(text("CREATE SCHEMA sign_in_repair"))
     db_session.execute(text("SET LOCAL search_path TO sign_in_repair, public"))

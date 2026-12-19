@@ -1040,8 +1040,10 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
             connections.member_metadata(db, server, user_id)["sign_in_error"]
             == "expired"
         )
+        user = crud.crud_user.get(db, id=user_id)
+        assert user is not None
         assert (
-            connections.member_states(db, [server], user_id)[server.id].sign_in_error
+            connections.member_states(db, user, [server.id])[server.id].sign_in_error
             == "expired"
         )
         assigned = connections.assignments(db, server, api_key_id=key.id)[0]
@@ -1331,6 +1333,9 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
                     service_id=row.id,
                     assignment_id=snapshot.assignment_id,
                 )
+        elif change == "scope":
+            crud.crud_api_key.update(db, db_obj=key, obj_in={"scopes": ["mcp:read"]})
+            assert connections.service_assignment_id(db, server, row) is None
         elif change == "visibility":
             monkeypatch.setattr(
                 "preloop.plugins.account_hooks.filter_viewable", lambda *_: []

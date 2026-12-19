@@ -1,6 +1,5 @@
 """Project permitted destinations before asking which of them have content."""
 
-from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
@@ -14,8 +13,10 @@ from preloop.api.endpoints.features import policies_console_enabled
 from preloop.models import models
 from preloop.models.crud import (
     console_navigation,
+    console_outcome,
     console_preference,
-    crud_approval_request,
+    console_search,
+    tool_sets,
 )
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
@@ -93,8 +94,8 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
     add(
         "people",
         "grants",
-        # The grants list is served to people who may manage users.
-        features.get("account_hierarchy") is True and can("manage_users"),
+        (users and (can("manage_account") or can("view_users")))
+        or (features.get("account_hierarchy") is True and can("manage_users")),
     )
     add(
         "devices",
@@ -164,38 +165,43 @@ def read_navigation(
     )
 
 
-class WaitingCount(BaseModel):
-    """Pending decisions in the effective member's Inbox."""
+class ConsoleNameQuery(BaseModel):
+    """Keep typed words in the request body and bind them to the active scope."""
 
-    scope: str
-    count: int
-    next_expiry: datetime | None
+    scope: str = Field(min_length=64, max_length=64)
+    query: str = Field(min_length=1, max_length=256)
+    kinds: set[console_search.Kind] = Field(
+        default_factory=lambda: set[console_search.Kind](
+            ("agent", "flow", "server", "model", "person")
+        )
+    )
 
 
-@router.get("/inbox/count")
-def read_waiting_count(
-    request: Request,
+@router.post("/search")
+def search_names(
+    query: ConsoleNameQuery,
     user: models.User = Depends(get_current_active_user),
     operator: UUID | None = Depends(operator_id),
     db: Session = Depends(get_db_session),
-) -> WaitingCount:
-    """Count the pending Inbox preview independently of its first page."""
-    from preloop.api.endpoints.approval_requests import (
-        check_global_approval_permission,
-        consent_viewer,
-    )
-
-    check_global_approval_permission(
-        "view_approvals", current_user=user, db=db, request=request
-    )
-    count, expiry = crud_approval_request.waiting_count(
-        db,
-        user=user,
-        viewer_id=consent_viewer(user),
-        now=datetime.now(UTC).replace(tzinfo=None),
-    )
-    return WaitingCount(
-        scope=console_preference.scope_key(user, operator),
-        count=count,
-        next_expiry=expiry.replace(tzinfo=UTC) if expiry else None,
-    )
+) -> list[console_search.NameMatch]:
+    """Read only permitted names in the effective membership's current account."""
+    if query.scope != console_preference.scope_key(user, operator):
+        raise HTTPException(403, "The active account changed.")
+    children = permitted_children(db, user)
+    kinds: set[console_search.Kind] = set()
+    if "agents" in children.get("agents", []):
+        kinds.add("agent")
+    if "flows" in children.get("flows", []):
+        kinds.add("flow")
+    if "models" in children.get("models", []):
+        kinds.add("model")
+    if "members" in children.get("people", []):
+        kinds.add("person")
+    if "tools" in children and "server" in query.kinds:
+        context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+        if (
+            members_have_full_access()
+            or "view_mcp_servers" in get_user_permissions(user, db)
+        ) and authorize(context, "view_mcp_servers").allowed:
+            kinds.add("server")
+    return console_search.find_names(db, user, query.kinds & kinds, query.query)

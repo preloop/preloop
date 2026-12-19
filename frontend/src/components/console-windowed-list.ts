@@ -36,6 +36,8 @@ export interface ConsoleRow {
   busy?: boolean;
   warm?: () => void;
   actions?: unknown;
+  /** A full-width compound row, with the same window and anchor handling. */
+  content?: unknown;
   /** Intercept plain clicks for in-place disclosure. Keep the link shareable. */
   activate?: () => void;
   annotation?: unknown;
@@ -368,6 +370,11 @@ export class ConsoleWindowedList<
     open: boolean,
     detailId: string
   ): unknown {
+    if (row.content !== undefined) {
+      return html`<td class="compound" colspan=${this.columns.length + 1}>
+        ${row.content}
+      </td>`;
+    }
     return html`
       <td class="name">
         <a
@@ -414,37 +421,7 @@ export class ConsoleWindowedList<
               ${row.detailFacts === false ? nothing : row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
               ${row.actions}
             </td>`
-          : html`<td class="name">
-                <a
-                  href=${row.href}
-                  @pointerenter=${row.warm ?? nothing}
-                  @focus=${row.warm ?? nothing}
-                  >${row.name}</a
-                >
-              </td>
-              ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}</td>`)}
-              <td class="action">
-                <button
-                  type="button"
-                  aria-expanded=${open}
-                  aria-controls=${ifDefined(open ? detailId : undefined)}
-                  aria-label=${'Actions and details for ' + row.name}
-                  @click=${() => {
-                    this.expanded = open ? undefined : row.id;
-                  }}
-                >
-                  •••
-                </button>
-              </td>
-              ${
-                open
-                  ? html`<td id=${detailId} class="details">
-                      <strong>${row.name}</strong>
-                      ${row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
-                      ${row.actions}
-                    </td>`
-                  : nothing
-              } `
+          : nothing
       }
     `;
   }
@@ -629,6 +606,9 @@ export class ConsoleWindowedList<
       }
       :host([compact]) .name {
         padding-block: 0;
+      }
+      tr:has(.action:nth-child(3)) {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 5rem;
       }
       .data:hover {
         background: var(--console-hover-tint);

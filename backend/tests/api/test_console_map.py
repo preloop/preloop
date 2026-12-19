@@ -344,6 +344,8 @@ def test_member_scope_and_person_filter(
     monkeypatch.setattr(map_api, "own_work_user_id", lambda *_: test_user.id)
     own = client.get(MAP).json()
     assert {n["id"] for n in kinds(own)["agent"]["nodes"]} == {f"agent:{mine.id}"}
+    assert client.get(MAP, params={"person": str(other.id)}).status_code == 403
+    assert client.get(MAP + "/edges", params={"ids": f"agent:{theirs.id}"}).json() == []
 
 
 def test_stale_scope_is_refused(client: TestClient) -> None:

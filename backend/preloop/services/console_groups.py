@@ -10,24 +10,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 from uuid import UUID
-
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy.orm import Session
 
 from preloop.api.auth.permissions import has_permission
 from preloop.models import crud, models
-from preloop.models.crud.flow_list import FlowListQuery
-
 from preloop.models.crud import crud_account, crud_flow_execution, crud_flow_runner
 from preloop.models.crud.flow import CRUDFlow
 from preloop.models.crud.flow_execution import (
-    RUN_GROUP_DIMENSIONS,
     RUN_FILTER_STATES,
+    RUN_GROUP_DIMENSIONS,
     RUN_OUTCOME_ORDER,
     RunGroupFilter,
 )
+from preloop.models.crud.flow_list import FlowListQuery
 from preloop.models.crud.flow_runner import ONLINE_HEARTBEAT_TTL, runner_labels
 from preloop.models.schemas.flow import flow_schedule_state
 from preloop.plugins.account_hooks import (
@@ -37,6 +33,8 @@ from preloop.plugins.account_hooks import (
     get_authorizer,
 )
 from preloop.services.member_scope import own_work_user_id
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.orm import Session
 
 crud_flow = CRUDFlow()
 
@@ -218,6 +216,7 @@ def flow_catalogue(
         triggers = _trigger_labels(db, user)
     return FlowListQuery(
         account_id=user.account_id,
+        owner_user_id=own_work_user_id(db, user),
         since=naive_utc(since)
         or datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=30),
         search=search,
@@ -255,15 +254,28 @@ class FlowEntry:
     run: Optional[Dict[str, Any]]
     trigger: str
     shared: bool
+    visible_runs: bool
 
 
-def flow_state(flow: Any, has_run: bool) -> FlowState:
+def visible_run_flow_ids(
+    rows: Sequence[Any], account_id: UUID, owner_user_id: UUID | None
+) -> list[UUID]:
+    """Return local definitions within the execution reader's creator scope."""
+    return [
+        row.id
+        for row in rows
+        if row.account_id == account_id
+        and (owner_user_id is None or row.created_by_user_id == owner_user_id)
+    ]
+
+
+def flow_state(flow: Any, has_run: bool | None) -> FlowState:
     """Match the catalogue state, using lifetime history even for short ranges."""
     if flow.retired_at is not None:
         return "retired"
     if not flow.is_enabled:
         return "paused"
-    if not flow.trigger_event_source and not has_run:
+    if not flow.trigger_event_source and has_run is False:
         return "draft"
     return "enabled"
 
@@ -324,6 +336,12 @@ def flow_entries(
     if get_authorizer() is not None:
         rows = filter_viewable(db, user, VISIBLE_FLOW, rows)
     total = sum(1 for row in rows if row.retired_at is None)
+    if not (
+        flow_filter.include_retired
+        or flow_filter.state == "retired"
+        or "retired" in flow_filter.status
+    ):
+        rows = [row for row in rows if row.retired_at is None]
     catalogue = flow_catalogue(
         db,
         user,
@@ -334,7 +352,7 @@ def flow_entries(
         [],
     )
     if catalogue:
-        matched = catalogue.matching_ids(db, visible=[row.id for row in rows])
+        matched = set(catalogue.matching_ids(db, visible=[row.id for row in rows]))
         rows = [row for row in rows if row.id in matched]
     trackers = (
         {
@@ -353,22 +371,26 @@ def flow_entries(
         presets = (
             _preset_names(db, user) if any(row.source_preset_id for row in rows) else {}
         )
-    runs = crud_flow_execution.flow_run_summary(
-        db,
-        flow_ids=[row.id for row in rows if row.account_id == user.account_id],
-        since=naive_utc(flow_filter.stats_since),
+    owner = catalogue.owner_user_id if catalogue else own_work_user_id(db, user)
+    flow_ids = visible_run_flow_ids(rows, user.account_id, owner)
+    visible = set(flow_ids)
+    runs = (
+        crud_flow_execution.flow_run_summary(
+            db, flow_ids=flow_ids, since=naive_utc(flow_filter.stats_since)
+        )
+        if flow_ids
+        else {}
     )
     entries: List[FlowEntry] = []
     for row in rows:
         shared = row.account_id != user.account_id
-        run = runs.get(str(row.id))
-        state = flow_state(row, run is not None)
-        if state == "retired" and not (
-            flow_filter.include_retired
-            or flow_filter.state == "retired"
-            or "retired" in flow_filter.status
+        visible_runs = row.id in visible
+        if not visible_runs and (
+            flow_filter.never_run is not None or flow_filter.last_run_before
         ):
             continue
+        run = runs.get(str(row.id)) if visible_runs else None
+        state = flow_state(row, run is not None if visible_runs else None)
         if flow_filter.state and state != flow_filter.state:
             continue
         # A share exposes catalogue metadata, not the owner's routing or runs.
@@ -376,8 +398,6 @@ def flow_entries(
         if shared:
             tracker = ("shared", "Shared", None)
             pool_key, pool_label = "shared", "Shared"
-            if flow_filter.never_run is not None or flow_filter.last_run_before:
-                continue
         else:
             tracker = _tracker_key(row, trackers)
             pool_key, pool_label = _pool_key(
@@ -416,6 +436,7 @@ def flow_entries(
                 run=run,
                 trigger=trigger_label(row, trackers),
                 shared=shared,
+                visible_runs=visible_runs,
             )
         )
     return entries, total
@@ -441,12 +462,14 @@ def flow_groups(entries: List[FlowEntry], by: str) -> List[Dict[str, Any]]:
                 "paused": 0,
                 "retired": 0,
                 "has_shared": False,
+                "has_unavailable_runs": False,
                 "latest_status": None,
                 "latest_run_at": None,
             },
         )
         group["flows"] += 1
         group["has_shared"] |= entry.shared
+        group["has_unavailable_runs"] |= not entry.visible_runs
         if by == "preset":
             triggers.setdefault(key, set()).add(entry.trigger)
         state = entry.keys["state"][0]
@@ -491,7 +514,9 @@ def flow_member(entry: FlowEntry) -> Dict[str, Any]:
             if run
             else None
         ),
-        "total_runs": int(run["total_runs"]) if run else 0,
+        "total_runs": int(run["total_runs"])
+        if run
+        else (0 if entry.visible_runs else None),
     }
 
 
@@ -514,7 +539,7 @@ class RunnerFilter:
 
 def runner_online(runner: Any) -> bool:
     """Connected with a fresh heartbeat."""
-    beat = runner.last_heartbeat
+    beat: datetime | None = runner.last_heartbeat
     if beat is None or runner.status not in ("online", "busy"):
         return False
     if beat.tzinfo is None:
@@ -548,9 +573,9 @@ def flows_by_pool(db: Session, account_id: Any) -> Dict[str, int]:
     default_pool = getattr(account, "default_runner_pool", None)
     counts: Dict[str, int] = {}
     for flow in crud_flow.grouping_rows(db, account_id=account_id):
-        if not flow.is_enabled or flow.retired_at is not None:
+        if flow.is_preset or not flow.is_enabled or flow.retired_at is not None:
             continue
-        key, _ = _pool_key(flow.runner_pool, default_pool)
+        key, _ = _pool_key(cast(str | None, flow.runner_pool), default_pool)
         counts[key] = counts.get(key, 0) + 1
     return counts
 
@@ -725,11 +750,11 @@ def flows_routed_to(
         and str(row.id) not in excluded_runner_ids
         and row.enrollment_source == "user"
     ]
-    result = []
+    result: list[dict[str, Any]] = []
     for flow in crud_flow.grouping_rows(db, account_id=runner.account_id):
         if flow.is_preset or not flow.is_enabled or flow.retired_at is not None:
             continue
-        pool, _ = _pool_key(flow.runner_pool, default_pool)
+        pool, _ = _pool_key(cast(str | None, flow.runner_pool), default_pool)
         if pool in ("auto", "server") or not runner_matches_pool(runner, pool):
             continue
         alternatives = sum(1 for row in others if runner_matches_pool(row, pool))

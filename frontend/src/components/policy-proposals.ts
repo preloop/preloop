@@ -31,35 +31,6 @@ import {
 import { confirmDialog, showToast } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
-interface Proposal {
-  kind: 'policy_change';
-  id: string;
-  proposer: Record<string, string>;
-  expires_at: string;
-  status: string;
-  summary: {
-    added: number;
-    changed: number;
-    removed: number;
-    loosens: boolean;
-  };
-  diff: {
-    changes: Array<{ path: string; old_value: unknown; new_value: unknown }>;
-  };
-  checks: {
-    schema: string;
-    examples: Array<{ label: string; before: string; after: string }>;
-    warnings: string[];
-  };
-  simulation: {
-    days: number;
-    sampled: number;
-    compared: number;
-    changed: number;
-  };
-}
-
-const endpoint = REST_API_PREFIX + '/policies/proposals';
 const unavailable = 'This policy proposal is unavailable.';
 const denied =
   'You cannot review policy changes here. An account admin can check your access.';
@@ -90,6 +61,10 @@ export function policyReviews(
 /** Policy reviews never participate in tool-call bulk actions. */
 @customElement('policy-proposals')
 export class PolicyProposals extends LitElement {
+  /** The attention inbox supplies one review and owns its refresh cycle. */
+  @property({ attribute: false }) proposal?: Proposal;
+  @property({ type: Boolean }) expanded = false;
+  @state() private finalStatus = '';
   @property({ attribute: false }) cache?: ConsoleReadCache;
   @property({ attribute: false }) focusId = new URLSearchParams(
     location.search

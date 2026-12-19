@@ -102,6 +102,9 @@ export function completeInventory(
 export function presetService(server: MCPServer): string {
   return JSON.stringify([
     server.id,
+    server.account_id,
+    server.owner_user_id,
+    server.grant_revision,
     server.name,
     server.url,
     server.updated_at,

@@ -295,6 +295,7 @@ def builtin_choices(user: models.User = Depends(admin)) -> list[dict[str, Any]]:
             is True,
         }
         for t in BUILTIN_TOOLS
+        if t["name"] != "get_approval_status"
     ]
 
 
@@ -473,7 +474,20 @@ def bind_principal(
 ) -> Response:
     """Assign a member, team or managed agent to a tool set."""
     with _translate_errors(db):
-        payload.check(db, user.account_id, kind, str(subject_id))
+        # Directory edits carry the prior binding (including an explicit null).
+        # The grant wizard instead supplies the access comparison revision.
+        if "previous" in payload.model_fields_set or payload.review is not None:
+            payload.check(db, user.account_id, kind, str(subject_id))
+        elif payload.revision is not None:
+            from preloop.models.crud import access_request
+
+            access_request.lock_account(db, user.account_id)
+            action = "assign" if payload.tool_set_id else "clear"
+            review = access_request.review(
+                db, user, kind, subject_id, action, payload.tool_set_id, lock=True
+            )
+            if review["revision"] != payload.revision:
+                raise ValueError("Access changed. Review the current limits again.")
         tool_sets.bind_principal(
             db, user.account_id, kind, subject_id, payload.tool_set_id
         )

@@ -76,18 +76,13 @@ def samples(
     pull: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]]]:
     """Return the runtime principal id for binding and safe sample results."""
-    from preloop.services.flow_runtime_token import flow_principal
-
-    raw_tools: Any = flow.allowed_mcp_tools
-    tools = tuple(
-        str(item.get("tool_name") or item.get("name"))
-        if isinstance(item, dict)
-        else str(item)
-        for item in (raw_tools or [])
+    account = crud_account.get(db, id=user.account_id)
+    subject = (
+        access.resolve_flow_subject(db, account, flow, future_clone=creating)
+        if account
+        else None
     )
-    scope = access.FlowScope(None if creating else str(flow.id), tools)
-    principal = flow_principal(db, crud_account.get(db, id=user.account_id))
-    owner = principal.id if principal else None
+    owner = subject.owner.id if subject else None
     repo = repository_name(project)
     rows = []
     for reason, tool, label in (
@@ -104,16 +99,16 @@ def samples(
         else:
             arguments["review_action"] = "comment"
         try:
-            if owner is None:
+            if subject is None:
                 raise access.PreviewNotFoundError("Flow owner unknown")
             preview = access.preview_access(
                 db,
                 account_id=user.account_id,
-                subject_kind="member",
-                subject_id=str(owner),
+                subject_kind="flow",
+                subject_id=str(subject.flow_id or ""),
                 tool_id=f"builtin/{tool}",
                 arguments=arguments,
-                flow_scope=scope,
+                flow=subject,
             )
         except access.PreviewNotFoundError:
             stage = access.Stage(

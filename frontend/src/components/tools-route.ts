@@ -128,7 +128,7 @@ export const serverColumns: ConsoleColumn[] = [
   { label: 'State', sort: 'status' },
   { label: 'No rule', sort: 'no_rule', numeric: true },
   { label: 'Tools', sort: 'tools', numeric: true },
-  { label: 'Sign-in', sort: 'mode' },
+  { label: 'Sign-in', sort: 'mode', wrap: true },
   { label: 'Last scan', sort: 'scan' },
 ];
 export const builtinColumns: ConsoleColumn[] = [
@@ -284,6 +284,19 @@ export const toolsLayout = css`
     min-width: 5.25rem;
     width: auto;
   }
+  /* Keep the same line breaks while the module and personal views load. */
+  .bar .pin-slot {
+    display: flex;
+    flex: 0 0 7rem;
+    min-height: var(--target);
+  }
+  @media (min-width: 768px) {
+    .bar:has(.pin-slot) :is(sl-input, .search-slot) {
+      flex: 1 1 12rem;
+      max-width: clamp(12rem, 22vw, 20rem);
+      min-width: 0;
+    }
+  }
   .count[data-kind='servers'] {
     min-width: 10rem;
   }
@@ -386,6 +399,11 @@ export const toolsLayout = css`
     }
     .bar .count {
       margin-left: 0;
+    }
+    .bar .pin-slot {
+      /* Include the button's inline padding in the gap between controls. */
+      flex-basis: 6.5rem;
+      margin-inline: calc(-1 * var(--sl-spacing-x-small));
     }
     .page:has(nav[aria-label='Rules']) header .actions {
       justify-content: flex-start;
@@ -913,6 +931,7 @@ export function toolsRoute(
                   ${rules || (inventory && detail !== 'rules') ? html`<span class="filter-slot"></span>` : nothing}
                   ${rules ? html`<sl-button class="phone" size="small" disabled>Filters</sl-button>` : nothing}
                   ${inventory ? html`<sl-button size="small" disabled>Filters</sl-button>` : nothing}
+                  ${inventory ? html`<span class="pin-slot"></span>` : nothing}
                   ${selected ? html`<a>Clear filters</a>` : nothing}
                   ${servers ? html`<span class="reserve"></span>` : nothing}
                   <span

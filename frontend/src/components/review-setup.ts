@@ -44,7 +44,6 @@ import {
   getUserProfile,
 } from '../api';
 import { consoleHref } from '../console-route-aliases';
-import { pageTitle } from '../utils/page-title';
 import { hookLabel } from '../utils/tracker-status';
 import { hasPermission } from '../permissions';
 import { pageTitle } from '../utils/page-title';
@@ -71,15 +70,6 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import type { AIModel } from '../types';
 
 export const REVIEW_SLUG = 'pull-request-reviewer';
-export const REVIEW_PERMISSIONS = [
-  'create_flows',
-  'view_flows',
-  'view_trackers',
-  'view_organizations',
-  'view_projects',
-  'view_ai_models',
-] as const;
-
 /** Providers in the order the mock gives them equal space. */
 export const REVIEW_PROVIDERS: Record<string, string> = {
   github: 'GitHub',
@@ -548,8 +538,10 @@ export class ReviewSetup extends LitElement {
   private searchTimer?: ReturnType<typeof setTimeout>;
   private canConnect = false;
   private canEdit = false;
+  private canViewCost = false;
   private models: AIModel[] = [];
   private modelReason = '';
+  private canAddModel = false;
   private key = '';
   private timer?: ReturnType<typeof setInterval>;
   private generation = 0;
@@ -669,6 +661,7 @@ export class ReviewSetup extends LitElement {
       if (generation !== this.generation) return;
       this.canConnect = hasPermission(user.permissions, 'create_trackers');
       this.canEdit = hasPermission(user.permissions, 'edit_flows');
+      this.canViewCost = hasPermission(user.permissions, 'view_cost');
       const missing = REVIEW_PERMISSIONS.filter(
         (key) => !hasPermission(user.permissions, key)
       );
@@ -679,6 +672,7 @@ export class ReviewSetup extends LitElement {
           '.';
         return;
       }
+      this.canAddModel = hasPermission(user.permissions, 'create_ai_models');
       this.key = 'review-setup:' + user.account_id + ':' + user.id;
       const scope = currentConsoleSession()?.cache.scope;
       if (scope) this.key += ':' + scope.person;
@@ -745,6 +739,7 @@ export class ReviewSetup extends LitElement {
       const trackerId = returned ? url.searchParams.get('trackerId') : null;
       const projectId = trackerId ? url.searchParams.get('project') : null;
       const tracker =
+        this.trackers.find((t) => t.id === trackerId)?.id ||
         this.trackers.find((t) => t.id === saved.tracker)?.id ||
         this.trackers[0]?.id ||
         '';
@@ -794,7 +789,7 @@ export class ReviewSetup extends LitElement {
         ...this.draft,
         projects: returnedProject
           ? [returnedProject.id]
-          : !projectId &&
+          : !trackerId &&
               saved.tracker === tracker &&
               Array.isArray(saved.projects)
             ? saved.projects
@@ -802,7 +797,7 @@ export class ReviewSetup extends LitElement {
       };
       if (projectId && !returnedProject)
         this.error =
-          'That repository is outside this tracker or your access. Choose a repository.';
+          'That project is unavailable or outside this tracker. Choose a repository.';
       // Waiting for the first review survives reload. Earlier steps resume
       // without the rights confirmation.
       if (this.draft.flows.length && saved.step === 3) {
@@ -1526,9 +1521,8 @@ export class ReviewSetup extends LitElement {
     const selected = models.find((m) => m.id === this.draft.model);
     if (!models.length)
       return html`<p>
-        ${this.modelReason}
-        <a href=${consoleHref('/console/ai-models')}>Manage models</a>, then
-        return and refresh.
+        ${this.modelReason} ${this.addModelLink()}
+        <a href=${consoleHref('/console/ai-models')}>Manage models</a>
       </p>`;
     return html`<div class="stack">
       <label class="field"
@@ -1901,7 +1895,7 @@ export class ReviewSetup extends LitElement {
               <a href=${consoleHref('/console/runs/' + row.id)}>${label}</a>
               <span class="meta"
                 >${row.status.toLowerCase().replace(/_/g, ' ')}
-                ${row.estimated_cost != null ? ' · est. $' + row.estimated_cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : ''}
+                ${this.canViewCost && row.estimated_cost != null ? ' · est. $' + row.estimated_cost.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }) : ''}
                 ${row.start_time ? ' · ' + new Date(row.start_time).toLocaleString() : ''}</span
               >
             </div>`;
@@ -1917,9 +1911,14 @@ export class ReviewSetup extends LitElement {
               <div class="row-end">
                 ${posted?.review_url && /^https:\/\//i.test(posted.review_url) && flows.length > 1 ? html`<a href=${posted.review_url} rel="noreferrer">Open review</a>` : nothing}
                 ${posted ? html`<a href=${consoleHref('/console/runs/' + posted.execution_id)}>Open case</a>` : nothing}
-                <a href=${consoleHref('/console/flows/' + id + '?tab=cost')}
-                  >Review cost</a
-                >
+                ${
+                  this.canViewCost
+                    ? html`<a
+                        href=${consoleHref('/console/flows/' + id + '?tab=cost')}
+                        >Review cost</a
+                      >`
+                    : nothing
+                }
                 <a href=${consoleHref('/console/flows/' + id)}>Tune reviewer</a>
               </div>
             </div>
@@ -2093,12 +2092,10 @@ export function costSentence(cost: ReviewCost): string {
     ? ` ${cost.unpriced_requests} requests unpriced.`
     : '';
   if (!cost.posted)
-    return cost.attempts
-      ? `${money(cost.cost)} over ${cost.attempts} attempts. No posted reviews in ${cost.days} days.`
-      : `No attempts in ${cost.days} days.`;
-  if (!cost.complete)
-    return `Partial: ${money(cost.cost)} subtotal over ${cost.posted} posted reviews. ${cost.unpriced_requests} requests unpriced, so no exact average.`;
-  return `Est. ${money(cost.per_review ?? 0)} per review: ${money(cost.cost)} over ${cost.posted} posted reviews and ${cost.attempts} attempts in ${cost.days} days.`;
+    return `${total}${cost.complete ? '' : ' subtotal'} over ${cost.attempts} attempts. No posted reviews in ${cost.days} days.${missing}`;
+  if (!cost.complete || cost.per_review == null)
+    return `Partial estimate of ${total} over ${basis}${missing} No exact average.`;
+  return `Est. ${money(cost.per_review)} per review. ${total} over ${basis}`;
 }
 
 /**

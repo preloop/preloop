@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
+from preloop.api.auth.observation import mark_auth_success
 from preloop.api.auth.permissions import has_permission
 from preloop.api.endpoints.effective_access import (
     DraftCall,

@@ -5,6 +5,8 @@ import {
   invalidateApiCaches,
   invalidateUserProfileCache,
 } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   getConsoleSnapshotScope,
@@ -90,6 +92,7 @@ describe('Classic Agents Flow refresh', () => {
 
   afterEach(() => {
     view?.remove();
+    setConsoleSession(null);
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
@@ -230,6 +233,41 @@ describe('Classic Agents Flow refresh', () => {
       .and.not.include('Scheduled check');
   });
 
+  it('retires only the refused Flow list and its pending pages', async () => {
+    const cache = new ConsoleReadCache({
+      account,
+      person: 'member',
+      effectivePerson: 'member',
+      scope: 'example',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions, cache });
+    const page = { resource: 'flows', range: 'month' };
+    const count = { resource: 'flows.count' };
+    const managed = { resource: 'agents' };
+    await cache.read(page, async () => [flow(1.75)]).refresh;
+    await cache.read(count, async () => 1).refresh;
+    await cache.read(managed, async () => [agent]).refresh;
+    summary = async () => Response.json({}, { status: 503 });
+    await view['loadAgents']();
+    expect(cache.peek(page)?.value).to.deep.equal([flow(1.75)]);
+
+    let release!: () => void;
+    const pending = cache.read(page, async () => {
+      await new Promise<void>((resolve) => (release = resolve));
+      return [flow(9)];
+    });
+    await waitUntil(() => !!release);
+    summary = async () => Response.json({ error: 'refused' }, { status: 401 });
+    await view['loadAgents']();
+    release();
+    const result = await pending.refresh.catch((error) => error);
+    expect(result.name).to.equal('AbortError');
+    expect(cache.peek(page)).to.be.undefined;
+    expect(cache.peek(count)).to.be.undefined;
+    expect(cache.peek(managed)?.value).to.deep.equal([agent]);
+  });
+
   it('clears saved ranges even while the current profile is revalidating', async () => {
     const scope = await getConsoleSnapshotScope();
     const key = 'flows-summary-v2:day';
@@ -270,11 +308,8 @@ describe('Classic Agents Flow refresh', () => {
       .and.not.match(/\$|subtotal/);
     const row = view['getListRows']().find((item) => item.isFlow)!;
     expect(row.requests).to.equal(7);
-    expect(row.source.execution_stats).to.include({
-      estimated_cost: null,
-      unpriced_requests: null,
-      token_usage: null,
-    });
+    expect(row.source.execution_stats).to.deep.equal({ total_execs: 7 });
+    expect(row.tokenUsage).to.equal(null);
     permissions.push('view_cost');
     invalidateUserProfileCache();
     summary = async () => Response.json([flow(0)]);

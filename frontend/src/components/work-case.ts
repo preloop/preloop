@@ -99,7 +99,10 @@ export class WorkCase extends LitElement {
    * A plain way out of the no-access state, which a compact window needs
    * because it has no breadcrumb. Never names the refused case.
    */
-  @property({ attribute: false }) noAccessLink?: { href: string; label: string };
+  @property({ attribute: false }) noAccessLink?: {
+    href: string;
+    label: string;
+  };
   @property({ attribute: false }) retry?: () => void;
   /**
    * A session window: no breadcrumb, no "In this case" column and a compact
@@ -151,13 +154,6 @@ export class WorkCase extends LitElement {
         line-height: 1.25;
         margin: 0 0 6px;
         overflow-wrap: anywhere;
-        /* A case title is a sentence; two lines keep the facts and tabs on
-           the first screen. The full text stays in the title attribute. */
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
-        line-clamp: 2;
-        overflow: hidden;
       }
       h1:focus {
         outline: none;
@@ -691,7 +687,9 @@ export class WorkCase extends LitElement {
         <header>
           <div>
             <h1 tabindex="-1">${this.noAccess}</h1>
-            <div class="facts" data-testid="no-access-help">${this.noAccessHelp}</div>
+            <div class="facts" data-testid="no-access-help">
+              ${this.noAccessHelp}
+            </div>
             ${
               this.noAccessLink
                 ? html`<p>
@@ -774,7 +772,9 @@ export class WorkCase extends LitElement {
       ${this.empty ? html`<p class="notice" role="status">${this.empty}</p>` : nothing}
       <div class="grid">
         <div class="stack">
-          ${this.renderTabs()} ${timeline ? this.renderChain() : nothing}
+          ${this.renderTabs()}
+          ${this.kind === 'approval' ? html`<slot name="intent"></slot>` : nothing}
+          ${timeline ? this.renderChain() : nothing}
           ${
             this.kind === 'session'
               ? html`${

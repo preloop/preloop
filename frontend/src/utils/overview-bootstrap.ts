@@ -57,7 +57,6 @@ export function readOverviewInput(
   const parsed = new URL(url, window.location.origin);
   if (parsed.origin !== window.location.origin) return null;
   const path = parsed.pathname.replace(REST_API_PREFIX + '/', '');
-  if (path === 'features' && !shell) beginOverviewShell();
   // These independent reads start immediately beside the bootstrap stream:
   // neither stream serves them, so waiting for a stream's manifest only to
   // learn that held them for nothing (the Fleet activity, Delivery and

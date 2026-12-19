@@ -238,7 +238,9 @@ def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         for node in _nodes(group, subplans=False)
         if node.get("Relation Name") == "api_usage"
     )
-    (recursive,) = (
+    # Resolve candidate sessions from the same customer window. Only the
+    # private-host history walk is gated on having a reserved flow.
+    recursive = [
         node for node in _nodes(plan) if node["Node Type"] == "Recursive Union"
     ]
     assert len(recursive) == 2

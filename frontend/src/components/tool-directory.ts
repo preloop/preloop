@@ -1,7 +1,15 @@
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { toolsLayout } from './tools-route';
-import { fetchWithAuth } from '../api';
+import { fetchWithAuth, type AuthFetchOptions, type UserProfile } from '../api';
+import { currentConsoleSession } from '../console-session';
+import {
+  knownState,
+  signInError,
+  discoveryDiagnostic,
+  type ConnectionState,
+} from '../utils/mcp-sign-in';
+import type { MCPServer } from './mcp-server-card';
 import { REST_API_PREFIX } from '../api-path';
 import {
   ConsolePager,
@@ -31,6 +39,7 @@ export interface ToolRoute {
   upstream_name: string;
   coverage: 'with_rules' | 'no_rules' | 'disabled' | 'unknown';
   read_hint: boolean | null;
+  code_executor?: boolean;
   is_enabled: boolean;
   shadowed: boolean;
   approval: boolean;
@@ -45,6 +54,7 @@ export interface ServerSummary {
   sign_in_issue?: string | null;
   can_retry_own_sign_in?: boolean;
   personal_state?: string | null;
+  personal_sign_in_error?: string | null;
   auth_type: string;
   tool_prefix: string | null;
   tools: number;
@@ -95,7 +105,7 @@ export class DirectoryError extends Error {
 /** Only passive, credential-free projections may enter the frame cache. */
 export async function request<T>(
   path: string,
-  options: RequestInit = {}
+  options: AuthFetchOptions = {}
 ): Promise<T> {
   const response = await fetchWithAuth(REST_API_PREFIX + path, {
     passive: !options.method,
@@ -111,7 +121,120 @@ export async function request<T>(
       response.status
     );
   }
-  return response.status === 204 ? (undefined as T) : response.json();
+  if (response.status === 204) return undefined as T;
+  const data = await response.json();
+  if (path.split('?')[0] === inventory && Array.isArray(data?.items)) {
+    for (const row of data.items as ServerSummary[]) {
+      if (!('connection_mode' in row)) continue;
+      if (
+        row.shared ||
+        row.status === 'disabled' ||
+        row.connection_mode !== 'per_member' ||
+        !knownState(row.personal_state)
+      )
+        row.personal_state = null;
+      row.personal_sign_in_error = signInError(
+        row.personal_state,
+        row.personal_sign_in_error
+      );
+      if (!discoveryDiagnostic(row.sign_in_issue)) row.sign_in_issue = null;
+    }
+  }
+  return data;
+}
+
+/** Older full-server responses omit personal state. Resolve all such rows in
+ * one interactive read. Null is an explicit refusal to project a member.
+ */
+export async function withMemberStates<
+  T extends Pick<
+    MCPServer,
+    | 'id'
+    | 'status'
+    | 'is_shared'
+    | 'member_connection_state'
+    | 'member_sign_in_error'
+  > & { connection_mode?: string },
+>(servers: T[], signal: AbortSignal, viewer?: UserProfile): Promise<T[]> {
+  const session = currentConsoleSession();
+  servers = servers.map((row) => {
+    const state =
+      row.member_connection_state === undefined
+        ? undefined
+        : row.connection_mode === 'per_member' &&
+            !row.is_shared &&
+            row.status !== 'disabled' &&
+            knownState(row.member_connection_state)
+          ? row.member_connection_state
+          : null;
+    return {
+      ...row,
+      member_connection_state: state,
+      member_sign_in_error: signInError(state, row.member_sign_in_error),
+    };
+  });
+  const missing = servers.filter(
+    (row) =>
+      row.connection_mode === 'per_member' &&
+      !row.is_shared &&
+      row.status &&
+      row.status !== 'disabled' &&
+      row.member_connection_state === undefined
+  );
+  if ((!session?.enabled && !viewer) || signal.aborted || !missing.length)
+    return servers;
+  const targets = new Set(missing);
+  try {
+    const user =
+      viewer ??
+      (await request<UserProfile>('/auth/users/me', {
+        signal,
+        cache: 'no-store',
+      }));
+    const scope = session?.cache.scope;
+    if (
+      signal.aborted ||
+      session?.cache.disposed ||
+      !user?.id ||
+      user.enroll_only ||
+      (scope &&
+        (user.id !== scope.effectivePerson ||
+          (user.person_id || user.id) !== scope.person ||
+          user.account_id !== scope.account))
+    )
+      return servers;
+    const suffix =
+      missing.length === 1
+        ? '?server_id=' + encodeURIComponent(missing[0].id)
+        : '';
+    const own = await request<
+      {
+        server_id: string;
+        state: ConnectionState;
+        sign_in_error?: string | null;
+      }[]
+    >('/upstream-connections' + suffix, { signal, cache: 'no-store' });
+    if (signal.aborted || session?.cache.disposed) return servers;
+    const states = new Map(
+      own
+        .filter((row) => knownState(row.state))
+        .map((row) => [row.server_id, row])
+    );
+    return servers.map((row) =>
+      targets.has(row) && states.has(row.id)
+        ? {
+            ...row,
+            member_connection_state: states.get(row.id)?.state,
+            member_sign_in_error: signInError(
+              states.get(row.id)?.state,
+              states.get(row.id)?.sign_in_error
+            ),
+          }
+        : row
+    );
+  } catch {
+    return servers;
+  }
 }
 
 export function invalidateTools(cache: ConsoleReadCache): void {
@@ -124,6 +247,12 @@ export function invalidateTools(cache: ConsoleReadCache): void {
     'tool.defaults',
     'tool.set',
     'server.cases',
+    '/tools/summary',
+    '/tool-sets/mine',
+    'tool.set.mine',
+    'console.plan',
+    '/agents/connections',
+    '/agents/connections.count',
     'home'
   );
 }
@@ -140,6 +269,9 @@ function pathFor(path: string, filters: Filters): string {
 /** The query changes as a unit so old counts cannot settle into a new filter. */
 export class Directory<R extends { id: string }> {
   readonly pager: ConsolePager<R>;
+  get confirmedCount(): Totals | undefined {
+    return this.pager.countConfirmed ? this.totals : undefined;
+  }
   get totals(): Totals | undefined {
     return this.pager.count;
   }
@@ -321,6 +453,29 @@ export class ToolDirectoryList extends ConsoleWindowedList {
     ...ConsoleWindowedList.styles,
     choiceStyles,
     css`
+      /* Compound rows render in the list's shadow root. */
+      .extension-report {
+        padding-block: var(--sl-spacing-small);
+        overflow-wrap: anywhere;
+      }
+      .extension-report small,
+      .extension-report code {
+        display: block;
+        white-space: normal;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .extension-report summary,
+      .extension-report a {
+        cursor: pointer;
+        color: var(--console-link-color);
+        min-height: var(--hit);
+        align-content: center;
+      }
+      .extension-report a {
+        display: inline-flex;
+        align-items: center;
+      }
       :host([label='Rules']) :is(td, th):not(.action) {
         padding-inline: var(--sl-spacing-small);
       }
@@ -418,13 +573,27 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       .name a:hover {
         color: var(--console-link-color);
       }
+      :host([label='Servers']) .personal {
+        display: inline-flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      :host([label='Servers']) .compact-summary .personal {
+        margin-inline-start: var(--sl-spacing-x-small);
+      }
+      :host([label='Servers']) .fact:nth-child(3):has(.personal) {
+        white-space: normal;
+      }
       :host([label='Servers']) .fact:nth-child(2) {
         width: auto;
       }
       @media (min-width: 1200px) {
         :host([label='Servers']) {
           --console-columns: minmax(0, 2fr) minmax(9rem, 1.25fr) minmax(0, 1fr)
-            minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr) 5rem;
+            minmax(0, 1fr) minmax(10rem, 1.5fr) minmax(0, 1.25fr) 5rem;
         }
       }
       .details {

@@ -167,6 +167,25 @@ def test_legacy_or_untrusted_metadata_is_not_routing_evidence() -> None:
     assert legacy["strict"] is None and legacy["managed"] is None
     assert legacy["gateway_attempt"] is None and legacy["preferences"] is None
     assert "private" not in str(legacy)
+    strict = {**row, "snapshot": {"strict": True}}
+    assert public_request(strict)["transport_attempts"] is None
+    assert (
+        public_request({**strict, "transport_attempts": 0})["transport_attempts"] == 0
+    )
+    for invalid in (False, True, -1, "0", 1.0, 10**9):
+        assert (
+            public_request({**strict, "transport_attempts": invalid})[
+                "transport_attempts"
+            ]
+            is None
+        )
+    assert (
+        public_request({**row, "transport_attempts": 1})["transport_attempts"] is None
+    )
+    assert (
+        public_request({**row, "gateway_request_id": "invalid"})["gateway_request_id"]
+        is None
+    )
     account = public_request(
         {
             **row,

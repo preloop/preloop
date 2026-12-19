@@ -95,7 +95,7 @@ export default {
     "sort": "name -name state -state owner -owner seen -seen"
   },
   "connections": {
-    "state": "active revoked expired paused retired no_key",
+    "state": "active inactive all revoked expired paused retired no_key",
     "kind": "app key ci",
     "seen": "last_10_minutes last_1_hour last_24_hours last_7_days never",
     "agent": "@agent",
@@ -108,8 +108,17 @@ export default {
     "sort": "name -name state -state repository -repository expiry -expiry"
   },
   "extensions": {
-    "state": "approved unapproved unknown content_changed content_unverified needs_decision",
-    "source": "official_marketplace third_party_marketplace git local builtin unknown",
+    "view": "definitions decisions",
+    "state": "approved unapproved unknown content_changed content_unverified waiting legacy reported",
+    "sort": "name -name kind -kind devices -devices loaded -loaded seen -seen decision -decision",
+    "group": "kind",
+    "scope": "user project managed",
+    "agent_kind": "claude_code claude_desktop codex openclaw gemini_cli geminicli opencode pi deepseek hermes cursor windsurf vscode copilot_cli antigravity devin desktop_agent custom api mcp_config",
+    "agent_id": "@agent",
+    "person_id": "@person",
+    "attribution": "direct device type",
+    "extension_kind": "plugin skill hook command mcp_server subagent",
+    "source_kind": "official_marketplace third_party_marketplace git local builtin unknown",
     "capability": "shell files_read files_write network hooks mcp scripts unknown"
   },
   "people": {
@@ -179,6 +188,22 @@ export default {
     "outcome": "deny allow require_approval",
     "server": "builtin agent mcp @server",
     "sort": "name -name source -source action -action order -order"
+  },
+  "tools-seen": {
+    "state": "pending approved denied",
+    "sort": "name -name state -state source -source last -last count -count"
+  },
+  "files": {
+    "state": "active saved",
+    "sort": "name -name state -state time -time tag -tag"
+  },
+  "sensitive-data": {
+    "state": "tool.args tool.result model model.request model.response",
+    "sort": "name -name state -state types -types source -source"
+  },
+  "access-rules": {
+    "state": "permit forbid",
+    "sort": "name -name state -state source -source"
   },
   "sets": {
     "state": "active disabled",
@@ -314,7 +339,24 @@ export const defaults = {
     "sort": "-seen"
   },
   "connections": {
+    "state": "active",
     "sort": "-seen"
+  },
+  "extensions": {
+    "view": "definitions",
+    "sort": "name"
+  },
+  "tools-seen": {
+    "sort": "-last"
+  },
+  "files": {
+    "sort": "-name"
+  },
+  "sensitive-data": {
+    "sort": "name"
+  },
+  "access-rules": {
+    "sort": "name"
   },
   "ci": {
     "sort": "name"

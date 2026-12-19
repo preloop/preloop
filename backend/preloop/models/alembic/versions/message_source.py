@@ -9,7 +9,7 @@ validated, so the table is not locked against writes for the whole scan.
 from alembic import op
 
 revision = "message_source"
-down_revision = "work_31"
+down_revision = "account_delete_scope_fks"
 branch_labels = None
 depends_on = None
 

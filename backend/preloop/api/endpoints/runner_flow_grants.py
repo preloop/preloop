@@ -221,9 +221,6 @@ def create_runner_flow_grant(
         approval_request_id=body.approval_request_id,
     )
     if created:
-        # "Ask me" now answers this flow without asking: previews taken
-        # before the grant are stale.
-        crud_flow_runner.bump_revision(db, runner_id=runner.id, commit=True)
         crud_audit_log.log_action(
             db,
             account_id=current_user.account_id,
@@ -256,7 +253,6 @@ def revoke_runner_flow_grant(
     if row is None or row.revoked_at is not None:
         raise HTTPException(status_code=404, detail="Grant not found")
     crud_grant.revoke(db, row, revoked_by_user_id=current_user.id)
-    crud_flow_runner.bump_revision(db, runner_id=row.runner_id, commit=True)
     crud_audit_log.log_action(
         db,
         account_id=current_user.account_id,

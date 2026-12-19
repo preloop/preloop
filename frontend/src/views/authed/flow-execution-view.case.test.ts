@@ -17,6 +17,7 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
+import { pageTitle } from '../../utils/page-title';
 import {
   executionCaseSentence,
   shortSubject,
@@ -544,6 +545,7 @@ describe('FlowExecutionView in the new console', () => {
       /not metered|Open Spend|\$0\.00/i
     );
     expect(text(frame.shadowRoot)).to.contain('Calls');
+    expect(text(frame.shadowRoot)).to.contain('4 tool calls');
   });
 
   it('drops the old cost and reloads a still-visible run after revocation', async () => {
@@ -572,6 +574,154 @@ describe('FlowExecutionView in the new console', () => {
       /not metered|Open Spend|\$0\.04|Combined usage|52\.6K|\$0\.19/i
     );
     expect(reads('/metrics')).to.be.empty;
+  });
+
+  for (const allowed of [false, true]) {
+    for (const delivery of [false, true]) {
+      const kind = delivery ? 'delivery' : 'portfolio';
+      it(`renders ${kind} output with current cost access=${allowed}`, async () => {
+        history.replaceState(null, '', '/console/runs/exec-1?tab=output');
+        const ordinary = {
+          invoice_usd: 12,
+          cost: 'label',
+          data: [{ usage: 'indoor', refund_usd: 2 }],
+          usage: { hours: 5 },
+          tool_calls: [{ arguments: { total_tokens: 4, cost_usd: 3 } }],
+        };
+        const content = delivery
+          ? {
+              schema: 'preloop.delivery_report/v1',
+              budget: { hours: 4 },
+              spend: { source: 'gateway', skipped_for_budget: [] },
+            }
+          : {
+              schema: 'preloop.review.portfolio/v1',
+              budget: { stopped_after: 'module', ceiling_hit: true },
+              projects: [{ lenses: [{ child: { state: 'SUCCEEDED' } }] }],
+            };
+        const visible = { ...ordinary, ...content };
+        const result = {
+          ...visible,
+          lifetime_cost_usd: 0.1,
+          premium_requests: 2,
+          token_metadata: { total_tokens: 5 },
+          ...(delivery
+            ? {
+                spend: {
+                  ...content.spend,
+                  cost_usd: 0,
+                  total_tokens: 5,
+                  limit_usd: 2,
+                },
+                report_markdown: 'Gateway spend $0.00',
+              }
+            : {
+                budget: { ...content.budget, max_cost_usd: 2, spent_usd: 0 },
+                projects: [
+                  { lenses: [{ child: { state: 'SUCCEEDED', cost_usd: 0 } }] },
+                ],
+              }),
+        };
+        const original = structuredClone(result);
+        stubFetch(
+          execution({ result }),
+          runCase(),
+          undefined,
+          allowed ? ['view_flows', 'view_cost'] : ['view_flows']
+        );
+        const { view } = await mount();
+        const tree = () =>
+          view.shadowRoot!.querySelector('.output-panel json-tree');
+        await waitUntil(tree);
+        const expected = allowed ? original : visible;
+        expect(tree()).to.have.property('data').that.deep.equals(expected);
+        view['handleWebSocketMessage']({
+          execution_id: 'exec-1',
+          type: 'status_update',
+          timestamp: new Date().toISOString(),
+          seq: 1,
+          payload: { result: { ...result, summary: 'Updated' } },
+        });
+        await view.updateComplete;
+        expect(tree())
+          .to.have.property('data')
+          .that.deep.equals({ ...expected, summary: 'Updated' });
+        expect(result).to.deep.equal(original);
+      });
+    }
+  }
+
+  for (const denial of ['row', 'metrics', 'case']) {
+    it(
+      'hides usage across a priced case after denial by ' + denial,
+      async () => {
+        stubFetch(
+          execution({
+            cost_withheld: denial === 'row',
+            result: {
+              summary: 'Done',
+              cost: 'label',
+              response: {
+                usage: { cost: 0 },
+                choices: [
+                  { message: { text: 'OK', usage: { output_tokens: 4 } } },
+                ],
+              },
+            },
+          }),
+          runCase(denial === 'case' ? { cost: null } : {}),
+          undefined,
+          ['view_flows', 'view_cost'],
+          (url) =>
+            denial === 'metrics' && url.endsWith('/metrics')
+              ? Promise.resolve(json({}, 403))
+              : null
+        );
+        const { view, frame } = await mount();
+        await waitUntil(
+          () => !view.shadowRoot!.querySelector('[data-testid="strip-cost"]')
+        );
+        await frame.updateComplete;
+        expect(text(frame.shadowRoot) + text(view.shadowRoot)).not.to.match(
+          /Open Spend|40,100|\$0\.04|not metered/i
+        );
+        expect(text(frame.shadowRoot)).to.include('Calls');
+        expect(view['execution']?.result).to.deep.equal({
+          summary: 'Done',
+          cost: 'label',
+          response: { choices: [{ message: { text: 'OK' } }] },
+        });
+        if (denial === 'row')
+          expect(
+            fetchStub
+              .getCalls()
+              .some((c) => String(c.args[0]).endsWith('/metrics'))
+          ).to.be.false;
+      }
+    );
+  }
+
+  it('rejects a case response carrying a stale live status', async () => {
+    stubFetch(execution(), runCase({ status: 'RUNNING', can_stop: true }));
+    const { view, frame } = await mount();
+    expect(frame.error).to.equal('Case details could not load.');
+    expect(text(view.shadowRoot)).not.to.include('Fix and run again');
+    expect(text(frame.shadowRoot)).to.include('Approval evidence unavailable');
+  });
+
+  it('requires a receipt as well as a verified flag before claiming a review', async () => {
+    stubFetch(
+      execution({ status: 'SUCCEEDED', error_message: null }),
+      runCase({
+        status: 'SUCCEEDED',
+        publication_verified: true,
+        publications: [],
+      })
+    );
+    const { view, frame } = await mount();
+    expect(frame.heading).not.to.include('posted');
+    expect(text(frame.shadowRoot)).to.include('Review delivery unconfirmed');
+    expect(text(view.shadowRoot)).not.to.include('Open review');
   });
 
   it('keeps visible activity in place while the gateway read is pending', async () => {
@@ -645,6 +795,24 @@ describe('FlowExecutionView in the new console', () => {
     expect(retries).to.equal(0);
   });
 
+  it('waits for the matching flow before resuming guided repair', async () => {
+    history.replaceState({}, '', '/console/runs/exec-1?step=repair');
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    stubFetch(execution(), runCase(), undefined, null, (url) =>
+      url.endsWith('/api/v1/flows/flow-1') ? pending : null
+    );
+    const { view } = await mount();
+    const open = () => view.shadowRoot!.querySelector('run-repair[open]');
+    expect(open()).not.to.exist;
+    finish(json({ id: 'flow-1', name: 'PR reviewer', is_enabled: true }));
+    await waitUntil(open);
+    expect(location.search).to.equal('');
+    expect(retries).to.equal(0);
+  });
+
   it('links repair to the selected tracker and returns to this case without retrying', async () => {
     stubFetch(
       execution({
@@ -665,6 +833,20 @@ describe('FlowExecutionView in the new console', () => {
     expect(back.searchParams.get('step')).to.equal('repair');
     expect(back.searchParams.get('project')).to.equal('project-1');
     expect(retries).to.equal(0);
+  });
+
+  it('reports an authorized metered zero with full coverage', async () => {
+    stubFetch(
+      execution({ estimated_cost: 0 }),
+      runCase({ cost: { ...runCase().cost!, estimated_cost: 0 } })
+    );
+    const { frame } = await mount();
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="cost"]'))
+    ).to.include('$0.00');
+    expect(
+      fetchStub.getCalls().filter((c) => String(c.args[0]).endsWith('/metrics'))
+    ).to.have.length(1);
   });
 
   for (const [result, message] of [
@@ -1059,7 +1241,8 @@ describe('FlowExecutionView in the new console', () => {
     ): void {
       recoveries = 0;
       opened = [];
-      recoverReply = async () => json({ id: 'exec-9', status: 'PENDING' });
+      recoverReply = async () =>
+        json({ id: 'exec-9', flow_id: 'flow-1', status: 'PENDING' });
       stubFetch(exec, data, undefined, permissions, (url) => {
         if (url.endsWith('/recover-native-review')) {
           recoveries++;
@@ -1193,7 +1376,7 @@ describe('FlowExecutionView in the new console', () => {
       const gate = new Promise<void>((resolve) => (release = resolve));
       recoverReply = async () => {
         await gate;
-        return json({ id: 'exec-9', status: 'PENDING' });
+        return json({ id: 'exec-9', flow_id: 'flow-1', status: 'PENDING' });
       };
       await answer(true);
       await waitUntil(() => recoveries === 1);
@@ -1312,10 +1495,14 @@ describe('FlowExecutionView in the new console', () => {
       stubRecovery(recoverable(), runCase({ status: 'ERROR' }));
       const { view } = await mountRecovery();
       recoverButton(view).click();
-      await dialog();
+      const host = await dialog();
+      const oldConfirm = host.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="confirm-dialog-confirm"]'
+      )!;
       view.executionId = 'exec-other';
-      await answer(true);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await waitUntil(() => !host.shadowRoot!.querySelector('sl-dialog[open]'));
+      oldConfirm.click();
+      await view.updateComplete;
       expect(recoveries).to.equal(0);
       expect(opened).to.deep.equal([]);
     });

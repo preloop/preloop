@@ -3,12 +3,16 @@
  * cases, five sessions, Talk and Open in window, tabs and old links.
  * Synthetic data only; every request is answered by a local stub.
  */
-import { expect, fixture, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { render as litRender } from 'lit';
 import sinon from 'sinon';
 
 import './agent-detail-view.ts';
 import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  setConsoleSession,
+} from '../../console-session';
 import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
@@ -35,8 +39,8 @@ function agent(overrides: Json = {}): Json {
     live_validation_supported: true,
     live_validation_passed: true,
     owner_user_id: 'user-1',
-    owner_username: 'Jane Doe',
-    owner_email: 'jane@example.com',
+    owner_username: 'Example owner',
+    owner_email: 'owner@example.com',
     control_enabled: true,
     control_online: true,
     control_state: 'online',
@@ -124,6 +128,7 @@ function defaultWorld(): World {
     agent: agent(),
     activity: {
       totals: {
+        sessions: 86,
         tool_calls: 742,
         held: 16,
         denied: 8,
@@ -137,7 +142,7 @@ function defaultWorld(): World {
           server_name: 'billing',
           summary: 'Read a customer record',
           status: 'approved',
-          approver: 'Jane Doe',
+          approver: 'Example owner',
           approver_hidden: false,
           decided_by_rule: false,
           requested_at: '2026-12-16T09:58:00Z',
@@ -163,6 +168,7 @@ function defaultWorld(): World {
         status: 'active',
         created_at: '2026-12-01T00:00:00Z',
       },
+      { id: 'expired', status: 'active', expires_at: '2020-01-01T00:00:00Z' },
       {
         id: 'k2',
         name: 'old',
@@ -223,7 +229,7 @@ async function route(
           id === 'agent-2' ? 'Second Agent' : world.agent.display_name,
       },
       aggregate: {
-        session_count: 86,
+        session_count: 99,
         total_requests: 900,
         successful_requests: 890,
         failed_requests: 10,
@@ -286,7 +292,14 @@ describe('AgentDetailView in the new console', () => {
     setNewConsoleForTest(true);
     setConsoleSession({
       enabled: true,
-      permissions: ['view_agents', 'manage_account'],
+      permissions: [
+        'view_agents',
+        'manage_account',
+        'view_runtime_sessions',
+        'view_cost',
+        'view_approvals',
+        'control_managed_agent',
+      ],
       cache: new ConsoleReadCache({
         account: 'acct-1',
         scope: 'own',
@@ -310,7 +323,7 @@ describe('AgentDetailView in the new console', () => {
     const el = await mount();
     await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
     const facts = $(el, '[data-testid="agent-header-facts"]')!.textContent!;
-    expect(facts).to.contain('Jane Doe');
+    expect(facts).to.contain('Example owner');
     expect(
       $(el, '[data-testid="agent-connections-link"]')!.textContent
     ).to.match(/1\s+connection/);
@@ -344,6 +357,14 @@ describe('AgentDetailView in the new console', () => {
     expect(
       $(el, '[data-testid="agent-case"] a')!.getAttribute('href')
     ).to.equal('/console/approval/case-1');
+    expect(
+      $(el, '[data-testid="agent-case"] .chip')!.getAttribute('variant')
+    ).to.equal('success');
+    expect(
+      $$(el, '[data-testid="agent-session"] .chip').map((chip) =>
+        chip.getAttribute('variant')
+      )
+    ).to.eql(['success', 'neutral']);
     const first = $(el, '[data-testid="agent-session"] .ap-title-link')!;
     expect(first.textContent!.trim()).to.equal(
       'api-fixes · Look up a support request'
@@ -1232,7 +1253,7 @@ describe('AgentDetailView in the new console', () => {
     invalidateApiCaches();
     setConsoleSession({
       enabled: true,
-      permissions: ['view_agents'],
+      permissions: ['view_agents', 'view_approvals'],
       cache: new ConsoleReadCache({
         account: 'acct-1',
         scope: 'own',

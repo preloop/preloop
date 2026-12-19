@@ -160,12 +160,13 @@ export async function changeServerStatus(
 
 @customElement('mcp-server-form')
 export class MCPServerForm extends LitElement {
+  @property({ type: Boolean }) canManageDiscovery = false;
   @property({ type: Boolean }) focusTitle = false;
 
   @property({ type: Object })
   server: any = null;
 
-  @property({ attribute: false }) canManageConnections = false;
+  @state() protected connectionsNotice = '';
   @property({ attribute: false }) existingServers: MCPServer[] = [];
 
   /** Open the key field directly when recovering a failed sign-in. */
@@ -191,6 +192,7 @@ export class MCPServerForm extends LitElement {
   @state()
   protected authType = 'none';
 
+  @state() protected agentKeyHeader = 'Authorization';
   @state() protected connectionMode = 'shared';
 
   @state()
@@ -256,7 +258,7 @@ export class MCPServerForm extends LitElement {
       this.membership === getConsoleAuthIdentity() &&
       !this.server?.read_only &&
       !this.server?.is_shared &&
-      (this.canManageConnections ||
+      (this.canManageDiscovery ||
         (this.connectionMode !== 'per_member' &&
           this.server?.connection_mode !== 'per_member'))
     );
@@ -435,7 +437,12 @@ export class MCPServerForm extends LitElement {
       this.closeModal();
       return;
     }
-    if (changedProperties.has('opened') && this.opened) {
+    if (
+      !this.saveReviewed &&
+      changedProperties.has('opened') &&
+      this.opened &&
+      !this.focusTitle
+    ) {
       requestAnimationFrame(() => {
         const input = this.shadowRoot?.querySelector<SlInput>('sl-input');
         input?.focus();
@@ -495,29 +502,12 @@ export class MCPServerForm extends LitElement {
                   }}
                 >
                   <sl-option value="shared">Shared connection</sl-option>
-                  ${this.canManageConnections ? html`<sl-option value="per_member">Each member signs in</sl-option>` : ''}
+                  ${this.canManageDiscovery || this.server?.connection_mode === 'per_member' ? html`<sl-option value="per_member">Each member signs in</sl-option>` : ''}
                 </sl-select>
                 ${
                   this.connectionMode === 'per_member'
                     ? html` ${this.server?.connection_mode === 'per_member' ? html`<p>Your connection · <upstream-connections .summary=${this.server}></upstream-connections></p>` : ''}
-                        ${
-                          this.authType === 'oauth' &&
-                          this.canManageConnections &&
-                          !this.server?.read_only &&
-                          !this.server?.is_shared
-                            ? html`
-                                <sl-input
-                                  label="Agent key header"
-                                  name="agent_key_header"
-                                  maxlength="128"
-                                  placeholder="Authorization"
-                                  help-text="Applies to every dedicated key on this server. Authorization sends a Bearer token. A custom header such as X-API-Key sends the raw key."
-                                  .value=${this.agentKeyHeader}
-                                  @sl-input=${(e: Event) => (this.agentKeyHeader = (e.target as SlInput).value)}
-                                ></sl-input>
-                              `
-                            : ''
-                        }
+                        ${this.agentKeyHeaderField()}
                         <h3>Discovery connection</h3>
                         <p>
                           The discovery connection lists tools for the account.
@@ -620,7 +610,6 @@ export class MCPServerForm extends LitElement {
               ? ''
               : html`<sl-button
                   variant="primary"
-                  ?disabled=${this.reviewBlocked}
                   @click=${() => this.handleSave()}
                   ?disabled=${this.unverifiedSave}
                   .loading=${this.isLoading || this.oauthConnecting || this.probing}
@@ -725,7 +714,9 @@ export class MCPServerForm extends LitElement {
                   : ''
               }
               ${
-                this.server?.connection_state === 'connected'
+                this.server?.connection_state === 'connected' &&
+                (this.connectionMode !== 'per_member' ||
+                  this.canManageDiscovery)
                   ? html`
                       <sl-button
                         variant="primary"
@@ -872,7 +863,7 @@ export class MCPServerForm extends LitElement {
       <sl-tab-group>
         <sl-tab slot="nav" panel="all">All</sl-tab>
         <sl-tab slot="nav" panel="connected"
-          >Connected (${connected.length})</sl-tab
+          >Connected${this.connectionsNotice ? '' : ` (${connected.length})`}</sl-tab
         >
         <sl-tab-panel name="all">
           ${
@@ -945,7 +936,7 @@ export class MCPServerForm extends LitElement {
                   )}
                 </div>`
               : html`<p>
-                  ${connected.length ? 'No matching connections.' : 'No servers connected yet.'}
+                  ${this.connectionsNotice || (connected.length ? 'No matching connections.' : 'No servers connected yet.')}
                 </p>`
           }
         </sl-tab-panel>
@@ -953,7 +944,7 @@ export class MCPServerForm extends LitElement {
     </section>`;
   }
 
-  private _showCatalog() {
+  protected _showCatalog() {
     ++this.generation;
     this.agentKeyHeader = 'Authorization';
     this.bearerToken = this.oauthClientSecret = '';
@@ -1048,7 +1039,7 @@ export class MCPServerForm extends LitElement {
   protected _prefixPreview() {
     const prefix = normalizeToolPrefix(this.toolPrefix);
     const example =
-      this._catalogEntry?.starter_rules[0]?.tool ||
+      this._catalogEntry?.starter_rules?.[0]?.tool ||
       this.server?.tools?.[0]?.name ||
       'search';
     if (!prefix) {
@@ -1064,6 +1055,25 @@ export class MCPServerForm extends LitElement {
           : ''
       }
       ${this.server ? 'Changing it renames the tools agents see.' : ''}`;
+  }
+
+  /** Guided hosts verify the saved identity in place, including scan failures. */
+  protected saveReviewed?: (
+    payload: Record<string, unknown>,
+    current: () => boolean,
+    matches: (saved: Partial<MCPServer>) => boolean,
+    startOAuth: boolean
+  ) => Promise<void>;
+  private modeSnapshot(impact: ModeChange): string {
+    // The roster has no guaranteed database order. Compare every displayed
+    // fact and caller identity, retaining duplicate names and counts.
+    const { grants, assignments, pending, callers } = impact;
+    const rows = callers
+      .map(({ kind, principal_id, name, state }) =>
+        JSON.stringify([kind, principal_id, name, state])
+      )
+      .sort();
+    return JSON.stringify([grants, assignments, pending, rows]);
   }
 
   private async confirmModeChange(
@@ -1166,12 +1176,11 @@ export class MCPServerForm extends LitElement {
       this.unverifiedSave ||
       this.isLoading ||
       this.oauthConnecting ||
-      this.probing ||
-      this.reviewBlocked
+      this.probing
     )
       return;
     if (
-      !this.canManageConnections &&
+      !this.canManageDiscovery &&
       (this.connectionMode === 'per_member' ||
         this.server?.connection_mode === 'per_member')
     ) {
@@ -1369,6 +1378,8 @@ export class MCPServerForm extends LitElement {
       return confirmed;
     };
     let reviewing = false;
+    let switchWithOAuth = false;
+    let startOAuth = true;
     try {
       if (this.server) {
         const server = this.server;
@@ -1412,6 +1423,20 @@ export class MCPServerForm extends LitElement {
           reviewing = false;
         }
         if (switchWithOAuth) serverData.connection_mode = 'per_member';
+        startOAuth = reset || switching || !headerChanged;
+      }
+      if (this.saveReviewed) {
+        if (
+          this.server &&
+          !this.bearerToken.trim() &&
+          ['api_key', 'bearer'].includes(this.authType)
+        )
+          serverData.auth_config = { redacted: true };
+        await this.saveReviewed(serverData, current, settingsMatch, startOAuth);
+        return;
+      }
+      if (this.server) {
+        const server = this.server;
         const updatedServer = await this._api.updateMCPServer(
           server.id,
           serverData,
@@ -1426,8 +1451,7 @@ export class MCPServerForm extends LitElement {
           updatedServer.status !== 'disabled' &&
           (switchWithOAuth ||
             connectRequested ||
-            ((reset || switching || !headerChanged) &&
-              updatedServer.connection_state !== 'connected'))
+            (startOAuth && updatedServer.connection_state !== 'connected'))
         ) {
           if (switchWithOAuth)
             await this._startOAuthFlow(updatedServer.id, true);
@@ -1475,6 +1499,10 @@ export class MCPServerForm extends LitElement {
     }
   }
 
+  protected get authorizationTarget(): string | undefined {
+    return this.server?.id;
+  }
+
   protected async _startOAuthFlow(serverId?: string, switchShared = false) {
     const id = serverId || this.server?.id;
     if (!id || !this.active()) return;
@@ -1484,7 +1512,7 @@ export class MCPServerForm extends LitElement {
       this.active() &&
       generation === this.generation &&
       this.server === target &&
-      target?.id === id &&
+      this.authorizationTarget === id &&
       this.authType === 'oauth';
     if (!current()) return;
     // Exchange the session for a short-lived, server-scoped authorize token so

@@ -4,7 +4,6 @@ import uuid
 from unittest.mock import MagicMock, create_autospec
 
 import pytest
-from pytest_mock import MockerFixture
 from fastapi import HTTPException, Response, status
 from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session

@@ -1,6 +1,8 @@
+import { currentConsoleSession } from '../console-session';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { fetchWithAuth } from '../api';
+import { hasPermission } from '../permissions';
+import { fetchWithAuth, isTokenRefresh } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { formatLocalDateTime } from '../utils/date';
 
@@ -59,6 +61,7 @@ export class ExecutionRoutingReceipt extends LitElement {
   @state() private failed = false;
   private skip = 0;
   private generation = 0;
+  private request?: AbortController;
 
   static styles = css`
     :host {
@@ -135,28 +138,62 @@ export class ExecutionRoutingReceipt extends LitElement {
     }
   `;
 
-  protected willUpdate(changes: PropertyValues<this>) {
+  private unbindScope?: () => void;
+  @state() private expired = false;
+  private expire = (event?: Event): void => {
+    if (event && isTokenRefresh(event)) return;
+    this.expired = true;
+    this.reset();
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    const session = currentConsoleSession();
+    this.expired = !hasPermission(session?.permissions, 'view_flows');
+    this.unbindScope = session?.cache.onDispose(this.expire);
+    window.addEventListener('auth-change', this.expire);
+    if (this.hasUpdated && this.renderRoot.querySelector('details')?.open)
+      void this.load(0);
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.expire);
+    this.unbindScope?.();
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  private reset(): void {
+    this.generation++;
+    this.request?.abort();
+    this.receipt = undefined;
+    this.loading = this.failed = false;
+    this.skip = 0;
+  }
+
+  protected willUpdate(changes: PropertyValues<this>): void {
     if (changes.has('executionId')) {
-      this.generation++;
-      this.receipt = undefined;
-      this.loading = this.failed = false;
-      this.skip = 0;
+      this.reset();
       if (this.renderRoot.querySelector('details')?.open) void this.load(0);
     }
   }
 
   private async load(skip: number) {
-    if (!this.executionId) return;
+    const id = this.executionId;
+    if (!id || !this.isConnected || this.expired) return;
     const generation = ++this.generation;
+    this.request?.abort();
+    const request = (this.request = new AbortController());
     this.loading = true;
     this.failed = false;
     try {
       const result = await fetchWithAuth(
-        `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(this.executionId)}/routing-receipt?skip=${skip}&limit=${pageSize}`
+        `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(this.executionId)}/routing-receipt?skip=${skip}&limit=${pageSize}`,
+        { signal: request.signal }
       );
       if (!result.ok) throw new Error();
       const page: Receipt = await result.json();
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || id !== this.executionId) return;
       if (
         page.execution_id !== this.executionId ||
         !Array.isArray(page.requests)
@@ -165,7 +202,7 @@ export class ExecutionRoutingReceipt extends LitElement {
       this.receipt = page;
       this.skip = skip;
     } catch {
-      if (generation === this.generation) {
+      if (generation === this.generation && id === this.executionId) {
         this.receipt = undefined;
         this.failed = true;
       }
@@ -256,6 +293,7 @@ export class ExecutionRoutingReceipt extends LitElement {
   }
 
   protected render() {
+    if (this.expired) return nothing;
     const page = this.receipt;
     return html`<details
       @toggle=${(event: Event) => {

@@ -657,6 +657,7 @@ describe('Secondary Settings lists', () => {
               id: 'organization',
               name: 'Managed workspace',
               enabled: true,
+              auto_invite: false,
               allowed_email_domains: [],
               claude_organization_uuid: hookId,
             },
@@ -675,9 +676,9 @@ describe('Secondary Settings lists', () => {
         return json(
           page(q, 207).map((i) => ({
             id: String(i).padStart(64, '0'),
-            email: null,
+            email: i === 206 ? 'seat@example.com' : null,
             identity_state: 'verified',
-            linked_user_id: 'member-' + i,
+            linked_user_id: i === 206 ? null : 'member-' + i,
             first_seen_at: '2026-01-01T00:00:00Z',
             last_seen_at: '2026-01-01T00:00:00Z',
           }))
@@ -709,6 +710,10 @@ describe('Secondary Settings lists', () => {
     await waitUntil(
       () => !!windowRoot(seats)?.querySelector('a[href$="member-207"]')
     );
+    const invite = windowRoot(seats)!.querySelector('sl-button');
+    expect(invite?.textContent?.trim()).to.equal('Invite');
+    expect(invite?.disabled).to.equal(false);
+    expect(seats.querySelector('sl-switch')!.checked).to.equal(false);
     expect(
       requests.filter((r) => r.pathname.endsWith('/seat-invitations'))
     ).to.have.length(1);

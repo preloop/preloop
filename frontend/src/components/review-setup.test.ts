@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import { invalidateUserProfileCache } from '../api';
+import { REVIEW_PERMISSIONS } from '../views/authed/flows-route';
 import './review-setup';
 import { clearDraft, offerDraft } from './agent-suggestion';
 import {
@@ -537,6 +538,12 @@ describe('Hosted review setup', () => {
     );
   });
 
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    await setup();
+    expect(document.title).to.match(/^Set up review( · .+)?$/);
+  });
+
   it('shows four steps, starts without an agent and keeps one primary', async () => {
     const root = await setup();
     expect(root.textContent).to.include('Step 1 of 4');
@@ -939,6 +946,69 @@ describe('Hosted review setup', () => {
     }
   });
 
+  for (const project of ['web', 'unavailable']) {
+    it(`returns to the exact tracker project (${project}) without consent`, async () => {
+      const before = location.href;
+      const key = 'review-setup:account:member';
+      try {
+        sessionStorage.setItem(
+          key,
+          JSON.stringify({
+            tracker: 'tracker',
+            projects: ['repo'],
+            model: 'model',
+            trigger: 'updates',
+            step: 2,
+            confirmed: true,
+          })
+        );
+        history.replaceState(
+          {},
+          '',
+          `/console/flows/new?setup=reviews&trackerId=tracker&project=${project}#setup`
+        );
+        const root = await setup();
+        const restored = JSON.parse(sessionStorage.getItem(key)!);
+        expect(restored.projects).to.deep.equal(
+          project === 'web' ? ['web'] : []
+        );
+        expect(restored.trigger).to.equal('updates');
+        expect(restored.confirmed).not.to.equal(true);
+        expect(location.search + location.hash).to.equal(
+          '?setup=reviews#setup'
+        );
+        if (project === 'unavailable')
+          expect(root.textContent).to.include('project is unavailable');
+        expect(enables).to.have.length(0);
+      } finally {
+        history.replaceState({}, '', before);
+      }
+    });
+  }
+
+  it('keeps coverage and receipts without showing restricted usage or prices', async () => {
+    Object.assign(data['auth/users/me']!, {
+      permissions: [...REVIEW_PERMISSIONS],
+    });
+    Object.assign(data['flows/review-setup/receipts']!, {
+      first_attempt: { id: 'one', status: 'SUCCEEDED', estimated_cost: 0.125 },
+    });
+    const root = await setup();
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    expect(root.querySelectorAll('a[href*="tab=usage"]').length).to.equal(0);
+    await click(root, 'Check coverage');
+    await waitUntil(() => !!root.querySelector('sl-checkbox'));
+    expect(root.textContent).not.to.include('$0.04');
+    expect(root.textContent).not.to.include('Average of 9');
+    await confirm(root);
+    await click(root, 'Enable reviews');
+    await waitUntil(() => root.textContent!.includes('First attempt'));
+    expect(root.textContent).to.include('Tune reviewer');
+    expect(root.textContent).not.to.include('$0.125');
+    expect(root.querySelectorAll('a[href*="tab=cost"]').length).to.equal(0);
+  });
+
   it('shows the scoped estimate range, coverage and evaluated catalogue preview', async () => {
     Object.assign(data['flows/review-setup/coverage']!, {
       preview: {
@@ -1268,6 +1338,10 @@ describe('Cost per review', () => {
       unpriced_requests: 2,
     };
     expect(costSentence(partial)).to.include('Partial');
+    expect(costSentence({ ...partial, posted: 0 })).to.include(
+      '2 requests unpriced'
+    );
+    expect(costSentence({ ...base, per_review: null })).not.to.include('$0.00');
     expect(costSentence(partial)).not.to.include('per review:');
     const none = { ...base, posted: 0, per_review: null };
     expect(costSentence(none)).to.include('No posted reviews');

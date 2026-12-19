@@ -593,7 +593,10 @@ export class OnboardAgents extends LitElement {
       this.counts = await read.refresh;
     } catch (e) {
       // A refused count or missing roster keeps the inventory path open.
-      if (e instanceof SectionRefused) return;
+      if (e instanceof SectionRefused) {
+        this.counts = undefined;
+        return;
+      }
       if (e instanceof DirectoryError && e.status === 503) return;
       throw e;
     }

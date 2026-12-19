@@ -16,6 +16,7 @@ from preloop.api.auth.jwt import get_current_active_user
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_user, extension_review
 from preloop.models.crud.extension_approval import PinConflictError
+from preloop.models.crud.extension_policy_delivery import record
 from preloop.schemas.discovered_extension import (
     ExtensionApprovalUpdate,
     ExtensionIdentity,
@@ -107,10 +108,12 @@ def test_separate_reports(
     assert {r["load_evidence"] for r in installations} == {"unavailable"}
     assert {r["receipt_source"] for r in installations} == {None}
     device = installations[0]["fingerprint"]
+    observed = datetime.now(UTC) - timedelta(hours=1)
     manual = client.post(
         "/api/v1/agents/extension-policy/claude_code/deliveries",
         json={
             "workstation_fingerprint": device,
+            "observed_at": observed.isoformat(),
             "platform": "linux",
             "state": "not_delivered",
             "reason": "permission denied",
@@ -118,9 +121,28 @@ def test_separate_reports(
     )
     assert manual.status_code == 200, manual.text
     after = read(client, view="installations", **KEY)["items"]
+    [snapshot] = [r for r in after if r["fingerprint"] == device]
+    assert datetime.fromisoformat(snapshot["delivery_at"]) == observed
     assert {r["receipt_source"] for r in after if r["fingerprint"] == device} == {
         "manual"
     }
+
+    # A legacy snapshot written at the same instant has no receipt of its own.
+    record(
+        db_session,
+        account_id=test_user.account_id,
+        agent_kind="claude_code",
+        workstation_fingerprint=device,
+        platform="linux",
+        state="removed",
+        policy_revision_hash=None,
+        reason=None,
+        target_path=None,
+        reported_at=datetime.fromisoformat(manual.json()["reported_at"]),
+    )
+    db_session.commit()
+    legacy = read(client, view="installations", **KEY)["items"]
+    assert {r["receipt_source"] for r in legacy if r["fingerprint"] == device} == {None}
 
 
 def test_last_page_profiles_and_kinds(client: TestClient) -> None:
@@ -425,7 +447,21 @@ def test_read_only_and_refused(
         client.post(BULK, json={"decisions": [{**KEY, "decision": body}]}).status_code
         == 403
     )
+    policy = "/api/v1/agents/extension-policy/claude_code"
+    assert client.get(policy + "/receipts").status_code == 200
+    assert (
+        client.post(
+            policy + "/deliveries",
+            json={
+                "workstation_fingerprint": "a" * 64,
+                "platform": "linux",
+                "state": "removed",
+            },
+        ).status_code
+        == 403
+    )
     permissions.clear()
+    assert client.get(policy + "/receipts").status_code == 403
     assert client.get(DIRECTORY, params={"view": "review", **KEY}).status_code == 403
     assert client.get(DIRECTORY, params={"count": True}).status_code == 403
 

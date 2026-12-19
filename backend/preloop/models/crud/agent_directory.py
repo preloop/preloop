@@ -886,19 +886,27 @@ def discovery_summary(
     )
     if include_fleet:
         device = models.ExpectedDevice
-        total, missing = db.execute(
+        absent = device.last_reported_at.is_(None)
+        total, missing, missing_device = db.execute(
             select(
-                func.count(), func.count().filter(device.last_reported_at.is_(None))
+                func.count(),
+                func.count().filter(absent),
+                func.min(device.device_ref_hash).filter(absent),
             ).where(device.account_id == account)
         ).one()
         if total:
-            result.update(machines=total, missing=missing)
-        delivery = models.ExtensionPolicyDelivery
-        result["failed"] = db.scalar(
-            select(func.count()).where(
-                delivery.account_id == account, delivery.state == "not_delivered"
+            result.update(
+                machines=total, missing=missing, missing_device=missing_device
             )
-        )
+        delivery = models.ExtensionPolicyDelivery
+        failed, failed_device = db.execute(
+            select(func.count(), func.min(delivery.workstation_fingerprint)).where(
+                delivery.account_id == account,
+                delivery.agent_kind == "claude_code",
+                delivery.state == "not_delivered",
+            )
+        ).one()
+        result.update(failed=failed, failed_device=failed_device)
     return result
 
 
@@ -967,12 +975,37 @@ def setup(
     if surface and not all(s.enabled for s in [surface, *surface.inherited]):
         raise LookupError
     server, tool = models.MCPServer, models.MCPTool
+    # Match the inventory's upstream identity, including legacy prefixed rows.
+    config = models.ToolConfiguration
+    exposed = case(
+        (func.coalesce(server.tool_prefix, "") == "", tool.name),
+        else_=server.tool_prefix + "_" + tool.name,
+    )
+    disabled = (
+        select(config.id)
+        .where(
+            config.account_id == account,
+            config.mcp_server_id == server.id,
+            config.tool_source == "mcp",
+            config.managed_agent_id.is_(None),
+            config.is_enabled.is_(False),
+            or_(
+                config.upstream_name == tool.name,
+                and_(config.upstream_name.is_(None), config.tool_name == exposed),
+            ),
+        )
+        .correlate(server, tool)
+        .exists()
+    )
     eligible = set()
     for server_id, name in db.execute(
         select(tool.mcp_server_id, tool.name)
         .join(server, server.id == tool.mcp_server_id)
         .where(
-            server.account_id == account, server.status != "disabled", ~tool.shadowed
+            server.account_id == account,
+            server.status != "disabled",
+            ~tool.shadowed,
+            ~disabled,
         )
     ):
         if surface is None or surface.allows(server_id, name):
@@ -990,7 +1023,7 @@ def setup(
             )
         ),
     )
-    from preloop.models.crud.upstream_connections import _display_state
+    from preloop.models.crud.upstream_connections import _sign_in, _sign_in_fields
 
     upstream = models.UpstreamConnection
     assignment = models.UpstreamAssignment
@@ -1000,15 +1033,17 @@ def setup(
         for record in db.execute(
             select(
                 upstream.server_id,
-                _display_state().label("state"),
+                *_sign_in_fields(),
                 upstream.version,
                 upstream.provider_identity,
             ).where(upstream.server_id.in_(personal), upstream.user_id == actor.id)
         ):
             statuses[record.server_id] = dict(
-                state=record.state,
+                **_sign_in(record)._asdict(),
                 revision=record.version,
-                provider_identity=record.provider_identity,
+                provider_identity=record.provider_identity
+                if record.state == "connected"
+                else None,
             )
     elif personal:
         providers = {svc.id: svc for svc in visible}
@@ -1022,7 +1057,7 @@ def setup(
                 upstream.authorization_id,
                 upstream.is_service_key,
                 assignment.consented_at,
-                _display_state().label("state"),
+                *_sign_in_fields(),
                 upstream.version,
                 upstream.user_id,
                 upstream.agent_id,

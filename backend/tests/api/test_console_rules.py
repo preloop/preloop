@@ -1215,3 +1215,35 @@ def test_directory_keeps_multi_select_bookmarks(
     assert count["matched"] == len(page)
     only = editor.get(path + "&states=Needs+setup").json()["items"]
     assert str(ready.id) not in {r["id"] for r in only}
+
+
+@pytest.mark.parametrize("removed", ["manage_tools", "manage_policies"])
+def test_direct_changes_recheck_both_grants(
+    editor: TestClient, db_session: Session, test_user: models.User, removed: str
+) -> None:
+    """A lost grant refuses both a fresh review and an already reviewed write."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    for path, apply_path, data in [
+        ("/native", "/native", dict(mode="preset", workflow_id=str(flow.id))),
+        (
+            "/review",
+            "/apply",
+            dict(
+                ids=[f"{server.id}/lookup"],
+                action="require_approval",
+                workflow_id=str(flow.id),
+                samples=[{}],
+            ),
+        ),
+    ]:
+        review = editor.post(ROOT + path, json=data)
+        assert review.status_code == 200
+        with patch(
+            "preloop.api.endpoints.console_rules.may",
+            side_effect=lambda db, user, permission: permission != removed,
+        ):
+            assert editor.post(ROOT + path, json=data).status_code == 403
+            saved = dict(data, revision=review.json()["revision"])
+            assert editor.post(ROOT + apply_path, json=saved).status_code == 403

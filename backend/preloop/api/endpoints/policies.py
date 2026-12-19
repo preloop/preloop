@@ -12,6 +12,8 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
 from uuid import UUID
@@ -1042,7 +1044,8 @@ def sensitive_data_apply_to_stored(
         )
     if request.expected_baseline:
         if not request.dry_run:
-            rule_panels.lock_review(db, account.id)
+            with handle_policy_contention():
+                rule_panels.lock_review(db, account.id)
         active = PolicyVersionService(db, str(account.id)).get_active_snapshot()
         if (
             _baseline(export_current_policy(db, account.id), active)
@@ -2065,7 +2068,7 @@ async def _review_draft(
 
 @router.post("/policies/review")
 @require_permission("view_policies")
-async def review_policy(
+def review_policy(
     file: Annotated[UploadFile | None, File()] = None,
     version_id: Annotated[UUID | None, Form()] = None,
     baseline: Annotated[str | None, Form()] = None,
@@ -2074,7 +2077,10 @@ async def review_policy(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Validate a local draft or review a stored version without writing."""
-    return await _review_draft(db, account, current_user, file, version_id, baseline)
+    result: dict[str, Any] = run_async(
+        _review_draft(db, account, current_user, file, version_id, baseline)
+    )
+    return result
 
 
 @require_permission("manage_tools")
@@ -2095,7 +2101,7 @@ async def _require_servers(*, current_user: models.User, db: Session) -> None:
 
 @router.post("/policies/apply-reviewed")
 @require_permission("manage_policies")
-async def apply_reviewed(
+def apply_reviewed(
     expected_revision: Annotated[str, Form()],
     file: Annotated[UploadFile | None, File()] = None,
     version_id: Annotated[UUID | None, Form()] = None,
@@ -2104,6 +2110,24 @@ async def apply_reviewed(
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Verify the exact reviewed impact before delegating to upload or restore."""
+    with handle_policy_contention():
+        result: dict[str, Any] = run_async(
+            _apply_reviewed(
+                db, account, current_user, file, version_id, expected_revision
+            )
+        )
+        return result
+
+
+async def _apply_reviewed(
+    db: Session,
+    account: models.Account,
+    current_user: models.User,
+    file: UploadFile | None,
+    version_id: UUID | None,
+    expected_revision: str,
+) -> dict[str, Any]:
+    """Reuse the upload and restore checks inside the account write lock."""
     review = await _review_draft(
         db, account, current_user, file, version_id, None, True
     )
@@ -2950,4 +2974,4 @@ async def generate_policy_from_audit(
         )
 
     logger.info("Generated policy from audit logs for account %s", account.id)
-    return GeneratePolicyResponse(**result)
+    return GeneratePolicyResponse.model_validate(result)

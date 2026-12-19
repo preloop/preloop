@@ -87,6 +87,10 @@ def action_access(
 
     flags = get_plugin_manager().get_enabled_features()["features"]
     features = {key for key, value in flags.items() if value is True}
+    if current_user.is_active and getattr(current_user, "_auth_api_key", None) is None:
+        features.add("interactive_member")
+    else:
+        features.discard("interactive_member")
     if flags.get("chat_connections", True):
         features.add("chat_connections")
     if (

@@ -1,4 +1,4 @@
-"""Resource predicates for servers that only understand ordinary flows."""
+"""Resource predicates for shared flow, session and command readers."""
 
 from typing import Any
 from uuid import UUID
@@ -10,35 +10,18 @@ from sqlalchemy import (
     String,
     and_,
     cast,
-    false,
     func,
     or_,
     select,
 )
-from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.models.flow_execution import AGENT_CONTROL_BINDING_KEY
 
 
-def _flow_metadata() -> Any:
-    """Read the database row shape, independent of the mapped columns."""
-    table = models.Flow.__table__
-    if not isinstance(table, Table):
-        raise TypeError("Expected the flow table")
-    return func.to_jsonb(table.table_valued())
-
-
 def ordinary_flow() -> ColumnElement[bool]:
-    """Accept an absent marker on older schemas or an explicit JSON false.
-
-    PostgreSQL resolves the whole row at execution, including columns added
-    after this process started. Only a missing key yields SQL NULL. A JSON
-    null or an unexpected value must never count as false.
-    """
-    marker = func.jsonb_extract_path(_flow_metadata(), "builtin_agent")
-    default = func.to_jsonb(false())
-    return func.coalesce(marker, default) == default
+    """Only explicit ordinary hosts may appear in shared resources."""
+    return models.Flow.builtin_agent.is_(False)
 
 
 def ordinary_execution() -> ColumnElement[bool]:
@@ -46,38 +29,6 @@ def ordinary_execution() -> ColumnElement[bool]:
     return models.FlowExecution.flow_id.in_(
         select(models.Flow.id).where(ordinary_flow())
     )
-
-
-def unsupported_gateway_source(
-    db: Session, *, account_id: UUID | str, context: dict[str, Any]
-) -> bool:
-    """Detect reserved work before request preparation, independent of auth."""
-    flow, run = models.Flow, models.FlowExecution
-    principal = context.get("runtime_principal")
-    sources = [context.get("flow_execution_id")]
-    if isinstance(principal, dict) and principal.get("type") == "flow_execution":
-        sources.append(principal.get("id"))
-    links: list[ColumnElement[bool]] = []
-
-    # Older callers also use opaque identifiers. They cannot match UUID
-    # columns and must not prevent checking another, independently valid link.
-    def identifier(value: Any) -> UUID | None:
-        try:
-            return UUID(str(value))
-        except ValueError:
-            return None
-
-    if flow_id := identifier(context.get("flow_id")):
-        links.append(flow.id == flow_id)
-    executions = {key for value in sources if (key := identifier(str(value)[:36]))}
-    if executions:
-        links.append(flow.id.in_(select(run.flow_id).where(run.id.in_(executions))))
-    if not links:
-        return False
-    reserved = select(flow.id).where(
-        flow.account_id == account_id, or_(*links), ~ordinary_flow()
-    )
-    return bool(db.scalar(select(reserved.exists())))
 
 
 def ordinary_session_id(
@@ -208,6 +159,7 @@ def ordinary_session_id(
             bound(session.session_source_type, session.session_source_id),
             bound(session.runtime_principal_type, session.runtime_principal_id),
             session.id.in_(linked),
+            session.id.in_(bound_sessions),
             session.id.in_(recorded),
             session.id.in_(controlled),
             cast(session.id, String).in_(dispatched),

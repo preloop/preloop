@@ -870,6 +870,19 @@ describe('PreloopInviteDialog', () => {
         html`<preloop-invite-dialog></preloop-invite-dialog>`
       );
       expect(await takeInviteDraft('invitations')).to.equal(null);
+      history.replaceState(
+        null,
+        '',
+        '/console/settings/users?invite=resume#unrelated'
+      );
+      expect(await takeInviteDraft()).to.equal(null);
+      history.replaceState(
+        null,
+        '',
+        '/console/settings/users?invite=resume&other=1'
+      );
+      expect(await takeInviteDraft()).to.equal(null);
+      history.replaceState(null, '', '/console/settings/users?invite=resume');
       expect(sessionStorage.getItem('invitationCheckout')).to.equal(draft);
       const old = takeInviteDraft();
       sessionStorage.setItem('invitationCheckout', 'replacement');

@@ -18,6 +18,7 @@ import type { RuntimeSessionOptimizationAppliedAction } from '../types';
 import { formatRelativeTime } from '../utils/date';
 import { OPTIMIZATION_ACTION_PERMISSIONS } from './session-optimization-panel';
 import './what-this-allows';
+import './tool-output-filter-dialog';
 import './console-windowed-list';
 
 const SOURCES = {
@@ -374,7 +375,12 @@ export class CaseOptimization {
       };
     if (this.scope.too_large) {
       const fits = this.scope.fits_through;
-      if (fits != null && fits >= first)
+      if (fits == null)
+        return {
+          field: 'range',
+          text: 'Too much recorded content for one analysis. Choose fewer turns or untick sources.',
+        };
+      if (fits >= first)
         return {
           field: 'range',
           text: `Too much recorded content for one analysis. Up to about ${number(fits - first + 1)} turns from turn ${number(first)}; try ${number(first)} to ${number(fits)}.`,

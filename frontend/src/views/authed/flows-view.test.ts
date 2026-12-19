@@ -29,7 +29,11 @@ import {
   sortFlowListRows,
   type FlowListRow,
 } from './flows-view';
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
@@ -1187,7 +1191,7 @@ describe('FlowsView', () => {
               headers: { 'Content-Type': 'application/json' },
             });
 
-          if (url.includes('/auth/users/me'))
+          if (url.endsWith('/auth/users/me'))
             return json({
               id: 'member',
               account_id: 'account',
@@ -1580,7 +1584,10 @@ describe('FlowsView', () => {
     it('shows the last run, the counts in range and the estimated spend', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => (row.cost ?? 0) > 0),
+        () =>
+          element.rows.some(
+            (row: FlowListRow) => row.cost != null && row.cost > 0
+          ),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1602,7 +1609,10 @@ describe('FlowsView', () => {
     it('states tokens before cost over the same window', async () => {
       const element = await renderFlows();
       await waitUntil(
-        () => element.rows.some((row: FlowListRow) => (row.cost ?? 0) > 0),
+        () =>
+          element.rows.some(
+            (row: FlowListRow) => row.cost != null && row.cost > 0
+          ),
         'Costs did not load'
       );
       await element.updateComplete;
@@ -1703,7 +1713,7 @@ describe('FlowsView', () => {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
             });
-          if (url.includes('/auth/users/me'))
+          if (url.endsWith('/auth/users/me'))
             return json({
               id: 'member',
               account_id: 'account',

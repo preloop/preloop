@@ -38,9 +38,7 @@ class SelectionPreviewRequest(BaseModel):
 
     kind: SelectionKind
     action: SelectionAction
-    scope: Union[SelectionIdsScope, SelectionQueryScope] = Field(
-        discriminator="type"
-    )
+    scope: Union[SelectionIdsScope, SelectionQueryScope] = Field(discriminator="type")
     exclude_ids: List[UUID] = Field(default_factory=list, max_length=10000)
 
 

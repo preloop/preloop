@@ -305,7 +305,7 @@ def check_global_approval_permission(
     ensure_permission_in_oss(db, current_user, permission)
 
 
-def consent_viewer(user: User) -> uuid.UUID | None:
+def _consent_viewer(user: User) -> uuid.UUID | None:
     """Only a human credential may read requests bound to this membership."""
     return None if _managed_execution_credential(user) else user.id
 
@@ -318,7 +318,7 @@ def _visible_request(
         db,
         request_id=request_id,
         account_id=current_user.account_id,
-        viewer_id=consent_viewer(current_user),
+        viewer_id=_consent_viewer(current_user),
     )
     if row is None:
         raise HTTPException(404, "Approval request not found")
@@ -328,7 +328,7 @@ def _visible_request(
 def _decision_ids(db: Session, user: User, ids: list[uuid.UUID]) -> set[uuid.UUID]:
     """Filter a selection before handing any ids to the decision service."""
     return crud_approval_request.visible_ids(
-        db, ids=ids, account_id=user.account_id, viewer_id=consent_viewer(user)
+        db, ids=ids, account_id=user.account_id, viewer_id=_consent_viewer(user)
     )
 
 
@@ -550,7 +550,7 @@ def get_approval_request_stats(
     before paging.
     """
     ensure_permission_in_oss(db, current_user, "view_approvals")
-    viewer_id = consent_viewer(current_user)
+    viewer_id = _consent_viewer(current_user)
     crud_approval_request.expire_stale_pending(
         db, account_id=current_user.account_id, visibility=visible_approval(viewer_id)
     )
@@ -945,7 +945,7 @@ def list_approval_requests(
     # from another account yields no rows rather than that account's approvals.
     filters: dict[str, Any] = {
         "account_id": current_user.account_id,
-        "viewer_id": consent_viewer(current_user),
+        "viewer_id": _consent_viewer(current_user),
         "execution_id": execution_id,
         "status": status,
         "runtime_session_id": runtime_session_id,
@@ -957,7 +957,13 @@ def list_approval_requests(
     if uncollected_human_items:
         filters["uncollected_human_items"] = True
     if inbox:
-        filters["inbox_user"] = current_user
+        from preloop.api.endpoints.console_inbox import inbox_access
+        from preloop.models.crud.console_inbox import waiting_recipient
+
+        filters["inbox_recipient"] = waiting_recipient(
+            db, current_user, inbox_access(db, current_user)
+        )
+        filters["not_voted_by"] = current_user.id
     if awaiting_me:
         filters["not_voted_by"] = current_user.id
     if status == "decided":

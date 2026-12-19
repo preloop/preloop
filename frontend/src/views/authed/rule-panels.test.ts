@@ -12,7 +12,10 @@ import type { ToolDirectoryList } from '../../components/tool-directory';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { GovernancePolicyPanel } from '../../components/governance-policy-panel';
 import type { RulePanels } from './rule-panels';
+import { Router } from '../../router';
+import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
 import './policies-view';
+import './tools-view';
 
 const path = '/console/rules';
 const initial = location.href;
@@ -1157,6 +1160,7 @@ describe('Rules panels in the personal console', () => {
     )!.shadowRoot!;
     const history = () =>
       calls.find((u) => u.pathname.endsWith('/policy/versions'));
+    expect(root.textContent).to.contain('Schedule unavailable');
     expect(history()).to.equal(undefined);
     const summary = Array.from(root.querySelectorAll('summary')).find((el) =>
       el.textContent?.includes('Version history')

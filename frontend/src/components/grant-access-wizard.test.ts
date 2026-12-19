@@ -4,10 +4,6 @@ import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
 import {
-  setNewConsoleForTest,
-  resetConsolePreferencesForTest,
-} from '../utils/console-preferences';
-import {
   applyGrant,
   emptyDraft,
   planSteps,
@@ -79,6 +75,37 @@ function stubApi(fail: Record<string, number> = {}): Call[] {
       });
     const json = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), { status });
+    if (path === '/effective-access/choices')
+      return json({
+        subjects: [],
+        tools: [{ id: 'desk/read', name: 'read', detail: 'Desk' }],
+      });
+    if (path === '/effective-access/schema')
+      return json({
+        revision: 's1',
+        fields: [{ name: 'item', types: ['string'], required: true }],
+        additional: false,
+      });
+    if (path === '/effective-access/preview')
+      return json({
+        scope: body?.assign ? 'proposed' : 'saved',
+        outcome: 'blocked',
+        controlling: {
+          key: 'credential',
+          outcome: 'block',
+          label: 'Sign-in',
+          detail: 'Sign-in required',
+        },
+        credential: { upstream: { mode: 'none', auth_type: 'oauth' } },
+        signin: [{ server_id: 'desk', server_name: 'Desk', pending: false }],
+        if_signed_in: body?.assign ? 'approval_required' : 'allowed',
+        approval_route: body?.assign
+          ? { workflow_name: 'Support review' }
+          : null,
+        stages: [],
+        assignments: [],
+        unknowns: [],
+      });
     if (path === '/access-bindings/preview')
       return json({
         revision: 'checked',
@@ -836,6 +863,37 @@ describe('Grant access wizard', () => {
     expect(calls.some((c) => c.method === 'PUT')).to.be.false;
   });
 
+  it('clears approval mode after editing a new selection and switching back', async () => {
+    stubApi();
+    const el = await mount();
+    await loaded(el);
+    await go(el, 'Next');
+    await choose(el, 'Tool set', '+');
+    const root = el.shadowRoot!;
+    const modes = root.querySelectorAll<HTMLInputElement>(
+      'input[name="read-mode"]'
+    );
+    modes[2].click();
+    await el.updateComplete;
+    root.querySelectorAll<HTMLInputElement>('.tools input')[1].click();
+    await el.updateComplete;
+    await choose(el, 'New tool set name', 'Support');
+    const scope = () => (el as unknown as { scope: ToolSet }).scope;
+    expect(scope().rules).to.have.length(1);
+    modes[0].click();
+    await el.updateComplete;
+    expect(scope().members).to.have.length(1);
+    expect(scope().rules).to.deep.equal([]);
+    expect(scope().approve_changes).to.equal(false);
+    expect(
+      withReadMode(
+        { ...scope(), approve_changes: true },
+        'strict_read_only',
+        TOOLS
+      ).approve_changes
+    ).to.equal(false);
+  });
+
   it('walks the agent journey, shows the secret once with a copyable endpoint', async () => {
     const calls = stubApi();
     const el = await mount();
@@ -934,6 +992,8 @@ describe('Grant access wizard', () => {
       Record<string, unknown>;
     expect(preview.subject).to.deep.equal({ kind: 'member', id: 'u-1' });
     expect(preview.toolSetId).to.equal('set-1');
+    expect(preview.assign).to.equal(true);
+    expect(preview.collapsed).to.equal(true);
     expect(preview.toolId).to.equal('');
     expect(preview.arguments).to.deep.equal({});
   });
@@ -949,9 +1009,14 @@ describe('Grant access wizard', () => {
       await choose(el, 'Member', 'u-1');
       await choose(el, 'Role', 'r-dev');
       await go(el, 'Next');
-      const blocks = el.shadowRoot!.querySelectorAll(
-        'effective-access-preview'
+      await waitUntil(() =>
+        el
+          .shadowRoot!.querySelector('what-this-allows')
+          ?.shadowRoot?.querySelector('effective-access-preview')
       );
+      const blocks = el
+        .shadowRoot!.querySelector('what-this-allows')!
+        .shadowRoot!.querySelectorAll('effective-access-preview');
       expect(blocks.length).to.equal(1);
       const root = blocks[0].shadowRoot!;
       root.querySelector('sl-button')!.click();
@@ -966,7 +1031,14 @@ describe('Grant access wizard', () => {
       item.dispatchEvent(new Event('input'));
       root.querySelector('form')!.requestSubmit();
       await waitUntil(() => root.querySelector('.result'));
-      const checks = calls.filter((c) => c.method === 'POST');
+      const posts = calls.filter((c) => c.method === 'POST');
+      expect(posts.map((c) => c.path)).to.deep.equal([
+        '/access-bindings/preview',
+        '/effective-access/samples',
+        '/effective-access/preview',
+        '/effective-access/preview',
+      ]);
+      const checks = posts.slice(2);
       expect(checks.length).to.equal(2);
       for (const check of checks) {
         expect(check.path).to.equal('/effective-access/preview');

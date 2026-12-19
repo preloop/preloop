@@ -5,7 +5,6 @@ import {
 import {
   consoleSessionReady,
   currentConsoleSession,
-  publishInboxAdvisories,
 } from '../../console-session';
 import {
   setBulkExtensionApproval,
@@ -982,7 +981,6 @@ export class AttentionView extends AuthedElement {
     this.loading = false;
     // The header's bell has no budget for these nine requests; it states the
     // counts this page just derived.
-    publishInboxAdvisories(this, source, this.items);
     publishAttentionSummary(this.items.filter((item) => item.kind !== 'mcp'));
   }
 

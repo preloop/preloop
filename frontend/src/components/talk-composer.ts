@@ -761,15 +761,16 @@ export class TalkComposer extends LitElement {
       min-height: var(--sl-input-height-medium);
       font-size: var(--sl-font-size-small);
     }
-    /* Reflow the draft during layout. Shoelace writes its measured height
-       inline from a resize observer, which can resize the observed field
-       again when a line wraps. Older browsers retain its auto sizing. */
+    /* Reflow the draft during layout. Keep two rows outside the dock. */
     @supports (field-sizing: content) {
-      :host([docked]) sl-textarea::part(textarea) {
+      :host(:not([docked])) sl-textarea::part(textarea) {
+        min-height: calc(2lh + 1em);
+      }
+      sl-textarea::part(textarea) {
         field-sizing: content;
         height: auto !important;
       }
-      :host([docked]) sl-textarea::part(textarea-adjuster) {
+      sl-textarea::part(textarea-adjuster) {
         display: none;
       }
     }
@@ -804,24 +805,21 @@ export class TalkComposer extends LitElement {
     }
   `;
 
-  /**
-   * Grows the message box with its text. Shoelace's own `resize="auto"`
-   * writes the height inside its ResizeObserver callback, so every width
-   * change resized the observed box again in the same frame and the browser
-   * reported a ResizeObserver loop. Here the observer only notes a width
-   * change and the height is written in the next animation frame.
-   */
+  private readonly nativeSizing = CSS.supports('field-sizing: content');
+
+  // On older browsers, defer measurement to the next frame. Changing the
+  // observed height in the resize callback can trigger a resize loop.
   private sizeObserver?: ResizeObserver;
   private sizedWidth = -1;
   private sizeFrame: number | null = null;
 
   private scheduleTextareaSize(): void {
-    if (this.sizeFrame !== null) return;
+    if (this.dockHidden || this.sizeFrame !== null) return;
     this.sizeFrame = requestAnimationFrame(() => {
       this.sizeFrame = null;
       const host = this.textarea;
       const input = host?.shadowRoot?.querySelector('textarea');
-      if (!host || !input) return;
+      if (this.dockHidden || !host || !input) return;
       // Shoelace clears the inline height inside its own observer, so the
       // inline value is only used to measure; the size lives on the host.
       host.style.removeProperty('--composer-input-height');
@@ -1193,13 +1191,15 @@ export class TalkComposer extends LitElement {
   }
 
   updated(changed: PropertyValues<this>): void {
-    this.observeTextareaWidth();
-    // `message` is private, so it is not a typed key of PropertyValues<this>.
-    if (
-      (changed as Map<PropertyKey, unknown>).has('message') ||
-      changed.has('docked')
-    )
-      this.scheduleTextareaSize();
+    if (!this.nativeSizing && !this.dockHidden) {
+      this.observeTextareaWidth();
+      if (
+        (changed as Map<PropertyKey, unknown>).has('message') ||
+        changed.has('docked') ||
+        changed.has('dockHidden')
+      )
+        this.scheduleTextareaSize();
+    }
     if (
       (changed.has('agent') || changed.has('sessionId')) &&
       this.startsNewSession &&
@@ -3060,8 +3060,8 @@ export class TalkComposer extends LitElement {
       <div class="input-row">
         <sl-textarea
           data-testid="composer-input"
-          resize="none"
-          rows=${this.docked ? 1 : 2}
+          resize=${this.dockHidden || !this.nativeSizing ? 'none' : 'auto'}
+          rows=${(this.docked && !this.dockHidden) || !this.nativeSizing ? 1 : 2}
           label=${`Message ${this.transportLabel || this.agent?.display_name || 'agent'}`}
           placeholder=${
             this.sendMessage && this.transportPlaceholder

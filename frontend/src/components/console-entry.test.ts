@@ -44,6 +44,12 @@ describe('console entry with the prerendered landing page', () => {
     shell()?.shadowRoot?.querySelector('permission-denied');
   const attempts = (path: string): number =>
     requests.filter((request) => request === path).length;
+  const privateReads = (): string[] =>
+    requests.filter(
+      (request) =>
+        request.startsWith('GET /api/v1/') &&
+        !/\/(auth\/users\/me|features)$/.test(request)
+    );
 
   beforeEach(() => {
     resetConsolePreferencesForTest();
@@ -291,11 +297,7 @@ describe('console entry with the prerendered landing page', () => {
           'console-header,console-navigation,nav,slot'
         )
       ).not.to.exist;
-      expect(
-        requests.some((url) =>
-          /console\/(inbox|briefing|plan)|overview\/bootstrap/.test(url)
-        )
-      ).to.be.false;
+      expect(privateReads()).to.eql([]);
       const root = panel()!.shadowRoot!;
       const title = root.querySelector('h2')!;
       expect(title.textContent).to.equal(
@@ -429,6 +431,9 @@ describe('console entry with the prerendered landing page', () => {
         await router.render('/console');
         expect(shell()?.querySelector(leaf)).to.exist;
         expect(read.callCount).to.equal(2);
+        expect(attempts('GET /api/v1/overview/shell')).to.equal(1);
+        // Returning to Briefing revalidates the person's pinned views.
+        expect(attempts('GET /api/v1/console/me')).to.equal(modern ? 2 : 1);
         expectSignOuts(0, 0);
       }
     );
@@ -617,6 +622,7 @@ describe('console entry with the prerendered landing page', () => {
     );
     await waitUntil(() => panel());
     expect(cache.disposed).to.be.true;
+    expect(!!shell()?.firstElementChild).to.be.false;
     expect(shell()?.shadowRoot?.querySelector('console-header,nav,slot')).not.to
       .exist;
     expectSignOuts(0, 0);

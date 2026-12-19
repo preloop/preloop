@@ -142,3 +142,33 @@ def test_held_facts_need_approval_read(
     body = client.get(f"{NODE}/rule:{gate.id}").json()
     assert body["node"]["state"] == "Held"
     assert body["held"] == [] and body["cases"] == []
+
+
+def test_private_consent_absent_from_map(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A renamed owner consent cannot supply a gate state, link or argument."""
+    from preloop.models import crud
+    from tests.api.test_private_approval_reads import _consent
+    from tests.endpoints.test_work_cases import _member
+
+    owner = _member(db_session, test_user.account_id)
+    ag = agent(db_session, test_user)
+    gate = rule(db_session, test_user, server(db_session, test_user))
+    private = _consent(db_session, owner, test_user)
+    crud.crud_approval_request.update(
+        db_session,
+        db_obj=private,
+        obj_in={
+            "tool_name": "other_label",
+            "managed_agent_id": ag.id,
+            "rule_context": {"rule_id": str(gate.id)},
+        },
+    )
+    for node in (f"agent:{ag.id}", f"rule:{gate.id}"):
+        response = client.get(f"{NODE}/{node}")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["held"] == [] and body["cases"] == []
+        assert body["node"]["state"] != "Held"
+        assert not any(edge["evidence"] == "effective" for edge in body["relations"])

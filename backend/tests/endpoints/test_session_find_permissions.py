@@ -19,12 +19,7 @@ from preloop.models.crud import session_discovery
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.session_search_document import SessionSearchChunk
 from preloop.plugins import account_hooks
-from preloop.services import (
-    member_scope,
-    session_find,
-    session_search,
-    session_search_audit,
-)
+from preloop.services import session_find, session_search, session_search_audit
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.utils import permissions
 
@@ -489,118 +484,6 @@ def test_search_cannot_replace_session_access(
     assert not _audits(db, user)
 
 
-def test_finder_requires_current_membership(
-    db_session: Session, test_viewer_user: models.User, test_user: models.User
-) -> None:
-    """Reject a stale membership before looking up any sessions."""
-    db, user = db_session, test_viewer_user
-    assert _reader(db, user).post(FIND, json={}).status_code == 200
-    assert user.person_id != test_user.person_id
-    stale = models.User(
-        id=user.id,
-        account_id=user.account_id,
-        person_id=test_user.person_id,
-        is_active=True,
-    )
-    with patch.object(
-        search_api, "find_sessions", side_effect=AssertionError("unexpected lookup")
-    ):
-        response = _reader(db, stale).post(FIND, json={"query": "Example"})
-    assert response.status_code == 403
-    assert not _audits(db, user)
-
-
-def test_finder_recognizes_owned_sources_before_paging(
-    db_session: Session,
-    test_viewer_user: models.User,
-    test_user: models.User,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """An owned source can identify a session without granting ranked access."""
-    db, user = db_session, test_viewer_user
-    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
-    account_row = crud.crud_account.get(db, id=user.account_id)
-    assert account_row
-    crud.crud_account.update(
-        db, db_obj=account_row, obj_in={"members_view_others_work": False}
-    )
-    now = datetime.now(UTC).replace(tzinfo=None)
-    for source, owner in (("owned", user.id), ("other", None)):
-        crud.crud_managed_agent.create(
-            db,
-            obj_in={
-                "account_id": user.account_id,
-                "owner_user_id": owner,
-                "display_name": source,
-                "agent_kind": "custom",
-                "session_source_type": "custom",
-                "session_source_id": source,
-                "lifecycle_updated_at": now,
-                "last_seen_at": now,
-            },
-        )
-
-    parent = _session(db, user, "Parent", source="owned:parent", role="user")
-    old = _session(db, user, "Known", source="owned", parent=parent)
-    recent = _session(db, user, "Known recent", principal="owned:run")
-    # A recognized source takes precedence over a conflicting principal.
-    hidden = _session(
-        db,
-        user,
-        "Known hidden",
-        source="other:abcdef12",
-        principal="owned",
-        parent=parent,
-    )
-    _session(db, test_user, "Known foreign", source="owned")
-    client = _reader(db, user)
-    for offset, row in enumerate((recent, old)):
-        response = client.post(
-            FIND, json={"query": "Known", "limit": 1, "offset": offset, "sort": "cost"}
-        )
-        assert response.status_code == 200 and str(hidden.id) not in response.text
-        page = response.json()
-        _identity_only(page)
-        assert [item["id"] for item in page["items"]] == [str(row.id)]
-        assert page["total"] == 2 and page["has_more"] == (offset == 0)
-        assert page["next_offset"] == (1 if offset == 0 else None)
-        assert page["items"][0]["cost_withheld"]
-        assert "quasar" not in response.text
-    assert [item["id"] for item in page["related_sessions"]] == [str(parent.id)]
-    assert page["related_sessions"][0]["first_prompt"] is None
-    assert [a.status for a in _audits(db, user)] == ["denied", "denied"]
-
-    analyst = crud.crud_role.get_by_name(db, name="analyst")
-    assert analyst
-    crud.crud_user_role.assign_role(db, user_id=user.id, role_id=analyst.id)
-    monkeypatch.setattr(member_scope, "can_view_others_work", lambda db, user: False)
-    page = client.post(FIND, json={"query": "Known"}).json()
-    assert {item["id"] for item in page["items"]} == {str(old.id), str(recent.id)}
-    assert page["content_search"]["total"] == 0
-    assert [item["id"] for item in page["related_sessions"]] == [str(parent.id)]
-    selected = client.post(FIND, json={"query": "Known", "agent": "owned"}).json()
-    assert [item["id"] for item in selected["items"]] == [str(recent.id)]
-    # The prefix shortcut shares the ownership check with keyword ranking.
-    prefix = client.post(
-        FIND, json={"query": "abcdef12", "session_ids": [str(hidden.id)]}
-    ).json()
-    assert prefix["items"] == [] and prefix["content_search"]["total"] == 0
-    scope = [str(row.id) for row in (old, recent, hidden)]
-    page = client.post(
-        FIND, json={"query": "quasar", "session_ids": scope, "limit": 1}
-    ).json()
-    assert page["content_search"]["total"] == 1 and not page["has_more"]
-    assert [item["id"] for item in page["items"]] == [str(recent.id)]
-    assert (
-        set(page["matching_snippets"])
-        == set(page["matching_turns"])
-        == {str(recent.id)}
-    )
-    assert [hit["runtime_session_id"] for hit in page["content_search"]["results"]] == [
-        str(recent.id)
-    ]
-
-
 def test_search_grant_does_not_expand_work_or_cost_scope(
     db_session: Session,
     test_viewer_user: models.User,
@@ -770,6 +653,124 @@ def test_session_queries_require_an_active_identity(
         )
 
 
+def test_finder_requires_current_membership(
+    db_session: Session, test_viewer_user: models.User, test_user: models.User
+) -> None:
+    """Reject a stale membership before looking up any sessions."""
+    db, user = db_session, test_viewer_user
+    assert _reader(db, user).post(FIND, json={}).status_code == 200
+    assert user.person_id != test_user.person_id
+    stale = models.User(
+        id=user.id,
+        account_id=user.account_id,
+        person_id=test_user.person_id,
+        is_active=True,
+    )
+    with patch.object(
+        search_api, "find_sessions", side_effect=AssertionError("unexpected lookup")
+    ):
+        response = _reader(db, stale).post(FIND, json={"query": "Example"})
+    assert response.status_code == 403
+    assert not _audits(db, user)
+
+
+def _owned_source(db: Session, owner: models.User, source: str) -> models.ManagedAgent:
+    """Register only the metadata needed to resolve a session source."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return crud.crud_managed_agent.create(
+        db,
+        obj_in={
+            "account_id": owner.account_id,
+            "owner_user_id": owner.id,
+            "display_name": source,
+            "agent_kind": "custom",
+            "session_source_type": "custom",
+            "session_source_id": source,
+            "lifecycle_updated_at": now,
+            "last_seen_at": now,
+        },
+    )
+
+
+def test_finder_recognizes_owned_sources_before_paging(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An owned source can identify a legacy row without granting ranked access."""
+    from tests.endpoints.test_model_interaction_visibility import _members
+
+    db = db_session
+    user, peer = _members(db, "view_runtime_sessions", SEARCH)
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    _owned_source(db, user, "owned")
+    _owned_source(db, peer, "other")
+    parent = _session(db, user, "Parent", source="owned:parent", role="user")
+    old = _session(db, user, "Known", source="owned", parent=parent)
+    recent = _session(db, user, "Known recent", principal="owned:run")
+    hidden = _session(
+        db,
+        user,
+        "Known hidden",
+        source="other:abcdef12",
+        principal="owned",
+        parent=parent,
+    )
+    _session(db, test_user, "Known foreign", source="owned")
+    client = _reader(db, user)
+
+    with patch.object(
+        account_hooks,
+        "_authorizer",
+        lambda ctx, action, resource: account_hooks.Decision(
+            "deny" if action == SEARCH else "allow"
+        ),
+    ):
+        for offset, row in enumerate((recent, old)):
+            response = client.post(
+                FIND,
+                json={"query": "Known", "limit": 1, "offset": offset, "sort": "cost"},
+            )
+            assert response.status_code == 200 and str(hidden.id) not in response.text
+            page = response.json()
+            _identity_only(page)
+            assert [item["id"] for item in page["items"]] == [str(row.id)]
+            assert page["total"] == 2 and page["has_more"] == (offset == 0)
+            assert page["next_offset"] == (1 if offset == 0 else None)
+            assert page["items"][0]["cost_withheld"]
+            assert "quasar" not in response.text
+        assert [item["id"] for item in page["related_sessions"]] == [str(parent.id)]
+        assert page["related_sessions"][0]["first_prompt"] is None
+        assert [entry.status for entry in _audits(db, user)] == ["denied", "denied"]
+
+    page = client.post(FIND, json={"query": "Known"}).json()
+    assert {item["id"] for item in page["items"]} == {str(old.id), str(recent.id)}
+    assert page["content_search"]["total"] == 0
+    assert [item["id"] for item in page["related_sessions"]] == [str(parent.id)]
+    for filters in ({"agent": "owned"}, {"agent_kind": "custom"}):
+        page = client.post(FIND, json={"query": "Known", **filters}).json()
+        assert [item["id"] for item in page["items"]] == [str(recent.id)]
+
+    prefix = client.post(
+        FIND, json={"query": "abcdef12", "session_ids": [str(hidden.id)]}
+    ).json()
+    assert prefix["items"] == [] and prefix["content_search"]["total"] == 0
+    scope = [str(row.id) for row in (old, recent, hidden)]
+    page = client.post(
+        FIND, json={"query": "quasar", "session_ids": scope, "limit": 1}
+    ).json()
+    assert page["content_search"]["total"] == 1 and not page["has_more"]
+    assert [item["id"] for item in page["items"]] == [str(recent.id)]
+    assert (
+        set(page["matching_snippets"])
+        == set(page["matching_turns"])
+        == {str(recent.id)}
+    )
+    assert [hit["runtime_session_id"] for hit in page["content_search"]["results"]] == [
+        str(recent.id)
+    ]
+
+
 def test_source_ownership_precedes_search_counts(
     db_session: Session,
     monkeypatch: pytest.MonkeyPatch,
@@ -780,12 +781,8 @@ def test_source_ownership_precedes_search_counts(
     db = db_session
     user, peer = _members(db, "view_runtime_sessions", SEARCH)
     monkeypatch.setattr(permissions, "_plugin_require_permission", object())
-    mine, theirs = [
-        crud.crud_managed_agent.create_custom_agent(
-            db, account_id=user.account_id, display_name=label, owner_user_id=member.id
-        )
-        for member, label in ((user, "Owned"), (peer, "Peer"))
-    ]
+    mine = _owned_source(db, user, "Owned")
+    theirs = _owned_source(db, peer, "Peer")
     visible = _session(
         db, user, "Review", principal=mine.session_source_id, role="user"
     )

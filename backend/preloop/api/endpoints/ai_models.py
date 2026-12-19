@@ -106,7 +106,6 @@ from preloop.services.model_gateway_usage import (
     normalize_usage_period,
 )
 from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
-from preloop.services.member_scope import own_work_user_id, restrict_session_list
 from preloop.services.runtime_session_visibility import (
     include_opening_prompts,
     project_session_list,
@@ -263,15 +262,15 @@ def _check_model_order(request: Request, can_view_cost: bool) -> None:
 def _can_view_model_cost(db: Session, user: models.User) -> bool:
     """Apply the independent spend decision to an authorized model read."""
     _require_model_reader(db, user)
-    context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
-    return (
-        has_permission(user, "view_cost", db)
-        and authorize(context, "view_cost").allowed
-    )
+    from preloop.services.model_directory import can_view_directory_cost
+
+    return can_view_directory_cost(db, user)
 
 
 def _model_session_scope(db: Session, user: models.User) -> ModelSessionScope:
     """Resolve linked session access independently of model totals and spend."""
+    from preloop.services.member_scope import own_work_user_id
+
     context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
     allowed = (
         has_permission(user, "view_runtime_sessions", db)
@@ -772,7 +771,7 @@ def get_model_directory(
                 sessions=sessions.get(key, 0) if available else None,
             )
         )
-    return directory(
+    result = directory(
         rows,
         group=group,
         q=q,
@@ -789,10 +788,21 @@ def get_model_directory(
         cursor=cursor,
         count_only=count_only,
         limit=limit,
+        period_start=start,
+        period_end=end,
         usage_available=available,
         prior_cost=prior,
         can_view_cost=can_view_cost,
     )
+    # Only the returned registrations need inbox keys. Use the same restricted
+    # window and grouped rows that supplied their totals, even after a rename.
+    if isinstance(result, DirectoryPage) and available and not group:
+        for row in result.items:
+            if row.failures and row.ownership != "Shared":
+                row.alias_failures = _alias_failures(
+                    usage[row.id]["failure_groups"], asked_since=False
+                )
+    return result
 
 
 @router.get(
@@ -1271,6 +1281,7 @@ def get_ai_model_usage_summary(
                 start=summary.period_start,
                 end=summary.period_end,
             )
+            summary.cost_per_review = review_cost if can_view_cost else None
     return summary
 
 
@@ -1313,6 +1324,8 @@ def list_ai_model_runtime_sessions(
     start_date, end_date = model_detail_window(start_date, end_date)
     allowed = require_session_reader(db, current_user, response)
     _check_model_order(request, allowed)
+    from preloop.services.member_scope import own_work_user_id, restrict_session_list
+
     own_only = own_work_user_id(db, current_user)
     listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,
@@ -1326,7 +1339,6 @@ def list_ai_model_runtime_sessions(
         end_date=end_date,
         limit=limit,
         offset=offset,
-        owner_user_id=str(own) if own else None,
     )
     if own_only is not None:
         restrict_session_list(db, current_user, listed)

@@ -10,7 +10,12 @@ import '../../components/rule-directory';
 import type { ConsoleShell } from './console-shell';
 import '../../components/discovery-rule-form';
 import './rule-panels';
-import { hasFileDraft, discardFileDraft } from './rule-files';
+import {
+  hasFileDraft,
+  discardFileDraft,
+  confirmDiscardYaml,
+  staysInRules,
+} from './rule-file-draft';
 import {
   consoleSessionReady,
   consoleSessionResolving,
@@ -912,35 +917,31 @@ export class PoliciesView extends LitElement {
    * same discard question the flow form asks.
    */
   async onBeforeLeave(next: RouterLocation, commands: RouterCommands) {
-    if (!this._yamlDirty && !hasFileDraft(this.rulesSession?.cache)) return;
-    if (
-      isNewConsole() &&
-      next.route?.reuseAcrossAliases &&
-      next.route.component === this.localName
-    )
-      return;
-    if (
-      this.rulesSession &&
-      next.pathname === '/console/rules/approval-workflows'
-    )
-      return;
+    const cache = this.rulesSession?.cache ?? currentConsoleSession()?.cache;
+    if (!this._yamlDirty && !hasFileDraft(cache)) return;
+    if (this._yamlDirty) {
+      if (
+        isNewConsole() &&
+        next.route?.reuseAcrossAliases &&
+        next.route.component === this.localName
+      )
+        return;
+    } else if (staysInRules(next)) return;
     if (!(await this._confirmDiscardYaml())) return commands.prevent();
-    discardFileDraft(this.rulesSession?.cache);
+    discardFileDraft(cache);
     this._yamlDirty = false;
   }
 
   private _confirmDiscardYaml(): Promise<boolean> {
-    return confirmDialog({
-      title: 'Discard unsaved changes?',
-      message: 'Your policy YAML has unsaved changes.',
-      detail: 'Leave without saving these changes?',
-      confirmLabel: 'Discard changes',
-      variant: 'danger',
-    });
+    return confirmDiscardYaml();
   }
 
   private _beforeUnload = (event: BeforeUnloadEvent): void => {
-    if (!this._yamlDirty && !hasFileDraft(this.rulesSession?.cache)) return;
+    if (
+      !this._yamlDirty &&
+      !hasFileDraft(this.rulesSession?.cache ?? currentConsoleSession()?.cache)
+    )
+      return;
     event.preventDefault();
     event.returnValue = '';
   };
@@ -1004,7 +1005,16 @@ export class PoliciesView extends LitElement {
     this._activeTab = this._linkedPanel(
       new URLSearchParams(window.location.search)
     );
-    void this._loadIfPermitted();
+    const start = (): void => {
+      if (!this.isConnected) return;
+      this.resolvingRules = false;
+      if (!this.routeRules(new URLSearchParams(location.search)))
+        void this._loadIfPermitted();
+    };
+    if (consoleSessionResolving()) {
+      this.resolvingRules = true;
+      void consoleSessionReady().then(start);
+    } else start();
   }
 
   /**
@@ -4073,7 +4083,7 @@ defaults:
           </div>
           <div class="actions">
             ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
-            ${this._canManagePolicies ? html`<sl-button size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
+            ${this._canManagePolicies ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
           </div>
         </header>
         ${rulesTabs('Rules', session.permissions)}
@@ -4272,6 +4282,13 @@ defaults:
         .address=${this.rulesAddress}
         .panel=${this._activeTab}
       ></rule-panels>`;
+    if (
+      this.rulesSession &&
+      new URL(this.rulesAddress).searchParams.get('discovery') === '1'
+    )
+      return html`<discovery-rule-form
+        .session=${this.rulesSession}
+      ></discovery-rule-form>`;
     if (this.rulesSession)
       return html`<rule-directory
         .session=${this.rulesSession}

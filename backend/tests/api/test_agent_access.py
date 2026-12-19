@@ -454,6 +454,12 @@ def test_service(
     assert counts == _counts(db_session)
     payload = dict(draft, revision=view["revision"])
     assert client.post(ROOT, json=payload).status_code == 422
+    # A misplaced service value may arrive as a field name.
+    misplaced = dict(service, **{service["token"]: True})
+    rejected = client.post(ROOT, json=dict(payload, services=[misplaced]))
+    assert rejected.status_code == 422
+    reflected = service["token"] in rejected.text
+    assert not reflected
     invalid = client.post(ROOT + "/preview", json=dict(draft, services=[service]))
     assert invalid.status_code == 422 and service["token"] not in invalid.text
     response = client.post(ROOT, json=dict(payload, services=[service]))
@@ -916,6 +922,7 @@ def test_reassigned_owner_and_consent(
     """A transfer cannot borrow an old owner or a member pending consent."""
     from tests.endpoints.test_session_saved_search_api import _colleague
     from preloop.models.crud import upstream_connections as connections, crud_mcp_server
+    from preloop.models.crud.base import CRUDBase
 
     other = _colleague(db_session, test_user.account_id)
     db_session.commit()
@@ -934,15 +941,31 @@ def test_reassigned_owner_and_consent(
         )
         assert row
         row.state = "connected"
-        connections.assign(
-            db_session,
-            server,
-            agent_id=agent_id,
-            key_id=None,
-            mode=mode,
-            user_id=test_user.id,
-            token=None,
-        )
+        if mode == "owner":
+            # Only historical rows can have owner mode. New requests require
+            # the named member's consent, even for the current agent owner.
+            connections.clear_machine(
+                db_session, server_id=server.id, agent_id=agent_id
+            )
+            CRUDBase(models.UpstreamAssignment).create(
+                db_session,
+                obj_in=dict(
+                    server_id=server.id,
+                    agent_id=agent_id,
+                    connection_id=row.id,
+                    mode="owner",
+                ),
+            )
+        else:
+            connections.assign(
+                db_session,
+                server,
+                agent_id=agent_id,
+                key_id=None,
+                mode=mode,
+                user_id=test_user.id,
+                token=None,
+            )
         db_session.commit()
         current = client.get(path + "/access").json()
         link = current["connections"][0]
@@ -960,6 +983,18 @@ def test_reassigned_owner_and_consent(
             "blocked" if mode == "member" else "allowed"
         )
         assert client.get(path + "/access").json() == current
+        if mode == "member":
+            (assignment,) = connections.assignments(
+                db_session, server, agent_id=agent_id
+            )
+            connections.consent(db_session, server, assignment["id"], test_user.id)
+            db_session.commit()
+            payload["revision"] = client.get(path + "/access").json()["revision"]
+            allowed = client.post(path + "/access/preview", json=payload).json()
+            for side in ("before", "preview"):
+                sample = allowed["samples"][0][side]
+                assert sample["outcome"] == "allowed"
+                assert sample["credential"]["upstream"]["mode"] == "member"
     transfer = dict(access_revision=projected["revision"], owner_user_id=str(other.id))
     assert (
         client.patch(path, json=dict(transfer, owner_user_id=None)).status_code == 422
@@ -1205,6 +1240,18 @@ def test_session_paging(
     read_only = client.get(path + "/sessions").json()
     assert read_only["newest_target"] is None
     assert read_only["items"][0]["estimated_cost"] is None
+
+    console_preference.update(
+        db_session,
+        test_user,
+        revision=console_preference.get(db_session, test_user).revision,
+        changes={"new_console": False},
+    )
+    assert client.get(path + "/sessions").status_code == 404
+    assert client.get(path + "?count_only=true").status_code == 404
+    classic = client.get(path).json()["totals"]
+    assert classic["tool_calls"] == 2
+    assert classic["estimated_cost"] is None
 
 
 def test_case_filter_count_and_refresh(

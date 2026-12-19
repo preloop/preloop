@@ -179,6 +179,9 @@ export interface RunRow {
   tool_calls_count?: number | null;
   can_stop: boolean;
   can_retry: boolean;
+  retry_kind?:
+    import('./actions/flow-execution-actions').ExecutionRetryKind | null;
+  repair_stop_reason?: string | null;
 }
 
 function runParams(filters: RunFilters): Record<string, Param> {
@@ -267,6 +270,7 @@ export interface FlowGroup {
   paused: number;
   retired: number;
   has_shared: boolean;
+  has_unavailable_runs?: boolean;
   latest_status: string | null;
   latest_run_at: string | null;
 }
@@ -451,10 +455,17 @@ export function groupRunners(
   );
 }
 
-export function retireRunner(id: string): Promise<unknown> {
-  return call(`/runners/${seg(id)}/retire`, 'Could not retire this runner.', {
-    method: 'POST',
-  });
+export function retireRunner(
+  id: string,
+  expectedRevision?: number
+): Promise<RunnerRecord> {
+  return runnerWrite(
+    id,
+    'retire',
+    {},
+    expectedRevision,
+    'Could not retire this runner.'
+  );
 }
 
 // ---------------------------------------------------------- Runner impact
@@ -552,14 +563,14 @@ export class RunnerChangedError extends Error {
 
 async function runnerWrite(
   id: string,
-  path: 'consent' | 'concurrency' | 'scheduling',
+  path: 'consent' | 'concurrency' | 'scheduling' | 'retire',
   body: Record<string, unknown>,
   expectedRevision: number | undefined,
   fallback: string
 ): Promise<RunnerRecord> {
   try {
     return await call<RunnerRecord>(`/runners/${seg(id)}/${path}`, fallback, {
-      method: 'PATCH',
+      method: path === 'retire' ? 'POST' : 'PATCH',
       body:
         expectedRevision === undefined
           ? body

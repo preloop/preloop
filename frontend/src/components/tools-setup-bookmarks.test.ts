@@ -16,7 +16,11 @@ import {
   pendingRuleSuggestions,
   rememberRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
-import { resumeSetupAddress, SETUP_RESUME } from './connection-setup-page';
+import {
+  rememberSetup,
+  resumeSetupAddress,
+  SETUP_RESUME,
+} from './connection-setup-page';
 import { navOwner } from './console-navigation';
 import type { ToolsEditorComponent } from './tools-editor-component';
 import {
@@ -61,6 +65,10 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     name: string;
     status: string;
     auth_type: string;
+    connection_mode?: string;
+    connection_state?: string;
+    member_connection_state?: string | null;
+    is_shared?: boolean;
   }[];
   let serviceAllowed: boolean | undefined;
   const setupBody = ():
@@ -145,9 +153,9 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         return Response.json([]);
       if (path === '/auth/users/me')
         return Response.json({
-          id: 'operator',
-          account_id: 'account',
-          username: 'operator',
+          id: session.cache.scope.effectivePerson,
+          account_id: session.cache.scope.account,
+          username: 'jane',
           permissions: session.permissions,
         });
       if (path === '/tool-sets' && !mine.can_manage)
@@ -179,6 +187,20 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
           builtin('estimate', { is_supported: false }),
           builtin('update_issue', { is_enabled: false }),
         ]);
+      if (path === '/agents/connections/setup')
+        return Response.json({
+          member: 'operator',
+          bound: null,
+          slug: null,
+          sets: [],
+          servers: servers.map((s) => ({
+            id: s.id,
+            name: s.name,
+            auth: s.auth_type,
+            mode: s.connection_mode,
+            state: s.member_connection_state,
+          })),
+        });
       if (path === '/mcp-servers') return Response.json(servers);
       if (path === '/tool-sets/mine') {
         const snapshot = Response.json(mine);
@@ -291,13 +313,13 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     await waitUntil(() =>
       inner('connection-setup-page')?.querySelector('mcp-connection-setup')
     );
-    sessionStorage.setItem(SETUP_RESUME, 'discovery:s1');
+    rememberSetup('discovery:s1', session);
     inner('connection-setup-page')!
       .querySelector('mcp-connection-setup')!
       .dispatchEvent(new CustomEvent('setup-close'));
     await waitUntil(() => !location.search.includes('setup'));
     expect(sessionStorage.getItem(SETUP_RESUME)).to.equal(null);
-    sessionStorage.setItem(SETUP_RESUME, 'discovery:s1');
+    rememberSetup('discovery:s1', session);
     expect(
       resumeSetupAddress(location.origin + '/console/tools#setup_mcp=success')
     ).to.contain('setup=mcp&setup_service=s1');
@@ -503,7 +525,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     view.onAfterEnter();
     await waitUntil(() => inner('server-inventory'));
     expect(setupBody()).not.to.exist;
-    expect(location.search).to.equal('?connect=s1&result=connected');
+    expect(location.search).to.equal('?connect=s1');
     expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
     expect(writes).to.deep.equal([]);
   });
@@ -536,13 +558,17 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
   });
 
   it('consumes discovery-only once, including a newly saved server, without authorizing the member', async () => {
-    sessionStorage.setItem(SETUP_RESUME, 'discovery:');
+    rememberSetup('discovery:', session);
     rememberRuleSuggestions('s1');
     await start('#setup_mcp=discovery');
-    await waitUntil(() => service()?.value === 's1');
-    expect(inner('connection-setup-page')?.textContent).to.include(
-      'Discovery sign-in completed'
+    await waitUntil(() => reads.includes('/mcp-servers/s1'));
+    expect(inner('server-inventory')?.textContent).to.include(
+      'Discovery connection saved'
     );
+    inner('server-inventory')!
+      .querySelector('connect-server')!
+      .dispatchEvent(new CustomEvent('close-modal'));
+    await waitUntil(() => service()?.value === 's1');
     expect(location.search).to.equal('?setup=mcp&setup_service=s1');
     expect(location.hash).to.equal('');
     expect(pendingRuleSuggestions()).to.be.null;
@@ -554,7 +580,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
   });
 
   it('keeps new server verification before continuing setup after a successful callback', async () => {
-    sessionStorage.setItem(SETUP_RESUME, 'discovery:');
+    rememberSetup('discovery:', session);
     rememberRuleSuggestions('s1');
     await start('#setup_mcp=success');
     await waitUntil(() => reads.includes('/mcp-servers/s1'));
@@ -571,7 +597,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
   });
 
   it('matches personal returns once without forwarding callback data or starting a grant', async () => {
-    sessionStorage.setItem(SETUP_RESUME, 'personal:s1');
+    rememberSetup('personal:s1', session);
     await start(
       '?connect=s1&result=connected&code=ignored&return_url=ignored#old'
     );
@@ -588,7 +614,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
       '?connect=s1',
       '?setup=access&connect=s1&result=failed',
     ]) {
-      sessionStorage.setItem(SETUP_RESUME, 'personal:s1');
+      rememberSetup('personal:s1', session);
       expect(resumeSetupAddress(location.origin + '/console/tools' + callback))
         .to.be.null;
     }
@@ -597,7 +623,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
 
   it('keeps discovery tied to the saved service and rejects mismatched callbacks', () => {
     const tools = location.origin + '/console/tools';
-    sessionStorage.setItem(SETUP_RESUME, 'discovery:s1');
+    rememberSetup('discovery:s1', session);
     expect(
       resumeSetupAddress(tools + '?code=ignored#setup_mcp=discovery')
     ).to.equal(tools + '?setup=mcp&setup_service=s1#setup_mcp=discovery');
@@ -607,7 +633,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
       '?connect=s1&result=failed',
       '?setup=access#setup_mcp=success',
     ]) {
-      sessionStorage.setItem(SETUP_RESUME, 'discovery:s1');
+      rememberSetup('discovery:s1', session);
       expect(resumeSetupAddress(tools + suffix)).to.be.null;
       expect(sessionStorage.getItem(SETUP_RESUME)).to.be.null;
     }

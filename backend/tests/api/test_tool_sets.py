@@ -1246,6 +1246,9 @@ def test_execute_ceiling_and_presets(
     admin_client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """An inspected read can pass but no held write can cross a strict set."""
+    from preloop.models.crud import tool_inventory
+    from preloop.services import effective_access
+
     local = server(db_session, test_user)
     route = {"mcp_server_id": str(local.id), "tool_name": "execute"}
     crud_mcp_tool.replace_inventory(
@@ -1265,6 +1268,11 @@ def test_execute_ceiling_and_presets(
         ],
     )
     db_session.commit()
+    choices = tool_inventory.inventory(
+        db_session, test_user, tools=True, server_id=local.id
+    )
+    assert choices["items"][0]["code_executor"] is True
+    assert "input_schema" not in choices["items"][0]
     data = dict(name="Reports", slug="reports", members=[route], read_only=True)
     created = admin_client.post(ROOT, json=data).json()
 
@@ -1308,6 +1316,30 @@ def test_execute_ceiling_and_presets(
         )
         assert saved.status_code == 200
         current = surface()
+        set_id = UUID(created["id"])
+        stored = tool_sets.get_set(db_session, test_user.account_id, set_id)
+        assert stored is not None
+        sources = [tool_sets.AssignmentSource("member", "Direct", set_id)]
+        proposal = effective_access.ProposedSet(
+            set_id,
+            stored.name,
+            True,
+            True,
+            False,
+            {(local.id, "execute")},
+            {(local.id, "execute"): "require_approval"} if preset else {},
+            approve_changes=not preset,
+            presets=tool_sets.rule_presets(stored),
+        )
+        for settings in (None, proposal):
+            preview = effective_access._surface(
+                db_session, test_user.account_id, sources, settings
+            )
+            assert preview is not None
+            for sample in (read, write, delete, {}):
+                assert preview.decision(
+                    local.id, "execute", sample
+                ) == current.decision(local.id, "execute", sample)
         assert current.decision(local.id, "execute", read)[0] == "allow"
         assert current.decision(local.id, "execute", write)[0] == "require_approval"
         assert current.decision(local.id, "execute", {})[0] == "require_approval"

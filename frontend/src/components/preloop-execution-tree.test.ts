@@ -287,14 +287,15 @@ describe('Execution tree', () => {
         Object.assign(answer.rollup, { total_tokens: total });
         const element = await mount();
         const tokens = 'execution-tree-subtree-tokens';
-        if (total == null) expect(find(element, tokens)).not.to.exist;
+        if (withheld || total == null)
+          expect(find(element, tokens)).not.to.exist;
         else expect(text(element, tokens)).to.equal(`${total} tokens`);
         expect(text(element, 'execution-tree-failed')).to.equal('1 failed');
         expect(rows(element)[0].querySelector('a')?.href).to.include(
           'child-lint'
         );
         expect(text(element, 'execution-tree-own-cost')).to.equal(
-          withheld ? '' : '$0.11 this run'
+          withheld || total == null ? '' : '$0.11 this run'
         );
       });
     }
@@ -318,9 +319,10 @@ describe('Execution tree', () => {
     await element.updateComplete;
     expect(text(element, 'execution-tree')).not.to.match(/\$|tokens/);
     expect(rows(element)).to.have.length(4);
+    // P2 sends an abort signal. A stalled read must not hold up its replacement.
+    await waitUntil(() => previous !== release);
     previous(stale);
     await pending;
-    await waitUntil(() => previous !== release);
     expect(text(element, 'execution-tree')).not.to.match(/\$|tokens/);
     answer.execution.estimated_cost = 0.27;
     answer.rollup.total_tokens = 234;
@@ -335,6 +337,9 @@ describe('Execution tree', () => {
     answer.rollup.total_estimated_cost = 0;
     for (const child of answer.executions) child.estimated_cost = 0;
     const element = await mount();
+    expect(text(element, 'execution-tree')).not.to.include('$0.00');
+    element.measuredZeroTokens = 3999;
+    await element.updateComplete;
     expect(text(element, 'execution-tree')).not.to.include('$0.00');
     element.measuredZeroTokens = 4000;
     await element.updateComplete;

@@ -4,7 +4,9 @@
  * transition) where the route declares one; every other route and every
  * public page keeps today's route-loading.
  */
-import { toolsRoute } from './components/tools-route';
+import { peopleShape, rolesShape } from './views/authed/people-routes';
+import { hasPermission } from './permissions';
+import { rulesRoute, toolsRoute } from './components/tools-route';
 import { flowCreationRoute } from './views/authed/flow-creation-route';
 import { flowDetailRoute } from './views/authed/flow-detail-route';
 import { CHAIN_LABELS } from './case-labels';
@@ -278,18 +280,21 @@ function opted(slot: LoadingSlot): LoadingRenderer | null {
           : undefined
       : undefined;
   const shape =
-    legacy === '/console/flows/new'
-      ? flowCreationRoute(search, session.permissions)
-      : legacy === '/console/tools'
-        ? toolsRoute(
-            path,
-            new URLSearchParams(search),
-            session.permissions,
-            slot.hash
-          )
-        : /^\/console\/flows\/[^/]+$/.test(legacy)
-          ? flowDetailRoute(path, search, session.permissions)
-          : undefined;
+    directoryShape ??
+    (legacy === '/console/policies'
+      ? rulesRoute(path, new URLSearchParams(search), session.permissions)
+      : legacy === '/console/flows/new'
+        ? flowCreationRoute(search, session.permissions)
+        : legacy === '/console/tools'
+          ? toolsRoute(
+              path,
+              new URLSearchParams(search),
+              session.permissions,
+              slot.hash
+            )
+          : /^\/console\/flows\/[^/]+$/.test(legacy)
+            ? flowDetailRoute(path, search, session.permissions)
+            : undefined);
   if (shape) {
     const renderer = consoleLoadingRenderer(
       () => shape,

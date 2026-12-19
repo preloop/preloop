@@ -204,6 +204,7 @@ export class RuleDirectory extends LitElement {
   ];
   @property({ attribute: false }) session!: ConsoleSession;
   @property() address = location.href;
+  @property({ type: Boolean }) exporting = false;
   @property() kind: Kind = 'rules';
   @state() private filters: Record<string, string> = {};
   @state() private message = '';
@@ -1539,7 +1540,7 @@ export class RuleDirectory extends LitElement {
         <div>
           <h1 tabindex="-1">${this.heading}</h1>
           <div class="state">
-            ${this.native ? 'Native calls run through the agent’s local approval check.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
+            ${this.native ? 'See which native calls ask for approval.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
           </div>
         </div>
         ${this.ruleActions()}

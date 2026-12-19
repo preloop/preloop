@@ -21,18 +21,20 @@ import {
   knownState,
   personalServer,
   signInError,
-  memberConnection,
+  verifySignInViewer,
+  temporarySignInFailure,
   watchPendingSignIns,
+  memberConnection,
   type ConnectionState,
 } from '../utils/mcp-sign-in';
+import { currentConsoleSession } from '../console-session';
 import {
+  ApiError,
   ConnectionReviewUnavailable,
   fetchWithAuth,
+  getAccountAgent,
   type AuthFetchOptions,
 } from '../api';
-import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
-import { parseUTCDate } from '../utils/date';
-import type { ApiKey } from '../types';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/relative-time/relative-time.js';
 import { confirmDialog, showToast } from './confirm-dialog';
@@ -100,25 +102,6 @@ interface Member {
   last_used_at?: string;
 }
 
-/** The effective machine can change while key detail is open. */
-export function keyPrincipal(key: ApiKey): string | null {
-  if (
-    key.activity_status === 'revoked' ||
-    (key.expires_at && !(parseUTCDate(key.expires_at).getTime() > Date.now()))
-  )
-    return null;
-  if (key.runtime_principal_type === 'managed_agent') {
-    if (
-      !key.runtime_principal_id ||
-      (key.managed_agent_id &&
-        key.managed_agent_id !== key.runtime_principal_id)
-    )
-      return null;
-    return key.runtime_principal_id;
-  }
-  return key.managed_agent_id || key.id;
-}
-
 const root = REST_API_PREFIX + '/upstream-connections';
 const states: Record<string, string> = {
   connected: 'Connected',
@@ -143,8 +126,6 @@ export function setupLink(kind: string, id: string, server: string): string {
 
 class SignInInterrupted extends Error {}
 
-type RequestGuards = Pick<AuthFetchOptions, 'signal' | 'isCurrent'>;
-
 function reviewedAssignment(
   row: SignInTarget,
   assignment: Assignment
@@ -160,19 +141,27 @@ function reviewedAssignment(
   };
 }
 
-async function request(
+async function request<T = void>(
   path: string,
   method = 'GET',
   body?: object,
-  guards: RequestGuards = {}
-) {
+  signal?: AbortSignal,
+  isCurrent?: AuthFetchOptions['isCurrent']
+): Promise<T> {
   const reviewed = path.includes('/reviewed');
   const response = await fetchWithAuth(root + path, {
     method,
+    signal,
+    isCurrent,
     passive: method === 'GET',
-    retryAuth: method === 'GET',
-    ...(reviewed ? { redirect: 'error' } : {}),
-    ...guards,
+    retryAuth:
+      method === 'GET' ||
+      (method === 'PUT' &&
+        body != null &&
+        'mode' in body &&
+        body.mode === 'member'),
+    noReplay: method !== 'GET',
+    ...(method === 'GET' ? {} : { redirect: 'error' as const }),
     cache: 'no-store',
     ...(body
       ? {
@@ -181,15 +170,33 @@ async function request(
         }
       : {}),
   });
-  const expectedStatus =
+  const status =
     method === 'GET' || path.endsWith('/authorize-token') ? 200 : 204;
   if (reviewed && [404, 405, 409].includes(response.status))
     throw new ConnectionReviewUnavailable();
-  if (response.status !== expectedStatus)
-    throw new Error('Connection settings could not be saved or loaded.');
+  if (response.status !== status)
+    throw new ApiError(
+      'Connection settings could not be saved or loaded.',
+      response.status
+    );
   return response.status === 204
-    ? response.headers.get('X-Assignment-Id')
+    ? (response.headers.get('X-Assignment-Id') as T)
     : response.json();
+}
+
+/** Bound keys use the agent's current owner, which can differ from the key owner. */
+async function agentOwner(
+  id: string,
+  signal: AbortSignal
+): Promise<string | null> {
+  const { agent } = await getAccountAgent(
+    encodeURIComponent(id),
+    { include: [], lightweight: true },
+    signal
+  );
+  if (agent?.id !== id || agent.is_shared || agent.lifecycle_state !== 'active')
+    throw Error('Agent unavailable.');
+  return agent.owner_user_id ?? null;
 }
 
 @customElement('upstream-connections')
@@ -205,12 +212,8 @@ export class UpstreamConnections extends LitElement {
   private reflectedInventory?: MCPServer[];
   @property() serverId = '';
   /** Home supplies one permitted provider, without loading the admin roster. */
-  @property({ attribute: false }) personal?: Pick<
-    Connection,
-    'server_id' | 'name' | 'auth_type' | 'state'
-  >;
+  @property({ attribute: false }) personal?: SignInTarget;
   @property() principalId = '';
-  @property() sourceKeyId = '';
   @property() kind: 'agent' | 'key' = 'agent';
   @property({ attribute: false }) ownerId?: string | null;
   /** A key or directory disclosure must still point at the same principal on save. */
@@ -220,33 +223,36 @@ export class UpstreamConnections extends LitElement {
   @property() sourceKey = '';
   @property({ type: Boolean }) embedded = false;
   @property({ attribute: false }) focusServer?: string;
+  @state() private credentialKind: 'key' | 'oauth' = 'oauth';
   @state() private selectedMember = '';
+  @state() private reviewedAssignment?: string | null;
   private currentOwner?: string | null;
   private lifetime = new AbortController();
-  private release?: () => void;
   private disposed = false;
+  private membership: string | null = null;
   @state() private rows: Connection[] = [];
   @state() private members: Record<string, Member[]> = {};
   @state() private assigned: Record<string, Assignment> = {};
   @state() private machines: Assignment[] = [];
-  @state() private loading = true;
-  @state() private admin = false;
   @state() private editing = '';
   @state() private choice = '';
-  @state() private credentialKind: 'oauth' | 'key' = 'oauth';
   @state() private error = '';
   @state() private busy = false;
+  @state() private loading = false;
   @state() private reviewBlocked = false;
   private generation = 0;
-  private membership: string | null = null;
+
+  /** A passive refresh must never replace a draft or an explicit operation. */
+  get interactionActive(): boolean {
+    return this.busy || !!this.editing;
+  }
 
   private read = 0;
-  @state() private retired = false;
-
   private readonly signInCurrent = watchPendingSignIns(
     this,
     () =>
       !this.summary &&
+      !this.disposed &&
       (this.machines.some(
         (a) => a.mode === 'service' && a.state === 'connecting'
       ) ||
@@ -262,33 +268,25 @@ export class UpstreamConnections extends LitElement {
               )
         )),
     async (signal) => {
-      if (!this.busy && !this.editing) await this.load(false, signal);
+      if (!this.busy && !this.editing && !this.loading) await this.load(signal);
     },
     () => {
-      this.retired = true;
-      this.reset();
+      this.disposed = true;
+      this.clear();
     }
   );
 
-  disconnectedCallback(): void {
-    window.removeEventListener('focus', this.refreshTarget);
-    super.disconnectedCallback();
-    this.reset();
-  }
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.membership = getConsoleAuthIdentity();
-    window.addEventListener('focus', this.refreshTarget);
-    this.retired = false;
-    if (this.hasUpdated && !this.summary) void this.load();
-  }
-
-  private reset(): void {
-    ++this.generation;
-    this.clearRows();
-    this.error = '';
-    this.busy = false;
+  private current(generation: number): boolean {
+    if (
+      generation !== this.generation ||
+      this.disposed ||
+      !this.signInCurrent()
+    )
+      return false;
+    if (this.membership === getConsoleAuthIdentity()) return true;
+    this.disposed = true;
+    this.clear();
+    return false;
   }
 
   static styles = [
@@ -296,6 +294,13 @@ export class UpstreamConnections extends LitElement {
     css`
       :host {
         display: block;
+        overflow-wrap: anywhere;
+        min-width: 0;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button {
+          --sl-input-height-small: var(--target, 44px);
+        }
       }
       .summary {
         display: inline-flex;
@@ -304,14 +309,55 @@ export class UpstreamConnections extends LitElement {
         align-items: center;
       }
       section {
-        border: 1px solid var(--console-hairline);
-        border-radius: 8px;
-        padding: 1rem;
-        margin: 1rem 0;
+        border: var(--console-card-border);
+        border-radius: var(--sl-border-radius-large);
+        background: var(--console-surface);
+        padding: var(--sl-spacing-medium);
+        margin: var(--sl-spacing-medium) 0;
+      }
+      :host([embedded]) section {
+        border: 0;
+        background: transparent;
+        padding: 0;
+        margin-block: var(--sl-spacing-small);
       }
       h2 {
         margin: 0 0 0.75rem;
-        font-size: 1.1rem;
+        font-size: var(--console-text-card-title);
+      }
+      .row + .row {
+        border-top: 1px solid var(--console-hairline);
+      }
+      form.row {
+        align-items: flex-end;
+      }
+      .buttons {
+        display: flex;
+        gap: var(--sl-spacing-small);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        form label {
+          flex: 1 1 100%;
+          --target: 44px;
+        }
+      }
+      form label,
+      select,
+      input {
+        min-width: 0;
+        max-width: 100%;
+      }
+      select,
+      input {
+        min-height: var(--sl-input-height-small);
+        height: var(--target, var(--sl-input-height-medium));
+        box-sizing: border-box;
+      }
+      a {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--target, 44px);
+        color: var(--console-link-color);
       }
       .row {
         display: flex;
@@ -325,8 +371,14 @@ export class UpstreamConnections extends LitElement {
         min-width: min(9rem, 100%);
         overflow-wrap: anywhere;
       }
+      @media (max-width: 480px) {
+        .title {
+          flex-basis: 100%;
+        }
+      }
       small {
         display: block;
+        font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
       label {
@@ -370,13 +422,25 @@ export class UpstreamConnections extends LitElement {
       form small {
         width: 100%;
       }
+      .roster {
+        overflow-x: auto;
+      }
+      table {
+        width: 100%;
+        text-align: left;
+        font-size: 0.9rem;
+      }
+      th,
+      td {
+        padding: 0.4rem;
+      }
+      [role='alert'] {
+        color: var(--sl-color-danger-600);
+      }
       .machine {
         border-top: 1px solid var(--console-hairline);
         padding: 0.8rem 0;
         overflow-wrap: anywhere;
-      }
-      a {
-        color: var(--sl-color-primary-600);
       }
       .actions {
         display: flex;
@@ -419,29 +483,17 @@ export class UpstreamConnections extends LitElement {
           display: none;
         }
       }
-      table {
-        width: 100%;
-        text-align: left;
-        font-size: 0.9rem;
-      }
-      th,
-      td {
-        padding: 0.4rem;
-      }
-      [role='alert'] {
-        color: var(--sl-color-danger-600);
-      }
     `,
   ];
-
   private readonly refreshTarget = (): void => {
-    const target = new URLSearchParams(location.search).get('assign');
+    const target =
+      this.focusServer || new URLSearchParams(location.search).get('assign');
     if (
       this.principalId &&
       target &&
       !this.busy &&
       !this.loading &&
-      !this.retired &&
+      !this.disposed &&
       !this.editing &&
       !this.rows.some((row) => row.server_id === target)
     )
@@ -537,8 +589,12 @@ export class UpstreamConnections extends LitElement {
     void this.load();
   }
 
-    this.reset();
-    if (!this.summary && !this.retired) void this.load();
+  connectedCallback(): void {
+    super.connectedCallback();
+    this.disposed = false;
+    this.membership = getConsoleAuthIdentity();
+    window.addEventListener('focus', this.refreshTarget);
+    if (this.hasUpdated) this.requestUpdate('principalId');
   }
 
   private closeEditor(): void {
@@ -563,21 +619,29 @@ export class UpstreamConnections extends LitElement {
   }
 
   private clearRows(): void {
+    this.closeEditor();
+    this.selectedMember = '';
     this.rows = [];
-    this.admin = false;
-    this.loading = false;
     this.machines = [];
     this.members = {};
     this.assigned = {};
-    this.closeEditor();
   }
 
-  private current(generation: number): boolean {
-    if (generation !== this.generation || !this.signInCurrent()) return false;
-    if (this.membership === getConsoleAuthIdentity()) return true;
-    this.retired = true;
-    this.reset();
-    return false;
+  disconnectedCallback(): void {
+    window.removeEventListener('focus', this.refreshTarget);
+    this.clear();
+    super.disconnectedCallback();
+  }
+
+  private validAssignment(a: Assignment): boolean {
+    return (
+      !!a &&
+      this.matchesTarget(a) &&
+      ['owner', 'member', 'service', 'personal', 'unassigned'].includes(
+        a.mode
+      ) &&
+      (this.kind === 'key' || a.mode !== 'personal')
+    );
   }
 
   private path(row: SignInTarget): string {
@@ -586,22 +650,17 @@ export class UpstreamConnections extends LitElement {
     );
   }
 
-  private async checkKey(guards: RequestGuards = {}): Promise<void> {
-    if (!this.sourceKeyId) return;
-    const response = await fetchWithAuth(
-      REST_API_PREFIX +
-        '/auth/api-keys/' +
-        encodeURIComponent(this.sourceKeyId),
-      { cache: 'no-store', ...guards, passive: true }
-    );
-    const key: ApiKey | null = response.ok ? await response.json() : null;
-    if (
-      !key ||
-      key.id !== this.sourceKeyId ||
-      keyPrincipal(key) !== this.principalId ||
-      (this.kind === 'key') !== (this.sourceKeyId === this.principalId)
-    )
-      throw new Error('Key assignment changed.');
+  private reportRead(): void {
+    if (this.serverId && !this.principalId) {
+      this.dispatchEvent(
+        new CustomEvent('member-connection-read', {
+          detail: {
+            state: this.rows[0]?.state ?? null,
+            sign_in_error: this.rows[0]?.sign_in_error ?? null,
+          },
+        })
+      );
+    }
   }
 
   /** Recheck a changed directory status without flashing it over a confirmed row. */
@@ -637,7 +696,7 @@ export class UpstreamConnections extends LitElement {
           (!binding.api_key_id || binding.api_key_id === this.principalId);
   }
 
-  private async load(scroll = true, signal?: AbortSignal): Promise<void> {
+  private async load(poll?: AbortSignal): Promise<void> {
     const generation = this.generation;
     const read = ++this.read;
     const inventory = this.inventory;
@@ -648,8 +707,7 @@ export class UpstreamConnections extends LitElement {
       ? AbortSignal.any([poll, this.lifetime.signal])
       : this.lifetime.signal;
     const current = () =>
-      !signal?.aborted &&
-      this.current(generation) &&
+      generation === this.generation &&
       read === this.read &&
       !signal.aborted &&
       (!poll || !this.interactionActive) &&
@@ -695,30 +753,17 @@ export class UpstreamConnections extends LitElement {
           (!requestedServer || r.server_id === requestedServer) &&
           (this.principalId ? r.can_administer === true : knownState(r.state))
       );
-      let machines: Assignment[] = [];
-      if (
-        this.serverId &&
-        !this.principalId &&
-        rows.some((r) => r.can_administer)
-      ) {
-        try {
-          machines = await request(
-            '/' + this.serverId + '/machines',
-            'GET',
-            undefined,
-            guards
-          );
-        } catch {
-          // A refused management read must not take away the personal grant.
-          for (const row of rows) row.can_administer = false;
-        }
-        if (!current()) return;
-      }
       const members: Record<string, Member[]> = {};
       const assigned: Record<string, Assignment> = {};
-      if (rows.length && this.sourceKey && this.kind === 'agent') {
-        const owner = await agentOwner(this.principalId, this.lifetime.signal);
-        if (generation !== this.generation) return;
+      if (
+        rows.length &&
+        (this.sourceKey || (poll && this.currentOwner !== undefined)) &&
+        this.kind === 'agent'
+      ) {
+        const owner = await agentOwner(this.principalId, signal);
+        if (!current()) return;
+        if (poll && owner !== this.currentOwner)
+          throw new Error('Owner changed.');
         this.currentOwner = owner;
       }
       let rosterUnavailable = false;
@@ -726,34 +771,41 @@ export class UpstreamConnections extends LitElement {
         rows.map(async (row) => {
           row.sign_in_error = signInError(row.state, row.sign_in_error);
           if (row.state !== 'connected') delete row.provider_identity;
+          if (this.personal) {
+            row.can_administer = false;
+            row.assignments = [];
+          }
           if ((this.serverId || this.principalId) && row.can_administer) {
             try {
-              members[row.server_id] = await request(
+              members[row.server_id] = await request<Member[]>(
                 '/' + row.server_id + '/members',
                 'GET',
                 undefined,
-                guards
+                signal,
+                current
               );
             } catch (error) {
+              // Personal controls depend on the self read alone. Assignment
+              // editing also needs an authorized, current member list.
               if (this.principalId) throw error;
-              row.can_administer = false;
+              rosterUnavailable = true;
             }
           }
-          if (this.principalId && current()) {
-            const assignment: Assignment = await request(
+          if (!current()) return;
+          if (this.principalId) {
+            const binding = await request<Assignment>(
               this.path(row),
               'GET',
               undefined,
-              guards
+              signal,
+              current
             );
             if (!current()) return;
-            if (!this.matchesTarget(assignment))
-              throw new Error('Assignment changed.');
-            assignment.sign_in_error = signInError(
-              assignment.state,
-              assignment.sign_in_error
+            binding.sign_in_error = signInError(
+              binding.state,
+              binding.sign_in_error
             );
-            assigned[row.server_id] = assignment;
+            assigned[row.server_id] = binding;
           }
         })
       );
@@ -795,7 +847,14 @@ export class UpstreamConnections extends LitElement {
       } else if (this.principalId && target && !match) {
         this.error =
           'Provider assignment unavailable. Check the service and your access.';
-      } else if (requestedServer && !rows.length) {
+      } else if (
+        (requestedServer && !rows.length) ||
+        (!this.principalId &&
+          target &&
+          !match &&
+          !this.serverId &&
+          !this.personal)
+      ) {
         this.error = 'This provider connection is unavailable.';
       } else if (rosterUnavailable) {
         this.error = 'Could not load member connections.';
@@ -803,34 +862,29 @@ export class UpstreamConnections extends LitElement {
       this.rows = rows;
       this.machines = machines;
       this.loading = false;
-      this.admin = all.some((r) => r.can_administer === true);
       this.members = members;
       this.assigned = assigned;
-      if (!scroll) {
-        if (!this.principalId) this.publishStates(pending);
+      this.reportRead();
+      if (poll) {
+        this.reportPoll(previous);
         return;
       }
       if (inventory && selfList && !this.busy && rows.length)
         this.publishStates([], inventory);
       if (
-        (!this.principalId || !this.admin) &&
         target &&
-        !rows.some((r) => r.server_id === target)
+        match &&
+        (!this.principalId ||
+          (this.validAssignment(assigned[target]) &&
+            assigned[target].mode !== 'personal'))
       ) {
-        this.error = this.principalId
-          ? 'Assignment unavailable. Ask an account administrator to check this connection.'
-          : 'This connection is unavailable.';
-      }
-      if (target && rows.some((r) => r.server_id === target)) {
         await this.updateComplete;
         if (!current()) return;
-        const row = this.renderRoot.querySelector<HTMLElement>(
+        const match = this.renderRoot.querySelector<HTMLElement>(
           `[data-server="${CSS.escape(target)}"]`
         );
-        row?.scrollIntoView({ block: 'center' });
-        (row?.querySelector<HTMLElement>('sl-button') ?? row)?.focus({
-          preventScroll: true,
-        });
+        match?.focus({ preventScroll: true });
+        match?.scrollIntoView({ block: 'center' });
       }
     } catch (e) {
       if (poll && temporarySignInFailure(e)) return;
@@ -892,29 +946,46 @@ export class UpstreamConnections extends LitElement {
   }
 
   private async act(work: () => Promise<unknown>): Promise<void> {
-    if (this.busy || this.reviewBlocked || !this.current(this.generation))
+    if (
+      this.busy ||
+      this.reviewBlocked ||
+      !this.isConnected ||
+      !this.current(this.generation)
+    )
       return;
     ++this.read;
-    const generation = this.generation;
     const previous = this.summary
       ? [this.summary.id]
       : this.rows.map((row) => row.server_id);
+    const generation = this.generation;
     this.busy = true;
     this.error = '';
     try {
-      await work();
-      if (!this.current(generation)) return;
+      const result = await work();
+      if (!this.current(generation) || result === 'redirect') return;
       this.closeEditor();
+      if (this.personal) {
+        this.dispatchEvent(new CustomEvent('personal-connection-changed'));
+        return;
+      }
+      this.rows = [];
+      this.machines = [];
+      this.members = {};
+      this.assigned = {};
       if (this.principalId)
         showToast('Connection settings updated.', 'success');
       await this.load();
-      if (this.current(generation) && !this.principalId) {
+      if (generation !== this.generation) return;
+      if (this.principalId) {
+        this.dispatchEvent(new Event('assignment-changed'));
+      } else {
         this.publishStates(previous);
       }
     } catch (error) {
       if (this.current(generation)) {
         if (error instanceof ConnectionReviewUnavailable) {
-          this.reviewBlocked = !!this.editing;
+          if (this.editing) this.reviewBlocked = true;
+          else this.clearRows();
           this.error =
             'The assignment changed or review is unavailable. Refresh and check the connection in the updated console before saving again.';
           return;
@@ -929,7 +1000,7 @@ export class UpstreamConnections extends LitElement {
               : 'Connection settings could not be saved or loaded. Refresh to check the current status.';
       }
     } finally {
-      if (this.current(generation)) this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
 
@@ -1010,8 +1081,8 @@ export class UpstreamConnections extends LitElement {
     current: () => boolean,
     expected?: Assignment
   ): Promise<boolean> {
-    const guards = { isCurrent: current };
-    if (this.sourceKeyId) await this.checkKey(guards);
+    const signal = this.lifetime.signal;
+    await verifySignInViewer(signal);
     if (!current()) return false;
     if (!(await this.bindingCurrent(signal))) return false;
     if (!current()) return false;
@@ -1046,21 +1117,27 @@ export class UpstreamConnections extends LitElement {
       row.agent_key_header !== fresh.agent_key_header
     )
       return false;
-    const assignment: Assignment = await request(
+
+    const assignment = await request<Assignment>(
       this.path(row),
       'GET',
       undefined,
-      guards
+      signal,
+      current
     );
     return (
       current() &&
-      this.matchesTarget(assignment) &&
+      this.validAssignment(assignment) &&
       assignment.mode === 'service' &&
       !!expected?.id &&
       assignment.credential_kind === expected.credential_kind &&
-      (assignment.credential_kind === undefined ||
-        assignment.credential_kind === 'oauth') &&
+      (assignment.credential_kind === 'oauth' ||
+        (assignment.credential_kind === undefined &&
+          !row.grant_revision &&
+          !row.agent_key_header)) &&
       assignment.id === expected.id &&
+      assignment.agent_id === expected.agent_id &&
+      assignment.api_key_id === expected.api_key_id &&
       assignment.state === expected.state &&
       signInError(assignment.state, assignment.sign_in_error) ===
         (expected.sign_in_error ?? null)
@@ -1076,12 +1153,12 @@ export class UpstreamConnections extends LitElement {
     scope: string,
     expected?: Assignment,
     draftCurrent?: () => boolean
-  ): Promise<void> {
+  ): Promise<'redirect'> {
     const generation = this.generation;
     const current = () =>
       this.current(generation) &&
       (!draftCurrent || draftCurrent()) &&
-      (!this.principalId || this.rows.some((item) => item === row)) &&
+      (!this.principalId || this.rows.includes(row as Connection)) &&
       scope === (this.principalId ? this.path(row) : '/' + row.server_id);
     try {
       if (
@@ -1090,11 +1167,12 @@ export class UpstreamConnections extends LitElement {
         !current()
       )
         throw new Error('Connection changed.');
-      const { authorize_token } = await request(
+      const { authorize_token } = await request<{ authorize_token: string }>(
         scope + (expected ? '/reviewed/authorize-token' : '/authorize-token'),
         'POST',
         expected ? reviewedAssignment(row, expected) : undefined,
-        { isCurrent: current }
+        this.lifetime.signal,
+        current
       );
       if (
         !current() ||
@@ -1111,61 +1189,16 @@ export class UpstreamConnections extends LitElement {
           '/oauth/authorize?code=' +
           encodeURIComponent(authorize_token)
       );
+      return 'redirect';
     } catch (error) {
       if (this.current(generation)) {
         this.clearRows();
         if (this.principalId && draftCurrent) throw new SignInInterrupted();
-        if (!this.principalId)
-          this.dispatchEvent(
-            new CustomEvent('member-connections-changed', {
-              bubbles: true,
-              composed: true,
-              detail: [{ server_id: row.server_id, state: null }],
-            })
-          );
+        if (!this.principalId && !this.personal)
+          this.publishStates([row.server_id]);
       }
       throw error;
     }
-  }
-
-  private async checkAssignment(
-    row: SignInTarget,
-    original: Assignment,
-    current: () => boolean
-  ): Promise<void> {
-    const path = this.path(row);
-    const guards = { isCurrent: current };
-    if (this.sourceKeyId) await this.checkKey(guards);
-    if (!current()) throw new Error('Assignment changed.');
-    const all: Connection[] = await request('', 'GET', undefined, guards);
-    if (!current()) throw new Error('Assignment changed.');
-    if (
-      !all.some(
-        (item) =>
-          item.server_id === row.server_id &&
-          item.can_administer === true &&
-          item.name === row.name &&
-          item.auth_type === row.auth_type &&
-          item.grant_revision === row.grant_revision &&
-          item.agent_key_header === row.agent_key_header
-      )
-    )
-      throw new Error('Access changed.');
-    const fresh: Assignment = await request(path, 'GET', undefined, guards);
-    if (!current()) throw new Error('Assignment changed.');
-    if (
-      !this.matchesTarget(fresh) ||
-      fresh.mode !== original.mode ||
-      fresh.credential_kind !== original.credential_kind ||
-      fresh.id !== original.id ||
-      fresh.user_id !== original.user_id ||
-      fresh.consented_at !== original.consented_at ||
-      fresh.state !== original.state ||
-      fresh.authorization_id !== original.authorization_id ||
-      fresh.provider_identity !== original.provider_identity ||
-      signInError(fresh.state, fresh.sign_in_error) !== original.sign_in_error
-    )
-      throw new Error('Assignment changed.');
   }
 
   private save(row: SignInTarget, form: HTMLFormElement): Promise<void> {
@@ -1190,10 +1223,12 @@ export class UpstreamConnections extends LitElement {
       const path = this.path(row);
       const mode = this.choice;
       const original = this.assigned[row.server_id];
-      const member = data.get('user_id');
+      const member = mode === 'member' ? this.selectedMember : '';
       const methods = mode === 'service' && row.auth_type === 'oauth';
       if (
         !original ||
+        !['member', 'service'].includes(mode) ||
+        (mode === 'member' && (!member || member !== data.get('user_id'))) ||
         (methods && data.get('method') !== method) ||
         (mode === 'service' &&
           !signIn &&
@@ -1220,43 +1255,30 @@ export class UpstreamConnections extends LitElement {
         (!methods ||
           form.querySelector<HTMLInputElement>('input[name="method"]:checked')
             ?.value === method) &&
-        (mode !== 'member' || form.querySelector('select')?.value === member);
+        (mode !== 'member' ||
+          (this.selectedMember === member &&
+            form.querySelector('select')?.value === member));
       return this.act(async () => {
-        try {
-          await this.checkAssignment(row, original, current);
-          if (mode === 'member') {
-            const members: Member[] = await request(
-              '/' + row.server_id + '/members',
-              'GET',
-              undefined,
-              { isCurrent: current }
-            );
-            if (!this.current(generation)) return;
-            if (!members.some((m) => m.user_id === data.get('user_id')))
-              throw new Error('Member unavailable.');
-          }
-        } catch (error) {
-          if (this.current(generation)) this.clearRows();
-          throw error;
-        }
-        if (!current()) throw new Error('Assignment changed.');
-        const id = await request(
+        if (!(await this.unchanged(row, member)) || !current())
+          throw Error('Assignment changed');
+        const id = await request<string | null>(
           path + '/reviewed',
           'PUT',
           {
             mode,
             ...reviewedAssignment(row, original),
-            user_id: member,
+            user_id: member || null,
             token,
           },
-          { isCurrent: current }
+          this.lifetime.signal,
+          current
         );
         if (!current()) throw new Error('Assignment changed.');
         if (!id || id === original.id)
           throw new Error('Check the saved assignment.');
         if (methods) {
           if (signIn) {
-            await this.oauth(
+            return this.oauth(
               row,
               path,
               {
@@ -1270,12 +1292,19 @@ export class UpstreamConnections extends LitElement {
               current
             );
           } else {
-            const saved: Assignment = await request(path, 'GET', undefined, {
-              isCurrent: current,
-            });
+            const saved = await request<Assignment>(
+              path,
+              'GET',
+              undefined,
+              this.lifetime.signal,
+              current
+            );
             if (
               !current() ||
-              !this.matchesTarget(saved) ||
+              !this.validAssignment(saved) ||
+              !!saved.authorization_id ||
+              !!saved.user_id ||
+              !!saved.provider_identity ||
               saved.id !== id ||
               saved.mode !== 'service' ||
               saved.credential_kind !== 'key' ||
@@ -1287,7 +1316,12 @@ export class UpstreamConnections extends LitElement {
       });
     }
     return this.act(() =>
-      request('/' + row.server_id + '/token', 'PUT', { token })
+      request(
+        '/' + row.server_id + '/token',
+        'PUT',
+        { token },
+        this.lifetime.signal
+      )
     );
   }
 
@@ -1378,29 +1412,47 @@ export class UpstreamConnections extends LitElement {
               >Member<select
                 name="user_id"
                 required
-                ?disabled=${this.reviewBlocked}
+                ?disabled=${this.busy || this.reviewBlocked}
+                @change=${(e: Event) => (this.selectedMember = (e.target as HTMLSelectElement).value)}
               >
-                <option value="" disabled selected>Choose a member</option>
-                ${this.members[row.server_id]?.map((m) => html`<option value=${m.user_id} .selected=${['member', 'owner'].includes(this.assigned[row.server_id]?.mode) && m.user_id === this.assigned[row.server_id]?.user_id}>${m.username}</option>`)}
+                <option value="" ?selected=${!this.selectedMember}>
+                  Choose a member
+                </option>
+                ${this.members[row.server_id]?.map((m) => html`<option value=${m.user_id} ?selected=${this.selectedMember === m.user_id}>${m.username}</option>`)}
               </select></label
             >`
           : nothing
       }
       ${(!this.principalId || this.choice === 'service') && !signIn && (!methods || supportsKeys) ? html`<label> ${row.auth_type !== 'bearer' ? 'Restricted API key' : 'Provider token'}<input type="password" name="token" autocomplete="off" required ?disabled=${this.reviewBlocked} /></label>` : nothing}
-      <sl-button
-        size="small"
-        type="submit"
-        variant="primary"
-        ?loading=${this.busy}
-        ?disabled=${this.reviewBlocked || (methods && !signIn && !supportsKeys)}
-        >${signIn ? 'Sign in' : this.choice === 'member' ? 'Request consent' : 'Save'}</sl-button
-      >
-      <sl-button
-        size="small"
-        @click=${() => (this.reviewBlocked ? this.clearRows() : this.closeEditor())}
-        >Cancel</sl-button
-      >
+      <div class="buttons">
+        <sl-button
+          size="small"
+          type="submit"
+          variant="primary"
+          ?disabled=${this.reviewBlocked || (this.choice === 'member' && !this.selectedMember) || (methods && !signIn && !supportsKeys)}
+          ?loading=${this.busy}
+          >${signIn ? 'Sign in' : this.choice === 'member' ? 'Request consent' : 'Save'}</sl-button
+        >
+        <sl-button
+          size="small"
+          ?disabled=${this.busy}
+          @click=${() => this.cancel(row)}
+          >Cancel</sl-button
+        >
+      </div>
+      ${this.principalId && this.choice === 'member' ? html`<small>Saving requires fresh consent from the selected member.</small>` : nothing}
     </form>`;
+  }
+
+  private async cancel(row: SignInTarget): Promise<void> {
+    if (this.reviewBlocked) this.clearRows();
+    else this.closeEditor();
+    await this.updateComplete;
+    this.renderRoot
+      .querySelector<HTMLElement>(
+        `[data-server="${CSS.escape(row.server_id)}"] sl-button`
+      )
+      ?.focus();
   }
 
   private badge(state: string, key = false): TemplateResult {
@@ -1408,9 +1460,7 @@ export class UpstreamConnections extends LitElement {
       return html`<sl-badge class="chip" pill variant="warning"
         >Needs replacement</sl-badge
       >`;
-    const label = Object.prototype.hasOwnProperty.call(states, state)
-      ? states[state]
-      : states.unavailable;
+    const label = states[state] || states.unavailable;
     if (state === 'connected')
       return html`<sl-badge class="chip" pill variant="success"
         >${label}</sl-badge
@@ -1469,27 +1519,27 @@ export class UpstreamConnections extends LitElement {
     );
     if (!accepted || !current()) return;
     await this.act(async () => {
-      try {
-        await this.checkAssignment(row, a, current);
-        if (!current()) return;
-        if (confirm)
-          await request(
-            path + '/confirm',
-            'POST',
-            { authorization_id: a.authorization_id },
-            { isCurrent: current }
-          );
-        else
-          await request(
-            path + '/reviewed',
-            'PUT',
-            { mode: 'unassigned', ...reviewedAssignment(row, a) },
-            { isCurrent: current }
-          );
-      } catch (error) {
-        if (current()) this.clearRows();
-        throw error;
-      }
+      if (!(await this.unchanged(row, ''))) throw Error('Assignment changed');
+      if (!current()) return;
+      if (confirm)
+        await request(
+          path + '/confirm',
+          'POST',
+          { authorization_id: a.authorization_id },
+          this.lifetime.signal,
+          current
+        );
+      else
+        await request(
+          path + '/reviewed',
+          'PUT',
+          {
+            mode: 'unassigned',
+            ...reviewedAssignment(row, a),
+          },
+          this.lifetime.signal,
+          current
+        );
     });
   }
 
@@ -1502,6 +1552,15 @@ export class UpstreamConnections extends LitElement {
       this.members[row.server_id]?.find((m) => m.user_id === a.user_id)
         ?.username || 'Member';
     const own = a.mode === 'service';
+    const assignee = this.members[row.server_id]?.find(
+      (m) => m.user_id === a.user_id
+    );
+    const changedOwner =
+      !roster &&
+      a.mode === 'owner' &&
+      this.currentOwner !== undefined &&
+      this.currentOwner !== a.user_id;
+    const key = own && row.auth_type === 'oauth' && a.credential_kind === 'key';
     const personal = a.mode === 'personal';
     const empty = a.mode === 'unassigned';
     const inconsistent =
@@ -1513,21 +1572,28 @@ export class UpstreamConnections extends LitElement {
       !['oauth', 'api_key', 'bearer'].includes(row.auth_type) ||
       (!own && a.credential_kind != null) ||
       (own &&
-        ((a.credential_kind === undefined && !!row.grant_revision) ||
+        ((a.credential_kind === undefined &&
+          (!!row.grant_revision || !!row.agent_key_header)) ||
           (a.credential_kind !== undefined &&
             (row.auth_type === 'oauth'
               ? a.credential_kind !== 'oauth' && !key
               : a.credential_kind !== 'key')) ||
-          (key && !['connected', 'reconnect_required'].includes(a.state)) ||
+          (key &&
+            (!row.agent_key_header ||
+              !row.grant_revision ||
+              !!a.authorization_id ||
+              !['connected', 'reconnect_required'].includes(a.state))) ||
           (a.state === 'confirmation_required' &&
             (!a.authorization_id || row.auth_type !== 'oauth'))));
-    const state =
-      !this.reviewBlocked &&
-      !inconsistent &&
-      a.state &&
-      Object.prototype.hasOwnProperty.call(states, a.state)
-        ? a.state
-        : 'unavailable';
+    const state = this.reviewBlocked
+      ? 'unavailable'
+      : changedOwner
+        ? 'assignment_required'
+        : !inconsistent &&
+            a.state &&
+            Object.prototype.hasOwnProperty.call(states, a.state)
+          ? a.state
+          : 'unavailable';
     const pending =
       own &&
       !key &&
@@ -1542,22 +1608,29 @@ export class UpstreamConnections extends LitElement {
       : personal
         ? 'Signed-in member’s own connection'
         : own
-          ? row.auth_type === 'oauth'
+          ? row.auth_type === 'oauth' && a.credential_kind
             ? key
               ? 'Own connection · API key'
               : 'Own connection · Dedicated account'
-            : 'Own connection'
+            : 'Dedicated service connection'
           : a.mode === 'owner'
-            ? 'Legacy owner · no recorded consent'
+            ? 'Owner connection · Legacy owner · no recorded consent'
             : a.mode === 'member'
-              ? 'Assigned member · ' + member
+              ? 'Assigned member · ' +
+                member +
+                (assignee && (!a.state || a.state === 'consent_required')
+                  ? (a.consented_at
+                      ? ' · consent recorded · '
+                      : ' · awaiting consent · ') +
+                    memberConnection(assignee.state).label
+                  : '')
               : roster
                 ? 'Unassigned'
                 : 'No connection assigned to this ' + this.kind;
     const retry =
       own &&
-      !!a.id &&
       !key &&
+      !!a.id &&
       row.auth_type === 'oauth' &&
       (state === 'reconnect_required' ||
         state === 'connecting' ||
@@ -1566,30 +1639,40 @@ export class UpstreamConnections extends LitElement {
         : null;
     const reason = this.reviewBlocked
       ? ''
-      : state === 'consent_required'
-        ? member + ' must allow this caller in Your connections.'
-        : state === 'member_unavailable'
-          ? 'The member is no longer active. Assign another member.'
-          : state === 'assignment_required'
-            ? 'This assignment no longer matches the caller.'
-            : own &&
-                row.auth_type === 'oauth' &&
-                (pending || state === 'connected')
-              ? a.provider_identity || 'Identity unverified'
-              : !own &&
-                  !empty &&
-                  ['reconnect_required', 'disconnected'].includes(state)
-                ? member + ' must reconnect in Your connections.'
-                : own && state === 'reconnect_required'
-                  ? a.sign_in_error && retry
-                    ? retry.label
-                    : 'The credential expired or was rejected.'
-                  : '';
+      : changedOwner
+        ? 'Owner changed. Review the assignment.'
+        : state === 'consent_required'
+          ? member + ' must allow this caller in Your connections.'
+          : state === 'member_unavailable'
+            ? 'The member is no longer active. Assign another member.'
+            : state === 'assignment_required'
+              ? 'This assignment no longer matches the caller.'
+              : own &&
+                  !key &&
+                  row.auth_type === 'oauth' &&
+                  (pending || state === 'connected')
+                ? a.provider_identity || 'Identity unverified'
+                : !own &&
+                    !empty &&
+                    ['reconnect_required', 'disconnected'].includes(state)
+                  ? member + ' must reconnect in Your connections.'
+                  : own && state === 'reconnect_required'
+                    ? a.sign_in_error && retry
+                      ? retry.label
+                      : 'The credential expired or was rejected.'
+                    : '';
     const edit = (choice: string): void => {
       ++this.read;
       this.closeEditor();
       this.editing = row.server_id;
       this.choice = choice;
+      this.credentialKind = key ? 'key' : 'oauth';
+      this.selectedMember =
+        choice === 'member' &&
+        a.mode === 'member' &&
+        this.members[row.server_id]?.some((m) => m.user_id === a.user_id)
+          ? a.user_id!
+          : '';
       void this.updateComplete.then(() =>
         this.renderRoot
           .querySelector<HTMLElement>('form input, form select, form sl-button')
@@ -1603,7 +1686,7 @@ export class UpstreamConnections extends LitElement {
       >
         <div class="title">
           ${roster ? html`<a href=${setupLink(a.kind, a.principal_id, row.server_id)}>${a.principal_name}</a> · ${a.kind === 'agent' ? 'Agent' : 'API key'}` : html`<strong>${row.name}</strong>`}
-          <small>${label}</small
+          <small role="status">${label}</small
           >${reason ? html`<small>${reason}</small>` : nothing}
         </div>
         ${this.badge(empty && !inconsistent && !roster && !this.reviewBlocked ? 'unassigned' : state, key)}
@@ -1619,6 +1702,7 @@ export class UpstreamConnections extends LitElement {
                 ${pending ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy} @click=${() => this.changeAssignment(row, a, true)}>Confirm account</sl-button>` : nothing}
                 <sl-button
                   size="small"
+                  ?data-service-sign-in=${!!retry}
                   variant=${empty ? 'primary' : 'default'}
                   ?disabled=${this.busy}
                   @click=${() => (retry ? this.act(() => this.oauth(row, this.path(row), a)) : edit('service'))}
@@ -1647,28 +1731,20 @@ export class UpstreamConnections extends LitElement {
           return this.act(() => this.oauth(row, '/' + row.server_id));
         ++this.read;
         this.editing = row.server_id;
-        this.choice = assignment?.mode || 'unassigned';
-        this.selectedMember =
-          assignment?.mode === 'member' &&
-          this.members[row.server_id]?.some(
-            (m) => m.user_id === assignment.user_id
-          )
-            ? assignment.user_id!
-            : '';
-        if (this.principalId)
-          void this.updateComplete.then(() =>
-            this.renderRoot
-              .querySelector<HTMLSelectElement>('form select')
-              ?.focus()
-          );
       }}
       >${memberConnection(row.state, row.sign_in_error).action}</sl-button
     >`;
   }
 
   private renderSummary(server: MCPServer): TemplateResult {
-    if (!personalServer(server) || !knownState(server.member_connection_state))
-      return html`<span role="status">Unavailable</span>`;
+    if (
+      server.is_shared ||
+      server.status === 'disabled' ||
+      server.connection_mode !== 'per_member'
+    )
+      return html``;
+    if (!knownState(server.member_connection_state))
+      return html`<span role="status">Status unavailable</span>`;
     const row: SignInTarget = {
       server_id: server.id,
       name: server.name,
@@ -1682,13 +1758,13 @@ export class UpstreamConnections extends LitElement {
       @click=${(event: Event) => event.stopPropagation()}
     >
       <span role="status">${member.label}</span>
-      ${!member.connected && server.status !== 'disabled' ? this.action(row) : nothing}
+      ${!member.connected ? this.action(row) : nothing}
       ${
         this.editing === server.id
           ? html`<sl-dialog
               open
               label=${'Sign in to ' + row.name}
-              @sl-after-hide=${() => this.closeEditor()}
+              @sl-after-hide=${() => (this.editing = '')}
             >
               ${this.editor(row)}
               ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
@@ -1701,13 +1777,65 @@ export class UpstreamConnections extends LitElement {
   }
 
   private row(row: Connection): TemplateResult {
-    if (this.principalId)
-      return this.machine(row, this.assigned[row.server_id]);
-    return html`<div class="row" data-server=${row.server_id}>
+    if (this.principalId) {
+      const assignment = this.assigned[row.server_id];
+      const valid = this.validAssignment(assignment);
+      if (!valid)
+        return html`<p role="alert">Provider assignment unavailable.</p>`;
+      const assignee = this.members[row.server_id]?.find(
+        (member) => member.user_id === assignment.user_id
+      );
+      const reviewAgent =
+        this.sourceKey &&
+        this.kind === 'agent' &&
+        this.focusServer === row.server_id &&
+        this.reviewedAssignment !== assignment?.id;
+      if (
+        reviewAgent &&
+        assignment.mode === 'service' &&
+        assignment.id &&
+        (knownState(assignment.state) ||
+          assignment.state === 'confirmation_required')
+      )
+        return html`<div class="row" tabindex="-1" data-server=${row.server_id}>
+          <strong>${row.name}</strong>
+          <sl-button
+            size="small"
+            ?disabled=${this.busy}
+            @click=${async () => {
+              this.reviewedAssignment = assignment.id;
+              await this.updateComplete;
+              this.renderRoot
+                .querySelector<HTMLElement>(
+                  '[data-service-sign-in], .actions sl-button'
+                )
+                ?.focus();
+            }}
+            >Review agent sign-in</sl-button
+          >
+        </div>`;
+      return html`${this.machine(row, assignment)}
+      ${
+        valid &&
+        assignment.mode === 'personal' &&
+        assignment.user_id &&
+        assignment.user_id ===
+          currentConsoleSession()?.cache.scope.effectivePerson &&
+        assignee &&
+        knownState(assignee.state) &&
+        assignee.state !== 'connected'
+          ? html`<a
+              href=${'/console/tools?connect=' + encodeURIComponent(row.server_id)}
+              >Check my provider sign-in</a
+            >`
+          : nothing
+      } `;
+    }
+    return html`<div class="row" tabindex="-1" data-server=${row.server_id}>
         <div class="title">
           <strong>${row.name}</strong>
           <small
-            >${memberConnection(row.state).label}${row.provider_identity ? ' as ' + row.provider_identity : ''}</small
+            >${memberConnection(row.state, row.sign_in_error).label}${row.state === 'connected' && row.provider_identity ? ' as ' + row.provider_identity : ''}</small
           >
         </div>
         ${knownState(row.state) ? this.action(row) : nothing}
@@ -1750,7 +1878,7 @@ export class UpstreamConnections extends LitElement {
                           ${m.last_used_at ? new Date(m.last_used_at).toLocaleString() : '—'}
                         </td>
                         <td>
-                          ${knownState(m.state) && m.state !== 'disconnected' ? html`<sl-button size="small" @click=${() => this.act(() => request('/' + row.server_id + '/members/' + m.user_id, 'DELETE'))}>Revoke</sl-button>` : nothing}
+                          ${m.state !== 'disconnected' ? html`<sl-button size="small" @click=${() => this.act(() => request('/' + row.server_id + '/members/' + m.user_id, 'DELETE'))}>Revoke</sl-button>` : nothing}
                         </td>
                       </tr>`
                   )}
@@ -1762,8 +1890,19 @@ export class UpstreamConnections extends LitElement {
       }`;
   }
 
-  render() {
-    if (this.retired) return nothing;
+  private get heading(): string {
+    if (!this.principalId) return 'Your connections';
+    if (this.kind === 'agent') return 'Agent provider assignments';
+    return this.rows.length &&
+      this.rows.every(
+        (row) => this.assigned[row.server_id]?.mode === 'personal'
+      )
+      ? 'Personal provider sign-ins'
+      : 'Key provider assignments';
+  }
+
+  render(): TemplateResult | typeof nothing {
+    if (this.disposed || this.lifetime.signal.aborted) return nothing;
     if (this.summary) return this.renderSummary(this.summary);
     if (!this.rows.length && !this.error) {
       if (this.principalId && this.loading)
@@ -1777,16 +1916,16 @@ export class UpstreamConnections extends LitElement {
     if (this.personal)
       return html`${this.rows.map((row) => this.row(row))}${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
     return html`<section>
-      <h2>${this.principalId ? 'Upstream connections' : 'Your connections'}</h2>
-      ${this.principalId && id && this.assigned[id]?.principal_name ? html`<p>${this.assigned[id].principal_name}</p>` : nothing}
-      ${waiting ? html`<p>Connection unavailable. If setup is pending, apply the server’s change to individual connections first. <sl-button size="small" @click=${() => this.load()}>Refresh</sl-button></p>` : nothing}
-      ${this.loading ? html`<p role="status">Loading connections…</p>` : nothing}
+      ${this.embedded ? nothing : html`<h2>${this.heading}</h2>`}
+      ${this.sourceKey && this.kind === 'agent' && this.rows.length ? html`<small>This key uses the agent’s assignments. Changes apply to every key bound to the agent.</small>` : nothing}
+      ${this.principalId && this.focusServer && this.assigned[this.focusServer]?.principal_name ? html`<p>${this.assigned[this.focusServer].principal_name}</p>` : nothing}
       ${this.rows.map((row) => this.row(row))}
       ${
         this.error
           ? html`<p role="alert">${this.error}</p>
               <button
                 type="button"
+                ?disabled=${this.busy || this.loading}
                 @click=${() => {
                   if (this.reviewBlocked) this.clearRows();
                   void this.load();
@@ -1794,9 +1933,7 @@ export class UpstreamConnections extends LitElement {
               >
                 Refresh
               </button>`
-          : !this.loading && !this.rows.length
-            ? 'No servers available.'
-            : nothing
+          : nothing
       }
     </section>`;
   }

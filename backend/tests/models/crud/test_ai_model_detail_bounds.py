@@ -375,6 +375,7 @@ def _assert_probes(
               AND i.indrelid = 'api_usage'::regclass
               AND c.relname <> 'ix_api_usage_account_model_ts'
               AND c.relname <> 'api_usage_pkey'
+              AND c.relname <> 'ix_api_usage_runtime_session_id'
             """
         )
         for statement, parameters in matched:

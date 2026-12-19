@@ -125,6 +125,7 @@ def test_schedule(
             0
         ].next_at
         monkeypatch.setattr(schedule, "can_receive", lambda *args: False)
+        assert not client.get("/api/v1/console/inbox?kind=assignments").json()["items"]
         assert schedule.deliver_due(db_session, next_tick)
         status = client.get(path).json()
         assert status["schedules"][0]["last_success"] == receipts[0]["at"]
@@ -250,6 +251,26 @@ def test_review_history(
         window_start=NOW - timedelta(days=7),
         window_end=NOW,
     )
+    model = crud.crud_ai_model.create_with_account(
+        db_session,
+        account_id=str(reader.account_id),
+        obj_in=dict(
+            name="Review model", provider_name="openai", model_identifier="sample"
+        ),
+    )
+    usage = crud.crud_api_usage.create(
+        db_session,
+        obj_in=dict(
+            account_id=reader.account_id,
+            user_id=reader.id,
+            ai_model_id=model.id,
+            endpoint="/example",
+            method="POST",
+            status_code=200,
+            duration=1,
+            action_type="model_gateway",
+        ),
+    )
     rows = crud_governance_finding.insert_findings(
         db_session,
         account_id=reader.account_id,
@@ -269,17 +290,47 @@ def test_review_history(
                         "source": "audit",
                         "excerpt": "restricted",
                         "audit_event_id": str(uuid4()),
-                    }
+                    },
+                    {
+                        "source": "usage",
+                        "excerpt": "No price",
+                        "ai_model_id": str(model.id),
+                    },
+                    {
+                        "source": "usage",
+                        "excerpt": "No price",
+                        "ai_model_id": str(uuid4()),
+                    },
+                    {
+                        "source": "usage",
+                        "excerpt": "No price",
+                        "api_usage_id": str(usage.id),
+                    },
                 ],
             }
             for kind in ("inefficiency", "violation")
         ],
     )
     assert client.post(WEEKLY + "/count", json={}).json() == {"matched": 1, "total": 1}
+    owners = client.get(WEEKLY + "/owners?limit=1").json()
+    assert [row["id"] for row in owners["items"]] == [str(reader.id)]
+    assert not client.get(WEEKLY + "/owners?cursor=" + str(reader.id)).json()["items"]
     path = WEEKLY + "/" + str(next(r.id for r in rows if r.kind == "inefficiency"))
     response = client.get(path)
     assert "restricted" not in response.text and "prefer.tools" not in response.text
     assert "Evidence unavailable" in response.text
+    assert "ai_model_id" not in response.text
+    monkeypatch.setattr(
+        compliance_check,
+        "permitted",
+        lambda db, u, p: (
+            p in {"view_cost", "view_ai_models", "edit_ai_models", "manage_policies"}
+        ),
+    )
+    evidence = client.get(path).json()["evidence"]
+    assert evidence[1]["ai_model_id"] == str(model.id)
+    assert "ai_model_id" not in evidence[2]
+    assert evidence[3]["ai_model_id"] == str(model.id)
     for decision in ("acknowledge", "reopen", "dismiss", "restore"):
         payload = {
             "decision": decision,
@@ -397,3 +448,102 @@ def test_failed_email_is_not_replayed(
     assert (
         client.post(BASE + "/count", json={"q": "example/app"}).json()["matched"] == 1
     )
+
+
+def test_report_spend_refusal_across_reads(
+    client: TestClient,
+    reader: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An account veto hides every amount and attribution even on empty pages."""
+    from preloop.plugins import account_hooks
+
+    blocked = {"view_cost"}
+    monkeypatch.setattr(
+        account_hooks,
+        "_authorizer",
+        lambda context, action, resource: account_hooks.Decision(
+            "deny" if action in blocked else "allow"
+        ),
+    )
+    flow = _flow(db_session, reader.account_id, report=True)
+    visible = {"invoice_usd": 12, "cost": "label", "hours": 3}
+    runs = []
+    for index, price in enumerate([None, 0, 1.25]):
+        report = _report()
+        report["spend"]["cost_usd"] = price
+        report["shipped"][0].update(
+            cost_usd=price,
+            runs=[{"cost_usd": price}],
+            unpriced=int(price is None),
+            metadata={
+                **visible,
+                "premium_requests": 2,
+                "token_metadata": {},
+                "total_tokens": 45,
+                "estimated_cost": price,
+                "monthly_usd": 25,
+                "spent_this_month_usd": price,
+                "credit_available_usd": 50,
+                "priced_usd": price,
+                "attributed_executions": 4,
+                "report_markdown": f"Current amount {price}",
+            },
+        )
+        report["delta"]["previous_report"] = {**visible, "spend_usd": "1.25"}
+        report["reviewer_week"] = {"project_id": "project"}
+        runs.append(_run(db_session, flow, hours=index, result=report))
+
+    weeks = client.post(BASE + "/page", json={}).json()
+    assert weeks["cost_withheld"] is True
+    assert len(weeks["items"]) == 3
+    for row in weeks["items"]:
+        assert row["cost_withheld"] is True
+        assert {"cost_usd", "cost_per_pr"}.isdisjoint(row)
+    masked = []
+    for run in runs:
+        path = f"{BASE}/{run.id}"
+        summary = client.get(path + "/summary").json()
+        assert summary["cost_withheld"] is True and "cost_usd" not in summary
+        assert {"reviewer_week", "spend"}.isdisjoint(summary["report"])
+        assert summary["report"]["delta"]["previous_report"] == visible
+        work = client.post(path + "/work/page", json={}).json()
+        assert work["cost_withheld"] is True
+        (item,) = work["items"]
+        assert {"cost_usd", "runs", "unpriced"}.isdisjoint(item)
+        assert item["metadata"] == visible
+        assert (
+            client.post(path + "/work/page", json={"q": "absent"}).json()[
+                "cost_withheld"
+            ]
+            is True
+        )
+        detail = client.get(path).json()
+        assert detail["cost_withheld"] is True and detail["cost_usd"] is None
+        assert detail["report"]["shipped"][0]["metadata"] == visible
+        assert detail["report"]["delta"]["previous_report"] == visible
+        assert "report_markdown" not in detail["report"]
+        masked.append((detail["report"], summary["report"], work))
+        assert (
+            client.get(f"/api/v1/flows/executions/{run.id}/metrics").status_code == 403
+        )
+    assert masked[0] == masked[1] == masked[2]
+    blocked.clear()
+    rows = client.post(BASE + "/page", json={}).json()["items"]
+    for row, amount in zip(rows, [1.25, 0, None], strict=True):
+        assert row["cost_withheld"] is False
+        assert row["cost_usd"] == row.get("cost_per_pr") == amount
+        path = f"{BASE}/{row['id']}"
+        summary = client.get(path + "/summary").json()
+        assert summary["cost_withheld"] is False and summary["cost_usd"] == amount
+        assert summary["report"]["delta"]["previous_report"]["spend_usd"] == "1.25"
+        work = client.post(path + "/work/page", json={}).json()
+        assert work["cost_withheld"] is False
+        assert work["items"][0]["cost_usd"] == amount
+    blocked.add("view_flows")
+    assert client.get(BASE).status_code == 403
+    assert client.get(path).status_code == 403
+    assert client.post(BASE + "/page", json={}).status_code == 403
+    assert client.get(path + "/summary").status_code == 403
+    assert client.post(path + "/work/page", json={}).status_code == 403

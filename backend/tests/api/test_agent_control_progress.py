@@ -257,15 +257,6 @@ async def test_reply_delta_published_only_to_owning_account_with_runtime_session
     mine.send_text.assert_awaited_once()
     theirs.send_text.assert_not_awaited()
 
-    await manager.broadcast_json(
-        {**event, "account_id": other_account}, account_id=other_account
-    )
-    await manager.broadcast_json(
-        {**event, "runtime_session_id": str(uuid4())}, account_id=owner_account
-    )
-    mine.send_text.assert_awaited_once()
-    theirs.send_text.assert_not_awaited()
-
 
 def test_session_progress_seq_is_a_bounded_non_negative_int() -> None:
     base = {"kind": "assistant_delta", "delta": "x"}

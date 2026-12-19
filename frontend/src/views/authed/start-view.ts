@@ -96,6 +96,7 @@ function validPlan(plan: ConsoleOutcomes | null): plan is ConsoleOutcomes {
 export class StartView extends LitElement {
   @state() private selected = new Set<OutcomeChoice>();
   @state() private outcomes?: ConsoleOutcomes;
+  @state() private ownerEmail = '';
   @state() private readError = false;
   @state() private saving = false;
   @state() private saveError = '';
@@ -251,9 +252,6 @@ export class StartView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    // This page draws its own heading rather than view-header, so it names
-    // the tab itself; otherwise the tab keeps the marketing default.
-    document.title = pageTitle('Start');
     this.abort = new AbortController();
     const cache = currentConsoleSession()?.cache;
     if (cache) this.watch(cache);
@@ -388,9 +386,11 @@ export class StartView extends LitElement {
 
   private async read(): Promise<void> {
     this.readError = false;
+    const { signal } = this.abort;
+    this.ownerEmail = '';
     try {
-      const outcomes = await fetchOutcomes(this.abort.signal);
-      if (this.abort.signal.aborted) return;
+      const outcomes = await fetchOutcomes(signal);
+      if (signal.aborted) return;
       this.outcomes = outcomes;
       if (outcomes.landing === 'start' && outcomes.can_edit) {
         const profile = await getUserProfile().catch(() => null);
@@ -402,7 +402,7 @@ export class StartView extends LitElement {
           this.ownerEmail = profile.email;
       }
     } catch {
-      if (!this.abort.signal.aborted) this.readError = true;
+      if (!signal.aborted) this.readError = true;
     }
   }
 
@@ -527,6 +527,16 @@ export class StartView extends LitElement {
               >`
         }
       </header>
+      ${
+        this.ownerEmail &&
+        this.outcomes?.landing === 'start' &&
+        this.outcomes.can_edit
+          ? html`<p style="overflow-wrap:anywhere">
+              Waiting for an invitation? Ask your admin to invite
+              <strong>${this.ownerEmail}</strong>
+            </p>`
+          : nothing
+      }
       ${
         denied
           ? html`<div class="denied" role="status">

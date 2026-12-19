@@ -73,7 +73,6 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.models.crud.api_usage import consistent_total_tokens
-from preloop.models.crud.flow_visibility import unsupported_gateway_source
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from preloop.models.crud.runtime_session import IDLE_GENERATION_INFIX
 from preloop.models.db.gateway_session import (
@@ -101,7 +100,7 @@ from preloop.models import models
 from preloop.models.models.managed_agent_ai_model_binding import (
     AUTOREGISTER_CONFIG_KEY_PREFIX,
 )
-from preloop.services import review_privacy
+from preloop.services import private_review, review_privacy
 from preloop.services.direct_chat_usage import DirectChatUsage
 from preloop.services.model_route import credential_reference, route_host
 from preloop.services.gateway_execution import (
@@ -1363,18 +1362,6 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
 
             key = getattr(self.auth_context, "api_key", None)
             context = getattr(key, "context_data", None)
-            if isinstance(context, dict) and (
-                context.get("builtin_agent") is True
-                or unsupported_gateway_source(
-                    self.db, account_id=self.auth_context.account_id, context=context
-                )
-            ):
-                raise ModelGatewayAPIError(
-                    provider="openai",
-                    status_code=404,
-                    message="Flow unavailable",
-                    origin="gateway",
-                )
             execution_id = (
                 context.get("flow_execution_id") if isinstance(context, dict) else None
             )
@@ -1670,6 +1657,7 @@ class OpenAIGatewayService:
         self._agent_native_stream_completed = False
         self._agent_chat: DirectChatUsage | None = None
         self._strict_dispatches = None
+        self._private_dispatches = 0
         self._first_model_response_at = None
         # Per-hop latency for runner-bound models (usage meta_data).
         self._request_perf_start = time.perf_counter()
@@ -1950,6 +1938,7 @@ class OpenAIGatewayService:
                             self.db,
                             account_id=str(self.auth_context.account_id),
                             session_source_type=session_source_type,
+                            for_execution=runtime_context.get("builtin_agent") is True,
                             session_source_id=session_source_id,
                         )
                     else:
@@ -1978,6 +1967,7 @@ class OpenAIGatewayService:
                             self.db,
                             account_id=str(self.auth_context.account_id),
                             session_source_type=session_source_type,
+                            for_execution=runtime_context.get("builtin_agent") is True,
                             session_source_id=session_source_id,
                             runtime_principal_type=session_source_type,
                             runtime_principal_id=session_source_id,
@@ -2011,6 +2001,8 @@ class OpenAIGatewayService:
                                 self.db,
                                 account_id=str(self.auth_context.account_id),
                                 session_source_type=session_source_type,
+                                for_execution=runtime_context.get("builtin_agent")
+                                is True,
                                 session_source_id=session_source_id,
                                 parent_session_id=parent_session_id,
                             )
@@ -2120,7 +2112,7 @@ class OpenAIGatewayService:
         """
         return self._resolved_runtime_session_id
 
-    def _lookup_client_runtime_session(self) -> Optional[str]:
+    def _lookup_client_runtime_session(self) -> tuple[Optional[str], bool]:
         """Find the session the gateway would use for this client key.
 
         Same keying as :meth:`_resolve_runtime_session` for an explicit
@@ -2129,41 +2121,38 @@ class OpenAIGatewayService:
         looks up ``<principal>:<client id>``; a plain key looks up
         ``<api key id>:<client id>``. Idle generations are keyed without a
         client id and are therefore never matched. Every lookup is scoped
-        to the caller's account.
+        to the caller's account. The second value permits creating a missing row.
         """
         api_key = self.auth_context.api_key
         if api_key is None or self._client_session_id is None:
-            return None
+            return None, False
         context = api_key.context_data or {}
+        account = str(self.auth_context.account_id)
+        principal = context.get("runtime_principal") or {}
+        if context.get("builtin_agent") or not crud_runtime_session.ordinary_source(
+            self.db, account, principal.get("type"), principal.get("id")
+        ):
+            return None, False
         pinned = context.get("runtime_session_id")
         if pinned:
             try:
                 session_id = uuid.UUID(str(pinned))
             except ValueError:
-                return None
-            row = crud_runtime_session.get_account_session(
-                self.db,
-                account_id=str(self.auth_context.account_id),
-                runtime_session_id=str(session_id),
-            )
-            return str(row.id) if row is not None else None
-        principal = context.get("runtime_principal") or {}
+                return None, False
+            visible = crud_runtime_session.ordinary_id(self.db, account, session_id)
+            return (str(session_id) if visible else None), False
         if principal:
             source_type = principal.get("type")
             source_id = principal.get("id")
             if not (source_type and source_id):
-                return None
+                return None, False
             source_id = f"{source_id}:{self._client_session_id}"
         else:
             source_type = "api_key"
             source_id = f"{api_key.id}:{self._client_session_id}"
-        row = crud_runtime_session.get_by_source(
-            self.db,
-            account_id=str(self.auth_context.account_id),
-            session_source_type=source_type,
-            session_source_id=source_id,
+        return crud_runtime_session.client_source(
+            self.db, account_id=account, kind=source_type, identity=source_id
         )
-        return str(row.id) if row is not None else None
 
     def resolve_client_runtime_session(
         self, *, create: bool
@@ -2182,14 +2171,10 @@ class OpenAIGatewayService:
             session exists and ``create`` is false, or when the credential
             cannot own a session.
         """
-        found = self._lookup_client_runtime_session()
+        found, available = self._lookup_client_runtime_session()
         if found is not None or not create:
             return found, False
-        if not self._client_session_id_is_explicit:
-            return None, False
-        key = self.auth_context.api_key
-        if key is not None and (key.context_data or {}).get("runtime_session_id"):
-            # A pinned identity cannot fall back to creation.
+        if not available or not self._client_session_id_is_explicit:
             return None, False
         created_id = self._resolve_runtime_session()
         return created_id, created_id is not None
@@ -2252,10 +2237,6 @@ class OpenAIGatewayService:
         from preloop.services.account_realtime import ACCOUNT_TOPIC_GATEWAY_ACTIVITY
 
         self._live_request_id = str(uuid4())
-        # No usage row exists at request start. Keep the execution link
-        # available for routing even if session resolution failed.
-        key = self.auth_context.api_key
-        context = (key.context_data or {}) if key else {}
         runtime_session_id = self._resolve_runtime_session()
         managed_agent_id = self._resolve_managed_agent_id()
 
@@ -2303,8 +2284,9 @@ class OpenAIGatewayService:
                     },
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 },
-                runtime_session_id=runtime_session_id,
-                execution_id=context.get("flow_execution_id"),
+                runtime_session_id=runtime_session_id
+                or context.get("runtime_session_id"),
+                execution_id=execution,
                 flow_id=context.get("flow_id"),
             )
         )
@@ -12831,7 +12813,9 @@ class OpenAIGatewayService:
             review_privacy.strict_context(self.auth_context) is not None
             or runtime_context.get("builtin_agent") is True
         )
-        if strict_review:
+        private_request = self.private_review_pin is not None
+        suppress_content = strict_review or private_request
+        if suppress_content:
             # Provider diagnostics can echo request text. Keep the error class
             # and status for attribution without copying diagnostics to audit.
             error_detail = None

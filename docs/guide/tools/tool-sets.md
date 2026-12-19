@@ -12,7 +12,17 @@ open a saved selection by name. Use **Who uses this tool set** to review
 an assignment. **Open Tool sets** in Connection setup leads to this directory.
 Choose **Continue connection setup** to return to the same service. This
 guide offers enabled sets of individual tools from that service. It excludes
-whole servers and built-in tools.
+whole servers and built-in tools. Expand an enabled set to copy its
+endpoint or choose **Connect an agent**. Turn on
+[Discovery mode](external-mcp.md#discovery-mode-for-agents) to use the
+same limit with on-demand tool search. In either interface, selecting
+**Custom agent or any MCP client** starts [managed registration](framework-agent.md)
+with the chosen set. An account administrator must confirm the assignment.
+
+Check the selected endpoint and **Your connections** before copying the
+instructions. Direct and team assignments still limit which tools you can use.
+If the selection disappears or access changes, refresh and choose the intended
+set again.
 
 In the Classic UI, use the tool set switcher.
 

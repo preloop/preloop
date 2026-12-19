@@ -777,9 +777,7 @@ def _assert_stored_matches_source(db: Session, account_id: str) -> None:
         assert actual.pop("_stored_totals") is True
         expected = dict(source[principal])
         assert expected.pop("unpriced_requests") == 0
-        assert actual.pop("unpriced_requests") == (
-            None if expected["total_tokens"] else 0
-        )
+        assert actual.pop("unpriced_requests") == 0
         assert actual.pop("estimated_cost") == pytest.approx(expected["estimated_cost"])
         expected = {k: v for k, v in expected.items() if k != "estimated_cost"}
         assert actual == expected
@@ -979,13 +977,13 @@ def test_all_time_detail_reads_stored_totals_with_identical_figures(
         expected, expected_cost = _without_cost(live_aggregate)
         actual, actual_cost = _without_cost(stored_aggregate)
         assert expected.pop("unpriced_requests") == 0
-        assert actual.pop("unpriced_requests") is None
+        assert actual.pop("unpriced_requests") == 0
         assert actual == expected
         assert actual_cost == pytest.approx(expected_cost)
         expected, expected_cost = _without_cost(live_summary)
         actual, actual_cost = _without_cost(stored_summary)
         assert expected.pop("cost_unpriced_requests") == 0
-        assert actual.pop("cost_unpriced_requests") is None
+        assert actual.pop("cost_unpriced_requests") == 0
         assert actual == expected
         assert actual_cost == pytest.approx(expected_cost)
 

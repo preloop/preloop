@@ -13,6 +13,9 @@ import {
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
+  DISMISSALS_UNSUPPORTED,
+  getAttentionDismissals,
+  type AttentionDismissal,
   getAIModel,
   deleteAIModel,
   updateAIModel,
@@ -27,7 +30,11 @@ import {
 } from '../../console-session';
 import { confirmDialog } from '../../components/confirm-dialog';
 import { focusConsoleHeading } from '../../console-transition';
-import { ConsolePager } from '../../console-paging';
+import {
+  CONSOLE_PAGE_SIZE,
+  ConsolePager,
+  type CursorPage,
+} from '../../console-paging';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import {
@@ -46,6 +53,11 @@ import { replaceListFilters } from '../../utils/list-filter-url';
 import { normalizeTimeRangeKey } from '../../utils/time-range';
 import { formatUsd } from '../../utils/money';
 import { formatCount } from '../../utils/count-format';
+import {
+  markerSinceLabel,
+  modelAttentionState,
+  type ModelAttentionState,
+} from '../../utils/model-attention';
 import { formatLocalDateTime } from '../../utils/date';
 import { loadViewMode, saveViewMode } from '../../utils/view-mode';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -53,15 +65,18 @@ import { consoleDialogStyles } from '../../styles/console-dialog';
 import { modelStyles } from '../../styles/model-console';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
+  failureMarker,
   invalidateModels,
   modelSource,
   modelsPath,
   priceLabels,
   priceQuery,
+  readFailureCounts,
   readModel,
   readPrice,
   returnToCase,
   type ModelCount,
+  type ModelPeriod,
   type ModelRow,
   type ModelSpend,
 } from './model-data';
@@ -84,6 +99,10 @@ const names = ['24 hours', '7 days', '30 days', '90 days', '1 year'];
 const number = (n: number | null): string =>
   n == null ? 'Unknown' : formatCount(n);
 type CostAccess = 'pending' | 'allowed' | 'withheld';
+type MarkerBatch = {
+  period: ModelPeriod;
+  markers: { id: string; key: string; pair: string }[];
+};
 type Action =
   | 'Set default'
   | 'Delete'
@@ -97,10 +116,6 @@ type Review = {
   impact?: AIModelUsedByResponse[];
   error?: string;
 };
-export interface ModelFormRequest {
-  id: string;
-  signal: AbortSignal;
-}
 
 function destructive(action: Action): boolean {
   return action === 'Delete' || action === 'Remove credential';
@@ -160,6 +175,10 @@ export class ModelDirectory extends LitElement {
   private replacement = '';
   private session = currentConsoleSession();
   private pager?: ConsolePager<ModelRow>;
+  private markerRead?: AbortController;
+  private dismissalRead?: Promise<AttentionDismissal[]>;
+  private dismissals: AttentionDismissal[] = [];
+  private markerCounts = new Map<string, number>();
   private spend?: ModelSpend;
   @state() private connectionWithheld = false;
   private cleanup: Array<() => void> = [];
@@ -212,7 +231,7 @@ export class ModelDirectory extends LitElement {
       changes.has('parentRefresh') &&
       changes.get('parentRefresh') !== undefined
     )
-      void this.pager?.refresh();
+      void this.loadRows();
     if (this.parentCost === 'allowed' && this.costAccess === 'withheld')
       this.dispatchEvent(new CustomEvent('cost-withheld'));
   }
@@ -237,6 +256,7 @@ export class ModelDirectory extends LitElement {
     if (!this.can('view_ai_models')) return;
     this.cleanup.push(
       this.session!.cache.onDispose(() => {
+        this.resetMarkers();
         this.close();
         this.pager?.disconnect();
         this.requestUpdate();
@@ -285,6 +305,7 @@ export class ModelDirectory extends LitElement {
     clearTimeout(this.debounce);
     clearTimeout(this.live);
     this.pager?.disconnect();
+    this.resetMarkers();
     this.replacement = '';
     this.review?.controller.abort();
     this.review = undefined;
@@ -319,7 +340,7 @@ export class ModelDirectory extends LitElement {
     if (this.review) this.close();
     this.selected = new Set();
     this.pager?.disconnect();
-    this.connectionWithheld = false;
+    this.resetMarkers();
     const cache = this.session!.cache;
     const filters = { ...this.filters, group: String(this.providers) };
     const query = {
@@ -345,16 +366,123 @@ export class ModelDirectory extends LitElement {
     );
     this.pager = pager;
     const back = !this.embedded && isHistoryTraversal();
-    void pager.refresh();
+    void this.loadRows();
     const anchor = back && anchors.get(cache);
     if (anchor) void this.updateComplete.then(() => this.list?.restore(anchor));
   }
   private refresh(): void {
     if (!this.session || this.session.cache.disposed) return;
     invalidateModels(this.session.cache);
-    this.refreshRevision++;
-    this.connectionWithheld = false;
-    void this.pager?.refresh();
+    void this.loadRows();
+  }
+  private resetMarkers(): void {
+    this.markerRead?.abort();
+    this.dismissalRead = undefined;
+    this.dismissals = [];
+    this.markerCounts.clear();
+  }
+  private marker(row: ModelRow): {
+    key: string;
+    pair: string;
+    state: ModelAttentionState;
+  } | null {
+    if (!row.alias_failures?.length || row.ownership === 'Shared') return null;
+    const state = modelAttentionState(
+      {
+        failedRequests: row.failures,
+        aliasFailures: row.alias_failures.map((group) => ({
+          failureAlias: group.alias,
+          lastFailureAt: group.last_failure_at,
+          failedRequests: group.failed_requests,
+          failedRequestsSince: group.failed_requests_since,
+        })),
+      },
+      this.dismissals
+    );
+    const marker = failureMarker(row.id, this.range, state);
+    return marker && { ...marker, state };
+  }
+  /** Reuse one dismissal read on continuation pages. Never re-count earlier rows. */
+  private async loadRows(more = false): Promise<void> {
+    const pager = this.pager;
+    if (!pager || (more && (pager.loading || !pager.hasMore))) return;
+    const first = more ? pager.pages.length : 0;
+    if (!more) {
+      this.refreshRevision++;
+      this.connectionWithheld = false;
+      this.markerRead?.abort();
+      this.markerRead = new AbortController();
+      this.dismissalRead = undefined;
+    }
+    if (!this.markerRead) return;
+    const { signal } = this.markerRead;
+    await (more ? pager.loadMore() : pager.refresh());
+    if (signal.aborted || this.providers || !this.can('view_ai_models')) return;
+    const pages = pager.pages.slice(first) as (CursorPage<ModelRow> &
+      ModelPeriod)[];
+    if (
+      pager.pageFailed ||
+      !pages.some((p) =>
+        p.items.some(
+          (r) => r.ownership !== 'Shared' && r.alias_failures?.length
+        )
+      )
+    ) {
+      if (!more) {
+        this.dismissals = [];
+        this.markerCounts.clear();
+      }
+      this.requestUpdate();
+      return;
+    }
+    this.dismissalRead ??= getAttentionDismissals(signal)
+      .then((items) =>
+        items === DISMISSALS_UNSUPPORTED
+          ? []
+          : items.filter((d) => d.item_id.startsWith('model:'))
+      )
+      .catch(() => []);
+    const dismissals = await this.dismissalRead;
+    if (signal.aborted) return;
+    this.dismissals = dismissals;
+    const previous = this.markerCounts;
+    if (!more) this.markerCounts = new Map();
+    // Pages can have different history cutoffs. Combine only equal windows,
+    // and bound repeated query parameters to one page of model IDs.
+    const pending = new Map<string, MarkerBatch>();
+    for (const page of pages) {
+      const period = JSON.stringify([page.period_start, page.period_end]);
+      const batch = pending.get(period) ?? { period: page, markers: [] };
+      pending.set(period, batch);
+      for (const row of page.items) {
+        const marker = this.marker(row);
+        if (!marker) continue;
+        const { key, pair, state } = marker;
+        const count = state.failuresSinceMarker ?? previous.get(key);
+        if (count !== undefined) this.markerCounts.set(key, count);
+        if (state.failuresSinceMarker === null)
+          batch.markers.push({ id: row.id, key, pair });
+      }
+    }
+    this.requestUpdate();
+    for (const { period, markers } of pending.values()) {
+      while (markers.length) {
+        const chunk = markers.splice(0, CONSOLE_PAGE_SIZE);
+        const counts = await readFailureCounts(
+          period,
+          chunk.map((m) => m.pair),
+          signal,
+          () => (this.connectionWithheld = true)
+        );
+        if (signal.aborted) return;
+        for (const { id, key } of chunk) {
+          if (typeof counts[id] === 'number')
+            this.markerCounts.set(key, counts[id]);
+          else this.markerCounts.delete(key);
+        }
+        this.requestUpdate();
+      }
+    }
   }
   private change(key: string, value: string): void {
     if (key === 'range') this.range = value;
@@ -393,7 +521,7 @@ export class ModelDirectory extends LitElement {
       summary: (signal) => readPrice(row.id, signal),
     });
   }
-  async openAdd(request?: ModelFormRequest): Promise<void> {
+  async openAdd(request?: FormRequest): Promise<void> {
     if (request && (request.id !== 'model.add' || request.signal.aborted))
       return;
     if (!this.can('create_ai_models')) {
@@ -936,12 +1064,21 @@ export class ModelDirectory extends LitElement {
     const warm = this.warm(row);
     const href = this.href(row);
     const price = priceLabels[row.price] || 'Unknown';
+    const marker = this.marker(row);
+    const count = marker && this.markerCounts.get(marker.key);
+    const since =
+      marker && count != null
+        ? html`<span data-testid="since-marker" style="display:block">
+            ${number(count)} failed
+            ${markerSinceLabel(marker.state.dismissal?.reason)}
+          </span>`
+        : nothing;
     return {
       id: row.id,
       name,
       href,
       warm,
-      annotation: selector,
+      annotation: html`${since}${selector}`,
       facts: [
         chip,
         this.wrappingFact(price),
@@ -964,7 +1101,7 @@ export class ModelDirectory extends LitElement {
                 @focus=${warm}
                 >${name}</a
               >
-              ${chip} ${selector}
+              ${chip} ${selector} ${since}
               <div>
                 ${price} · ${row.provider} · ${number(row.tokens)} tokens ·
                 ${this.costLabel(row, true)}
@@ -1245,7 +1382,7 @@ export class ModelDirectory extends LitElement {
                 .sort=${this.sort}
                 .count=${count}
                 @sort-change=${(e: CustomEvent<string>) => this.change('sort', e.detail)}
-                @load-more=${() => pager.loadMore()}
+                @load-more=${() => this.loadRows(true)}
               ></console-windowed-list>`
             )
     }

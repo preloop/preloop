@@ -68,7 +68,6 @@ interface Journey extends Destination {
 
 const journeys = (frame: Frame): Journey[] => {
   const modern = frame === 'new';
-  const sessions = modern ? '/sessions' : '/runtime-sessions';
   const runs = modern ? '/runs' : '/flows/executions';
   const approvals = modern ? '/inbox/approvals' : '/approvals';
   return [
@@ -79,7 +78,7 @@ const journeys = (frame: Frame): Journey[] => {
         : 'a[href="/console"]',
       leaf: modern ? 'briefing-view' : 'dashboard-view',
       useful: modern
-        ? 'article[data-id] .title,.gateway-card .header-action-link,.welcome-content a'
+        ? 'article[data-id] .title,[data-section] .head .figure'
         : '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
       // The scale owner can read these sections. Do not infer this list
       // from the subset that happened to finish rendering.
@@ -121,15 +120,13 @@ const journeys = (frame: Frame): Journey[] => {
     {
       name: 'Inbox',
       source: modern ? undefined : '/',
-      // On the scale seed, classic Home replaces the temporary header link
-      // with the populated strip. Measure the stable link from input onward.
       link: modern
         ? 'a[href="/console/inbox"]'
         : '.attention-strip .attention-strip-all',
-      leaf: 'attention-view',
-      useful: '.row-title',
-      list: '.row-title',
-      api: /^approval-requests$/,
+      leaf: modern ? 'inbox-view' : 'attention-view',
+      useful: modern ? 'article[data-id] .title' : '.row-title',
+      list: modern ? 'article[data-id]' : '.row-title',
+      api: modern ? /^console\/inbox$/ : /^approval-requests$/,
     },
     {
       name: 'Approvals',
@@ -177,12 +174,14 @@ const journeys = (frame: Frame): Journey[] => {
       : []),
     {
       name: 'Flow detail',
-      source: '/flows',
+      source: modern ? '/flows?group=none' : '/flows',
       link:
         '.flow-identity .row-link,.flow-title a,' +
         'tr.data[data-id] td.name a',
       leaf: 'flow-view',
-      useful: '.flow-summary-strip,.detail-grid,.execution-row',
+      useful: modern
+        ? '.flow-page[aria-busy="false"] .flow-facts'
+        : '.flow-summary-strip,.detail-grid,.execution-row',
     },
     {
       name: 'Runs',
@@ -208,21 +207,25 @@ const journeys = (frame: Frame): Journey[] => {
     },
     {
       name: 'Sessions',
-      link: 'a[href="/console' + sessions + '"]',
+      link: modern
+        ? 'a[href="/console/sessions"]'
+        : 'a[href="/console/runtime-sessions"]',
       leaf: 'runtime-sessions-view',
-      useful: '.session-card .title,tr.data[data-id] .title',
-      list: '.session-card,tr.data[data-id]',
-      api: /^(runtime-sessions|sessions\/query)$/,
+      useful: modern ? 'tr.data[data-id] .title' : '.session-card .title',
+      list: modern ? 'tr.data[data-id]' : '.session-card',
+      api: modern ? /^sessions\/query$/ : /^runtime-sessions$/,
     },
     {
       name: 'Session detail',
       // Keep exercising the stable inbound alias in both frames. The list
       // journey above follows the frame's own link.
       source: '/runtime-sessions',
-      link: '.session-select,session-table .subject',
-      leaf: 'runtime-sessions-view',
-      useful: '.session-heading .session-id,.session-facts',
-      inline: true,
+      link: modern ? 'session-table .subject' : '.session-select',
+      leaf: modern ? 'session-case-view' : 'runtime-sessions-view',
+      useful: modern
+        ? '[data-testid=case-chip]'
+        : '.session-heading .session-id,.session-facts',
+      inline: !modern,
     },
     {
       name: 'Tools',
@@ -418,6 +421,17 @@ async function control(
   frame: Frame
 ): Promise<Locator> {
   let links = page.locator(journey.link);
+  if (
+    journey.link.startsWith('console-runs-page ') &&
+    !(await links.filter({ visible: true }).count())
+  ) {
+    const group = page
+      .locator('console-runs-page .group button.toggle')
+      .first();
+    await group.waitFor();
+    if ((await group.getAttribute('aria-expanded')) === 'false')
+      await group.click();
+  }
   if (!journey.source && frame === 'new') {
     // The old sidebar can exist briefly while the personal choice loads.
     // Wait for the scoped tree, including when CSS hides it on phones.
@@ -1219,6 +1233,8 @@ test('probe separates row reads from independent counts for the same list', asyn
 }) => {
   const flows = journeys('new').find((j) => j.name === 'Flows')!;
   const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+  const groups = journeys('new').find((j) => j.name === 'Grouped Flows')!;
+  const groupedReads: string[] = [];
   const flowReads: string[] = [];
   const sessionReads: string[] = [];
   await page.route(baseURL + '/**', (route) =>
@@ -1231,6 +1247,8 @@ test('probe separates row reads from independent counts for the same list', asyn
   );
   await page.goto(baseURL);
   page.on('response', (response) => {
+    const grouped = listRead(groups.api!, response);
+    if (grouped) groupedReads.push(grouped);
     const flow = listRead(flows.api!, response);
     const session = listRead(sessions.api!, response);
     if (flow) flowReads.push(flow);
@@ -1244,6 +1262,10 @@ test('probe separates row reads from independent counts for the same list', asyn
     await fetch('/api/v1/flows/summary?limit=50');
     await fetch('/api/v1/tools/count');
     await fetch('/api/v1/flows/summary?search=example&limit=0');
+    await fetch('/api/v1/flows/groups?by=preset&limit=10');
+    await fetch('/api/v1/flows/groups?by=preset&limit=50');
+    await fetch('/api/v1/flows/groups/preset/example/flows?limit=20');
+    await fetch('/api/v1/flows/count');
     for (const data of [{ limit: 50 }, { count_only: true }]) {
       await fetch('/api/v1/sessions/query', {
         method: 'POST',
@@ -1253,6 +1275,7 @@ test('probe separates row reads from independent counts for the same list', asyn
     }
   });
   expect(flowReads).toEqual(['1', '50', 'count']);
+  expect(groupedReads).toEqual(['10', '50', 'count']);
   expect(sessionReads).toEqual(['50', 'count']);
 });
 
@@ -1392,6 +1415,40 @@ test('Home requires the permitted section itself, excluding unrelated actions an
   ).toBe(0);
 });
 
+test('Home marks visible section facts and excludes pending or hidden rows', async ({
+  page,
+}) => {
+  const home = journeys('new').find((j) => j.name === 'Home')!;
+  await page.setContent(`<console-shell>
+    <a href="#home">Home</a>
+    <briefing-view><h1>Home</h1><briefing-sections></briefing-sections></briefing-view>
+    </console-shell>`);
+  await page.evaluate(() => {
+    document
+      .querySelector('briefing-sections')!
+      .attachShadow({ mode: 'open' }).innerHTML = `
+      <li data-section="usage"><button class="head"><span class="figure">23</span></button></li>
+      <li data-section="delivery"><div class="manage"><a href="/console/reports/delivery">Manage delivery</a></div></li>
+      <li data-section="activity" aria-busy="true"><button class="head"><span class="figure">Loading</span></button></li>
+      <li data-section="inventory" hidden><button class="head"><span class="figure">20</span></button></li>`;
+  });
+  await page.evaluate(observe, {
+    target: await page.locator('a[href="#home"]').elementHandle(),
+    destination: home,
+    keyboard: false,
+  });
+  await page.locator('a[href="#home"]').click();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.evaluate(finishObservation);
+  expect(
+    await page.evaluate(() =>
+      ['usage', 'delivery', 'activity', 'inventory'].map(
+        (s) => performance.getEntriesByName('console-' + s).length
+      )
+    )
+  ).toEqual([1, 1, 0, 0]);
+});
+
 test('probe accepts only the shared successful Inbox count from before navigation', async ({
   page,
 }) => {
@@ -1421,77 +1478,88 @@ test('probe accepts only the shared successful Inbox count from before navigatio
   expect(reads).toEqual(['count']);
 });
 
-test('probe sees drawer dismissal and outlet paint before the Flows import resolves', async ({
-  browser,
-}) => {
-  const storageState = await signIn(browser, 'northwind-scale', 'new');
-  const context = await browser.newContext({
-    baseURL,
-    storageState,
-    hasTouch: true,
-    viewport: { width: 390, height: 844 },
+for (const name of ['Flows', 'Grouped Flows']) {
+  test(`probe sees drawer dismissal and outlet paint before the ${name} import resolves`, async ({
+    browser,
+  }) => {
+    const storageState = await signIn(browser, 'northwind-scale', 'new');
+    const context = await browser.newContext({
+      baseURL,
+      storageState,
+      hasTouch: true,
+      viewport: { width: 390, height: 844 },
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      await localOnly(context);
+      const page = await context.newPage();
+      await page.route('**/assets/flows-view-*.js', async (route) => {
+        await gate;
+        await route.fallback();
+      });
+      await page.goto('/console/settings/profile');
+      if (name === 'Flows')
+        await page.evaluate(() =>
+          localStorage.setItem('preloop.console.flows.group', 'none')
+        );
+      const flow = journeys('new').find((j) => j.name === name)!;
+      const link = await control(page, flow, 'new');
+      const { api, ...destination } = flow;
+      await page.evaluate(observe, {
+        target: await link.elementHandle(),
+        destination,
+        keyboard: false,
+      });
+      const reads: string[] = [];
+      page.on('response', (response) => {
+        const size = listRead(api!, response);
+        if (size !== undefined) reads.push(size);
+      });
+      await link.tap();
+      await expect(
+        page.locator('console-shell > console-route-skeleton')
+      ).toBeVisible();
+      await page.waitForFunction(
+        () => performance.getEntriesByName('console-paint').length
+      );
+      expect(
+        await page.evaluate(
+          () => performance.getEntriesByName('console-feedback').length
+        )
+      ).toBe(1);
+      expect(await page.evaluate(() => window.consoleObservation.ready)).toBe(
+        false
+      );
+      release();
+      await page.waitForFunction(() => window.consoleObservation.ready);
+      await expect.poll(() => reads).toContain('count');
+      if (name === 'Grouped Flows') {
+        await expect(page.locator('flows-view .group-note')).toHaveText(
+          'Grouped by preset'
+        );
+      }
+      expect(reads.find((size) => size !== 'count')).toBe('50');
+      await page.evaluate(() => window.finishConsoleObservation());
+      await page.goBack();
+      const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+      const next = await control(page, sessions, 'new');
+      await expect(next).toHaveAttribute('href', '/console/sessions');
+      await next.tap();
+      await expect(
+        page.locator(sessions.leaf).locator(sessions.useful).first()
+      ).toBeVisible();
+    } finally {
+      release();
+      await context.close();
+    }
   });
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  try {
-    await localOnly(context);
-    const page = await context.newPage();
-    await page.route('**/assets/flows-view-*.js', async (route) => {
-      await gate;
-      await route.fallback();
-    });
-    await page.goto('/console/settings/profile');
-    const flow = journeys('new').find((j) => j.name === 'Flows')!;
-    const link = await control(page, flow, 'new');
-    const { api, ...destination } = flow;
-    await page.evaluate(observe, {
-      target: await link.elementHandle(),
-      destination,
-      keyboard: false,
-    });
-    const reads: string[] = [];
-    page.on('response', (response) => {
-      const size = listRead(api!, response);
-      if (size !== undefined) reads.push(size);
-    });
-    await link.tap();
-    await expect(
-      page.locator('console-shell > console-route-skeleton')
-    ).toBeVisible();
-    await page.waitForFunction(
-      () => performance.getEntriesByName('console-paint').length
-    );
-    expect(
-      await page.evaluate(
-        () => performance.getEntriesByName('console-feedback').length
-      )
-    ).toBe(1);
-    expect(await page.evaluate(() => window.consoleObservation.ready)).toBe(
-      false
-    );
-    release();
-    await page.waitForFunction(() => window.consoleObservation.ready);
-    await expect.poll(() => reads).toContain('count');
-    expect(reads.find((size) => size !== 'count')).toBe('50');
-    await page.evaluate(() => window.finishConsoleObservation());
-    await page.goBack();
-    const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
-    const next = await control(page, sessions, 'new');
-    await expect(next).toHaveAttribute('href', '/console/sessions');
-    await next.tap();
-    await expect(
-      page.locator(sessions.leaf).locator(sessions.useful).first()
-    ).toBeVisible();
-  } finally {
-    release();
-    await context.close();
-  }
-});
+}
 
-for (const width of [390, 1440])
-  for (const name of ['Tools', 'Flow detail']) {
+for (const name of ['Tools', 'Flow detail'])
+  for (const width of name === 'Tools' ? [390, 820, 1280, 1440] : [390, 1440]) {
     test(`cold ${width} ${name} import keeps the outlet geometry and heading focus`, async ({
       browser,
     }) => {
@@ -1550,6 +1618,7 @@ for (const width of [390, 1440])
               '.bar',
               '.search-slot, .bar sl-input',
               '.filter-slot, .bar sl-select',
+              '.bar .pin-slot',
               '.count',
               'tr.data',
             ]

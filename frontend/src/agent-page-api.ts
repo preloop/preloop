@@ -17,9 +17,10 @@ import {
 } from './session-reader-api';
 
 export interface AgentRangeTotals {
-  tool_calls: number;
-  held: number;
-  denied: number;
+  sessions: number | null;
+  tool_calls: number | null;
+  held: number | null;
+  denied: number | null;
   last_seen: string | null;
 }
 

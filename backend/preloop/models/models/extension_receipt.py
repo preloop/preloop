@@ -30,6 +30,13 @@ class ExtensionReceipt(Base):
             "source IN ('runner','manual')", name="ck_extension_receipt_source"
         ),
         Index(
+            "ix_extension_receipt_history",
+            "account_id",
+            "agent_kind",
+            "observed_at",
+            "id",
+        ),
+        Index(
             "ix_extension_receipt_device",
             "account_id",
             "agent_kind",

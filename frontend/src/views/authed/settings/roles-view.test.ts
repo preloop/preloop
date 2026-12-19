@@ -7,9 +7,9 @@ import {
 import { memberToken, renewMember } from '../../../test-helpers/member-token';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { memberToken } from '../../../test-helpers/member-token';
 import { invalidateApiCaches } from '../../../api';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
+import { StepUpDialog } from '../../../components/step-up-dialog';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import './roles-view';
 
@@ -30,8 +30,8 @@ describe('Role definitions', () => {
           : path.includes('/auth/users/me')
             ? {
                 id: 'member',
-                person_id: 'person',
                 account_id: 'account',
+                person_id: 'person',
                 permissions: [
                   'view_users',
                   'view_policies',
@@ -72,7 +72,7 @@ describe('Role definitions', () => {
     localStorage.clear();
   });
   async function mount(): Promise<ShadowRoot> {
-    const page = await fixture(html`<roles-view></roles-view>`);
+    const page = await fixture(html`<classic-roles-view></classic-roles-view>`);
     await waitUntil(() => !!page.shadowRoot?.querySelector('main'));
     return page.shadowRoot!;
   }
@@ -429,7 +429,7 @@ describe('Role definitions', () => {
     list
       .onFirstCall()
       .returns(new Promise<Response>((resolve) => (finish = resolve)));
-    const page = await fixture(html`<roles-view></roles-view>`);
+    const page = await fixture(html`<classic-roles-view></classic-roles-view>`);
     await waitUntil(() => list.called);
     renewMember(memberToken(2));
     await waitUntil(() => !!page.shadowRoot!.querySelector('[data-edit]'));

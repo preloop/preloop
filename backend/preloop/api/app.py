@@ -90,6 +90,12 @@ def _ensure_repo_root_on_sys_path() -> None:
         sys.path.append(root)
 
 
+def _diagnostic_path(path: str) -> str:
+    """Keep the invitation proof out of profiles, usage and exception reports."""
+    prefix = "/api/v1/invitations/public/"
+    return prefix + "{token}" if path.startswith(prefix) else path
+
+
 class PyinstrumentMiddleware(BaseHTTPMiddleware):
     """Middleware to profile requests using pyinstrument."""
 
@@ -122,7 +128,7 @@ class PyinstrumentMiddleware(BaseHTTPMiddleware):
 
         # Generate a unique filename
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-        path_slug = request.url.path.replace("/", "_").strip("_")
+        path_slug = _diagnostic_path(request.url.path).replace("/", "_").strip("_")
         filename_base = f"{timestamp}_{request.method}_{path_slug}"
 
         # Save HTML report
@@ -139,7 +145,7 @@ class PyinstrumentMiddleware(BaseHTTPMiddleware):
             f.write(renderer.render(profiler.last_session))
 
         logger.info(
-            f"Profiled request {request.method} {request.url.path} in {duration:.4f}s. "
+            f"Profiled request {request.method} {_diagnostic_path(request.url.path)} in {duration:.4f}s. "
             f"Reports saved to {html_path} and {speedscope_path}"
         )
 
@@ -237,7 +243,7 @@ class ApiUsageMiddleware(BaseHTTPMiddleware):
             The response from the next middleware.
         """
         # Skip tracking for non-api routes
-        path = request.url.path
+        path = _diagnostic_path(request.url.path)
 
         if (
             not path.startswith("/api/v1")
@@ -1936,10 +1942,15 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
     ) -> JSONResponse:
         """Return validation diagnostics without serializing or logging inputs."""
         path = getattr(request.scope.get("route"), "path", request.url.path)
-        section = path.removeprefix("/api/v1/").lstrip("/").partition("/")[0]
-        carries_credentials = section in {
+        # A lazily included router exposes its template without the API prefix.
+        resource = path.removeprefix("/api/v1/").lstrip("/")
+        section = resource.partition("/")[0]
+        carries_credentials = resource.startswith(
+            "account/agents/with-access"
+        ) or section in {
             "ai-models",
             "auth",
+            "invitations",
             "mcp-servers",
             "oauth",
             "trackers",
@@ -2038,7 +2049,7 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
             "%s IntegrityError in %s %s: status=%s sqlstate=%s constraint=%s table=%s",
             "Blocked delete" if blocked_delete else "Unhandled",
             method,
-            request.url.path,
+            _diagnostic_path(request.url.path),
             409 if blocked_delete else 500,
             diag.sqlstate,
             diag.constraint,
@@ -2113,7 +2124,7 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
             "Unhandled %s in %s %s",
             type(exc).__name__,
             request.scope.get("method", "WEBSOCKET"),
-            request.url.path,
+            _diagnostic_path(request.url.path),
         )
         if isinstance(request, WebSocket):
             if request.application_state != WebSocketState.DISCONNECTED:

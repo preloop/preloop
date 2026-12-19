@@ -257,7 +257,7 @@ def run_saved_search(
     account_id: Any,
     actor: session_search_audit.SearchActor,
     withhold_gateway_cost: bool,
-    saved: SessionSavedSearch,
+    saved: models.SessionSavedSearch,
     paging: SessionSavedSearchRunRequest,
     provider: Optional[EmbeddingProvider] = None,
     now: Optional[datetime] = None,

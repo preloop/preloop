@@ -518,7 +518,7 @@ def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, .
         )
         approval, decider, consent = decisions.get(str(lookup), (None, None, None))
         if row or approval:
-            result.append((r, row, name, approval, decider, r.id in undone))
+            result.append((r, row, name, approval, decider, consent, r.id in undone))
     return result
 
 

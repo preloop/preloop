@@ -50,7 +50,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from preloop.services.artifact_access import (
     audited_search,
-    search_document_conditions as artifact_conditions,
+    search_document_conditions,
 )
 
 from preloop.config import settings
@@ -205,14 +205,6 @@ MATCH_REASONS = (MATCH_REASON_KEYWORD, MATCH_REASON_SEMANTIC, MATCH_REASON_BOTH)
 #: same way; ``docs/architecture/similar-sessions.md`` records what they mean.
 
 
-def search_document_conditions(db: Session, account_id: Any) -> list[Any]:
-    """Apply the runtime boundary to every search and similarity projection."""
-    return [
-        ordinary_session_id(SessionSearchDocument.runtime_session_id, account_id),
-        *artifact_conditions(db, account_id),
-    ]
-
-
 def _held_session_exists() -> Any:
     """True when the chunk's session is under legal hold.
 
@@ -282,7 +274,6 @@ class SessionSearchFilters:
     session_has_artifacts: Optional[str] = None
     session_workspace_id: Optional[str] = None
     withhold_gateway_cost: bool = False
-    owner_user_id: UUID | None = None
 
 
 def _gateway_text() -> Any:
@@ -1686,7 +1677,6 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                 RuntimeSession.last_activity_at,
             ).where(
                 RuntimeSession.account_id == account_id,
-                ordinary_session_id(RuntimeSession.id, account_id),
                 RuntimeSession.id.in_(wanted),
                 *(
                     RuntimeSession.id.notin_(hidden)

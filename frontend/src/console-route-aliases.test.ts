@@ -1,8 +1,8 @@
 import { mockApi, signInForTest } from './test-helpers/capability-api';
 import { expect } from '@open-wc/testing';
 import {
-  resetConsolePreferencesForTest,
   setNewConsoleForTest,
+  resetConsolePreferencesForTest,
 } from './utils/console-preferences';
 import { Router, flattenRoutes, type Route } from './router';
 import {
@@ -51,6 +51,7 @@ describe('console route aliases', () => {
 
   afterEach(() => {
     router.unsubscribe();
+    resetConsolePreferencesForTest();
     outlet.remove();
     window.history.replaceState({}, '', '/');
   });
@@ -109,7 +110,7 @@ describe('console route aliases', () => {
   it('reserves Roles for the role catalogue without taking over person links', async () => {
     for (const segment of ['roles', '%72oles']) {
       await router.render(`/console/people/${segment}?filter=a%2Fb#section`);
-      expect(leaf().localName).to.equal('roles-view');
+      expect(leaf().localName).to.equal('classic-roles-view');
       expect(leaf().location?.params).not.to.have.property('userId');
       expect(legacyConsolePath(router.location!.pathname)).to.equal(
         '/console/settings/roles'
@@ -117,6 +118,13 @@ describe('console route aliases', () => {
       expect(router.location!.search).to.equal('?filter=a%2Fb');
       expect(router.location!.hash).to.equal('#section');
     }
+    await router.render('/console/settings/roles');
+    expect(leaf().localName).to.equal('classic-roles-view');
+    setNewConsoleForTest(true);
+    await router.render('/console/people/%72oles?filter=a%2Fb#section');
+    expect(leaf().localName).to.equal('roles-view');
+    expect(router.location!.search).to.equal('?filter=a%2Fb');
+    expect(router.location!.hash).to.equal('#section');
     await router.render('/console/people/roles-1');
     expect(leaf().localName).to.equal('user-detail-view');
     expect(leaf().location?.params).to.deep.include({ userId: 'roles-1' });
@@ -124,6 +132,7 @@ describe('console route aliases', () => {
 
   for (const alias of CONSOLE_ROUTE_ALIASES.filter((a) => !a.capability)) {
     it(`mounts ${alias.component} at /console/${alias.path} and its old path`, async () => {
+      if (alias.path === 'people/roles') setNewConsoleForTest(true);
       const next = sample(alias.path);
       const legacy = sample(alias.legacy);
       await router.render(`${next.url}?filter=open#row-2`);
@@ -238,10 +247,14 @@ describe('console route aliases', () => {
     setNewConsoleForTest(true);
     try {
       for (const list of ['sessions', 'runtime-sessions']) {
-        await router.render(`/console/${list}/s-1?turn=3#live`);
-        expect(leaf().localName).to.equal('runtime-sessions-view');
-        expect(router.location!.pathname).to.equal('/console/sessions');
-        expect(router.location!.search).to.equal('?turn=3&sessionId=s-1');
+        await router.render(
+          `/console/${list}/s-1?turn=3&mode=live&window=1&status=idle#live`
+        );
+        expect(leaf().localName).to.equal('session-case-view');
+        expect(router.location!.pathname).to.equal('/console/sessions/s-1');
+        expect(router.location!.search).to.equal(
+          '?turn=3&mode=live&window=1&status=idle'
+        );
         expect(router.location!.hash).to.equal('#live');
       }
     } finally {

@@ -241,6 +241,79 @@ describe('console-header in the new frame', () => {
     expect(el['_userNotifications']).to.be.empty;
   });
 
+  for (const shortcut of [false, true]) {
+    it(`returns to the ${shortcut ? 'focused control after Alt+I' : 'person trigger after Review Inbox'}`, async () => {
+      const el = await fixture<ConsoleHeader>(
+        html`<console-header
+          new-frame
+          .inboxScope=${'current'}
+        ></console-header>`
+      );
+      const root = el.shadowRoot!;
+      const trigger =
+        root.querySelector<HTMLButtonElement>('.user-menu-trigger')!;
+      const host = await fixture<HTMLElement>(html`<div></div>`);
+      const button = document.createElement('button');
+      host.attachShadow({ mode: 'open' }).append(button);
+      button.focus();
+      if (shortcut)
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'i',
+            altKey: true,
+            bubbles: true,
+            composed: true,
+          })
+        );
+      else
+        root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+      await waitUntil(() => root.querySelector('sl-dialog[open]'));
+      const dialog = root.querySelector('sl-dialog')!;
+      await waitUntil(() => !!dialog.shadowRoot?.activeElement);
+      await dialog.hide();
+      await waitUntil(() => !root.querySelector('sl-dialog'));
+      expect(
+        shortcut
+          ? host.shadowRoot!.activeElement === button
+          : root.activeElement === trigger
+      ).to.be.true;
+    });
+  }
+
+  it('drops a late preview when permissions change in the same account', async () => {
+    const original = window.fetch;
+    let reply!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => (reply = resolve));
+    let read = false;
+    window.fetch = (input, init) => {
+      if (String(input).includes('/approval-requests?')) {
+        read = true;
+        return pending;
+      }
+      return original(input, init);
+    };
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header
+        new-frame
+        .inboxScope=${'current'}
+        .inboxRevision=${'first'}
+      ></console-header>`
+    );
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() => read);
+    el.inboxRevision = 'second';
+    await el.updateComplete;
+    reply(
+      Response.json([
+        { id: 'example', tool_name: 'Earlier', status: 'pending' },
+      ])
+    );
+    await waitUntil(() => !el['loadingPendingApprovals']);
+    expect(root.querySelector('sl-dialog')).to.be.null;
+    expect(el['_pendingApprovals']).to.be.empty;
+  });
+
   it('reports the other routed items and restores the menu trigger', async () => {
     const original = window.fetch;
     window.fetch = async (input, init) =>

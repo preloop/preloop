@@ -609,6 +609,114 @@ describe('PolicyGenerateDialog', () => {
     expect((el as any)._generatedYaml).to.equal(mismatch.yaml);
   });
 
+  const policyCallCount = (): number =>
+    fetchStub
+      .getCalls()
+      .filter((call) => String(call.args[0]).includes('/policies/')).length;
+
+  it('retires both draft choices on a scope edit before the next render', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await el['_generate']();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const apply = root.querySelector<HTMLElement>('[data-testid=use-request]')!;
+    const keep = root.querySelector<HTMLElement>('[data-testid=keep-draft]')!;
+    const calls = policyCallCount();
+    el.scopeServer = 'Another server';
+    apply.click();
+    keep.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=draft-deviations]')).to.be.null;
+    expect(root.querySelector('.tool-matches')).to.be.null;
+    expect(el['_generatedYaml']).to.equal('');
+    expect(policyCallCount()).to.equal(calls);
+  });
+
+  it('keeps missing tools visible after revising an already current draft', async () => {
+    const missing = 'No such tool on Demo.';
+    stubResult({
+      ...mismatch,
+      already: ['No matching rule'],
+      deviations: [...mismatch.deviations, missing],
+      requested_draft: { ...mismatch.requested_draft, deviations: [missing] },
+    });
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await el['_generate']();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.result h4')?.textContent).to.contain(
+      'Current rules'
+    );
+    const apply = root.querySelector<HTMLElement>('[data-testid=use-request]')!;
+    apply.click();
+    await waitUntil(
+      () => !!root.querySelector('[data-testid=generate-result]')
+    );
+    const notice = root.querySelector('[data-testid=draft-deviations]')!;
+    expect(notice.textContent).to.contain(missing);
+    expect(notice.querySelector('[data-testid=use-request]')).to.be.null;
+    const calls = policyCallCount();
+    notice.querySelector<HTMLElement>('[data-testid=keep-draft]')!.click();
+    apply.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-testid=draft-deviations]')).to.be.null;
+    expect(el['_generatedYaml']).to.equal(mismatch.requested_draft.yaml);
+    expect(policyCallCount()).to.equal(calls);
+  });
+
+  it('focuses the mismatch and disables both choices while a save is pending', async () => {
+    stubResult(mismatch);
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog></policy-generate-dialog>`
+    );
+    const root = el.shadowRoot!;
+    el.open = true;
+    await waitUntil(() => root.activeElement?.localName === 'sl-textarea');
+    await el['_generate']();
+    await el.updateComplete;
+    const notice = root.querySelector<HTMLElement>(
+      '[data-testid=draft-deviations]'
+    )!;
+    expect(root.activeElement === notice).to.be.true;
+    expect(notice.tabIndex).to.equal(0);
+    const choices = [...notice.querySelectorAll('sl-button')];
+    expect(choices).to.have.length(2);
+    const calls = policyCallCount();
+    el['_saving'] = true;
+    for (const choice of choices) choice.click();
+    await el.updateComplete;
+    expect(choices.every((button) => button.disabled)).to.be.true;
+    expect(policyCallCount()).to.equal(calls);
+    expect(el['_generatedYaml']).to.equal(mismatch.yaml);
+    expect(notice.isConnected).to.be.true;
+  });
+
+  it('still calls a mismatched current draft Current rules after Keep', async () => {
+    stubResult({ ...mismatch, already: ['No matching rule'] });
+    const el = await fixture<PolicyGenerateDialog>(
+      html`<policy-generate-dialog open></policy-generate-dialog>`
+    );
+    await el['_generate']();
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const keep = root.querySelector<HTMLElementTagNameMap['sl-button']>(
+      '[data-testid=keep-draft]'
+    )!;
+    await keep.updateComplete;
+    keep.click();
+    await el.updateComplete;
+    expect(root.querySelector('.result h4')?.textContent).to.contain(
+      'Current rules'
+    );
+    expect(root.querySelector('[data-testid=draft-deviations]')).to.be.null;
+    expect(el['_generatedYaml']).to.equal('');
+  });
+
   const NARROWED = {
     yaml: 'version: "1.0"\nmetadata:\n  name: edited',
     warnings: [],
@@ -1111,7 +1219,10 @@ describe('Generated policy review lifetime', () => {
     return { pending, finish };
   }
 
-  function edit(field: HTMLElement & { value: string }, value: string): void {
+  function edit(
+    field: HTMLElementTagNameMap['sl-textarea' | 'sl-input'],
+    value: string
+  ): void {
     field.value = value;
     field.dispatchEvent(new CustomEvent('sl-input'));
   }

@@ -126,6 +126,7 @@ import { devicesShape } from './device-routes';
 import {
   invalidateDirectory,
   optionalSection,
+  SectionRefused,
   summaryPath,
   when,
 } from './agent-collection';
@@ -640,6 +641,9 @@ export class DeviceCoverage extends LitElement {
   disconnectedCallback(): void {
     this.removeEventListener('click', this.rememberOpener);
     for (const release of this.cleanup.splice(0)) release();
+    // A pending Ask owners ends with the page: no reads after navigation.
+    this.askGeneration++;
+    this.asking = null;
     this.pager?.disconnect();
     clearTimeout(this.searchTimer);
     super.disconnectedCallback();
@@ -827,6 +831,8 @@ export class DeviceCoverage extends LitElement {
     // A runner or findings filter from the address waited for this answer.
     if (!this.pager && (this.query.runner || this.query.findings)) this.start();
     if (s.status === 'fulfilled') this.summary = s.value;
+    // A refused strip must not keep showing an answer read before.
+    else if (s.reason instanceof SectionRefused) this.summary = undefined;
   }
 
   private setQuery(
@@ -1445,6 +1451,7 @@ export class DeviceCoverage extends LitElement {
       const dialog = this.renderRoot.querySelector('dialog');
       if (dialog && !dialog.open) dialog.showModal();
       await this.firstPage;
+      if (generation !== this.askGeneration) return;
       this.askLoading = false;
       if (!this.asking) return;
     }
@@ -1468,8 +1475,8 @@ export class DeviceCoverage extends LitElement {
           const recipient =
             proof.recipients.find((r) => r.role === 'Owner') ??
             proof.recipients[0];
-          if (!this.asking) return;
-          this.asking[i] = {
+          if (!current() || this.asking![i]?.row !== row) return;
+          this.asking![i] = {
             row,
             reason,
             token: proof.token,
@@ -1477,15 +1484,15 @@ export class DeviceCoverage extends LitElement {
             assigned: !reason && proof.gaps.length > 0,
             send: Boolean(reason && recipient),
           };
-          this.asking = [...this.asking];
+          this.asking = [...this.asking!];
         } catch {
-          if (this.asking) {
-            this.asking[i] = {
+          if (current() && this.asking![i]?.row === row) {
+            this.asking![i] = {
               row,
               send: false,
               note: 'Could not read evidence.',
             };
-            this.asking = [...this.asking];
+            this.asking = [...this.asking!];
           }
         }
       })

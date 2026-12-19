@@ -2,7 +2,11 @@ import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
 import { memberToken } from './test-helpers/member-token';
 import { fetchWithAuth, invalidateApiCaches } from './api';
-import { ConsoleReadCache, type ConsoleScope } from './console-read-cache';
+import {
+  ConsoleReadCache,
+  SectionRefused,
+  type ConsoleScope,
+} from './console-read-cache';
 
 const scope: ConsoleScope = {
   person: 'operator',
@@ -136,6 +140,25 @@ describe('ConsoleReadCache', () => {
     await replacement.refresh;
     expect((await pending.refresh.catch((e) => e)).name).to.equal('AbortError');
     expect(cache.peek(key)?.value).to.equal('current');
+  });
+
+  it('forgets a refused optional section and keeps the scope', async () => {
+    const key = { resource: 'summary' };
+    const other = { resource: 'rows' };
+    await cache.read(key, async () => 'before').refresh;
+    await cache.read(other, async () => 'kept').refresh;
+    const reset = sinon.spy();
+    cache.onDispose(reset);
+    const refused = cache.read(key, async () => {
+      throw new SectionRefused('Section refused');
+    });
+    expect(refused.hit?.value).to.equal('before');
+    const error = await refused.refresh.catch((e) => e);
+    expect(error).to.be.instanceOf(SectionRefused);
+    expect(reset.called).to.equal(false);
+    expect(cache.peek(key)).to.equal(undefined);
+    expect(cache.read(key, async () => 'after').hit).to.equal(undefined);
+    expect(cache.peek(other)?.value).to.equal('kept');
   });
 
   for (const reason of [401, 403, 'logout']) {

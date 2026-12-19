@@ -441,6 +441,23 @@ def test_model_session_scope(
     result = read(runtime_session_id=str(mine.id))
     assert result["total"] == int(bool(sessions))
 
+    # Naming an exact session in the account report keeps the model's scope.
+    search = "/account/gateway-usage/search"
+    scoped = client.get(
+        search, params={"runtime_session_id": str(mine.id), "query": "invoice"}
+    )
+    if access == "model_only":
+        assert scoped.status_code == 403
+    else:
+        assert scoped.status_code == 200
+        assert scoped.json()["total"] == result["total"]
+        assert [hit["api_usage_id"] for hit in scoped.json()["items"]] == [
+            hit["api_usage_id"] for hit in result["items"]
+        ]
+        if access == "own":
+            peer = client.get(search, params={"runtime_session_id": str(theirs.id)})
+            assert peer.status_code == 404
+
 
 def _scoped_receipts(
     db: Session, user: models.User, model: models.AIModel, **params: Any
@@ -459,23 +476,6 @@ def _scoped_receipts(
         )
         .model_dump(mode="json")
     )
-
-    # Naming an exact session in the account report keeps the model's scope.
-    search = "/account/gateway-usage/search"
-    scoped = client.get(
-        search, params={"runtime_session_id": str(mine.id), "query": "invoice"}
-    )
-    if access == "model_only":
-        assert scoped.status_code == 403
-    else:
-        assert scoped.status_code == 200
-        assert scoped.json()["total"] == result.json()["total"]
-        assert [hit["api_usage_id"] for hit in scoped.json()["items"]] == [
-            hit["api_usage_id"] for hit in result.json()["items"]
-        ]
-        if access == "own":
-            peer = client.get(search, params={"runtime_session_id": str(theirs.id)})
-            assert peer.status_code == 404
 
 
 @pytest.mark.parametrize("surface", ["model", "account"])
@@ -526,12 +526,47 @@ def test_legacy_execution_links(
     interactions = "/search" if surface == "account" else "/interactions"
     for veto, expected in (("", ["mine"]), ("view_runtime_sessions", [])):
         client = _reader(db, user, monkeypatch, veto)
-        rows = client.get(base + "/summary").json()["usage_by_session"]
-        assert [row["session_reference"] for row in rows] == expected
-        for query in ("", "?query=invoice"):
-            page = client.get(base + interactions + query).json()
+        if surface == "account":
+            rows = client.get(base + "/summary").json()["usage_by_session"]
+            assert [row["session_reference"] for row in rows] == expected
+        else:
+            assert client.get(base + "/summary").json()["usage_by_session"] == []
+            summary = ModelGatewayUsageService(db).get_ai_model_summary(
+                ai_model=model,
+                can_view_cost=False,
+                session_scope=ai_models._model_session_scope(db, user),
+            )
+            assert [
+                row.session_reference for row in summary.usage_by_session
+            ] == expected
+        for query in (None, "invoice"):
+            params = {"query": query} if query else {}
+            response = client.get(base + interactions, params=params)
+            if surface == "account":
+                assert response.status_code == 200
+                page = response.json()
+            else:
+                assert response.status_code == 403
+                page = _scoped_receipts(db, user, model, **params)
             assert page["total"] == len(expected) * 2
             assert all(hit["excerpt"] == "invoice mine" for hit in page["items"])
+
+
+def test_model_requires_current_membership(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old person claim cannot read usage through a still-active user id."""
+    model = _model(db_session, test_user)
+    stale = models.User(
+        id=test_user.id,
+        account_id=test_user.account_id,
+        person_id=uuid4(),
+        is_active=True,
+    )
+    client = _reader(db_session, stale, monkeypatch)
+    assert client.get("/ai-models/directory").status_code == 403
+    for route in ("summary", "runtime-sessions", "interactions"):
+        assert client.get(f"/ai-models/{model.id}/{route}").status_code == 403
 
 
 @pytest.fixture(params=["cost_only", "veto", "own", "all", "oss"])

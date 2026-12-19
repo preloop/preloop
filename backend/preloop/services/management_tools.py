@@ -1,4 +1,4 @@
-"""Opt-in administrative reads and the caller-scoped OpenAPI broker."""
+"""Administrative reads, policy proposals and the caller-scoped OpenAPI broker."""
 
 import asyncio
 import base64

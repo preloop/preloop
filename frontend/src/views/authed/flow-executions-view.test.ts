@@ -9,7 +9,6 @@ import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ConfirmDialog } from '../../components/confirm-dialog';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
-  usePricedExecutions,
   FINISHED_EXECUTION,
   FINISHED_EXECUTION_COST,
   FINISHED_EXECUTION_TOOL_CALLS,
@@ -65,7 +64,6 @@ const TOKEN_EXECUTION = {
 };
 
 describe('FlowExecutionsView', () => {
-  usePricedExecutions();
   let fetchStub: sinon.SinonStub;
 
   beforeEach(() => {
@@ -1623,21 +1621,16 @@ describe('FlowExecutionsView', () => {
     });
 
     it('explains the disabled retry for a controller continuation in the list', async () => {
-      fetchStub = sinon.stub(window, 'fetch').resolves(
-        new Response(
-          JSON.stringify([
-            {
-              id: 'repair',
-              flow_id: 'flow-1',
-              flow_name: 'Follow-up',
-              status: 'FAILED',
-              start_time: '2026-09-15T15:25:00Z',
-              resume_of: 'publisher',
-            },
-          ]),
-          { status: 200 }
-        )
-      );
+      fetchStub = stub([
+        {
+          id: 'repair',
+          flow_id: 'flow-1',
+          flow_name: 'Follow-up',
+          status: 'FAILED',
+          start_time: '2026-09-15T15:25:00Z',
+          resume_of: 'publisher',
+        },
+      ]);
       const el = await render();
       expect(el.shadowRoot?.querySelectorAll('tbody tr').length).to.equal(1);
       const action = actionById(el, 'retry');

@@ -61,8 +61,10 @@ const UNVERIFIED_ALLOWANCE = {
   'components/tool-card.ts': 1,
   // OAuth connection state is limited to success, warning, and neutral.
   'components/tools-editor-component.ts': 1,
-  // Selection receipt outcome: danger, warning, success or neutral.
-  'components/work-selection.ts': 1,
+  // The four outcomes map to success, warning and neutral only.
+  'components/what-this-allows.ts': 1,
+  // The case frame maps its tone (ok, warn, bad, info) onto soft chip variants.
+  'components/work-case.ts': 1,
   'utils/agent-display.ts': 1,
   'utils/tracker-status.ts': 2,
   'views/authed/agent-detail-view.ts': 2,
@@ -81,16 +83,9 @@ const UNVERIFIED_ALLOWANCE = {
   // success/warning/neutral helper, covered by the execution view state matrix.
   'views/authed/flow-execution-view.ts': 4,
   'views/authed/flow-executions-view.ts': 1,
-  // +2 on the new console flow page: flowStateVariant (success or neutral)
-  // and Recent cases through executionStatusVariant; neither can be primary.
-  'views/authed/flow-view.ts': 5,
+  'views/authed/flow-view.ts': 3,
   'views/authed/flows-view.ts': 3,
   'views/authed/governance-view.ts': 3,
-  // Flow state (success or neutral) and last run outcome (danger, success
-  // or neutral) on grouped Flows rows.
-  'views/authed/grouped-flows.ts': 2,
-  // Run outcome: danger, success or neutral.
-  'views/authed/grouped-runs.ts': 1,
   'views/authed/issues-compliance-view.ts': 3,
   'views/authed/issues-dependencies-view.ts': 1,
   'views/authed/issues-view.ts': 2,
@@ -112,8 +107,6 @@ const UNVERIFIED_ALLOWANCE = {
   'views/authed/settings/webhooks-view.ts': 2,
   'views/authed/tracker-detail-view.ts': 2,
   'views/authed/tracker-issue-view.ts': 1,
-  // hookSummary: success, warning or neutral from verified hook counts.
-  'views/authed/tracker-work.ts': 1,
 };
 
 /** Screens moved onto the tinted pill: every badge on them is a pill. */

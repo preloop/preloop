@@ -579,8 +579,8 @@ export class ConsoleRunnersPage extends RunnersView {
         sentence:
           'Running work finishes first. This runner will no longer accept new jobs.',
         read: (signal) => runnerImpact(row.id, 'retire', {}, signal),
-        apply: async () => {
-          const updated = (await retireRunner(row.id)) as RunnerRecord;
+        apply: async (impact) => {
+          const updated = await retireRunner(row.id, impact.revision);
           if (updated?.id) this.replaceRecord(updated);
           return updated;
         },
@@ -658,7 +658,21 @@ export class ConsoleRunnersPage extends RunnersView {
     };
     const [title, verb, sentence] = words[action];
     const selection = this.selection;
+    const cache = this.cache;
+    const by = this.view.by;
+    const currentRows = selection.track();
+    const filtersKey = JSON.stringify(runnerFilters(this.view));
     const options: WorkDialogOptions = {
+      stale: selection.filtersKey !== filtersKey,
+      isCurrent: () =>
+        this.isConnected &&
+        !cache.disposed &&
+        this.session.cache === cache &&
+        this.allowed &&
+        this.canExecute &&
+        currentRows() &&
+        this.view.by === by &&
+        JSON.stringify(runnerFilters(this.view)) === filtersKey,
       kind: 'runner',
       action,
       title,
@@ -1295,7 +1309,7 @@ export class ConsoleRunnersPage extends RunnersView {
   private addCommand(): string {
     const parts = ['preloop runner fg'];
     const name = this.add.name.trim();
-    if (name) parts.push(`--name '${name.replace(/'/g, '')}'`);
+    if (name) parts.push(`--name '${name.replace(/'/g, "'\\''")}'`);
     const pool = this.add.pool.trim() || 'local';
     parts.push(`--labels ${pool.replace(/[^\w.,-]/g, '')}`);
     const slots = Number.parseInt(this.add.concurrency, 10);
@@ -1765,9 +1779,7 @@ export class ConsoleRunnersPage extends RunnersView {
       .member.runner .name { font-weight: 500; }
       .member.runner .meta { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .member.linked { box-shadow: inset 3px 0 var(--console-action); }
-      /* Rows skip painting off screen (content-visibility), which also clips
-         an open row menu; the row holding one paints in full, on top. */
-      .member:has(.menu-list) { position: relative; z-index: 6; content-visibility: visible; contain: none; }
+
       .slots-fact { font-variant-numeric: tabular-nums; }
       .hosted-row .toggle.static { cursor: default; }
       .chevron-space { width: 16px; flex: none; }

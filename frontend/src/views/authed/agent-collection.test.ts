@@ -1387,14 +1387,33 @@ describe('Agents and connections directories', () => {
     api = mockApi({
       routes: [
         page(agents, rows, 83),
-        { path: summary, body: { types: ['custom'], definitions: 2 } },
+        {
+          path: summary,
+          body: {
+            types: ['custom'],
+            definitions: 2,
+            failed: 1,
+            missing: 2,
+            failed_device: 'b'.repeat(64),
+            missing_device: 'a'.repeat(64),
+          },
+        },
       ],
     });
     const root = await inventory();
     expect(root.querySelectorAll('.notice')).to.have.length(1);
     expect(root.querySelector('.notice a')?.getAttribute('href')).to.include(
-      'agent=custom'
+      'reviewType=custom'
     );
+    const gaps = [
+      ...root.querySelectorAll<HTMLAnchorElement>(
+        '.notice a[href*="tab=evidence"]'
+      ),
+    ];
+    expect(gaps.map((a) => [a.textContent?.trim(), a.pathname])).to.deep.equal([
+      ['1 failed write', '/console/devices/' + 'b'.repeat(64)],
+      ['2 missing reports', '/console/devices/' + 'a'.repeat(64)],
+    ]);
     expect(root.querySelector('.count')?.textContent).to.contain('83');
     expect(list(root).querySelectorAll('tr.data').length).to.be.lessThan(40);
     button(root, 'Group by kind').click();
@@ -1506,10 +1525,16 @@ describe('Agents and connections directories', () => {
     expect(api.callsTo(connections + '/setup').at(-1)?.search).to.include(
       'app%3Aself%3Aeditor'
     );
+    popup.closed = false;
+    button(root, 'Sign in').click();
+    await waitUntil(() => popup.location.replace.calledTwice);
     personal.state = 'connected';
     personal.provider_identity = 'Different account';
-    button(root, 'Check sign-in').click();
+    // The popup has already removed the result before the observer runs.
+    popup.location.href = location.origin + '/console/tools?connect=one';
     await waitUntil(() => root.textContent?.includes('Different account'));
+    expect(root.textContent).not.to.contain('choices are still here');
+    expect(api.calls.filter((c) => c.method === 'POST')).to.have.length(2);
     expect(button(root, 'Continue').hasAttribute('disabled')).to.equal(true);
     for (const name of ['Calendar', 'Reports']) {
       const check = root.querySelector('sl-checkbox')!;
@@ -1526,7 +1551,12 @@ describe('Agents and connections directories', () => {
     expect(api.calls.some((c) => c.path.includes('models'))).to.equal(false);
     button(root, 'Connect an agent').click();
     await waitUntil(() => !!button(root, 'Check connection'));
-    expect(api.calls.filter((c) => c.method !== 'GET')).to.have.length(1);
+    expect(
+      api.calls.filter((c) => c.method !== 'GET').map((c) => c.path)
+    ).to.deep.equal([
+      '/api/v1/upstream-connections/one/authorize-token',
+      '/api/v1/upstream-connections/one/authorize-token',
+    ]);
   });
   describe('Provider assignment and recovery', () => {
     const key = {
@@ -1984,6 +2014,23 @@ describe('Agents and connections directories', () => {
       },
     ]);
   });
+  it('leaves CI identity setup closed until requested in the scoped directory', async () => {
+    const routes = ciRoutes();
+    routes[1] = page(base + '/directory', []);
+    api = mockApi({ routes });
+    const el = await fixture(
+      html`<ci-directory .session=${session}></ci-directory>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('.empty'));
+    expect(root.querySelector('.empty')!.textContent).to.contain(
+      'No CI identities yet.'
+    );
+    expect(root.querySelector('sl-dialog[open]')).to.be.null;
+    expect(api.callsTo('/api/v1/flows/lookup')).to.be.empty;
+    expect(button(root, 'Add CI identity')).to.exist;
+  });
+
   it('renders no CI management actions for a viewer or revoked capability', async () => {
     api = mockApi({ routes: ciRoutes(false) });
     const el = await fixture(
@@ -2096,6 +2143,9 @@ describe('Agents and connections directories', () => {
     button(root, 'Clear filters').click();
     await waitUntil(() =>
       root.querySelector('.empty')?.textContent?.includes('Connect an app')
+    );
+    expect(root.querySelector('.empty a')?.getAttribute('href')).to.equal(
+      '/console/tools?setup=mcp'
     );
     expect(location.hash).to.equal('#tools');
     expect(root.querySelector('tool-directory-list')).to.equal(null);

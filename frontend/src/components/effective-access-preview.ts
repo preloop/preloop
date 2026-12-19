@@ -269,14 +269,31 @@ export function callPhrase(tool: string, server = ''): string {
   return server ? `${phrase} on ${server}` : phrase;
 }
 
+// The existing wire mode covers personal and explicitly assigned members.
+// Only a successful credential stage identifies the latter.
+export function assignedMember(result: EffectiveAccess): boolean {
+  const upstream = result.credential.upstream;
+  return (
+    upstream?.mode === 'member' &&
+    result.stages.some(
+      (stage) =>
+        stage.key === 'credential' &&
+        stage.outcome === 'pass' &&
+        stage.detail === `Assigned member ${upstream.auth_type} connection`
+    )
+  );
+}
+
 /** Whose provider sign-in a call would use, in plain words. */
 export function signInPhrase(result: EffectiveAccess): string {
   const upstream = result.credential.upstream;
   switch (upstream?.mode) {
     case 'member':
-      return 'It uses the caller’s own sign-in.';
+      return assignedMember(result)
+        ? 'It uses the assigned member’s sign-in.'
+        : 'It uses the caller’s own sign-in.';
     case 'owner':
-      return 'It uses the agent owner’s sign-in.';
+      return 'It uses the owner’s sign-in through a legacy assignment.';
     case 'service':
       if (upstream.credential_kind === 'key')
         return upstream.auth_type === 'bearer'
@@ -374,6 +391,9 @@ export class EffectiveAccessPreview extends LitElement {
     revision: string;
   } | null = null;
   @property({ attribute: false }) subject: PreviewSubject | null = null;
+  @property({ attribute: false }) invitee: PlannedAccess | null = null;
+  /** A key review must never fall back to selecting another caller. */
+  @property({ attribute: false }) fixedCaller = false;
   /** Display name of `subject`, used in the heading. */
   @property({ attribute: false }) subjectName = '';
   @property({ attribute: false }) toolSetId = '';
@@ -818,7 +838,7 @@ export class EffectiveAccessPreview extends LitElement {
                 }
               : {
                   subject,
-                  ...(subject.kind === 'invitee'
+                  ...(subject?.kind === 'invitee'
                     ? { invitee: this.invitee }
                     : {}),
                   tool_id: toolId,
@@ -879,7 +899,7 @@ export class EffectiveAccessPreview extends LitElement {
   }
 
   private pickedSubjectValue(): PreviewSubject | null {
-    if (this.subject) return this.subject;
+    if (this.subject || this.fixedCaller) return this.subject;
     const subject = this.choices?.subjects.find(
       (s) => `${s.kind}|${s.id}` === this.pickedSubject
     );
@@ -1394,11 +1414,11 @@ export class EffectiveAccessPreview extends LitElement {
           ? html`<p role="alert" class="problem" id="preview-problem">
               ${this.error}
               ${
-                this.lastRun
+                this.lastRun || (!this.composed && !this.choices)
                   ? html`<sl-button
                       size="small"
                       variant="text"
-                      @click=${() => this.lastRun?.()}
+                      @click=${() => (this.lastRun ? this.lastRun() : this.ensureChoices())}
                       >Try again</sl-button
                     >`
                   : nothing

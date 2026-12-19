@@ -760,6 +760,51 @@ describe('Grouped extension decisions', () => {
       })
     ).to.contain('Direct load');
   });
+  it('separates receipt facts and keeps the disclosure reachable inside the windowed list', async () => {
+    const row = {
+      ...key,
+      id: 'report',
+      fingerprint: '1'.repeat(64),
+      current: true,
+      delivery: 'delivered',
+      receipt_source: 'manual',
+      load_evidence: 'unavailable',
+      source_kind: 'local',
+      enabled: true,
+      last_seen_at: '2026-01-03T00:00:00Z',
+    };
+    api = mockApi({
+      routes: [
+        {
+          path: directory,
+          body: ({ search }: RecordedCall) =>
+            new URLSearchParams(search).has('count')
+              ? { matched: 1, total: 1 }
+              : { items: [row], nextCursor: null },
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<extension-reports
+        .session=${session}
+        .filters=${{ ...key, view: 'installations' }}
+      ></extension-reports>`
+    );
+    const table = () =>
+      el.shadowRoot?.querySelector('tool-directory-list')?.shadowRoot;
+    await waitUntil(() => !!table()?.querySelector('summary'));
+    const summary = table()!.querySelector('summary')!;
+    summary.click();
+    expect(table()!.textContent).to.contain('Reported by an administrator');
+    expect(table()!.textContent).to.contain(
+      'Authenticated load evidence unavailable'
+    );
+    expect(
+      getComputedStyle(table()!.querySelector('details code')!).display
+    ).to.equal('block');
+    expect(summary.getBoundingClientRect().height).to.be.at.least(32);
+  });
+
   it('keeps content collection behind its own permission and shows the deletion consequence before any write', async () => {
     const settings = '/api/v1/account/extension-content/settings';
     api = mockApi({

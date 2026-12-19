@@ -3,6 +3,10 @@ import { setViewport } from '@web/test-runner-commands';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { mockApi, type MockApi } from '../../test-helpers/capability-api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { invalidateApiCaches } from '../../api';
 import { capabilityRoutesFor } from '../../lazy-routes';
 import { hasFleetPermission, type FleetFinding } from '../../device-fleet-api';
@@ -1983,6 +1987,7 @@ describe('Device fleet', () => {
 
   it('keeps the Table/Map switch clear of the subtitle at 390 px', async () => {
     await setViewport({ width: 390, height: 844 });
+    setNewConsoleForTest(true);
     try {
       localStorage.setItem('preloop.device_fleet.view_mode', 'canvas');
       api = mockApi({
@@ -2002,6 +2007,7 @@ describe('Device fleet', () => {
         subtitle.getBoundingClientRect().bottom
       );
     } finally {
+      resetConsolePreferencesForTest();
       await setViewport({ width: 1280, height: 800 });
       localStorage.removeItem('preloop.device_fleet.view_mode');
     }

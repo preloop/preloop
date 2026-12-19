@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270220_access_request"
-down_revision = "evidence_job"
+down_revision = "20270219_console_plan"
 branch_labels = None
 depends_on = None
 

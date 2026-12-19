@@ -2,7 +2,10 @@ import { expect, fixture, html } from '@open-wc/testing';
 import './delivery-card';
 import { costLine, type DeliveryCard } from './delivery-card';
 import type { OverviewPulse, PulseOutput } from '../overview-pulse-api';
-import { isConfirmedEmptyDelivery } from '../views/authed/dashboard-control-plane-view';
+import {
+  canManageDelivery,
+  isConfirmedEmptyDelivery,
+} from '../views/authed/dashboard-control-plane-view';
 
 const AT = new Date().toISOString();
 

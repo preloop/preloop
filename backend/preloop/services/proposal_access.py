@@ -12,7 +12,7 @@ from preloop.schemas.flow_change import VerifiedProposal
 from preloop.services.effective_access import (
     HISTORY_DAYS,
     MAX_SAMPLES,
-    FlowScope,
+    resolve_flow_subject,
     choose_samples,
     PreviewNotFoundError,
     preview_access,
@@ -40,8 +40,7 @@ def proposal_samples(
     if not user_holds_permission(db, user, "edit_flows"):
         return []
     account = crud_account.get(db, id=user.account_id)
-    owner = getattr(account, "primary_user_id", None)
-    if not owner:
+    if not account:
         return []
     change = next((x for x in doc.diff if x.field == "allowed_mcp_tools"), None)
     if not change:
@@ -87,9 +86,15 @@ def proposal_samples(
     principals = crud_flow_execution.recent_ids(
         db, account_id=user.account_id, flow_id=flow.id, since=since
     )
-    recent = access_samples.recent_calls(db, user.account_id, principals, since)
+    recent = access_samples.recent_calls(
+        db, user.account_id, principals, since, principal_type="flow_execution"
+    )
     rules = access_samples.rule_targets(db, user.account_id)
-    scope = FlowScope(str(flow.id), frozenset(name for _, name in after), proposed=True)
+    scope = resolve_flow_subject(
+        db, account, flow, changes={field.field: field.after for field in doc.diff}
+    )
+    if scope is None:
+        return []
     picks = choose_samples(recent, rules, inventory, lambda t: granted(t, after))
     # Keep one excluded call even when recent retained calls fill all five slots.
     outside = next((t for t in inventory if not granted(t, after)), None)
@@ -103,8 +108,8 @@ def proposal_samples(
             result = preview_access(
                 db,
                 account_id=user.account_id,
-                subject_kind="member",
-                subject_id=str(owner),
+                subject_kind="flow",
+                subject_id=str(flow.id),
                 tool_id=tool_id,
                 arguments={},
                 flow=scope,

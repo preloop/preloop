@@ -280,31 +280,25 @@ Each person can switch to the new console frame from the person menu
 (`console-frame-switch`). The choice is stored per person, never per browser,
 and the old frame stays the default. The router and shell share one in-memory
 read of the choice, profile and features. Only a verified member who opted
-in starts the new navigation and account label reads. The opening page can
-reuse a matching account response once. Classic pages still request their
-own account data when needed.
-
-The neutral loading header stays up while the frame resolves. If the optional
-choice takes longer than 500 ms, startup continues in Classic with the usual
-identity and permission checks. A late reply cannot switch the open page.
-The next full load checks again.
-
-A bare `/console/sessions` opens conversations in Classic and runtime sessions
-in the new frame. On that path `view=continue` selects conversations and
-`view=all` selects runtime sessions in either frame. An explicit `sessionId`
-takes precedence over the view so a shared link keeps its selection.
-`/console/runtime-sessions` remains the runtime reader in both frames.
+in starts the navigation and account label reads. The opening page can reuse
+a matching account response once. A missing or late choice falls back to
+Classic after one second. While the frame is being selected,
+the console shows a neutral loading header. This matters on a direct link to
+`/console/sessions`, which opens runtime sessions in the new frame and
+conversations in the previous one. Explicit `view=continue`, `view=all` and
+session links keep their meaning in either frame.
+Switching back from Start or Rollout plan returns to the classic dashboard.
 
 - **Review Inbox** in the person menu (Alt+I) opens pending requests, notices
   and active runs over the current page. Help is in the same menu.
-  `GET /api/v1/console/inbox/count` counts unexpired pending decisions routed
-  to the current member who has yet to vote. The approval preview uses the
-  same filter with `inbox=true`. Home and Inbox add the distinct advisory
-  groups they display to the navigation total for the current scope.
-  The Approvals count always refers to decisions alone.
+  `GET /api/v1/console/inbox/count` returns a scoped waiting total, the
+  decision preview subtotal and the next deadline. The server counts each
+  routed source once. The preview uses `inbox=true` to exclude expired
+  requests and prior votes. A member can still decline a desktop request
+  in Inbox when only another administrator can approve it.
 - **Find** (Cmd/Ctrl+K) searches permitted pages, tabs, previous names and Add
-  actions locally. It also looks up agent and flow names and session titles
-  when permitted. Selecting a session focuses its title.
+  actions locally. It looks up permitted agent, flow, server, model and member
+  names and session titles. Selecting a session focuses its title.
   Selecting an action opens its destination for review.
 - `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
   entries and Show everything. `PATCH /api/v1/console/me` saves sparse

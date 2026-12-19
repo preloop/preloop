@@ -65,44 +65,25 @@ class FlowListQuery:
     presets: dict[UUID, str]
     owner_user_id: UUID | None = None
 
-    def uses_history(self, *, count: bool = False) -> bool:
-        """Whether the requested filters or sort depend on executions."""
-        return bool(self.search or self.statuses) or (
-            not count
-            and any(key.lstrip("-") not in {"flow", "trigger"} for key in self.sort)
-        )
+    def matching_ids(
+        self, db: Session, *, visible: list[UUID], ordered: bool = False
+    ) -> list[UUID]:
+        """Match only the authorized catalogue, including read-only shares."""
+        query = db.query(models.Flow.id).filter(models.Flow.id.in_(visible))
+        return [key for (key,) in self.apply(query, count=not ordered)]
 
-    def order_visible(self, db: Session, rows: list[Any]) -> list[Any]:
-        """Filter and order already authorized definitions without reloading them."""
-        if not rows:
-            return []
-        by_id = {row.id: row for row in rows}
-        query = self.apply(db.query(models.Flow.id), visible_ids=list(by_id))
-        return [by_id[key] for (key,) in query]
-
-    def apply(
-        self,
-        query: Query,
-        *,
-        count: bool = False,
-        visible_ids: list[UUID] | None = None,
-    ) -> Query:
+    def apply(self, query: Query, *, count: bool = False) -> Query:
         """Filter a scoped flow query and optionally order it by display values."""
         flow, run, usage = models.Flow, models.FlowExecution, models.ApiUsage
         keys = set() if count else {key.lstrip("-") for key in self.sort}
         owned: ColumnElement[bool] = and_(
             flow.account_id == self.account_id, ordinary_flow()
         )
-        # Scope both aggregates before filtering, ordering or paging. The
-        # outer query still includes definitions with private executions.
         if self.owner_user_id is not None:
             owned = and_(owned, flow.created_by_user_id == self.owner_user_id)
-        if visible_ids is not None:
-            visible = flow.id.in_(visible_ids)
-            query = query.filter(visible)
-            owned = and_(owned, visible)
         started = literal(self.since) <= run.start_time
         window = and_(started, run.status != "SKIPPED")
+        needs_state = self.search or self.statuses or "status" in keys
         fields: dict[str, Any] = {"flow": func.lower(flow.name)}
         if self.types:
             ids = [UUID(t) for t in self.types if t != "custom"]
@@ -115,9 +96,12 @@ class FlowListQuery:
                 )
             )
 
-        if self.uses_history(count=count):
-            # Only aggregate this account's executions. Shared flows expose no
-            # execution data, including indirectly through rank or count.
+        run_keys = {"runs", "failed", "last_run", "cost", "tokens"}
+        if needs_state or keys & run_keys:
+            # Keep both aggregates inside the authorized definition set. The
+            # outer join still retains definitions with unavailable history.
+            candidates = query.with_entities(flow.id).filter(owned).order_by(None)
+            history = run.flow_id.in_(candidates.scalar_subquery())
             stats = (
                 select(
                     run.flow_id,
@@ -127,8 +111,7 @@ class FlowListQuery:
                     .filter(window, run.status.in_(FAILURE_STATUSES))
                     .label("failed"),
                 )
-                .join(flow, flow.id == run.flow_id)
-                .where(owned)
+                .where(history)
                 .group_by(run.flow_id)
                 .subquery()
             )
@@ -144,6 +127,7 @@ class FlowListQuery:
                         and_(
                             func.coalesce(flow.trigger_event_source, "") == "",
                             stats.c.flow_id.is_(None),
+                            owned,
                         ),
                         "draft",
                     ),
@@ -203,10 +187,9 @@ class FlowListQuery:
                     func.sum(usage.prompt_tokens).label("inputs"),
                     func.sum(usage.completion_tokens).label("outputs"),
                 )
-                .join(flow, flow.id == run.flow_id)
                 .join(usage, usage.flow_execution_id == run.id)
                 .where(
-                    owned,
+                    history,
                     started,
                     usage.action_type == "model_gateway",
                     exclude_replay_usage_condition(),
@@ -224,17 +207,14 @@ class FlowListQuery:
             fields["tokens"] = case((fields["runs"] > 0, tokens), else_=0)
         for key in self.sort:
             value = fields.get(key.removeprefix("-"))
-            if value is None:
-                continue
-            if key in {"cost", "-cost"}:
-                # Missing prices follow numbers in either direction. A private
-                # history must not compete with even an idle visible history.
-                amount = value.desc() if key.startswith("-") else value.asc()
-                query = query.order_by(case((owned, 0), else_=1), amount.nulls_last())
-            else:
+            if value is not None:
+                if key.removeprefix("-") in run_keys:
+                    # Unknown history sorts behind measured values in either direction.
+                    query = query.order_by(case((owned, 0), else_=1))
+                order = value.desc() if key.startswith("-") else value.asc()
                 query = query.order_by(
-                    value.desc().nulls_last()
-                    if key.startswith("-")
-                    else value.asc().nulls_first()
+                    order.nulls_last()
+                    if key.startswith("-") or key == "cost"
+                    else order.nulls_first()
                 )
         return query.order_by(flow.id)

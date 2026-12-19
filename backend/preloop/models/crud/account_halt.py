@@ -104,7 +104,8 @@ class CRUDAccountHalt(CRUDBase[models.AccountHalt]):
                     account_id,
                     "Emergency stop. Start a new conversation after recovery.",
                 )
-            for scope in scopes:
+            for row in rows:
+                scope = row.scope
                 crud_audit_log.log_action(
                     db,
                     account_id=account_id,

@@ -1,9 +1,13 @@
 import {
+  focusFormTitle,
+  type FormRequest,
+} from '../../../services/console-form';
+import {
   currentConsoleSession,
   consoleSessionReady,
   consoleSessionResolving,
 } from '../../../console-session';
-import { ModelDirectory, type ModelFormRequest } from '../model-providers';
+import { ModelDirectory } from '../model-providers';
 import '../model-providers';
 import {
   isNewConsole,
@@ -575,15 +579,13 @@ export class AIModelsView extends LitElement {
   private get directoryHost(): ModelDirectory | null {
     return this.renderRoot.querySelector('model-directory');
   }
-  async openConsoleForm(request: ModelFormRequest): Promise<void> {
-    await this.updateComplete;
-    if (this.directory && !request.signal.aborted)
-      await this.directoryHost?.openAdd(request);
-  }
-
   onAfterEnter(): void {
-    if (!isNewConsole()) return;
-    this.search = new URLSearchParams(location.search).get('q') ?? '';
+    if (this.directory) {
+      this.directoryHost?.route();
+      return;
+    }
+    if (isNewConsole())
+      this.search = new URLSearchParams(location.search).get('q') ?? '';
   }
 
   async connectedCallback() {
@@ -964,34 +966,18 @@ export class AIModelsView extends LitElement {
         }
       );
       if (!isCurrent()) return;
-      // Merge rather than replace: the rest of the page is already painted
-      // from the first answer, and the two windows are the same.
-      const merged = new Map(this.modelOverview);
-      for (const [modelId, failedSince] of Object.entries(counts)) {
-        const item = merged.get(modelId);
-        if (item && typeof failedSince === 'number') {
-          merged.set(modelId, {
-            ...item,
-            failed_requests_since: failedSince,
-          });
-        }
-      );
-      if (!isCurrent()) return;
       const next = new Map<string, number>();
       for (const [modelId, key] of keys) {
         const count = counts[modelId];
         if (typeof count === 'number') next.set(key, count);
       }
-      this.modelOverview = merged;
+      this.markerCounts = next;
     } catch (error) {
-      if (
-        isCurrent() &&
-        error instanceof ApiError &&
-        [401, 403].includes(error.status)
-      )
+      if (!isCurrent()) return;
+      // Keep Attention, but drop the unconfirmed count and any refused spend.
+      this.markerCounts = new Map();
+      if (error instanceof ApiError && [401, 403].includes(error.status))
         this.clearSpend();
-      // A missing split is not worth a banner: the row still says Attention,
-      // it just cannot add "N failed since fix".
     }
   }
 
@@ -2343,13 +2329,23 @@ export class AIModelsView extends LitElement {
     `;
   }
 
-  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+  async openConsoleForm(request: FormRequest): Promise<void> {
+    const { id, signal } = request;
     if (id !== 'model.add' || signal.aborted) return;
+    if (consoleSessionResolving()) await consoleSessionReady();
+    await this.updateComplete;
+    if (!this.isConnected || signal.aborted) return;
+    if (this.directory) {
+      await this.directoryHost?.openAdd(request);
+      return;
+    }
     this.openAddModelModal();
     if (!this.isModalOpen) return;
     signal.addEventListener('abort', () => this.closeModal(), { once: true });
     await focusFormTitle(this, signal, 'add-ai-model-modal');
   }
+
+  private takenGatewayAliases: ReadonlySet<string> = new Set();
 
   openAddModelModal() {
     if (!this.editPermissions.allows('create_ai_models')) return;

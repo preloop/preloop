@@ -16,7 +16,8 @@ import logging
 import uuid
 from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -35,6 +36,7 @@ from preloop.schemas.gateway_usage import (
     RuntimeSessionOptimizationResponse,
 )
 from preloop.services.analytics_history import history_cutoff
+from preloop.services.effective_access import PreviewNotFoundError
 from preloop.services.example_optimization import (
     ExampleSessionUnavailableError,
     build_example_optimization_response,
@@ -58,6 +60,7 @@ from preloop.services.session_optimization_scope import (
     ScopedAnalysis,
     Selection,
     eligible_models,
+    fingerprint,
     model_choice,
     reader_key,
     resolve_selection,
@@ -449,11 +452,13 @@ class GenerateRequest(BaseModel):
 def optimization_scope(
     runtime_session_id: str,
     request: Selection,
+    response: Response,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """Read an exact result or resume an active job without calling a model."""
+    response.headers["Cache-Control"] = "private, no-store"
     viewer = reader_key(db, current_user, runtime_session_id)
     choices = eligible_models(db, current_user)
     lookup: dict[str, Any] = dict(
@@ -650,19 +655,42 @@ def _samples(
     return samples
 
 
+def _review_with_samples(
+    db: Session,
+    account: models.Account,
+    user: models.User,
+    session_id: str,
+    request: OptimizationReview,
+) -> Proposal:
+    """Bind the displayed access outcomes to both preview and confirmation."""
+    proposal = review(db, account, user, session_id, request)
+    if proposal.draft is not None:
+        try:
+            samples = _samples(db, account, user, proposal)
+        except PreviewNotFoundError as exc:
+            raise HTTPException(409, "Access changed. Review again.") from exc
+        proposal.preview["samples"] = samples
+        proposal.preview["revision"] = fingerprint(
+            proposal.preview["revision"], jsonable_encoder(samples)
+        )
+    return proposal
+
+
 @router.post("/runtime-sessions/{runtime_session_id}/optimizations/preview")
 @require_permission("edit_ai_models")
 def preview_selection(
     runtime_session_id: str,
     request: OptimizationReview,
+    response: Response,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """Preview a specific settings diff or the scope and charge of a replay."""
-    proposal = review(db, account, current_user, runtime_session_id, request)
-    if proposal.draft is not None:
-        proposal.preview["samples"] = _samples(db, account, current_user, proposal)
+    response.headers["Cache-Control"] = "private, no-store"
+    proposal = _review_with_samples(
+        db, account, current_user, runtime_session_id, request
+    )
     return proposal.preview
 
 
@@ -681,7 +709,9 @@ def confirm_selection(
         account = crud.crud_account.lock_for_update(db, account_id=account.id)
     elif not request.consented:
         raise HTTPException(400, "Confirm sending this request again.")
-    proposal = review(db, account, current_user, runtime_session_id, request)
+    proposal = _review_with_samples(
+        db, account, current_user, runtime_session_id, request
+    )
     if request.revision != proposal.preview["revision"]:
         raise HTTPException(
             409,
@@ -750,11 +780,13 @@ class HistoryPage(BaseModel):
 def selection_history(
     runtime_session_id: str,
     request: HistoryPage,
+    response: Response,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
     """Return one authorized page of changes and an independent count."""
+    response.headers["Cache-Control"] = "private, no-store"
     reader_key(db, current_user, runtime_session_id)
     actions = SessionOptimizationService(db).list_account_session_optimization_actions(
         account=account,

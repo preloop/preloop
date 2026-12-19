@@ -5,7 +5,6 @@ import {
   workRequest,
 } from './tracker-work-data';
 import './tracker-work';
-import { pageTitle } from '../../utils/page-title';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -246,10 +245,16 @@ export class TrackersView extends LitElement {
     }
   }
 
-  private launchingTracker = false;
+  @state() private launchingTracker = false;
 
   async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
-    if (id !== 'tracker.connect' || signal.aborted) return;
+    if (
+      id !== 'tracker.connect' ||
+      signal.aborted ||
+      !this.workEnabled ||
+      !can('create_trackers')
+    )
+      return;
     // A launcher must never resume an earlier provider callback.
     this.githubInstallationId = this.githubTargetLogin = null;
     this.bitbucketConnectHandle = this.jiraConnectHandle = null;
@@ -469,6 +474,7 @@ export class TrackersView extends LitElement {
     );
   }
   private closeConnection(event: CustomEvent): void {
+    this.launchingTracker = false;
     const detail = event.detail ?? {};
     sessionStorage.removeItem(this.draftKey());
     const url = new URL(this.returnTo || location.href, location.origin);
@@ -529,6 +535,7 @@ export class TrackersView extends LitElement {
         open && allowed
           ? html`<add-tracker-modal
               guided
+              .focusTitle=${this.launchingTracker}
               .tracker=${this.editingTracker}
               .requestedProject=${this.requestedProject}
               .githubInstallationId=${this.githubInstallationId}

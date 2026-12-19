@@ -105,7 +105,6 @@ export interface FlowExecutionStats {
   total_execs?: number;
   first_execution_id?: string | null;
   has_ci_health?: boolean;
-  unpriced_requests?: number | null;
   /** When the account governor (#2542) began holding this flow; null if not held. */
   held_since?: string | null;
   /** The governor rule holding this flow; null if not held. */
@@ -125,9 +124,8 @@ export interface FlowExecutionStats {
    */
   token_usage?: GatewayTokenUsage | null;
   /**
-   * Present only when the flows request named a window (`stats_since`), and
-   * then every field below is measured over that same window, so a list that
-   * says "in the last 30d" can say one thing.
+   * The list measures these fields over its requested window. Detail gives
+   * lifetime run and failure counts, excluding skipped triggers.
    */
   since?: string;
   runs?: number;
@@ -299,6 +297,8 @@ export interface AIModel {
   /** Subscription login expiry; admins and editors only, else null. */
   credentials_expires_at?: string | null;
   credentials_setup_token?: boolean | null;
+  endpoint_type?: 'direct' | 'runner';
+  runner_id?: string | null;
   api_endpoint?: string;
   model_identifier: string;
   alias?: string;
@@ -530,7 +530,10 @@ export interface GatewayUsageByModel {
    */
   unpriced_request_count?: number;
   zero_priced_request_count?: number;
-  /** A null counter indicates that model price coverage was not checked. */
+  /**
+   * Requests covered by a subscription. Null or absent when the server did
+   * not check price coverage, so the two counts above are not a claim.
+   */
   subscription_request_count?: number | null;
   failed_request_count?: number;
 }
@@ -943,10 +946,19 @@ export interface ManagedAgentSummary {
   failed_requests?: number;
   /** Tokens the agent spent, stated before cost in the agents list. */
   token_usage?: GatewayTokenUsage;
+  /**
+   * Spend of the priced requests. Null when `cost_withheld`, when usage was
+   * not read, or when every request with tokens is unpriced: unknown, not 0.
+   */
   estimated_cost: number | null;
-  cost_withheld?: boolean;
-  /** Absent on older servers, null when coverage was not checked or was withheld. */
+  /**
+   * Requests with tokens and no price, left out of `estimated_cost` (a
+   * partial figure when both are above 0). Null when coverage was not
+   * counted yet or cost is withheld; absent from older servers.
+   */
   cost_unpriced_requests?: number | null;
+  /** The server withheld spend because the reader lacks view_cost here. */
+  cost_withheld?: boolean;
   configured_model_alias: string | null;
   configured_model_id?: string | null;
   configured_models?: ManagedAgentModelBindingSummary[];
@@ -2820,6 +2832,9 @@ export interface InvitationEmailDelivery {
 }
 
 export interface InvitationCreate {
+  tool_set_id?: string;
+  workflow_id?: string;
+  no_tools?: boolean;
   email: string;
   role_ids?: string[];
   team_ids?: string[];

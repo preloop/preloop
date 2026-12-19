@@ -43,8 +43,10 @@ describe('ConsolePager', () => {
     await pager.refresh();
     expect(pager.rows).to.deep.equal([{ id: 'a' }]);
     expect(pager.count).to.equal(undefined);
+    expect(pager.countConfirmed).to.be.false;
     counted({ matched: 2, total: 30 });
     await waitUntil(() => !!pager.count);
+    expect(pager.countConfirmed).to.be.true;
     const append = Promise.all([pager.loadMore(), pager.loadMore()]);
     expect(pager.loadingMore).to.be.true;
     await append;
@@ -65,6 +67,7 @@ describe('ConsolePager', () => {
     expect(back.loadingMore).to.be.false;
     expect(back.rows).to.deep.equal([{ id: 'a' }, { id: 'b' }]);
     expect(back.count?.total).to.equal(30);
+    expect(back.countConfirmed).to.be.false;
     await refresh;
     expect(back.pageFailed).to.be.true;
     expect(back.staleSince).to.be.a('number');

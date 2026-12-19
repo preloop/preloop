@@ -1,7 +1,5 @@
-import '../../components/builtin-agent-settings';
-import { consoleSessionReady } from '../../console-session';
+import { SessionsRoute } from './sessions-route';
 import { consoleHref } from '../../console-route-aliases';
-import { pageTitle } from '../../utils/page-title';
 import { isNewConsole } from '../../utils/console-preferences';
 import '../../components/view-header';
 /**
@@ -132,15 +130,10 @@ export class AgentSessionsView extends LitElement {
     `,
   ];
 
-  private readonly route = new SessionsRoute(this, () => {
-    document.title = pageTitle('Resume conversations');
-    void this.load();
-  });
+  private readonly route = new SessionsRoute(this, () => void this.load());
 
-  protected override updated(): void {
-    // The classic heading doesn't use view-header, including after a switch.
-    if (this.isConnected && !isNewConsole())
-      document.title = pageTitle('Resume conversations');
+  onAfterEnter(): void {
+    this.route.enter();
   }
 
   protected override updated(): void {
@@ -227,17 +220,9 @@ export class AgentSessionsView extends LitElement {
     </li>`;
   }
 
-  private get builtin(): boolean {
-    return isNewConsole() && window.location.pathname === '/console/agent';
-  }
-
   render() {
-    if (!this.builtin && window.location.pathname === '/console/agent')
-      return html`<a href="/console/sessions">Sessions</a>`;
-    if (this.builtin)
-      return html`<builtin-agent-settings
-        page="conversations"
-      ></builtin-agent-settings>`;
+    const collection = this.route.render();
+    if (collection !== null) return collection;
     return html`
       <div class="console-page">
         ${

@@ -8,6 +8,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy.orm import Session
 
+from preloop.models.alembic.versions import console_owner_forward as forward
 from preloop.models.alembic.versions import console_owner_repair as repair
 
 
@@ -53,6 +54,8 @@ def test_console_owner_repair(db_session: Session, existing: str) -> None:
         repair.upgrade()
         grants = execute("SELECT * FROM role_permission ORDER BY id").all()
         repair.upgrade()
+        forward.upgrade()
+        forward.downgrade()
         repair.downgrade()
     assert execute("SELECT * FROM role_permission ORDER BY id").all() == grants
     assert execute("""

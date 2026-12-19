@@ -11,7 +11,21 @@ import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
-import type { ToolSet } from '../services/tool-sets';
+import {
+  assignmentBlocker,
+  type MemberAccess,
+  type ToolSet,
+} from '../services/tool-sets';
+import type { ConsoleSession } from '../console-session';
+import {
+  knownState,
+  signInError,
+  verifySignInViewer,
+  temporarySignInFailure,
+  watchPendingSignIns,
+  type ConnectionState,
+} from '../utils/mcp-sign-in';
+import { request } from './tool-directory';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -27,6 +41,79 @@ import {
   type McpSetupClient,
   type McpSetupClientId,
 } from '../utils/ide-configs';
+
+type ClientServer = Pick<
+  MCPServer,
+  | 'id'
+  | 'name'
+  | 'auth_type'
+  | 'connection_mode'
+  | 'member_connection_state'
+  | 'member_sign_in_error'
+  | 'is_shared'
+> & { status?: string };
+
+interface ClientSetup {
+  member: string;
+  bound: string | null;
+  agent_id?: string | null;
+  slug: string | null;
+  sets: { id: string; slug: string; enabled?: boolean }[];
+  servers: {
+    id: string;
+    name: string;
+    auth: string;
+    mode: string;
+    state?: ConnectionState;
+    sign_in_error?: string | null;
+    assignment?: string;
+  }[];
+}
+
+/** Resolve the same effective intersection as the personal client wizard.
+ * Keep only server summaries in the open dialog, never provider identities.
+ */
+export async function clientServers(
+  session: ConsoleSession,
+  signal: AbortSignal,
+  selection?: { id: string; slug: string }
+): Promise<ClientServer[]> {
+  if (selection && (!selection.id || !selection.slug))
+    throw new Error('Choose a tool set before connecting.');
+  const path =
+    '/agents/connections/setup' +
+    (selection ? '?selection=' + encodeURIComponent(selection.id) : '');
+  const data = await request<ClientSetup>(path, { signal, cache: 'no-store' });
+  if (
+    signal.aborted ||
+    session.cache.disposed ||
+    data.member !== session.cache.scope.effectivePerson ||
+    data.bound !== null ||
+    data.agent_id ||
+    data.slug !== (selection?.slug ?? null) ||
+    (selection &&
+      !data.sets.some(
+        (set) =>
+          set.id === selection.id &&
+          set.slug === selection.slug &&
+          set.enabled !== false
+      ))
+  )
+    throw new Error('Tool set access changed.');
+  return data.servers
+    .filter((s) => s.mode === 'per_member')
+    .map((s) => ({
+      id: s.id,
+      name: s.name,
+      auth_type: s.auth,
+      connection_mode: 'per_member',
+      member_connection_state:
+        !s.assignment && knownState(s.state) ? s.state : null,
+      member_sign_in_error: s.assignment
+        ? null
+        : signInError(s.state, s.sign_in_error),
+    }));
+}
 
 type KeyClient = Exclude<McpSetupClient, 'Claude Desktop / Claude web'>;
 
@@ -70,6 +157,7 @@ export class MCPSetupDialog extends LitElement {
         margin: 0 0 var(--sl-spacing-small);
       }
       p {
+        overflow-wrap: anywhere;
         margin: var(--sl-spacing-small) 0;
       }
       section {
@@ -102,6 +190,14 @@ export class MCPSetupDialog extends LitElement {
         max-width: 18rem;
         margin-block: var(--sl-spacing-medium);
       }
+      .provider {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: var(--sl-spacing-x-small);
+        overflow-wrap: anywhere;
+      }
       .meta {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta, 0.8125rem);
@@ -117,10 +213,14 @@ export class MCPSetupDialog extends LitElement {
   ];
   /** The New tool set row can already have an explicit URL choice. */
   @property({ attribute: false }) initialDiscovery = false;
+  @property({ attribute: false }) servers: ClientServer[] = [];
   @property({ attribute: false }) assignedSets: string[] = [];
-  @property({ attribute: false }) selectedSet: ToolSet | null = null;
+  /** The personal endpoint can inherit a set without directly assigning it. */
+  @property() inheritedSlug = '';
   @property() setSlug = '';
   @property() setId = '';
+  @property({ attribute: false }) selectedSet: ToolSet | null = null;
+  @property() setName = '';
   @property() setupBlocker = '';
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
@@ -132,7 +232,82 @@ export class MCPSetupDialog extends LitElement {
   @state() private pending = false;
   @state() private error = '';
   private generation = 0;
-  private scopeChanged = false;
+  @state() private scopeChanged = false;
+  @property({ attribute: false }) clientSession?: ConsoleSession;
+  @property({ attribute: false }) clientAccess?: MemberAccess;
+
+  private async checkedServers(signal: AbortSignal): Promise<ClientServer[]> {
+    const session = this.clientSession;
+    if (!session || session.cache.disposed) throw new Error('Session changed.');
+    const selection = this.setId
+      ? { id: this.setId, slug: this.setSlug }
+      : undefined;
+    const [access, servers] = await Promise.all([
+      request<MemberAccess>('/tool-sets/mine', { signal, cache: 'no-store' }),
+      clientServers(session, signal, selection),
+    ]);
+    if (
+      signal.aborted ||
+      session.cache.disposed ||
+      assignmentBlocker(access) ||
+      JSON.stringify(access) !== JSON.stringify(this.clientAccess) ||
+      (selection && !access.can_manage) ||
+      servers.length !== this.servers.length ||
+      servers.some(
+        (row, i) =>
+          row.id !== this.servers[i].id ||
+          row.name !== this.servers[i].name ||
+          row.auth_type !== this.servers[i].auth_type
+      )
+    )
+      throw new Error('Access changed.');
+    return servers;
+  }
+
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      !!this.clientSession &&
+      this.open &&
+      !this.blocker &&
+      !this.custom &&
+      this.servers.some((s) => s.member_connection_state === 'connecting'),
+    async (signal) => {
+      const previous = this.servers;
+      const generation = this.generation;
+      const current = () =>
+        this.signInCurrent() &&
+        !signal.aborted &&
+        generation === this.generation &&
+        previous === this.servers &&
+        this.open &&
+        !this.pending &&
+        !this.custom &&
+        !this.blocker;
+      if (!current()) return;
+      try {
+        await verifySignInViewer(signal);
+        if (!current()) return;
+        const servers = await this.checkedServers(signal);
+        if (
+          current() &&
+          servers.some(
+            (row, i) =>
+              row.member_connection_state !==
+                previous[i].member_connection_state ||
+              row.member_sign_in_error !== previous[i].member_sign_in_error
+          )
+        )
+          this.servers = servers;
+      } catch (error) {
+        if (current() && !temporarySignInFailure(error))
+          this.scopeChanged = true;
+      }
+    },
+    () => {
+      this.scopeChanged = true;
+    }
+  );
 
   private get blocker(): string {
     return this.scopeChanged
@@ -140,21 +315,13 @@ export class MCPSetupDialog extends LitElement {
       : this.setupBlocker;
   }
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.open = false;
-  }
-
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
-    this.open = false;
-  }
-
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has('open')) this.scopeChanged = false;
     else if (
       this.open &&
-      ['setSlug', 'setId', 'inheritedSlug'].some((key) => changed.get(key))
+      ['setSlug', 'setId', 'inheritedSlug', 'selectedSet'].some((key) =>
+        changed.has(key)
+      )
     )
       this.scopeChanged = true;
     if ((changed.has('open') && !this.open) || this.blocker) {
@@ -169,8 +336,23 @@ export class MCPSetupDialog extends LitElement {
       this.discovery = this.initialDiscovery;
   }
 
-  private async createKey() {
-    if (!this.open || this.blocker || this.pending || this.key) return;
+  disconnectedCallback(): void {
+    this.open = false;
+    this.generation++;
+    this.key = this.error = '';
+    this.pending = this.custom = this.discovery = false;
+    super.disconnectedCallback();
+  }
+
+  private async createKey(): Promise<void> {
+    if (
+      !this.isConnected ||
+      !this.open ||
+      this.blocker ||
+      this.pending ||
+      this.key
+    )
+      return;
     this.pending = true;
     this.error = '';
     const generation = this.generation;
@@ -227,7 +409,7 @@ export class MCPSetupDialog extends LitElement {
       label="Connect an agent"
       ?open=${this.open}
       @sl-hide=${(event: Event) => {
-        if (event.target === event.currentTarget)
+        if (this.isConnected && event.target === event.currentTarget)
           this.dispatchEvent(new CustomEvent('close'));
       }}
     >
@@ -254,7 +436,10 @@ export class MCPSetupDialog extends LitElement {
   private renderClientSetup() {
     if (!this.open) return nothing;
     const personal = this.servers.filter(
-      (server) => server.connection_mode === 'per_member'
+      (server) =>
+        server.connection_mode === 'per_member' &&
+        !server.is_shared &&
+        server.status !== 'disabled'
     );
     const origin = window.location.origin;
     const client = MCP_SETUP_CLIENTS[this.client];
@@ -272,6 +457,14 @@ export class MCPSetupDialog extends LitElement {
         ? mcpSetupCommand(client, this.key, origin, url)
         : '';
     return html` ${
+        this.setSlug
+          ? html`<p data-selection>
+              Selected tool set ·
+              <strong>${this.setName || this.setSlug}</strong>
+            </p>`
+          : nothing
+      }
+      ${
         this.assignedSets.length
           ? html`<p>
                 Access is limited to tools shared by all your assigned sets
@@ -284,7 +477,34 @@ export class MCPSetupDialog extends LitElement {
         this.open && personal.length
           ? html`<section>
               <h3>Your connections</h3>
-              ${personal.map((server) => html`<p><strong>${server.name}</strong> · <upstream-connections .summary=${server}></upstream-connections></p>`)}
+              ${personal.map(
+                (server) =>
+                  html`<p class="provider">
+                    <strong>${server.name}</strong
+                    ><upstream-connections
+                      .summary=${server}
+                      .checkBinding=${
+                        this.clientSession
+                          ? async (signal: AbortSignal) => {
+                              const rows = await this.checkedServers(signal);
+                              return (
+                                this.open &&
+                                !this.blocker &&
+                                rows.some(
+                                  (r) =>
+                                    r.id === server.id &&
+                                    r.member_connection_state ===
+                                      server.member_connection_state &&
+                                    r.member_sign_in_error ===
+                                      server.member_sign_in_error
+                                )
+                              );
+                            }
+                          : undefined
+                      }
+                    ></upstream-connections>
+                  </p>`
+              )}
             </section>`
           : nothing
       }

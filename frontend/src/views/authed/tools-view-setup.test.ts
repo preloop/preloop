@@ -9,7 +9,7 @@ import {
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
-import { invalidateUserProfileCache } from '../../api';
+import { invalidateUserProfileCache, invalidateApiCaches } from '../../api';
 import { toolSetRequest } from '../../services/tool-sets';
 import type { PreloopDeployWizard } from '../../components/preloop-deploy-wizard';
 import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
@@ -71,6 +71,15 @@ describe('Classic Tools → Connect an agent', () => {
       if (url.endsWith('/tool-sets/callers')) {
         callerReads++;
         return Response.json(callers);
+      }
+      if (url.includes('/tool-sets/selection/')) {
+        expect(init?.cache).to.equal('no-store');
+        const result = await choices();
+        if (!result.ok) return result;
+        const set = (await result.json()).find((row: typeof documents) =>
+          url.endsWith('/' + row.id)
+        );
+        return set ? Response.json(set) : new Response(null, { status: 404 });
       }
       if (url.endsWith('/tool-sets')) {
         setReads++;
@@ -518,7 +527,10 @@ describe('Classic Tools → Connect an agent', () => {
         expect(dialog.setSlug).to.equal(documents.slug);
       } else {
         expect(dialog.selectedSet).to.be.null;
-        expect(dialog.setSlug).to.equal(result === 'member' ? 'reports' : '');
+        expect(dialog.setSlug).to.equal('');
+        expect(dialog.inheritedSlug).to.equal(
+          result === 'member' ? 'reports' : ''
+        );
         expect(connect.disabled).to.be.true;
         connect.click();
         await view.updateComplete;
@@ -665,6 +677,30 @@ describe('Classic Tools → Connect an agent', () => {
     expect(primary(root).disabled).to.be.true;
   });
 
+  it('retains the review and rechecks the owner after a transient profile failure', async () => {
+    const wizard = await custom(await selectDocuments());
+    await chooseOwner(wizard);
+    const root = wizard.shadowRoot!;
+    await waitUntil(() => !primary(root).disabled);
+    identity = async () => new Response(null, { status: 503 });
+    primary(root).click();
+    await waitUntil(() =>
+      root.textContent!.includes('Could not verify your account')
+    );
+    expect(root.querySelector('.wizard-summary')?.textContent).to.include(
+      owner.name
+    );
+    expect(requests).to.be.empty;
+    identity = async () => Response.json(user);
+    callers = [];
+    primary(root).click();
+    await waitUntil(() =>
+      root.textContent!.includes('Could not confirm the selected owner')
+    );
+    expect(primary(root).disabled).to.be.true;
+    expect(requests).to.be.empty;
+  });
+
   it('does not join an older in-flight tool set read at submit', async () => {
     const wizard = await custom(await selectDocuments());
     const root = wizard.shadowRoot!;
@@ -749,7 +785,7 @@ describe('Classic Tools → Connect an agent', () => {
       <mcp-setup-dialog
         open
         .assignedSets=${['Documents']}
-        .setSlug=${'docs'}
+        .inheritedSlug=${'docs'}
       ></mcp-setup-dialog>
     `);
     expect(dialog.shadowRoot!.textContent).to.include('/mcp/v1/sets/docs');
@@ -796,8 +832,13 @@ describe('Classic Tools → Connect an agent', () => {
     await dialog.updateComplete;
     await wizard.updateComplete;
     resolveReview(Response.json([documents]));
-    await waitUntil(() => !!root.querySelector('[role="alert"]'));
-    expect(primary(root).disabled).to.be.true;
+    await waitUntil(() => !!dialog.shadowRoot!.querySelector('[role="alert"]'));
+    expect(wizard.isConnected).to.be.false;
+    expect(
+      dialog.shadowRoot!.querySelector(
+        'pre,sl-copy-button,preloop-deploy-wizard'
+      )
+    ).to.be.null;
     expect(requests).to.be.empty;
   });
 
@@ -833,6 +874,7 @@ describe('Classic Tools → Connect an agent', () => {
   for (const lost of [
     'owner',
     'identity',
+    'owner label',
     'permission',
     'registration permission',
   ]) {
@@ -842,6 +884,8 @@ describe('Classic Tools → Connect an agent', () => {
       await chooseOwner(wizard);
       await waitUntil(() => !primary(root).disabled);
       if (lost === 'owner') callers = [];
+      if (lost === 'owner label')
+        callers = [{ ...owner, name: 'Updated member' }];
       if (lost === 'identity') user = { ...profile, id: 'member-c' };
       if (lost === 'permission')
         user = { ...profile, permissions: ['manage_own_agents'] };
@@ -850,7 +894,8 @@ describe('Classic Tools → Connect an agent', () => {
       primary(root).click();
       await waitUntil(() => !!root.querySelector('[role="alert"]'));
       expect(requests).to.be.empty;
-      expect(primary(root).disabled).to.be.true;
+      if (lost.startsWith('owner')) expect(primary(root).disabled).to.be.true;
+      else expect(primary(root)).to.be.null;
     });
   }
 });

@@ -326,6 +326,7 @@ export function executionCaseSentence(
       return `${name} is waiting${on}`;
     case 'FAILED':
     case 'TIMEOUT':
+    case 'TIMED_OUT':
       return `${name} could not finish${on}`;
     case 'CANCELLED':
     case 'STOPPED':

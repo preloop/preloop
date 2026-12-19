@@ -13,7 +13,7 @@ from sqlalchemy.orm import Query, Session, joinedload, load_only
 
 from preloop.models import models, schemas
 from .base import CRUDBase
-from .flow_list import FlowListQuery
+from .flow_list import FlowListQuery, listing_scope
 from .flow_visibility import ordinary_flow
 from .name_search import NameSearch
 
@@ -485,13 +485,12 @@ class CRUDFlow(CRUDBase[models.Flow]):
         Returns:
             The flow object if found, otherwise None.
         """
-        try:
-            flow_id = UUID(str(id))
-        except ValueError:
-            return None
-        if str(flow_id) != str(id):
-            return None
-        query = self._ordinary(db).filter(self.model.id == flow_id)
+        # Convert to string if UUID
+        id_str = str(id) if isinstance(id, UUID) else id
+
+        query = db.query(self.model).filter(cast(self.model.id, String) == id_str)
+        if account_id and not (include_builtin or for_execution):
+            query = query.filter(self.model.builtin_agent.is_(False))
         if refresh or for_execution:
             query = query.populate_existing().options(joinedload(self.model.ai_model))
         if for_update:
@@ -529,6 +528,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         lightweight: bool = False,
         lookup: Literal["ci", "chat", "trigger"] | None = None,
         catalogue: FlowListQuery | None = None,
+        include_retired: bool = True,
         name_query: str = "",
         **filters: Any,
     ) -> List[models.Flow]:
@@ -541,17 +541,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         ``limit=None`` returns every matching row, for callers that must
         filter visibility before paging.
         """
-        if lookup == "trigger":
-            query = self._ordinary(db).options(
-                load_only(
-                    self.model.id,
-                    self.model.trigger_event_source,
-                    self.model.trigger_event_types,
-                    self.model.schedule_config,
-                    raiseload=True,
-                )
-            )
-        elif lookup:
+        if lookup:
             # Load binding inputs together, without model joins or prompt bodies.
             fields = (
                 [
@@ -667,6 +657,7 @@ class CRUDFlow(CRUDBase[models.Flow]):
         include_shared: bool = False,
         name_query: str = "",
         catalogue: FlowListQuery | None = None,
+        include_retired: bool = True,
     ) -> int:
         """How many rows ``get_multi`` pages over for the same account scope.
 
@@ -675,17 +666,18 @@ class CRUDFlow(CRUDBase[models.Flow]):
             account_id: Account whose flows are counted.
             include_shared: Also count flows shared with the account.
             catalogue: Apply the same predicates as the interactive page.
+            include_retired: Also count retired flows.
             name_query: Literal substring of the display name.
 
         Returns:
             The number of matching flows before authorizer filtering.
         """
-        query: Query = db.query(func.count(self.model.id)).filter(ordinary_flow())
-        shared_ids: list[Any] = []
-        if include_shared:
-            from preloop.plugins.account_hooks import (
-                VISIBLE_FLOW,
-                extra_visible_ids,
+        query: Query = db.query(func.count(self.model.id)).filter(
+            listing_scope(
+                db,
+                account_id,
+                include_shared=include_shared,
+                include_retired=include_retired,
             )
         )
         if name_query:

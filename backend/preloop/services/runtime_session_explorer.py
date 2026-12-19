@@ -300,7 +300,6 @@ class RuntimeSessionExplorerService:
             self.db,
             account_id=str(account.id),
             session_ids=[item.id for item in items],
-            owner_user_id=owner_user_id,
             since=history.cutoff,
             owner_user_id=owner_user_id,
         )

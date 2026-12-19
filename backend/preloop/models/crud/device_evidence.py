@@ -134,7 +134,11 @@ def read(
     receipts = list(
         db.scalars(
             select(event)
-            .where(event.account_id == account, event.workstation_fingerprint == device)
+            .where(
+                event.account_id == account,
+                event.workstation_fingerprint == device,
+                event.agent_kind == "claude_code",
+            )
             .order_by(event.received_at.desc(), event.id)
             .limit(5)
         )
@@ -189,15 +193,15 @@ def read(
     history = [
         dict(
             platform=row.platform,
-            state=row.state,
+            state=row.result,
             received_at=row.received_at,
-            observed_at=row.observed_at,
-            source="Runner" if row.runner else "Administrator",
-            current_report=bool(receipt and receipt.reported_at == row.received_at),
+            observed_at=row.observed_at if row.observed_at != row.received_at else None,
+            source="Runner" if row.source == "runner" else "Administrator",
+            current_report=bool(receipt and receipt.receipt_id == row.id),
             matches=bool(
-                row.state == "delivered"
-                and row.policy_hash
-                and row.policy_hash == hashes.get(row.platform)
+                row.result == "delivered"
+                and row.policy_revision_hash
+                and row.policy_revision_hash == hashes.get(row.platform)
             ),
         )
         for row in receipts

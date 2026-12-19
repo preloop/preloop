@@ -27,7 +27,10 @@ def completion_allowed(
         return True
     # A previously withheld envelope can outlive every indirect association.
     # Keep ordinary transport failures eligible for historical replay.
-    if delivery.status == "dead" and delivery.last_error == WITHHELD_REASON:
+    if delivery.status == "dead" and delivery.last_error in (
+        WITHHELD_REASON,
+        "Completion unavailable",
+    ):
         return False
     if (
         account_id is None

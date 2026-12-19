@@ -78,60 +78,61 @@ describe('roles-view', () => {
     localStorage.removeItem('accessToken');
   });
 
-  it('checks exact catalogue IDs and keeps a same-name custom role separate', async () => {
-    localStorage.setItem('accessToken', 'local');
-    session(['view_users']);
-    const system = '00000000-0000-4000-8000-000000000001';
-    const custom = '00000000-0000-4000-8000-000000000002';
-    const roles = [custom, system].map((id) => ({
-      id,
-      name: 'owner',
-      description:
-        'Read the project list and check the status of each scheduled review.',
-      is_system_role: false,
-      permissions: ['view_projects'],
-    }));
-    sinon.stub(window, 'fetch').callsFake(async (input) => {
-      const url = new URL(String(input), location.origin);
-      if (url.pathname.endsWith('/features'))
-        return Response.json({ features: { rbac: true } });
-      if (url.pathname.endsWith('/roles'))
-        return Response.json({ roles, total: 2 });
-      expect(url.searchParams.getAll('role_origin')).to.have.members([
-        system,
-        custom,
-      ]);
-      return Response.json({
-        role_origins: { [system]: true, [custom]: false },
+  for (const origin of ['missing', 'false']) {
+    it(`checks exact catalogue IDs for same-name roles with a ${origin} origin flag`, async () => {
+      localStorage.setItem('accessToken', 'local');
+      session(['view_users']);
+      const system = '00000000-0000-4000-8000-000000000001';
+      const custom = '00000000-0000-4000-8000-000000000002';
+      const roles = [custom, system].map((id) => ({
+        id,
+        name: 'owner',
+        description:
+          'Read the project list and check the status of each scheduled review.',
+        ...(origin === 'missing' ? {} : { is_system_role: false }),
+        permissions: ['view_projects'],
+      }));
+      sinon.stub(window, 'fetch').callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/features'))
+          return Response.json({ features: { rbac: true } });
+        if (url.pathname.endsWith('/roles'))
+          return Response.json({ roles, total: 2 });
+        expect(url.searchParams.getAll('role_origin')).to.have.members([
+          system,
+          custom,
+        ]);
+        return Response.json({
+          role_origins: { [system]: true, [custom]: false },
+        });
       });
+      const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
+      await waitUntil(() => text(el).includes('Built in'));
+      const list = el.shadowRoot!.querySelector(
+        'console-windowed-list'
+      )!.shadowRoot!;
+      const rows = [...list.querySelectorAll('tr[data-id]')];
+      expect(rows[0]!.getAttribute('data-id')).to.equal(system);
+      expect(rows[0]!.textContent).to.contain('Admin');
+      expect(rows[1]!.textContent).to.contain('Custom');
+      expect(rows[1]!.textContent).not.to.contain('Admin');
+      rows[1]!.querySelector('a')!.click();
+      await waitUntil(() => rows[1]!.querySelector('.details'));
+      expect(rows[1]!.querySelector('.details')!.textContent).to.contain(
+        'View projects'
+      );
+      const fact = rows[0]!.querySelector<HTMLElement>('.fact:nth-child(3)')!;
+      expect(fact.scrollWidth).to.be.at.most(fact.clientWidth + 1);
+      expect(
+        el.shadowRoot!.querySelector('#labels')?.parentElement?.textContent
+      ).not.to.contain('Approver');
+      expect(
+        el
+          .shadowRoot!.querySelector('console-route-skeleton')!
+          .shadowRoot!.querySelector('.primary')
+      ).to.equal(null);
     });
-    const el = await fixture<RolesView>(html`<roles-view></roles-view>`);
-    await waitUntil(() => text(el).includes('Built in'));
-    const list = el.shadowRoot!.querySelector(
-      'console-windowed-list'
-    )!.shadowRoot!;
-    const rows = [...list.querySelectorAll('tr[data-id]')];
-    expect(rows[0]!.getAttribute('data-id')).to.equal(system);
-    expect(rows[0]!.textContent).to.contain('Admin');
-    expect(rows[1]!.textContent).to.contain('Custom');
-    expect(rows[1]!.textContent).not.to.contain('Admin');
-    rows[1]!.querySelector('a')!.click();
-    await waitUntil(() => rows[1]!.querySelector('.details'));
-    expect(rows[1]!.querySelector('.details')!.textContent).to.contain(
-      'View projects'
-    );
-    const fact = rows[0]!.querySelector<HTMLElement>('.fact:nth-child(3)')!;
-    expect(fact.scrollWidth).to.be.at.most(fact.clientWidth + 1);
-    expect(
-      el.shadowRoot!.querySelector('#labels')?.parentElement?.textContent
-    ).not.to.contain('Approver');
-    expect(
-      el
-        .shadowRoot!.querySelector('console-route-skeleton')!
-        .shadowRoot!.querySelector('.primary')
-    ).to.equal(null);
-  });
-
+  }
   it('explains only visible custom roles and distinguishes unavailable permissions', async () => {
     history.replaceState({}, '', '/console/people/roles?dialog=assign');
     localStorage.setItem('accessToken', 'local');

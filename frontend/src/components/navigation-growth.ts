@@ -102,6 +102,14 @@ function permitted(entry: NavEntry, mask: NavigationMask): NavEntry | null {
   return { ...entry, href, links };
 }
 
+/** Find and Add include permitted entries even when the sidebar puts them in More. */
+export function permittedEntries(
+  entries: readonly NavEntry[],
+  mask: NavigationMask | null
+): NavEntry[] {
+  return mask ? entries.flatMap((entry) => permitted(entry, mask) ?? []) : [];
+}
+
 /**
  * Partition the tree without reordering it. Only positive evidence and
  * successful visits enter the saved union. Pins already come from the store.

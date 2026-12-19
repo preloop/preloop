@@ -1,3 +1,7 @@
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from './utils/console-preferences';
 import { expect, waitUntil } from '@open-wc/testing';
 import { Router, type RouterLocation, type RouterCommands } from './router';
 import { withWeeklyReportRoutes } from './weekly-report-routes';
@@ -34,6 +38,22 @@ describe('lazy route modules', () => {
       'settings/support',
     ]);
     expect(capabilityRouteLoaders['support-view']).to.be.a('function');
+    const routes = capabilityRoutesFor(new Set(['cloud_support']));
+    try {
+      for (const modern of [false, true]) {
+        setNewConsoleForTest(modern);
+        for (const route of routes.filter(
+          (r) => r.component === 'support-view'
+        ))
+          expect(route.matchesSearch!(new URLSearchParams())).to.equal(modern);
+        expect(
+          routes.find((r) => r.component === 'support-conversation-view')!
+            .matchesSearch
+        ).to.equal(undefined);
+      }
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('registers governance list and detail lazily only with the plugin', () => {

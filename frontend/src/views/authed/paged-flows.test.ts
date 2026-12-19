@@ -1,3 +1,7 @@
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -90,6 +94,7 @@ describe('Flows shared list behind the personal switch', () => {
     });
   });
   afterEach(() => {
+    resetConsolePreferencesForTest();
     history.replaceState(null, '', originalUrl);
     setConsoleSession(null);
     sinon.restore();
@@ -178,6 +183,69 @@ describe('Flows shared list behind the personal switch', () => {
     expect(sorts.join(',')).not.to.match(/cost|tokens/);
   });
 
+  it('recovers only the refused usage sort and keeps the remaining order', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?sort=-cost,tokens,-runs&keep=1#row'
+    );
+    page = async () => {
+      page = async () =>
+        response([
+          {
+            ...flow(1),
+            execution_stats: {
+              since: '2026-01-01',
+              runs: 5,
+              cost: null,
+              token_usage: null,
+            },
+          },
+        ]);
+      return response({ detail: 'Cost access required' }, 403);
+    };
+    const view = await mount(cache, ['view_flows', 'view_cost']);
+    await waitUntil(() => cache.disposed || view.rows.length > 0);
+    expect(cache.disposed).to.equal(false);
+    expect(view.rows[0]).to.include({ runs: 5, cost: null, tokenUsage: null });
+    const columns = view.table.pickerColumns.map((column) => column.id);
+    expect(columns).not.to.include('tokens');
+    expect(columns).not.to.include('cost');
+    const sorts = fetchStub
+      .getCalls()
+      .map((c) => new URL(String(c.args[0]), location.origin))
+      .filter((url) => url.pathname.endsWith('/flows/summary'))
+      .map((url) => url.searchParams.getAll('sort'));
+    expect(sorts).to.deep.equal([['-cost', 'tokens', '-runs'], ['-runs']]);
+    expect(location.search).to.contain('keep=1');
+    expect(location.search).not.to.match(/tokens|cost/);
+    expect(location.hash).to.equal('#row');
+    page = async () => response({}, 403);
+    await view.refreshExecutions();
+    await waitUntil(() => cache.disposed);
+  });
+
+  it('keeps restricted usage out of the paged row source', async () => {
+    page = async () =>
+      response([
+        {
+          ...flow(1),
+          execution_stats: {
+            since: '2026-01-01',
+            runs: 5,
+            cost: 9,
+            token_usage: { total_tokens: 70 },
+          },
+        },
+      ]);
+    const view = await mount(cache, ['view_flows']);
+    await waitUntil(() => view.rows.length > 0);
+    const stats = view.rows[0].source.execution_stats;
+    expect(stats?.runs).to.equal(5);
+    expect(stats?.cost).to.not.exist;
+    expect(stats?.token_usage).to.not.exist;
+  });
+
   it('reads status, type and range from the address and writes them back', async () => {
     history.replaceState(
       null,
@@ -225,6 +293,37 @@ describe('Flows shared list behind the personal switch', () => {
     const last = new URLSearchParams(location.search);
     expect([...last.keys()].sort()).to.deep.equal(['keep', 'type']);
     expect(last.get('type')).to.equal('custom');
+  });
+
+  it('keeps a pinned sort and view when reloading the canonical filter address', async () => {
+    setNewConsoleForTest(true);
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?group=none&view=cards&sort=-runs,flow&range=week&preset=custom#saved'
+    );
+    const first = await mount(cache);
+    await first.updateComplete;
+    const canonical = new URL(location.href);
+    expect(canonical.searchParams.get('range')).to.equal('7d');
+    expect(canonical.searchParams.get('type')).to.equal('custom');
+    expect(canonical.searchParams.has('preset')).to.be.false;
+    expect(canonical.hash).to.equal('#saved');
+    first.remove();
+    const view = await mount(cache);
+    const state = view as unknown as {
+      currentView: string;
+      query: { sort: string[] };
+      filters: { presets: string[] };
+      groupBy: string;
+    };
+    expect(state.currentView).to.equal('cards');
+    expect(state.query.sort).to.deep.equal(['-runs', 'flow']);
+    expect(state.groupBy).to.equal('');
+    expect(state.filters.presets).to.deep.equal(['custom']);
+    state.filters = { ...state.filters, presets: [] };
+    await view.updateComplete;
+    expect(new URL(location.href).searchParams.has('type')).to.be.false;
   });
 
   it('distinguishes an empty account from a list still loading', async () => {
@@ -498,6 +597,39 @@ describe('Flows shared list behind the personal switch', () => {
     await waitUntil(() =>
       list(back)?.shadowRoot?.activeElement?.textContent?.includes('Review 2')
     );
+  });
+
+  it('restores the outer phone scroll as well as the table on Back', async () => {
+    await setViewport({ width: 390, height: 844 });
+    history.replaceState(null, '', '/console/flows');
+    const mountPage = () =>
+      fixture<HTMLElement>(html`
+        <main style="height: 450px; overflow-y: auto">
+          <flows-view
+            .consoleSession=${{ enabled: true, cache, permissions: null, transitioned: true }}
+          ></flows-view>
+        </main>
+      `);
+    const main = await mountPage();
+    const first = main.querySelector<FlowsView>('flows-view')!;
+    await waitUntil(() => !!list(first)?.rows.length);
+    const link = list(first)!.shadowRoot!.querySelector<HTMLAnchorElement>(
+      '[data-id="flow-2"] .name a'
+    )!;
+    link.addEventListener('click', (event) => event.preventDefault());
+    main.scrollTop = 191;
+    expect(main.scrollTop).to.equal(191);
+    link.click();
+    main.remove();
+    const back = await mountPage();
+    const restored = back.querySelector<FlowsView>('flows-view')!;
+    await waitUntil(() =>
+      list(restored)?.shadowRoot?.activeElement?.textContent?.includes(
+        'Review 2'
+      )
+    );
+    await nextFrame();
+    expect(back.scrollTop).to.equal(191);
   });
 
   it('restores a scrolled and focused row after the old leaf disconnects', async () => {

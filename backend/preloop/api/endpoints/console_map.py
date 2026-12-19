@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints.console_navigation import operator_id, permitted_children
+from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
 from preloop.models.crud import console_map, console_preference
 from preloop.models.db.session import get_db_session
@@ -161,10 +162,14 @@ def _scope(
         kinds.add("model")
     if has("flows", "flows"):
         kinds.add("flow")
+    owner_id = own_work_user_id(db, user)
+    if owner_id and person and person != owner_id:
+        raise HTTPException(403, "This person is unavailable.")
     return console_map.MapScope(
         user=user,
         kinds=kinds,
-        owner_id=own_work_user_id(db, user),
+        owner_id=owner_id,
+        consent_viewer=None if is_managed_execution_credential(user) else user.id,
         person_id=person,
         since=datetime.now(UTC) - _WINDOWS[window],
         include_idle=include_idle,

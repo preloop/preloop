@@ -38,6 +38,7 @@ Destination = Literal[
     "webhooks",
     "workers",
 ]
+RULE_PANELS = ("tools-seen", "files", "sensitive-data", "access-rules")
 TABS = {
     "briefing": ("activity", "delivery", "inventory"),
     "trackers": (
@@ -52,7 +53,7 @@ TABS = {
     "people": ("members", "teams", "invitations", "grants"),
     "reports": ("delivery", "weekly", "compliance", "inventory"),
     "tools": ("tools", "sets", "native"),
-    "rules": ("rules", "workflows"),
+    "rules": ("rules", "workflows", *RULE_PANELS),
     "audit": ("events", "records", "artifacts"),
     "agents": ("agents", "connections", "ci"),
     "models": ("models", "providers"),
@@ -103,7 +104,7 @@ def _choice(value: str, vocabulary: str) -> str:
 
 
 class ViewFilters(BaseModel):
-    """Finite filters only. No user-authored strings or identifiers."""
+    """Structured selections only. Never persist search text, cursors or rows."""
 
     model_config = ConfigDict(extra="forbid")
     state: str | None = Field(default=None, max_length=24)
@@ -260,6 +261,11 @@ class PinnedView(BaseModel):
                     put("descending", "true")
             else:
                 put("sort", ("-" if desc else "") + sort)
+        if page == "extensions":
+            if "source" in options:
+                put("source_kind", options.pop("source"))
+            if options.get("state") == "needs_decision":
+                options["state"] = "waiting"
         rules = OPTIONS[page]
         options = {**DEFAULTS.get(page, {}), **options}
         if options.keys() - rules.keys():
@@ -382,7 +388,11 @@ class PinnedView(BaseModel):
                 "access": f.state in children.get("access", []),
                 "discoveries": access.manage_agents,
                 "assignments": True,
-                "failures": (access.view_flows and "runs" in children)
+                "failures": (
+                    access.view_agents
+                    and (access.manage_agents or access.manage_own_agents)
+                )
+                or (access.view_flows and "runs" in children)
                 or (access.view_cost and "spend" in children)
                 or access.view_policies
                 or access.view_mcp_findings,
@@ -407,7 +417,14 @@ class PinnedView(BaseModel):
             return False
         if page in {"roles", "chat"} and not check("feature", page):
             return False
-        if page == "webhooks" and not access.view_policies:
+        if page == "extensions" and (
+            not access.view_agents
+            or ("person_id" in options and not check("permission", "view_users"))
+        ):
+            return False
+        if page == "access-rules" and not check("feature", "abac_rules"):
+            return False
+        if (page == "webhooks" or page in RULE_PANELS) and not access.view_policies:
             return False
         if page in {"issues", "similar", "requirements", "dependencies"} and not check(
             "permission", "view_issues"
@@ -497,6 +514,8 @@ class PinnedView(BaseModel):
             entry, child = "home", "briefing"
             if not self._briefing_allowed(children, access):
                 return False
+        if page in RULE_PANELS:
+            entry, child = "rules", "rules"
         if self.list == "trackers":
             entry, child = "flows", "trackers"
         if child not in children.get(entry, []):

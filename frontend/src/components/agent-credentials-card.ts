@@ -35,6 +35,18 @@ import { confirmDialog } from './confirm-dialog';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
+export function credentialStatus(
+  credential: ManagedAgentCredentialSummary
+): string {
+  if (credential.status === 'revoked') return 'Revoked';
+  if (
+    credential.expires_at &&
+    parseUTCDate(credential.expires_at).getTime() <= Date.now()
+  )
+    return 'Expired';
+  return credential.status === 'active' ? 'Active' : credential.status;
+}
+
 /** Durable agent keys. Full keys live only in the open creation result. */
 @customElement('agent-credentials-card')
 export class AgentCredentialsCard extends LitElement {
@@ -77,9 +89,13 @@ export class AgentCredentialsCard extends LitElement {
       (item) => item.status === 'revoked'
     ).length;
     if (!revoked) return nothing;
-    const active = this.credentials.length - revoked;
+    const active = this.credentials.filter(
+      (key) => credentialStatus(key) === 'Active'
+    ).length;
+    const inactive = this.credentials.length - revoked - active;
     return html`<p class="revoked-line" data-testid="credential-counts">
-      ${active} active · ${revoked} revoked
+      ${active} active${inactive ? ` · ${inactive} inactive` : nothing} ·
+      ${revoked} revoked
       <sl-button
         size="small"
         variant="text"
@@ -350,16 +366,6 @@ export class AgentCredentialsCard extends LitElement {
     }
   }
 
-  private status(credential: ManagedAgentCredentialSummary): string {
-    if (credential.status === 'revoked') return 'Revoked';
-    if (
-      credential.expires_at &&
-      parseUTCDate(credential.expires_at).getTime() <= Date.now()
-    )
-      return 'Expired';
-    return credential.status === 'active' ? 'Active' : credential.status;
-  }
-
   render(): TemplateResult | typeof nothing {
     if (!this.loading && !this.canView && !this.error) return nothing;
     return html`
@@ -415,7 +421,7 @@ export class AgentCredentialsCard extends LitElement {
                                     ${relativeTime(credential.expires_at, 'Never')}
                                   </td>
                                   <td data-label="Status">
-                                    ${this.status(credential) === 'Active' ? html`<sl-badge class="chip" pill variant="success">Active</sl-badge>` : html`<sl-badge class="chip" pill variant="neutral">${this.status(credential)}</sl-badge>`}
+                                    ${credentialStatus(credential) === 'Active' ? html`<sl-badge class="chip" pill variant="success">Active</sl-badge>` : html`<sl-badge class="chip" pill variant="neutral">${credentialStatus(credential)}</sl-badge>`}
                                   </td>
                                   ${this.canManage ? html`<td data-label="Actions">${credential.status !== 'revoked' ? html`<sl-button data-revoke size="small" variant="danger" outline ?disabled=${!!this.revokingId} ?loading=${this.revokingId === credential.id} @click=${() => void this.revoke(credential)}>Revoke</sl-button>` : nothing}</td>` : nothing}
                                 </tr>`

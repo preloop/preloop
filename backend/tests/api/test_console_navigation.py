@@ -405,7 +405,7 @@ def test_access_and_restore(
         ("view_agents", "reports", ["compliance"]),
         ("view_teams", "people", ["teams"]),
         ("invite_users", "people", ["invitations"]),
-        ("view_users", "people", ["members", "invitations"]),
+        ("view_users", "people", ["members", "invitations", "grants"]),
         ("manage_users", "people", ["grants"]),
         ("view_trackers", "flows", ["trackers"]),
         ("view_flows", "flows", ["flows", "runners"]),

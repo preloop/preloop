@@ -153,6 +153,7 @@ class InvitationPublicInfo(BaseModel):
     sso_available: bool = False
     tool_set_name: str | None = None
     workflow_name: str | None = None
+    existing_account: bool = False
     error_message: Optional[str] = None
     role_names: Optional[List[str]] = Field(default_factory=list)
     team_names: Optional[List[str]] = Field(default_factory=list)

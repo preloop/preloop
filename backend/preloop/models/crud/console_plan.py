@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -224,7 +224,7 @@ def hand_off(
         )
     else:
         assert invitation is not None
-        if invitation.account_id != user.account_id or invitation.status != "pending":
+        if invitation.account_id != user.account_id or not invitation.is_valid:
             raise InvalidStepChangeError("This invitation is no longer pending.")
         if invitation.invited_by != user.id or not _invited_role_fits(
             db, key, invitation
@@ -332,7 +332,10 @@ def route_accepted_invitation(
         return []
     rows = db.scalars(
         select(models.ConsolePlanStep)
-        .where(models.ConsolePlanStep.invitation_id == invitation.id)
+        .where(
+            models.ConsolePlanStep.account_id == member.account_id,
+            models.ConsolePlanStep.invitation_id == invitation.id,
+        )
         .with_for_update()
     ).all()
     moved = []
@@ -380,3 +383,102 @@ def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
             )
         ).all()
     )
+
+
+def recipients(
+    db: Session, account_id: UUID, stored: dict[str, models.ConsolePlanStep]
+) -> tuple[dict[UUID, models.User], dict[UUID, models.UserInvitation]]:
+    """Resolve plan references within the account, even after membership changes."""
+    people = {
+        member.id: member
+        for member in db.scalars(
+            select(models.User).where(
+                models.User.account_id == account_id,
+                models.User.id.in_(
+                    [
+                        ref
+                        for row in stored.values()
+                        for ref in (row.owner_id, row.skipped_by_id)
+                        if ref is not None
+                    ]
+                ),
+            )
+        ).all()
+    }
+    invitations = {
+        invite.id: invite
+        for invite in db.scalars(
+            select(models.UserInvitation).where(
+                models.UserInvitation.account_id == account_id,
+                models.UserInvitation.id.in_(
+                    [row.invitation_id for row in stored.values() if row.invitation_id]
+                ),
+            )
+        ).all()
+    }
+    return people, invitations
+
+
+def find_people(
+    db: Session, account_id: UUID, q: str, offset: int, limit: int
+) -> list[models.User]:
+    """Page active members of this account in stable name order."""
+    member = models.User
+    query = select(member).where(
+        member.account_id == account_id, member.is_active.is_(True)
+    )
+    needle = q.strip()
+    if needle:
+        pattern = f"%{needle}%"
+        query = query.where(
+            or_(
+                member.full_name.ilike(pattern),
+                member.username.ilike(pattern),
+                member.email.ilike(pattern),
+            )
+        )
+    return list(
+        db.scalars(
+            query.order_by(member.full_name, member.username, member.id)
+            .offset(offset)
+            .limit(limit)
+        ).all()
+    )
+
+
+def assign_recipient(
+    db: Session,
+    user: models.User,
+    key: str,
+    *,
+    revision: int,
+    owner_id: UUID | None,
+    invitation_id: UUID | None,
+) -> None:
+    """Lock the recipient before the step, in the same order as redemption."""
+    if (owner_id is None) == (invitation_id is None):
+        raise InvalidStepChangeError("Choose one person or one invitation.")
+    owner = None
+    invite = None
+    if owner_id is not None:
+        owner = db.scalar(
+            select(models.User)
+            .where(
+                models.User.account_id == user.account_id, models.User.id == owner_id
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    else:
+        invite = db.scalar(
+            select(models.UserInvitation)
+            .where(
+                models.UserInvitation.account_id == user.account_id,
+                models.UserInvitation.id == invitation_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    if owner is None and invite is None:
+        raise InvalidStepChangeError("Choose someone in this account.")
+    hand_off(db, user, key, revision=revision, owner=owner, invitation=invite)

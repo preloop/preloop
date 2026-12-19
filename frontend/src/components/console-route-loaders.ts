@@ -50,7 +50,7 @@ export const consoleRouteLoaders = {
     import('../views/authed/settings/claude-organization-view'),
   'subscriptions-view': () =>
     import('../views/authed/settings/subscriptions-view'),
-  'roles-view': () => import('../views/authed/settings/roles-view'),
+  'classic-roles-view': () => import('../views/authed/settings/roles-view'),
   'user-management-view': () =>
     import('../views/authed/settings/user-management-view'),
   'user-detail-view': () => import('../views/authed/settings/user-detail-view'),
@@ -68,6 +68,7 @@ export const consoleRouteLoaders = {
   'flow-view': () => import('../views/authed/flow-view'),
   'flow-executions-view': () => import('../views/authed/flow-executions-view'),
   'flow-execution-view': () => import('../views/authed/flow-execution-view'),
+  'agent-conversations-view': () => import('./builtin-agent-settings'),
   'agent-sessions-view': () => import('../views/authed/agent-sessions-view'),
   'runtime-sessions-view': () =>
     import('../views/authed/runtime-sessions-view'),

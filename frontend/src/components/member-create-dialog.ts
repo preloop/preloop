@@ -49,7 +49,13 @@ export class MemberCreateDialog extends LitElement {
   }
 
   private async save(): Promise<void> {
-    if (this.busy || !hasPermission(this.session?.permissions, 'manage_users'))
+    if (
+      this.busy ||
+      !this.isConnected ||
+      !this.session?.enabled ||
+      this.session.cache.disposed ||
+      !hasPermission(this.session.permissions, 'manage_users')
+    )
       return;
     const missing = missingFields({
       username: this.username,
@@ -69,6 +75,7 @@ export class MemberCreateDialog extends LitElement {
         password: this.password,
         ...(this.fullName.trim() ? { full_name: this.fullName.trim() } : {}),
       });
+      if (!this.isConnected || this.session.cache.disposed) return;
       accessChanged();
       this.dispatchEvent(
         new CustomEvent('member-created', { detail: user.id })

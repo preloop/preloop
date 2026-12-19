@@ -37,6 +37,27 @@ describe('local docs search', () => {
     expect(first.page.excerpt.length).to.be.within(60, 230);
   });
 
+  it('finds the single-seat and private review instructions', () => {
+    for (const [query, path, heading] of [
+      ['Claude seat invite', 'clients/claude-code', 'Invite one Claude seat'],
+      [
+        'run one text review with the CLI',
+        'providers/private-review',
+        'Run one text review with the CLI',
+      ],
+      [
+        'pin a custom Responses client',
+        'providers/private-review',
+        'Pin a custom Responses client',
+      ],
+    ]) {
+      const match = searchDocs(query).find(
+        ({ page }) => page.url === `${DOCS_SITE}guide/${path}/`
+      );
+      expect(match?.heading, query).to.equal(heading);
+    }
+  });
+
   it('maps everyday words onto the words the docs use', () => {
     expect(queryTerms('set up PR reviews')).to.include.members([
       'setup',

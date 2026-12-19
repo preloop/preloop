@@ -8,6 +8,7 @@ from sqlalchemy import String, and_, case, func, literal, or_, select, tuple_
 from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
+from preloop.models.crud import upstream_connections
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
 from preloop.models.crud.upstream_mcp_oauth import INCOMPLETE_SIGN_IN
 from preloop.plugins.account_hooks import (
@@ -102,17 +103,6 @@ def _routes(
     """Count each upstream identity once, independently of its ordered rules."""
     s, t = models.MCPServer, models.MCPTool
     c, r = models.ToolConfiguration, models.ToolAccessRule
-    connection = models.UpstreamConnection
-    personal_state = (
-        select(connection.state)
-        .where(
-            connection.server_id == s.id,
-            connection.user_id == user.id,
-            s.account_id == user.account_id,
-            s.connection_mode == "per_member",
-        )
-        .scalar_subquery()
-    )
     # Older first attempts predate the saved diagnostic. As on the setup
     # page, a pending account handshake is not evidence of a successful scan.
     discovery = models.UpstreamMCPOAuthConnection
@@ -136,7 +126,6 @@ def _routes(
     servers = (
         select(
             s.id,
-            personal_state.label("personal_state"),
             issue.label("sign_in_issue"),
             s.name,
             case((pending, "error"), else_=s.status).label("status"),

@@ -1,3 +1,5 @@
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../api';
 import { isNewConsole } from '../utils/console-preferences';
 import { BudgetsView } from '../views/authed/budgets-view';
 import '../views/authed/budgets-view';
@@ -13,7 +15,6 @@ import {
   updateBudgetPolicy,
   deleteBudgetPolicy,
   getAIModels,
-  getAIModel,
   getAccountAgents,
   getTeams,
   getConfigurationCapabilities,
@@ -94,12 +95,7 @@ export class BudgetPolicyEditor extends LitElement {
   private readonly editPermissions = new EditPermissions(this);
   @property({ type: Boolean }) readOnly = false;
   private get canManage(): boolean {
-    return (
-      !this.readOnly &&
-      (this.guided
-        ? hasPermission(currentConsoleSession()?.permissions, 'manage_budgets')
-        : this.editPermissions.allows('manage_budgets'))
-    );
+    return !this.readOnly && this.editPermissions.allows('manage_budgets');
   }
   @property({ type: String }) subjectType?: string;
   @property({ type: String }) subjectId?: string;
@@ -113,10 +109,7 @@ export class BudgetPolicyEditor extends LitElement {
   @state() private formError = '';
   @state() private pendingDeleteId: string | null = null;
 
-  @state() private models: Pick<
-    AIModel,
-    'id' | 'name' | 'alias' | 'model_identifier'
-  >[] = [];
+  @state() private models: AIModel[] = [];
   @state() private agents: ManagedAgentSummary[] = [];
   @state() private teams: Team[] = [];
   @state() private loadingSubjects = false;
@@ -142,24 +135,6 @@ export class BudgetPolicyEditor extends LitElement {
 
   static styles = [
     consoleDialogStyles,
-    modelStyles,
-    css`
-      .console-form h2 {
-        margin: 0;
-        font-size: var(--console-stat-value);
-      }
-      .console-form .form {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        gap: var(--sl-spacing-medium);
-      }
-      .console-form .form > * {
-        min-width: 0;
-      }
-      console-windowed-list {
-        --console-list-height: 26rem;
-      }
-    `,
     budgetTrackStyles,
     css`
       :host {
@@ -305,6 +280,18 @@ export class BudgetPolicyEditor extends LitElement {
     this.renderRoot.querySelector<BudgetsView>('budgets-view')?.openEditor();
   }
 
+  async openConsoleForm(request: {
+    id: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    if (request.id !== 'budget.set' || !isNewConsole()) return;
+    await this.updateComplete;
+    if (request.signal.aborted || !this.isConnected || !this.canManage) return;
+    this.renderRoot
+      .querySelector<BudgetsView>('budgets-view')
+      ?.launchEditor(request.signal);
+  }
+
   async connectedCallback() {
     super.connectedCallback();
     if (isNewConsole()) return;
@@ -344,16 +331,6 @@ export class BudgetPolicyEditor extends LitElement {
   }
 
   private dispatchPoliciesChanged(): void {
-    if (this.guided) {
-      currentConsoleSession()?.cache.invalidate(
-        'budgets',
-        'budgets.count',
-        'spend',
-        'inbox',
-        'home'
-      );
-      this.loadDirectory();
-    }
     this.dispatchEvent(
       new CustomEvent('budget-policies-changed', {
         bubbles: true,
@@ -364,9 +341,7 @@ export class BudgetPolicyEditor extends LitElement {
   }
 
   /** Human label for a model: its gateway alias, else its name, never a bare id. */
-  private modelLabel(
-    model: Pick<AIModel, 'id' | 'name' | 'alias' | 'model_identifier'>
-  ): string {
+  private modelLabel(model: AIModel): string {
     return model.alias || model.name || model.model_identifier || model.id;
   }
 
@@ -492,16 +467,11 @@ export class BudgetPolicyEditor extends LitElement {
     this.error = '';
     this.formError = '';
     this.step = 'form';
-    if (!this.guided) void this.ensureSubjectsLoaded();
+    void this.ensureSubjectsLoaded();
   }
 
   private startEdit(policy: BudgetPolicy) {
     if (!this.canManage) return;
-    this.stage = 0;
-    this.saved = undefined;
-    this.percentage = false;
-    this.alias = policy.model_alias || '';
-    this.matching = undefined;
     this.editingPolicyId = policy.id;
     this.error = '';
     this.formError = '';
@@ -518,17 +488,10 @@ export class BudgetPolicyEditor extends LitElement {
     this.newNotifyTeamIds = this.compactIds(policy.notification_team_ids || []);
     this.newCustomEmails = this.compactIds(policy.notification_emails || []);
     this.step = 'form';
-    if (!this.guided) void this.ensureSubjectsLoaded();
+    void this.ensureSubjectsLoaded();
   }
 
   private showList() {
-    this.launched = false;
-    if (
-      this.guided &&
-      new URLSearchParams(location.search).get('dialog') === 'set'
-    )
-      replaceListFilters({ dialog: null });
-
     this.step = 'list';
     this.editingPolicyId = null;
     this.formError = '';
@@ -607,9 +570,9 @@ export class BudgetPolicyEditor extends LitElement {
   }
 
   private async handleSave() {
-    if (!this.canManage || this.saving) return;
-    const hardLimit = this.hard;
-    const softLimit = this.soft;
+    if (!this.canManage) return;
+    const hardLimit = this.newHardLimit ? parseFloat(this.newHardLimit) : null;
+    const softLimit = this.newSoftLimit ? parseFloat(this.newSoftLimit) : null;
     const validationError = this.validate(softLimit, hardLimit);
     if (validationError) {
       this.formError = validationError;
@@ -633,7 +596,7 @@ export class BudgetPolicyEditor extends LitElement {
         this.policies = this.policies.map((policy) =>
           policy.id === updated.id ? updated : policy
         );
-        this.verified(updated);
+        this.showList();
         this.dispatchPoliciesChanged();
         return;
       }
@@ -643,7 +606,7 @@ export class BudgetPolicyEditor extends LitElement {
         subject_id: this.subjectType
           ? this.subjectId || 'global'
           : this.newSubjectId,
-        model_alias: this.alias || null,
+        model_alias: null,
         period: this.newPeriod,
         hard_limit_usd: hardLimit,
         soft_limit_usd: softLimit,
@@ -654,7 +617,7 @@ export class BudgetPolicyEditor extends LitElement {
 
       const created = await createBudgetPolicy(payload);
       this.policies = [...this.policies, created];
-      this.verified(created);
+      this.showList();
       this.dispatchPoliciesChanged();
     } catch (err: any) {
       this.formError =
@@ -665,11 +628,6 @@ export class BudgetPolicyEditor extends LitElement {
   }
 
   private resetForm() {
-    this.matching = undefined;
-    this.stage = 0;
-    this.saved = undefined;
-    this.percentage = false;
-    this.alias = '';
     this.newSubjectType = 'global';
     this.newSubjectId = 'global';
     this.newPeriod = 'monthly';
@@ -1014,7 +972,46 @@ export class BudgetPolicyEditor extends LitElement {
               </div>`
             : nothing
         }
-        ${this.notifications()}
+        ${
+          this.features.advanced_budget_administration
+            ? html`
+                <div class="switch-row">
+                  <sl-switch
+                    ?checked=${this.newNotifySoft}
+                    @sl-change=${(e: any) => (this.newNotifySoft = e.target.checked)}
+                  >
+                    Notify on soft
+                  </sl-switch>
+                  <sl-switch
+                    ?checked=${this.newNotifyHard}
+                    @sl-change=${(e: any) => (this.newNotifyHard = e.target.checked)}
+                  >
+                    Notify on hard
+                  </sl-switch>
+                </div>
+
+                ${
+                  this.newNotifySoft || this.newNotifyHard
+                    ? html`
+                        <notify-recipients-field
+                          .users=${this.availableUsers}
+                          .teams=${this.teams}
+                          .userIds=${this.newNotifyUserIds}
+                          .teamIds=${this.newNotifyTeamIds}
+                          .customEmails=${this.newCustomEmails}
+                          help-text="Recipients are notified via their email and mobile app preferences. Add custom emails when needed."
+                          @notify-recipients-change=${this.handleNotifyRecipientsChange}
+                        ></notify-recipients-field>
+                      `
+                    : nothing
+                }
+              `
+            : html`<p class="muted">
+                Team scopes and routed budget notifications are available with
+                advanced administration.
+              </p>`
+        }
+
         <div class="form-actions">
           ${
             editing
@@ -1066,8 +1063,7 @@ export class BudgetPolicyEditor extends LitElement {
             ? (PERIOD_LABELS[policy.period] || policy.period).toLowerCase()
             : ''
         }
-        limit?
-        ${this.guided ? 'This limit stops applying. Any other budgets still apply.' : 'Spending will no longer be capped for that scope.'}
+        limit? Spending will no longer be capped for that scope.
         <div slot="footer">
           <sl-button
             size="small"
@@ -1088,707 +1084,20 @@ export class BudgetPolicyEditor extends LitElement {
     `;
   }
 
-  private notifications() {
-    return html`
-      ${
-        this.features.advanced_budget_administration
-          ? html`
-              <div class="switch-row">
-                <sl-switch
-                  ?checked=${this.newNotifySoft}
-                  @sl-change=${(e: any) => (this.newNotifySoft = e.target.checked)}
-                >
-                  Notify on soft
-                </sl-switch>
-                <sl-switch
-                  ?checked=${this.newNotifyHard}
-                  @sl-change=${(e: any) => (this.newNotifyHard = e.target.checked)}
-                >
-                  Notify on hard
-                </sl-switch>
-              </div>
-
-              ${
-                this.newNotifySoft || this.newNotifyHard
-                  ? html`
-                      <notify-recipients-field
-                        .users=${this.availableUsers}
-                        .teams=${this.teams}
-                        .userIds=${this.newNotifyUserIds}
-                        .teamIds=${this.newNotifyTeamIds}
-                        .customEmails=${this.newCustomEmails}
-                        help-text="Recipients are notified via their email and mobile app preferences. Add custom emails when needed."
-                        @notify-recipients-change=${this.handleNotifyRecipientsChange}
-                      ></notify-recipients-field>
-                    `
-                  : nothing
-              }
-            `
-          : html`<p class="muted">
-              Team scopes and routed budget notifications are available with
-              advanced administration.
-            </p>`
-      }
-    `;
-  }
-
-  protected willUpdate(): void {
-    this.toggleAttribute('data-model-console', this.guided);
-  }
-
-  private get guided(): boolean {
-    return !!currentConsoleSession()?.enabled && isNewConsole();
-  }
-  @state() private stage = 0;
-  @state() private percentage = false;
-  @state() private alias = '';
-  @state() private saved?: BudgetPolicy;
-  @state() private target = '';
-  private pager?: ConsolePager<BudgetPolicy>;
-  private release?: () => void;
-  private active?: AbortSignal;
-  private launched = false;
-  private modelChoices?: ReturnType<typeof modelSource>;
-  private nextModel: string | null = null;
-  private source?: AbortController;
-  private get scope(): string {
-    return this.subjectType || this.newSubjectType;
-  }
-  private get identity(): string {
-    return this.subjectId || this.newSubjectId;
-  }
-  private get dates(): string {
-    if (this.newPeriod === 'all_time') return 'All time · No reset';
-    const end = new Date();
-    end.setUTCMinutes(0, 0, 0);
-    if (this.newPeriod === 'hourly') end.setUTCHours(end.getUTCHours() + 1);
-    else {
-      end.setUTCHours(0);
-      if (this.newPeriod === 'daily') end.setUTCDate(end.getUTCDate() + 1);
-      if (this.newPeriod === 'weekly')
-        end.setUTCDate(end.getUTCDate() + 7 - ((end.getUTCDay() + 6) % 7));
-      if (this.newPeriod === 'monthly')
-        end.setUTCMonth(end.getUTCMonth() + 1, 1);
-      if (this.newPeriod === 'yearly')
-        end.setUTCFullYear(end.getUTCFullYear() + 1, 0, 1);
-    }
-    return (
-      PERIOD_LABELS[this.newPeriod] +
-      ' · Resets ' +
-      formatLocalDateTime(this.saved?.period_end || end.toISOString())
-    );
-  }
-  private get hard(): number | null {
-    return this.newHardLimit.trim() ? Number(this.newHardLimit) : null;
-  }
-  private get soft(): number | null {
-    if (!this.newSoftLimit.trim()) return null;
-    const value = Number(this.newSoftLimit);
-    return this.percentage
-      ? Number(((value * (this.hard ?? 0)) / 100).toPrecision(12))
-      : value;
-  }
-  @state() private matching?: BudgetPolicy;
-  private get duplicate(): BudgetPolicy | undefined {
-    if (this.matching) return this.matching;
-    const type =
-      this.scope === 'global' || this.scope === 'ai_model'
-        ? 'account'
-        : this.scope;
-    const label =
-      this.scope === 'ai_model'
-        ? this.models.find((m) => m.id === this.identity)?.alias
-        : this.alias;
-    return this.policies.find(
-      (p) =>
-        p.id !== this.editingPolicyId &&
-        p.period === this.newPeriod &&
-        (p.subject_type === 'global' ? 'account' : p.subject_type) === type &&
-        (type === 'account' || p.subject_id === this.identity) &&
-        ((p.model_alias || '') === (label || '') ||
-          this.subjectType === 'ai_model')
-    );
-  }
-  private get context(): string {
-    const name =
-      this.scope === 'global' || this.scope === 'account'
-        ? 'Account'
-        : this.getSubjectName(this.scope, this.identity);
-    return name + (this.alias ? ' · ' + this.alias : '');
-  }
-
-  private scopeParams(): Record<string, string> {
-    const params: Record<string, string> = {};
-    if (this.subjectType && this.subjectId) {
-      params.subject_type = this.subjectType;
-      params.subject_id = this.subjectId;
-    }
-    if (this.target) params.policy_id = this.target;
-    return params;
-  }
-  private async readPage(
-    params: Record<string, string>,
-    signal: AbortSignal
-  ): Promise<{
-    items: BudgetPolicy[];
-    next_cursor: string | null;
-    total: number;
-    matched: number;
-  }> {
-    const response = await fetchWithAuth(
-      REST_API_PREFIX + '/budget/directory?' + new URLSearchParams(params),
-      { signal, passive: true }
-    );
-    if (!response.ok)
-      throw new ApiError('Could not load spending limits.', response.status);
-    return response.json();
-  }
-  private loadDirectory(): void {
-    this.pager?.disconnect();
-    const cache = currentConsoleSession()?.cache;
-    if (!cache) return;
-    const filters = this.scopeParams();
-    const pager = new ConsolePager<BudgetPolicy>(
-      cache,
-      { resource: 'budgets', filters },
-      {
-        page: async (cursor, limit, signal) => {
-          const page = await this.readPage(
-            { ...filters, limit: String(limit), ...(cursor ? { cursor } : {}) },
-            signal
-          );
-          // Keep delivery destinations out of saved lists. Read them for editing only.
-          const items = page.items.map((policy) => ({
-            ...policy,
-            notification_user_ids: null,
-            notification_team_ids: null,
-            notification_emails: null,
-          }));
-          return { items, nextCursor: page.next_cursor };
-        },
-        count: async (signal) => {
-          const { matched, total } = await this.readPage(
-            { ...filters, limit: '0' },
-            signal
-          );
-          return { matched, total };
-        },
-      },
-      () => {
-        this.policies = pager.rows;
-        this.requestUpdate();
-      }
-    );
-    this.pager = pager;
-    void pager.refresh();
-  }
-  disconnectedCallback(): void {
-    this.pager?.disconnect();
-    this.release?.();
-    this.source?.abort();
-    super.disconnectedCallback();
-  }
-  private async editBudget(policy: BudgetPolicy): Promise<void> {
-    if (!this.canManage || !this.source) return;
-    const signal = this.source.signal;
-    try {
-      const answer = await this.readPage(
-        { ...this.scopeParams(), policy_id: policy.id, limit: '1' },
-        signal
-      );
-      if (signal.aborted) return;
-      if (!answer.items.length) throw new Error();
-      this.startEdit(answer.items[0]);
-    } catch {
-      this.error = 'Could not read the budget. Refresh and try again.';
-    }
-  }
-  @state() private hasMoreAgents = false;
-  @state() private hasMoreUsers = false;
-  private async moreAgents(): Promise<void> {
-    const signal = this.source!.signal;
-    const r = await getAccountAgents({
-      status: 'all',
-      offset: this.agents.length,
-      limit: 50,
-    });
-    if (signal.aborted) return;
-    this.agents = [...this.agents, ...r.items];
-    this.hasMoreAgents = this.agents.length < r.total;
-  }
-  private async moreUsers(): Promise<void> {
-    const signal = this.source!.signal;
-    const response = await fetchWithAuth(
-      REST_API_PREFIX + '/users?limit=50&skip=' + this.availableUsers.length,
-      { signal }
-    );
-    if (!response.ok) throw new Error();
-    const page: UserListResponse = await response.json();
-    if (signal.aborted) return;
-    this.availableUsers = [...this.availableUsers, ...page.users];
-    this.hasMoreUsers = this.availableUsers.length < page.total;
-  }
-  private async moreModels(): Promise<void> {
-    if (!this.source || !this.modelChoices) return;
-    const signal = this.source.signal;
-    const page = await this.modelChoices.page(this.nextModel, 50, signal);
-    signal.throwIfAborted();
-    this.nextModel = page.nextCursor;
-    this.models = [
-      ...this.models,
-      ...page.items
-        .filter((m) => m.ownership === 'Account' && m.alias)
-        .map((m) => ({
-          id: m.id,
-          name: m.name,
-          provider_name: m.provider_id,
-          model_identifier: m.identifier,
-          alias: m.alias!,
-        })),
-    ];
-  }
-  private async loadChoices(): Promise<void> {
-    const session = currentConsoleSession();
-    if (!session || !this.source) return;
-    const signal = this.source.signal;
-    this.modelChoices = modelSource({ gateway: 'enabled' }, 'last-30', 'name');
-    this.loadingSubjects = true;
-    const advanced = this.features.advanced_budget_administration;
-    const jobs: Promise<unknown>[] = [];
-    const can = (permission: string) =>
-      hasPermission(session.permissions, permission);
-    if (
-      this.subjectType === 'ai_model' &&
-      this.subjectId &&
-      can('view_ai_models')
-    ) {
-      jobs.push(
-        getAIModel(this.subjectId).then((model) => {
-          if (!signal.aborted)
-            this.models = [
-              {
-                id: model.id,
-                name: model.name,
-                alias: model.alias,
-                model_identifier: model.model_identifier,
-              },
-            ];
-        })
-      );
-    } else if (can('view_ai_models')) jobs.push(this.moreModels());
-    if (
-      (!this.subjectType || this.subjectType === 'managed_agent') &&
-      can('view_agents')
-    )
-      jobs.push(this.moreAgents());
-    if (advanced && can('view_users')) jobs.push(this.moreUsers());
-    if (advanced && can('view_teams'))
-      jobs.push(
-        getTeams().then((r) => {
-          if (!signal.aborted) this.teams = r.teams || [];
-        })
-      );
-    const result = await Promise.allSettled(jobs);
-    if (signal.aborted) return;
-    this.loadingSubjects = false;
-    this.subjectsLoaded = true;
-    if (result.some((r) => r.status === 'rejected'))
-      this.error = 'Some budget choices are unavailable.';
-  }
-  private focusStage(): void {
-    void this.updateComplete.then(() =>
-      this.renderRoot.querySelector<HTMLElement>('.console-form h2')?.focus()
-    );
-  }
-  public async openConsoleForm(request: {
-    id: string;
-    signal: AbortSignal;
-  }): Promise<void> {
-    if (request.id !== 'budget.set' || request.signal.aborted || !this.guided)
-      return;
-    this.active = request.signal;
-    this.launched = true;
-    request.signal.addEventListener(
-      'abort',
-      () => {
-        if (this.active === request.signal) this.showList();
-      },
-      { once: true }
-    );
-    this.requestUpdate();
-    await this.updateComplete;
-  }
-  protected updated(): void {
-    if (
-      this.guided &&
-      this.launched &&
-      this.canManage &&
-      !this.loadingFeatures
-    ) {
-      this.launched = false;
-      this.startAdd();
-    }
-  }
-  private async checkScope(): Promise<void> {
-    if (!this.source || this.editingPolicyId) return;
-    const signal = this.source.signal;
-    this.matching = undefined;
-    this.saving = true;
-    try {
-      const answer = await this.readPage(
-        {
-          subject_type: this.scope,
-          ...(this.identity === 'global' ? {} : { subject_id: this.identity }),
-          model_alias: this.alias,
-          period: this.newPeriod,
-          limit: '1',
-        },
-        signal
-      );
-      if (!signal.aborted) this.matching = answer.items[0];
-    } catch {
-      if (!signal.aborted)
-        this.formError = 'Could not check existing budgets. Try again.';
-    } finally {
-      this.saving = false;
-    }
-  }
-  private async nextStage(): Promise<void> {
-    if (!this.canManage || this.saving) return;
-    this.formError = '';
-    if (!this.identity) {
-      this.formError = 'Choose a subject.';
-      return;
-    }
-    if (this.stage === 0) {
-      if (this.scope === 'team' || this.scope === 'flow') {
-        this.formError =
-          'Use the team budget settings or choose a supported scope.';
-        return;
-      }
-      await this.checkScope();
-      if (this.formError || this.source?.signal.aborted || this.step !== 'form')
-        return;
-    }
-    if (this.stage === 1) {
-      this.formError = this.validate(this.soft, this.hard);
-      if (
-        this.percentage &&
-        this.newSoftLimit &&
-        !(this.hard != null && this.hard > 0)
-      )
-        this.formError = 'A percentage needs a positive hard limit.';
-      if (
-        (this.newNotifySoft && this.soft === null) ||
-        (this.newNotifyHard && this.hard === null)
-      )
-        this.formError = 'Add the matching limit or turn off its notification.';
-      if (
-        (this.newNotifySoft || this.newNotifyHard) &&
-        !this.newNotifyUserIds.length &&
-        !this.newNotifyTeamIds.length &&
-        !this.newCustomEmails.length
-      )
-        this.formError = 'Choose at least one recipient.';
-      if (this.formError || this.duplicate) return;
-    }
-    if (this.stage === 2) {
-      void this.handleSave();
-      return;
-    }
-    if (this.stage === 3) {
-      this.showList();
-      return;
-    }
-    ++this.stage;
-    this.focusStage();
-  }
-
-  private verified(policy: BudgetPolicy): void {
-    if (!this.guided) {
-      this.showList();
-      return;
-    }
-    this.saved = policy;
-    this.stage = 3;
-    this.focusStage();
-  }
-  private renderGuided() {
-    const pager = this.pager;
-    const policy = this.saved;
-    const edit = !!this.editingPolicyId;
-    const period = policy?.period || this.newPeriod;
-    const hard = policy ? policy.hard_limit_usd : this.hard;
-    const soft = policy ? policy.soft_limit_usd : this.soft;
-    const warning = soft == null ? 'No warning' : formatUsdExact(soft);
-    const kind = this.scope;
-    const locked = !!this.subjectType || edit;
-    const spend = policy?.current_spend_usd;
-    const onCancel = () => {
-      if (this.saving) return;
-      this.showList();
-    };
-    const canManage = this.canManage;
-    const format = (value: number | null | undefined) =>
-      value == null ? 'Unknown' : formatUsdExact(value);
-    const subjects = SCOPE_CHOICES.filter(
-      (choice) =>
-        choice.value !== 'user' || this.features.advanced_budget_administration
-    );
-    return html`<div class="bar">
-        <span role="status"
-          >${pager?.count ? pager.count.matched.toLocaleString() + ' budgets' : 'Budgets'}</span
-        >
-        ${this.target ? html`<a href="/console/spend/budgets">All budgets</a>` : nothing}
-        ${canManage ? html`<sl-button class="count" size="small" variant="primary" @click=${this.startAdd}>Set a budget</sl-button>` : html`<p>You cannot save this budget here. An account admin can review your access.</p>`}
-      </div>
-      ${
-        this.error || pager?.pageFailed || pager?.countFailed
-          ? html`<p role="alert">
-              ${this.error || 'Could not load spending limits.'}
-              <sl-button
-                @click=${() => {
-                  this.error = '';
-                  this.loadDirectory();
-                }}
-                >Retry</sl-button
-              >
-            </p>`
-          : nothing
-      }
-      ${
-        pager?.ready && !pager.rows.length
-          ? html`<p>
-              ${this.target ? 'This budget is unavailable.' : 'Choose a subject to set a spending limit.'}
-            </p>`
-          : html`<console-windowed-list
-              records
-              label="Budgets"
-              .columns=${['Subject', 'Period', 'Spend', 'Warning', 'Hard limit'].map((label) => ({ label }))}
-              .rows=${this.policies}
-              .count=${pager?.count}
-              .present=${(p: BudgetPolicy): ConsoleRow => ({
-                id: p.id,
-                name: this.policyRowName(p),
-                href:
-                  '/console/spend/budgets?policy=' + encodeURIComponent(p.id),
-                facts: [
-                  PERIOD_LABELS[p.period],
-                  format(p.current_spend_usd),
-                  p.soft_limit_usd == null ? 'None' : format(p.soft_limit_usd),
-                  p.hard_limit_usd == null
-                    ? 'No cap'
-                    : format(p.hard_limit_usd),
-                ],
-                annotation: p.crossing
-                  ? html`<span
-                      >${p.crossing.startsWith('hard') ? 'At limit' : 'Warning'}</span
-                    >`
-                  : nothing,
-                actions: html`<p>
-                    ${p.model_alias || 'All models'} ·
-                    ${p.period_end ? 'Resets ' + formatLocalDateTime(p.period_end) : 'No reset'}
-                  </p>
-                  ${p.notify_on_hard || p.notify_on_soft ? 'Notifications configured.' : ''}
-                  ${
-                    canManage
-                      ? html`<sl-button
-                            size="small"
-                            @click=${() => this.editBudget(p)}
-                            >Edit budget</sl-button
-                          >
-                          <sl-button
-                            size="small"
-                            variant="danger"
-                            outline
-                            @click=${() => (this.pendingDeleteId = p.id)}
-                            >Remove budget</sl-button
-                          >`
-                      : nothing
-                  }`,
-              })}
-              .loading=${!pager?.ready && !pager?.pageFailed}
-              .fetching=${pager?.loading}
-              .more=${pager?.hasMore}
-              @load-more=${() => pager?.loadMore()}
-            ></console-windowed-list>`
-      }
-      ${this.renderDeleteConfirm()}
-      ${
-        this.step === 'form' && canManage
-          ? html`<sl-dialog
-              class="console-form"
-              open
-              label="Set a budget"
-              data-console-form
-              @sl-request-close=${(e: Event) => {
-                if (this.saving) e.preventDefault();
-                else onCancel();
-              }}
-              @sl-initial-focus=${(e: Event) => {
-                e.preventDefault();
-                this.focusStage();
-              }}
-            >
-              <div slot="label">
-                <div class="muted">
-                  Step ${this.stage + 1} of 4 ·
-                  ${['Scope', 'Limits', 'Review', 'Verify'][this.stage]}
-                </div>
-                <h2 tabindex="-1">${edit ? 'Edit budget' : 'Set a budget'}</h2>
-              </div>
-              <div class="form">
-                ${
-                  this.stage === 0
-                    ? html` ${
-                          locked
-                            ? html`<strong>${this.context}</strong>`
-                            : html`<sl-select
-                                  label="Scope"
-                                  .value=${kind}
-                                  @sl-change=${(e: Event) => {
-                                    this.newSubjectType = (
-                                      e.target as HTMLSelectElement
-                                    ).value;
-                                    this.newSubjectId =
-                                      this.newSubjectType === 'global'
-                                        ? 'global'
-                                        : '';
-                                    this.subjectFilter = this.alias = '';
-                                  }}
-                                  >${subjects.map((c) => html`<sl-option value=${c.value}>${c.value === 'global' ? 'Account' : c.value === 'user' ? 'Person' : c.label}</sl-option>`)}</sl-select
-                                >
-                                ${kind !== 'global' ? this.renderSubjectField() : nothing}`
-                        }
-                        ${
-                          kind !== 'ai_model' && !edit
-                            ? html`<sl-select
-                                label="Model filter"
-                                .value=${this.alias}
-                                placeholder="All models"
-                                clearable
-                                @sl-change=${(e: Event) => (this.alias = (e.target as HTMLSelectElement).value)}
-                              >
-                                ${this.models.map((m) => html`<sl-option value=${m.alias || ''}>${this.modelLabel(m)}</sl-option>`)}
-                              </sl-select>`
-                            : nothing
-                        }
-                        ${kind === 'managed_agent' && this.hasMoreAgents && !locked ? html`<sl-button @click=${() => this.moreAgents().catch(() => (this.formError = 'Could not load agents.'))}>More agents</sl-button>` : nothing}
-                        ${kind === 'user' && this.hasMoreUsers && !locked ? html`<sl-button @click=${() => this.moreUsers().catch(() => (this.formError = 'Could not load people.'))}>More people</sl-button>` : nothing}
-                        ${this.nextModel && !edit && (!locked || kind !== 'ai_model') ? html`<sl-button @click=${() => this.moreModels().catch(() => (this.formError = 'Could not load models.'))}>More models</sl-button>` : nothing}
-                        <sl-select
-                          label="Period"
-                          .value=${period}
-                          ?disabled=${edit}
-                          @sl-change=${(e: Event) => (this.newPeriod = (e.target as HTMLSelectElement).value)}
-                        >
-                          ${Object.entries(PERIOD_LABELS).map(([v, label]) => html`<sl-option value=${v}>${label}</sl-option>`)}
-                        </sl-select>
-                        <span class="muted">${this.dates}</span>`
-                    : html`<strong>${this.context}</strong
-                        ><span class="muted">${this.dates}</span>`
-                }
-                ${kind === 'user' ? 'Person totals include owned agents and keys.' : nothing}
-                ${
-                  this.stage === 1
-                    ? html` <sl-input
-                          label="Hard limit (USD)"
-                          inputmode="decimal"
-                          help-text="Leave blank for no cap. Zero stops priced requests."
-                          .value=${this.newHardLimit}
-                          @sl-input=${(e: Event) => (this.newHardLimit = (e.target as HTMLInputElement).value)}
-                        ></sl-input>
-                        <sl-select
-                          label="Warning unit"
-                          .value=${this.percentage ? 'percent' : 'usd'}
-                          @sl-change=${(e: Event) => {
-                            this.percentage =
-                              (e.target as HTMLSelectElement).value ===
-                              'percent';
-                            this.newSoftLimit = '';
-                          }}
-                        >
-                          <sl-option value="usd">Amount in USD</sl-option
-                          ><sl-option value="percent"
-                            >Percentage of hard limit</sl-option
-                          >
-                        </sl-select>
-                        <sl-input
-                          label=${this.percentage ? 'Warning (%)' : 'Warning (USD)'}
-                          inputmode="decimal"
-                          .value=${this.newSoftLimit}
-                          @sl-input=${(e: Event) => (this.newSoftLimit = (e.target as HTMLInputElement).value)}
-                        ></sl-input>
-                        ${this.percentage && this.hard && this.hard > 0 && soft != null && Number.isFinite(soft) ? html`<span>Warn at ${warning}</span>` : nothing}
-                        ${this.notifications()}
-                        ${this.duplicate ? html`<p>A budget already covers this subject, model and period. <sl-button @click=${() => this.editBudget(this.duplicate!)}>Edit existing budget</sl-button></p>` : nothing}`
-                    : nothing
-                }
-                ${
-                  this.stage >= 2
-                    ? html`
-                        ${policy ? html`<strong role="status">Budget saved · Current spend ${format(spend)}</strong>` : nothing}
-                        <div>
-                          ${soft == null ? warning : html`Account members who can see costs can see the Inbox warning at ${warning} ${this.percentage ? '(' + this.newSoftLimit + '%)' : ''}.`}
-                          ${this.newNotifyHard || this.newNotifySoft ? html`<p>Additional notification recipients · ${[...this.newNotifyUserIds.map((id) => this.getSubjectName('user', id)), ...this.newNotifyTeamIds.map((id) => this.getSubjectName('team', id)), ...this.newCustomEmails].join(', ')}</p>` : nothing}
-                        </div>
-                        <div>
-                          ${hard == null ? 'No hard limit.' : hard === 0 ? 'New priced requests stop immediately.' : html`New priced requests stop at ${format(hard)}. Requests already in flight can take spend over the limit.`}
-                        </div>
-                        <span class="muted"
-                          >Unpriced usage can make spend incomplete. This budget
-                          does not enforce a separate limit per flow.</span
-                        >
-                        ${
-                          policy
-                            ? html`<nav class="neighbours">
-                                <a href="/console/spend">Spend</a>
-                                ${policy.crossing ? html`<a href="/console/inbox?kind=limits">Check Inbox</a>` : 'No confirmed crossing.'}
-                                ${kind === 'ai_model' || kind === 'managed_agent' ? html`<a href=${'/console/' + (kind === 'ai_model' ? 'models/' : 'agents/') + encodeURIComponent(this.identity)}>Back to ${kind === 'ai_model' ? 'model' : 'agent'}</a>` : nothing}
-                              </nav>`
-                            : nothing
-                        }
-                      `
-                    : nothing
-                }
-                ${this.formError ? html`<p role="alert" class="error">${this.formError}</p>` : nothing}
-              </div>
-              ${
-                this.stage < 3
-                  ? html`<sl-button
-                      slot="footer"
-                      size="small"
-                      ?disabled=${this.saving}
-                      @click=${() => {
-                        if (!this.stage) onCancel();
-                        else {
-                          --this.stage;
-                          this.formError = '';
-                          this.focusStage();
-                        }
-                      }}
-                      >${this.stage ? 'Back' : 'Cancel'}</sl-button
-                    >`
-                  : nothing
-              }
-              <sl-button
-                size="small"
-                variant="primary"
-                slot="footer"
-                ?loading=${this.saving}
-                @click=${this.nextStage}
-                >${['Next', 'Review', 'Save budget', 'Done'][this.stage]}</sl-button
-              >
-            </sl-dialog>`
-          : nothing
-      }`;
-  }
-
   render() {
+    const session = currentConsoleSession();
+    if (
+      isNewConsole() &&
+      session &&
+      !hasPermission(session.permissions, 'view_cost')
+    )
+      return html`<p>
+        You cannot view budgets here. An account admin can review your access.
+      </p>`;
     if (isNewConsole())
       return html`<budgets-view
         .embedded=${!this.page}
-        .readOnly=${!this.canManage}
+        .readOnly=${!this.canManage || (!!session && !hasPermission(session.permissions, 'manage_budgets'))}
         .builtin=${this.builtin}
         .subjectType=${this.subjectType}
         .subjectId=${this.subjectId}

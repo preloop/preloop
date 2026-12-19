@@ -131,8 +131,12 @@ async def test_publisher_attaches_context_without_copying_trigger(
         retry_of_execution_id=None,
         resume_execution_id=None,
     )
-    with patch(
-        "preloop.services.realtime_visibility.can_share_event", return_value=True
+    with (
+        patch(
+            "preloop.services.execution_realtime.stamp_execution_event_async",
+            side_effect=lambda event, **kwargs: event,
+        ),
+        patch("preloop.services.realtime_visibility.event_visible", return_value=True),
     ):
         await run._publish_update(event_type, {"status": "RUNNING"})
     topic, encoded = run.nats_client.publish.await_args.args

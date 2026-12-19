@@ -16,6 +16,7 @@ import type { SetInput } from '../services/tool-sets';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
   afterSignIn,
+  assignedMember,
   callPhrase,
   decidingPhrase,
   OUTCOME_WORD,
@@ -23,6 +24,7 @@ import {
 } from './effective-access-preview';
 import { currentConsoleSession } from '../console-session';
 import type {
+  PlannedAccess,
   EffectiveAccess,
   PreviewOutcome,
 } from './effective-access-preview';
@@ -37,12 +39,7 @@ export interface AllowsSubject {
   id: string;
 }
 
-/** Planned access of an invitee, as the invitation will carry it. */
-export interface PlannedAccess {
-  tool_set_id?: string | null;
-  no_tools?: boolean;
-  team_ids?: string[];
-}
+export type { PlannedAccess } from './effective-access-preview';
 
 export type AccessPreview = EffectiveAccess;
 
@@ -73,7 +70,9 @@ export function outcomeLabel(outcome: PreviewOutcome): AllowsOutcome {
   return LABEL[outcome];
 }
 
-export function outcomeVariant(outcome: PreviewOutcome): string {
+export function outcomeVariant(
+  outcome: PreviewOutcome
+): (typeof VARIANT)[AllowsOutcome] {
   return VARIANT[LABEL[outcome]];
 }
 
@@ -92,11 +91,13 @@ export function identityPhrase(
   const upstream = preview.credential?.upstream;
   switch (upstream?.mode) {
     case 'member':
-      return `${possessive(name)} own sign-in`;
+      return assignedMember(preview)
+        ? 'The assigned member’s sign-in'
+        : `${possessive(name)} own sign-in`;
     case 'pending_signin':
       return `${possessive(name)} own sign-in once connected`;
     case 'owner':
-      return 'The agent owner’s sign-in';
+      return 'The owner’s sign-in through a legacy assignment';
     case 'service':
       if (upstream.credential_kind === 'key')
         return upstream.auth_type === 'bearer'
@@ -250,12 +251,6 @@ export class WhatThisAllows extends LitElement {
   @state() private error = '';
   @state() private denied = false;
   @state() private fresh = false;
-  @state() private testing = false;
-  @state() private tools: { id: string; name: string; detail: string }[] = [];
-  @state() private customTool = '';
-  @state() private customArgs = '{}';
-  @state() private customError = '';
-  @state() private custom: AccessSample | null = null;
   private request = 0;
   private refreshRead?: AbortController;
   private release?: () => void;
@@ -384,31 +379,6 @@ export class WhatThisAllows extends LitElement {
       .actions {
         padding-block: var(--sl-spacing-small) 0;
       }
-      form {
-        display: grid;
-        gap: var(--sl-spacing-x-small);
-        padding-block: var(--sl-spacing-small);
-      }
-      label {
-        display: grid;
-        gap: var(--sl-spacing-3x-small);
-        color: var(--console-meta-color);
-        font-size: var(--console-text-meta);
-      }
-      select,
-      textarea {
-        font: inherit;
-        color: inherit;
-        background: var(--console-surface);
-        border: 1px solid var(--console-hairline);
-        border-radius: var(--sl-border-radius-medium);
-        padding: var(--sl-spacing-x-small);
-        min-height: 2.25rem;
-      }
-      textarea {
-        font-family: var(--console-font-mono);
-        min-height: 4rem;
-      }
       @media (max-width: 767px) {
         .row {
           flex-direction: column;
@@ -471,7 +441,6 @@ export class WhatThisAllows extends LitElement {
     ]);
     if (key === this.inputKey) return;
     this.inputKey = key;
-    this.custom = null;
     void this.refresh();
   }
 
@@ -519,7 +488,7 @@ export class WhatThisAllows extends LitElement {
         body: JSON.stringify(body),
       });
       if (request !== this.request) return;
-      if (response.status === 403) {
+      if (response.status === 401 || response.status === 403) {
         this.denied = true;
         this.loaded = [];
       } else if (!response.ok) {
@@ -540,11 +509,9 @@ export class WhatThisAllows extends LitElement {
           throw new Error('Could not verify the proposed key limits.');
         this.loaded = data.samples ?? [];
         this.fresh = true;
-        this.savedAt = new Date();
       }
     } catch (error) {
       if (request !== this.request) return;
-      // Keep the last dated result; a fresh preview is required to continue.
       this.error =
         (error as Error).message || 'Could not load a reliable preview.';
     } finally {
@@ -568,64 +535,6 @@ export class WhatThisAllows extends LitElement {
         composed: true,
       })
     );
-  }
-
-  private async openTest(): Promise<void> {
-    this.testing = !this.testing;
-    if (!this.testing || this.tools.length) return;
-    try {
-      const response = await fetchWithAuth(`${API}/choices`);
-      if (!response.ok) throw new Error();
-      const choices = await response.json();
-      this.tools = choices.tools ?? [];
-      this.customTool = this.tools[0]?.id ?? '';
-    } catch {
-      this.customError = 'Could not load the tools you can test.';
-    }
-  }
-
-  private async runTest(event: Event): Promise<void> {
-    event.preventDefault();
-    const body = this.body();
-    if (!body || !this.customTool) return;
-    let args: unknown;
-    try {
-      args = JSON.parse(this.customArgs || '{}');
-      if (!args || typeof args !== 'object' || Array.isArray(args))
-        throw new Error();
-    } catch {
-      this.customError = 'Enter the arguments as a JSON object.';
-      return;
-    }
-    this.customError = '';
-    const request = this.request;
-    const response = await fetchWithAuth(`${API}/preview`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...body,
-        tool_id: this.customTool,
-        arguments: args,
-      }),
-    }).catch(() => null);
-    if (request !== this.request) return;
-    if (!response?.ok) {
-      const detail = await response?.json().catch(() => null);
-      this.customError =
-        typeof detail?.detail === 'string'
-          ? detail.detail
-          : 'Supply the missing arguments and try again.';
-      return;
-    }
-    const tool = this.tools.find((t) => t.id === this.customTool);
-    this.custom = {
-      tool_id: this.customTool,
-      tool_name: tool?.name ?? this.customTool,
-      server_name: tool?.detail ?? '',
-      reason: 'custom',
-      read_only: false,
-      preview: await response.json(),
-    };
   }
 
   private renderSample(
@@ -666,7 +575,7 @@ export class WhatThisAllows extends LitElement {
   }
 
   private renderRows() {
-    const all = this.custom ? [this.custom, ...this.loaded] : this.loaded;
+    const all = this.loaded;
     const now = all.filter((s) => !dependsOnSignIn(s));
     const later = all.filter(dependsOnSignIn);
     const servers = [
@@ -760,7 +669,6 @@ export class WhatThisAllows extends LitElement {
         this.error
           ? html`<p class="error" role="alert">
               Could not load a reliable preview.
-              ${this.savedAt ? `Showing the result from ${this.savedAt.toLocaleTimeString()}.` : ''}
               <sl-button size="small" @click=${() => this.refresh()}
                 >Retry</sl-button
               >
@@ -776,7 +684,7 @@ export class WhatThisAllows extends LitElement {
       }
       ${this.renderBody()}
       ${
-        this.allowCustom && !this.denied
+        this.allowCustom && this.subject && this.fresh && !this.denied
           ? html`<div class="actions">
               <effective-access-preview
                 collapsed

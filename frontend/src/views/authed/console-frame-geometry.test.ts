@@ -10,6 +10,7 @@ import {
   onApiCachesInvalidated,
 } from '../../api';
 import { CI_ACTIONS } from '../../ci-administration-api';
+import { router, LOCATION_CHANGED } from '../../router';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { memberToken, renewMember } from '../../test-helpers/member-token';
 import { readAgentAccess } from './agent-spend';
@@ -32,10 +33,16 @@ import {
 import './console-shell';
 import { newFrameOffset, type ConsoleShell } from './console-shell';
 import {
+  inboxBreakdown,
+  pendingDecision,
+  refreshInboxCount,
+  refreshInboxPolicies,
+} from '../../console-inbox-item';
+import { policyPreview } from '../../console-inbox-policy';
+import {
   consoleSessionReady,
   currentConsoleSession,
   matchesConsoleReader,
-  publishInboxAdvisories,
 } from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
@@ -300,6 +307,7 @@ describe('console frame in the shell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return json({
             id: 'member-1',
+            person_id: 'person-1',
             account_id: 'account-1',
             username: 'test',
             email: 'test@example.com',
@@ -831,10 +839,15 @@ describe('console frame in the shell', () => {
     expect(account.called || mask.called).to.be.false;
     const save = setNewConsole(true);
     await waitUntil(() => account.called && mask.called);
-    expect(nav(el)).to.equal(null);
-    release(json({ id: 'account-1', organization_name: 'Selected account' }));
     await save;
     await el.updateComplete;
+    expect(nav(el)).to.exist;
+    release(json({ id: 'account-1', organization_name: 'Selected account' }));
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('.frame-account')
+        ?.textContent?.includes('Selected account')
+    );
     expect(
       el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
     ).to.equal('Selected account');
@@ -868,9 +881,12 @@ describe('console frame in the shell', () => {
       await loadConsolePreferences();
       await el.updateComplete;
       expect(nav(el)).to.exist;
-      expect(
-        el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
-      ).to.equal('Example Org');
+      await waitUntil(
+        () =>
+          el
+            .shadowRoot!.querySelector('.frame-account')
+            ?.textContent?.trim() === 'Example Org'
+      );
     });
   }
 
@@ -929,6 +945,54 @@ describe('console frame in the shell', () => {
     await navigation.updateComplete;
     expect(navigation.shadowRoot!.querySelector('aside.vnav')).to.equal(null);
     expect(navigation.shadowRoot!.activeElement).to.equal(trigger);
+  });
+
+  it('starts the unified badge on an unrelated page without approval access', async () => {
+    choice = true;
+    await setViewport({ width: 820, height: 900 });
+    window.history.replaceState({}, '', '/console/flows');
+    fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_flows'],
+      })
+    );
+    fetchStub
+      .withArgs(sinon.match(/\/approval-requests/))
+      .callsFake(async () => new Response('{}', { status: 403 }));
+    const read = fetchStub
+      .withArgs('/api/v1/console/inbox/count')
+      .callsFake(async () =>
+        json({
+          waiting: 1200,
+          mine: 0,
+          decided: 0,
+          partial: true,
+          by_kind: { failures: 1200 },
+        })
+      );
+    const el = await mount();
+    const badge = () =>
+      nav(el).shadowRoot!.querySelector<HTMLElement>('.badge');
+    await waitUntil(() => badge()?.textContent?.trim() === '1200+');
+    expect(read.called).to.be.true;
+    expect(badge()!.getAttribute('aria-label')).to.equal(
+      'At least 1200 waiting'
+    );
+    expect(badge()!.scrollWidth).to.be.at.most(badge()!.clientWidth);
+    const icon = badge()!.parentElement!.querySelector('sl-icon')!;
+    expect(icon.getBoundingClientRect().bottom).to.be.at.most(
+      badge()!.getBoundingClientRect().top
+    );
+    const bottom = el.shadowRoot!.querySelector('console-bottom-bar')!;
+    expect(bottom.shadowRoot!.querySelector('.navcount')?.textContent).to.equal(
+      '1200+'
+    );
+    currentConsoleSession()!.cache.dispose();
+    await el.updateComplete;
+    await nav(el).updateComplete;
+    expect(badge()).not.to.exist;
   });
 
   it('never draws the old frame or an account label from a superseded identity', async () => {
@@ -1005,7 +1069,9 @@ describe('console frame in the shell', () => {
           String(url).endsWith('/console/inbox/count')
         )
       )
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 1250 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1250, count: 1249 })
+      );
     const el = await mount();
     await waitUntil(() => nav(el).waiting === 1250);
     expect(
@@ -1029,29 +1095,17 @@ describe('console frame in the shell', () => {
       'aside.static [data-entry="inbox"] .count'
     );
     expect(count?.textContent?.trim()).to.equal('1250');
-    const session = currentConsoleSession()!;
-    const child = el.firstElementChild as HTMLElement;
-    publishInboxAdvisories(child, session.cache, [
-      { kind: 'approval', id: 'example' },
-      { kind: 'flow', id: 'failed-flow' },
-      { kind: 'flow', id: 'failed-flow' },
-    ]);
-    await waitUntil(() => nav(el).waiting === 1251);
-    expect(
-      el.shadowRoot!.querySelector('console-bottom-bar')!.waiting
-    ).to.equal(1251);
-    expect(currentConsoleSession()?.waiting).to.equal(1250);
-    publishInboxAdvisories(child, undefined, []);
-    expect(currentConsoleSession()?.advisories).to.equal(1);
-    publishInboxAdvisories(child, session.cache, []);
-    await waitUntil(() => nav(el).waiting === 1250);
+    expect(currentConsoleSession()?.waiting).to.equal(1249);
   });
 
   it('keeps the review summary in step with scoped advisories and retry', async () => {
     choice = true;
+    let waiting = 8;
     fetchStub
       .withArgs(sinon.match(/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 0 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting, count: 0 })
+      );
     fetchStub
       .withArgs(sinon.match(/approval-requests\?/))
       .onFirstCall()
@@ -1060,15 +1114,9 @@ describe('console frame in the shell', () => {
       .resolves(json([]));
     const el = await mount();
     const cache = currentConsoleSession()!.cache;
-    const source = el.firstElementChild as HTMLElement;
     const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
     const summary = (): string =>
       header.querySelector('sl-dialog .no-items')?.textContent?.trim() ?? '';
-    const items = Array.from({ length: 8 }, (_, id) => ({
-      kind: 'agent',
-      id: String(id),
-    }));
-    publishInboxAdvisories(source, cache, items);
     await waitUntil(() => nav(el).waiting === 8);
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'i', altKey: true })
@@ -1088,10 +1136,15 @@ describe('console frame in the shell', () => {
     expect(
       header.querySelector('sl-dialog a[slot=footer]')?.getAttribute('href')
     ).to.equal('/console/inbox');
-    publishInboxAdvisories(source, cache, items.slice(0, 1));
-    publishInboxAdvisories(source, undefined, items);
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 0, others: 8 });
+    const restore = pendingDecision();
+    expect(inboxBreakdown(cache)).to.be.undefined;
+    restore(true);
+    waiting = 1;
+    await refreshInboxCount();
     await waitUntil(() => summary().includes('1 other item waiting.'));
-    publishInboxAdvisories(source, cache, []);
+    waiting = 0;
+    await refreshInboxCount();
     await waitUntil(() => summary() === 'No approvals to decide.');
   });
 
@@ -1099,7 +1152,9 @@ describe('console frame in the shell', () => {
     choice = true;
     fetchStub
       .withArgs(sinon.match(/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 12 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 13, count: 12 })
+      );
     fetchStub.withArgs(sinon.match(/approval-requests\?/)).callsFake(async () =>
       json(
         Array.from({ length: 10 }, (_, i) => ({
@@ -1111,10 +1166,6 @@ describe('console frame in the shell', () => {
       )
     );
     const el = await mount();
-    const cache = currentConsoleSession()!.cache;
-    publishInboxAdvisories(el.firstElementChild as HTMLElement, cache, [
-      { kind: 'agent', id: 'example' },
-    ]);
     const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
     await waitUntil(() => nav(el).waiting === 13);
     header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
@@ -1232,6 +1283,29 @@ describe('console frame in the shell', () => {
         permissions: ['view_flows', 'create_flows', 'create_ai_models'],
       })
     );
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: true,
+          },
+          {
+            id: 'model.add',
+            title: 'Add a model',
+            aliases: ['model.create'],
+            phrases: [],
+            addable: true,
+          },
+        ],
+      })
+    );
     let release!: (r: Response) => void;
     fetchStub
       .withArgs(sinon.match(/console\/navigation$/))
@@ -1239,12 +1313,54 @@ describe('console frame in the shell', () => {
     const el = await mount();
     const add = el.shadowRoot!.querySelector('console-add-menu')!;
     await add.updateComplete;
-    const trigger = add.shadowRoot!.querySelector('button.add')!;
-    expect(add.actions.map((action) => action.id)).to.eql(['flow.create']);
+    const trigger =
+      add.shadowRoot!.querySelector<HTMLButtonElement>('button.add')!;
+    expect(catalogue.callCount).to.equal(1);
+    expect(trigger.disabled).to.be.true;
+    expect(trigger.getAttribute('aria-busy')).to.equal('true');
+    trigger.click();
+    expect(add.actions).to.be.empty;
+    expect(add.shadowRoot!.querySelectorAll('[role=menu]')).to.have.length(0);
     const left = trigger.getBoundingClientRect().left;
     release(consoleApi('/api/v1/console/navigation')!);
     await waitUntil(() => nav(el).shadowRoot!.querySelector('.foot a'));
+    await waitUntil(() => !trigger.disabled);
+    expect(add.actions.map((action) => action.id)).to.eql(['flow.create']);
+    expect(catalogue.callCount).to.equal(1);
     expect(trigger.getBoundingClientRect().left).to.equal(left);
+  });
+
+  it('withdraws pending Add when the navigation read fails', async () => {
+    choice = true;
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: true,
+          },
+        ],
+      })
+    );
+    let release!: (r: Response) => void;
+    fetchStub
+      .withArgs(sinon.match(/console\/navigation$/))
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const el = await mount();
+    const add = el.shadowRoot!.querySelector('console-add-menu')!;
+    await waitUntil(() => add.pending);
+    release(new Response(null, { status: 503 }));
+    await waitUntil(() => !add.pending);
+    expect(add.actions).to.be.empty;
+    expect(add.shadowRoot!.querySelectorAll('button.add')).to.have.length(0);
+    expect(el.shadowRoot!.querySelector('console-find-dialog')!.actions).to.be
+      .empty;
   });
 
   it('keeps the account row at full height in a crowded phone drawer', async () => {
@@ -1267,14 +1383,11 @@ describe('console frame in the shell', () => {
           String(url).endsWith('/console/inbox/count')
         )
       )
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 0 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1, count: 0 })
+      );
     const el = await mount();
     await waitUntil(() => currentConsoleSession()?.waiting === 0);
-    publishInboxAdvisories(
-      el.firstElementChild as HTMLElement,
-      currentConsoleSession()!.cache,
-      [{ kind: 'agent', id: 'incomplete' }]
-    );
     await waitUntil(() => nav(el).waiting === 1);
     expect(
       el.shadowRoot!.querySelector('console-bottom-bar')!.waiting
@@ -1286,7 +1399,9 @@ describe('console frame in the shell', () => {
     choice = true;
     fetchStub
       .withArgs(sinon.match(/\/console\/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 1251 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1251, count: 1251 })
+      );
     const el = await mount();
     await waitUntil(() => nav(el).waiting === 1251);
     await el.updateComplete;
@@ -1310,7 +1425,9 @@ describe('console frame in the shell', () => {
     choice = true;
     fetchStub
       .withArgs(sinon.match(/\/console\/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 3 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 3, count: 3 })
+      );
     const el = await mount();
     await waitUntil(() => nav(el).waiting === 3);
     await el.updateComplete;
@@ -2174,6 +2291,73 @@ describe('console frame in the shell', () => {
     expect(launch.calledOnceWith('session.start')).to.be.true;
   });
 
+  it('only offers Help support with its feature and a ready assistant', async () => {
+    choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { policies_console: true, cloud_support: true } })
+      );
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    const assistant = document.createElement('support-assistant');
+    const support = async () => {
+      const input = find.shadowRoot!.querySelector('input')!;
+      input.value = 'help';
+      input.dispatchEvent(new Event('input'));
+      await find.updateComplete;
+      return find.shadowRoot!.textContent!.includes('Ask Preloop support');
+    };
+    await find.open();
+    expect(await support()).to.be.false;
+    document.body.append(assistant);
+    try {
+      expect(await support()).to.be.false;
+      Object.defineProperty(assistant, 'available', { value: true });
+      expect(await support()).to.be.true;
+    } finally {
+      assistant.remove();
+    }
+    expect(await support()).to.be.false;
+  });
+
+  it('drops stale New session choices when a required permission disappears', async () => {
+    choice = true;
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    const allowed = [
+      'view_runtime_sessions',
+      'control_managed_agent',
+      'view_flows',
+      'execute_flows',
+    ];
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const stale =
+      find.shadowRoot!.querySelector<HTMLElement>('[data-kind=action]')!;
+    expect(stale.textContent).to.contain('New session');
+    const launch = sinon.stub().resolves();
+    find.launch = launch;
+    for (const omitted of allowed) {
+      (el as any)._applyProfile({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: allowed.filter((p) => p !== omitted),
+      });
+      await el.updateComplete;
+      await find.updateComplete;
+      expect(
+        find.shadowRoot!.querySelector('[data-kind=action]'),
+        omitted
+      ).to.equal(null);
+      stale.click();
+      expect(launch.called).to.be.false;
+    }
+  });
+
   it('requires control for New session and rechecks access before opening it', async () => {
     choice = true;
     const el = await mount();
@@ -2340,6 +2524,9 @@ describe('console frame in the shell', () => {
             runtime_session_id: 'runtime-1',
             title: 'Build',
             display_title: 'Tab · Build',
+            agent_name: 'Checks',
+            last_activity_at: '2026-10-12T08:03:00Z',
+            state: 'idle',
           },
           {
             id: 'thread-2',
@@ -2351,8 +2538,8 @@ describe('console frame in the shell', () => {
       })
     );
     fetchStub
-      .withArgs(sinon.match(/\/agents\?/))
-      .callsFake(async () => json({ items: [] }));
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => json([]));
     const el = await mount();
     const find = el.shadowRoot!.querySelector('console-find-dialog')!;
     await find.open();
@@ -2374,11 +2561,16 @@ describe('console frame in the shell', () => {
     expect(links()[0].textContent).to.contain(' · Idle');
     expect(links().map((row) => row.dataset.href)).to.eql([
       '/console/sessions/runtime-1?mode=live',
-      '/console/flow-conversations/2/talk',
+      '/console/sessions/thread-2?mode=live',
     ]);
-    const hostedWindow =
-      find.shadowRoot!.querySelector<HTMLAnchorElement>('.session-window');
-    expect(new URL(hostedWindow!.href).pathname).to.equal(
+    const sessionWindow = () =>
+      find.shadowRoot!.querySelector<HTMLAnchorElement>('.session-window')!;
+    expect(new URL(sessionWindow().href).pathname).to.equal(
+      '/console/sessions/runtime-1'
+    );
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    await find.updateComplete;
+    expect(new URL(sessionWindow().href).pathname).to.equal(
       '/console/sessions/thread-2'
     );
     expect(JSON.parse(sessions.firstCall.args[1].body)).to.include({
@@ -2443,7 +2635,7 @@ describe('console frame in the shell', () => {
     '/console/people/access',
     '/console/settings/access-grants',
   ]) {
-    it(`refuses ${path} without reading grants until the previous frame is chosen`, async () => {
+    it(`refuses ${path} without reading grants in either frame`, async () => {
       await import('./hierarchy/access-grants-view');
       choice = true;
       history.replaceState({}, '', path);
@@ -2472,8 +2664,9 @@ describe('console frame in the shell', () => {
       expect(denied()?.requiredPermission).to.equal('manage_users');
       expect(shell.shadowRoot!.querySelector('slot:not([name])')).not.to.exist;
       await setNewConsole(false);
-      await waitUntil(() => reads().length > 0);
-      expect(denied()).not.to.exist;
+      await shell.updateComplete;
+      expect(reads()).to.have.length(0);
+      expect(denied()?.requiredPermission).to.equal('manage_users');
       await setNewConsole(true);
       await shell.updateComplete;
       expect(denied()?.requiredPermission).to.equal('manage_users');
@@ -2705,6 +2898,9 @@ describe('console frame in the shell', () => {
     await import('./hierarchy/access-grants-view');
     choice = true;
     history.replaceState({}, '', '/console/people/access');
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: { account_hierarchy: true } }));
     let complete!: (value: Response) => void;
     fetchStub.withArgs(sinon.match(/\/access-grants$/)).callsFake(
       () =>
@@ -2718,11 +2914,14 @@ describe('console frame in the shell', () => {
       ></console-shell>`
     );
     await waitUntil(() => !!complete);
-    fetchStub
-      .withArgs(sinon.match(/auth\/users\/me$/))
-      .callsFake(async () =>
-        json({ id: 'member-1', account_id: 'account-1', permissions: [] })
-      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        person_id: 'person-1',
+        account_id: 'account-1',
+        permissions: [],
+      })
+    );
     window.dispatchEvent(
       new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
     );
@@ -2944,7 +3143,7 @@ describe('console frame in the shell', () => {
 
     async function openFrame(
       permissions: unknown,
-      preference: 'missing' | null | false = 'missing'
+      preference: 'missing' | null | boolean = 'missing'
     ): Promise<void> {
       version = 1;
       localStorage.setItem('accessToken', memberToken(version));
@@ -3156,10 +3355,24 @@ describe('console frame in the shell', () => {
       });
     }
 
-    it('keeps historical Classic omission and explicit OSS null until a list is established', async () => {
-      await openFrame(undefined);
-      expectCost(true);
-      await renew(undefined);
+    it('rejects historical omission even on the first Classic read', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      fetchStub
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .callsFake(async () => json(member));
+      shell = await fixture<ConsoleShell>(
+        html`<console-shell><div></div></console-shell>`
+      );
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell.firstElementChild).to.be.null;
+      expect(matchesConsoleReader(await getUserProfile())).to.be.false;
+      expect(currentConsoleSession()).to.be.null;
+    });
+
+    it('keeps explicit OSS null only until a list is established', async () => {
+      await openFrame(null);
       expectCost(true);
       await renew(null);
       expectCost(true);
@@ -3234,20 +3447,24 @@ describe('console frame in the shell', () => {
       expectCost(true);
     });
 
+    function changedLogin(): string {
+      return (
+        'x.' +
+        btoa(
+          JSON.stringify({
+            sub: member.id,
+            account_id: member.account_id,
+            sid: 'next',
+          })
+        ) +
+        '.x'
+      );
+    }
+
     it('cannot keep the old grant on a failed renewal under another login', async () => {
       await openFrame(grant);
       profileRead.callsFake(async () => new Response(null, { status: 503 }));
-      renewMember(
-        'x.' +
-          btoa(
-            JSON.stringify({
-              sub: member.id,
-              account_id: member.account_id,
-              sid: 'next',
-            })
-          ) +
-          '.x'
-      );
+      renewMember(changedLogin());
       await getUserProfile().catch(() => null);
       await shell.updateComplete;
       expectCost(false);
@@ -3277,6 +3494,29 @@ describe('console frame in the shell', () => {
       expect(profileRead.callCount).to.equal(2);
     });
 
+    it('rejects a previous login’s pending choice even for the same member', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      let finish!: (response: Response) => void;
+      const choiceRead = fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      profileRead = fetchStub.withArgs(sinon.match(/auth\/users\/me$/));
+      profileRead.callsFake(async () =>
+        json({ ...member, permissions: grant })
+      );
+      shell = await fixture<ConsoleShell>(
+        html`<console-shell><div></div></console-shell>`
+      );
+      await waitUntil(() => choiceRead.called);
+      renewMember(changedLogin());
+      finish(consoleApi('/api/v1/console/me')!);
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell.firstElementChild).to.be.null;
+      expect(currentConsoleSession()).to.be.null;
+    });
+
     it('keeps the RBAC boundary through a failed profile and replacement cache', async () => {
       fetchStub
         .withArgs(sinon.match(/ci-identities\/capabilities$/))
@@ -3295,7 +3535,8 @@ describe('console frame in the shell', () => {
       expect(ciLink()).to.exist;
       const first = currentConsoleSession()!;
       first.waiting = 3;
-      first.advisories = 2;
+      shell['_pendingApprovalsCount'] = 5;
+      shell['_partialInbox'] = true;
       profileRead.callsFake(async () => new Response(null, { status: 403 }));
       renewMember(memberToken(++version));
       await getUserProfile().catch(() => null);
@@ -3311,10 +3552,69 @@ describe('console frame in the shell', () => {
       const next = currentConsoleSession()!;
       expect(next.permissions).to.eql(reduced);
       expect(next.waiting).to.be.undefined;
-      expect(next.advisories).to.be.undefined;
+      expect(shell['_pendingApprovalsCount']).to.equal(0);
+      expect(shell['_partialInbox']).to.be.false;
       await renew(grant);
       expectCost(true);
       expect(next.cache.disposed).to.be.true;
+    });
+
+    it('retires the New scope on omission and observes recovery once after retries', async () => {
+      await openFrame(null, true);
+      const initial = currentConsoleSession()!;
+      expect(initial.enabled).to.be.true;
+      const child = shell.firstElementChild!;
+      await renew(grant);
+      const granted = currentConsoleSession()!;
+      expect(initial.cache.disposed).to.be.true;
+      expect(shell['_deniedPermissionForPath']('/console/spend')).to.be.null;
+      await renew(grant);
+      expect(currentConsoleSession()?.cache === granted.cache).to.be.true;
+      expect(shell.firstElementChild === child).to.be.true;
+      granted.waiting = 3;
+      shell['_pendingApprovalsCount'] = 5;
+      shell['_partialInbox'] = true;
+      await renew(reduced);
+      const restricted = currentConsoleSession()!;
+      expect(granted.cache.disposed).to.be.true;
+      expect(restricted.waiting).not.to.equal(3);
+      expect(shell['_pendingApprovalsCount']).to.equal(0);
+      expect(shell['_partialInbox']).to.be.false;
+      expect(shell['_deniedPermissionForPath']('/console/spend')).to.equal(
+        'view_cost'
+      );
+      await renew(undefined);
+      expect(restricted.cache.disposed).to.be.true;
+      expect(child.isConnected).to.be.false;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell['_scope']).to.equal('');
+      expect(shell['_actionCache']).to.be.undefined;
+      expect(currentConsoleSession()).to.be.null;
+
+      for (const permissions of [null, reduced]) {
+        const before = profileRead.callCount;
+        profileRead.callsFake(async () => json({ ...member, permissions }));
+        shell['_retryProfile']();
+        await consoleSessionReady();
+        await shell.updateComplete;
+        expect(profileRead.callCount).to.equal(before + 1);
+        expect(shell.canRenderChildren()).to.equal(permissions !== null);
+      }
+      const next = currentConsoleSession()!;
+      expect(next.enabled).to.be.true;
+      expect(next.permissions).to.eql(reduced);
+      const reconcile = sinon.spy(
+        shell as unknown as { _reconcileProfile: () => void },
+        '_reconcileProfile'
+      );
+      try {
+        await renew(grant);
+        expect(reconcile.callCount).to.equal(1);
+        expect(next.cache.disposed).to.be.true;
+        expect(currentConsoleSession()?.permissions).to.eql(grant);
+      } finally {
+        reconcile.restore();
+      }
     });
 
     it('keeps a reduced Classic frame through a transient error and rejects omission on retry', async () => {
@@ -3982,13 +4282,19 @@ describe('console frame in the shell', () => {
         sinon.match((url: unknown) => String(url).endsWith('/account/details'))
       )
       .returns(details.promise);
-    const el = await mount();
-    const root = el.shadowRoot!;
-    const find = () => root.querySelector('console-find-dialog');
-    await waitUntil(() => !!find()?.getBoundingClientRect().width);
-    const before = find()!.getBoundingClientRect().left;
+    const mounting = mount();
+    await waitUntil(() =>
+      fetchStub.calledWithMatch(sinon.match(/account\/details$/))
+    );
+    const booting = document.querySelector('console-shell');
+    expect(booting?.shadowRoot?.querySelector('console-find-dialog')).not.to
+      .exist;
     const name = 'Example organization with a long account name';
     details.resolve(json({ id: 'account-1', organization_name: name }));
+    const el = await mounting;
+    const root = el.shadowRoot!;
+    const find = () => root.querySelector('console-find-dialog');
+    const before = find()!.getBoundingClientRect().left;
     await waitUntil(() =>
       root.querySelector('.frame-account')?.textContent?.includes(name)
     );

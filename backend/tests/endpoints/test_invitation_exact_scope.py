@@ -111,9 +111,7 @@ def _workflow(db: Session, account_id: UUID, name: str = "Deploys") -> Any:
 
 def _role(db: Session, account_id: UUID) -> models.Role:
     """Create a committed custom role in the account."""
-    role = crud_role.create(
-        db, obj_in={"account_id": account_id, "name": "Reviewer"}
-    )
+    role = crud_role.create(db, obj_in={"account_id": account_id, "name": "Reviewer"})
     db.commit()
     return role
 
@@ -169,6 +167,7 @@ def _accept(db: Session, mail: MagicMock, username: str = "jane") -> dict[str, A
 def _invitation(db: Session, invitation_id: str) -> models.UserInvitation:
     """Read an invitation afresh."""
     row = crud_user_invitation.get(db, id=UUID(invitation_id))
+    assert row is not None
     db.refresh(row)
     return row
 
@@ -223,9 +222,7 @@ def test_workflow_requires_a_set(
 ) -> None:
     """Approver intent without a reviewed set is rejected."""
     workflow = _workflow(db_session, admin.account_id)
-    response = client.post(
-        API, json={"email": EMAIL, "workflow_id": str(workflow.id)}
-    )
+    response = client.post(API, json={"email": EMAIL, "workflow_id": str(workflow.id)})
     assert response.status_code == 422
 
 
@@ -262,9 +259,12 @@ def test_cross_account_ids_are_not_found(
             "workflow_id": str(foreign.id),
         }
     assert client.post(API, json=body).status_code == 404
-    assert crud_user_invitation.get_by_email(
-        db_session, email=EMAIL, account_id=admin.account_id
-    ) is None
+    assert (
+        crud_user_invitation.get_by_email(
+            db_session, email=EMAIL, account_id=admin.account_id
+        )
+        is None
+    )
 
 
 def test_cross_account_team_keeps_403(
@@ -475,8 +475,7 @@ def test_resend_and_cancel_refuse_finished_invitations(
     assert response.status_code == 409
     assert response.json()["detail"]["accepted_user_id"] == result["user_id"]
     # Neither refusal changed the invitation or its member.
-    invitation = crud_user_invitation.get(db_session, id=UUID(data["id"]))
-    db_session.refresh(invitation)
+    invitation = _invitation(db_session, data["id"])
     assert invitation.status == models.UserInvitationStatus.ACCEPTED
     assert str(invitation.accepted_by) == result["user_id"]
 
@@ -575,9 +574,7 @@ class _RaisingOverlay(FlushOnlyOverlay):
         raise RuntimeError("injected")
 
 
-@pytest.mark.parametrize(
-    "step", ["seat", "user", "team", "role", "workflow", "audit"]
-)
+@pytest.mark.parametrize("step", ["seat", "user", "team", "role", "workflow", "audit"])
 def test_failure_at_any_write_rolls_back_everything(
     client: TestClient,
     db_session: Session,
@@ -883,6 +880,116 @@ def test_expired_invitation_releases_set_before_background_sweep(
     assert expired.value.status_code == 400
     assert client.delete(f"/api/v1/tool-sets/{data['tool_set_id']}").status_code == 204
     assert _invitation(db_session, data["id"]).status == "expired"
+
+
+@pytest.mark.parametrize(
+    ("tool", "amount", "allowed"),
+    [("lookup", 1, True), ("refund", 13000, True), ("refund", 1, False)],
+)
+def test_first_member_call_matches_conditional_invite(
+    client: TestClient,
+    db_session: Session,
+    admin: models.User,
+    mail: MagicMock,
+    tool: str,
+    amount: int,
+    allowed: bool,
+) -> None:
+    """Compare planned access to the accepted identity, runtime rule and revocation."""
+    from preloop.models.crud import upstream_connections
+    from preloop.services.effective_access import Invitee, preview_access
+    from preloop.services.policy_evaluator import evaluate_policy
+    from tests.api.test_effective_access import _server, _refund_rule
+
+    db = db_session
+    route = _server(db, admin.account_id, mode="per_member", auth="bearer")
+    _refund_rule(db, admin.account_id, route)
+    selected = tool_sets.save(
+        db,
+        admin.account_id,
+        admin.id,
+        None,
+        name="Support",
+        slug="support",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(route.id, tool)} if allowed else set(),
+    )
+    args = {"amount_minor": amount, "currency": "GBP"}
+    planned = preview_access(
+        db,
+        account_id=admin.account_id,
+        subject_kind="invitee",
+        subject_id="new",
+        tool_id=f"{route.id}/{tool}",
+        arguments=args,
+        invitee=Invitee(tool_set_id=selected.id),
+    )
+    issued = client.post(
+        API, json={"email": "member@example.com", "tool_set_id": str(selected.id)}
+    )
+    assert issued.status_code == 201
+    accepted = _accept(db, mail, username="new-member")
+    uid = UUID(accepted["user_id"])
+    grant = upstream_connections.owned(db, route, {"user_id": uid}, create=True)
+    assert grant
+    upstream_connections.write_token(route, grant, "synthetic-only")
+    db.commit()
+    surface = tool_sets.resolve(db, admin.account_id, None, None, user_id=uid)
+    assert surface
+    decision = surface.decision(route.id, tool)[0]
+    if decision == "allow":
+        decision = evaluate_policy(
+            db,
+            tool_name=f"pay_{tool}",
+            tool_args=args,
+            account_id=admin.account_id,
+            user_id=uid,
+            server_name=route.name,
+            tool_source="mcp",
+            mcp_server_id=route.id,
+            upstream_name=tool,
+            subject_context={"managed_agent_id": None},
+            record=False,
+        ).action
+    outcome = {
+        "allow": "allowed",
+        "require_approval": "approval_required",
+        "deny": "blocked",
+    }[decision]
+    actual = preview_access(
+        db,
+        account_id=admin.account_id,
+        subject_kind="member",
+        subject_id=str(uid),
+        tool_id=f"{route.id}/{tool}",
+        arguments=args,
+    )
+    assert actual.outcome == outcome == planned.if_signed_in
+    person = client.get(f"/api/v1/person-access/{uid}")
+    assert person.status_code == 200 and "synthetic-only" not in person.text
+    assert person.json()["servers"][0]["state"] == "connected"
+    assert (
+        client.get("/api/v1/me/effective-access").json()["servers"][0]["state"]
+        == "disconnected"
+    )
+    change = {"kind": "users", "subject_id": str(uid), "action": "revoke"}
+    revision = client.post("/api/v1/access-bindings/preview", json=change).json()[
+        "revision"
+    ]
+    assert (
+        client.put(
+            "/api/v1/access-bindings", json={**change, "revision": revision}
+        ).status_code
+        == 200
+    )
+    revoked = tool_sets.resolve(db, admin.account_id, None, None, user_id=uid)
+    assert (
+        revoked
+        and not revoked.allows(route.id, tool)
+        and not revoked.allows(None, "read")
+    )
 
 
 def test_handoff_binds_returned_invitation_once_across_interruption(

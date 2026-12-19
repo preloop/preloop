@@ -27,7 +27,7 @@ from preloop.models.schemas.flow import GitCloneConfig
 from preloop.services.effective_access import (
     HISTORY_DAYS,
     MAX_SAMPLES,
-    FlowScope,
+    resolve_flow_subject,
     Preview,
     SampleReason,
     preview_access,
@@ -255,15 +255,9 @@ def affected_repositories(
 
 def tool_names(tools: Any) -> list[str]:
     """Names in a stored or draft allow-list, as the gateway reads them."""
-    names: list[str] = []
-    for tool in tools or []:
-        if isinstance(tool, str):
-            names.append(tool)
-        elif isinstance(tool, dict):
-            name = tool.get("tool_name") or tool.get("name")
-            if name:
-                names.append(str(name))
-    return list(dict.fromkeys(names))
+    from preloop.services.dynamic_fastmcp import flow_tool_names
+
+    return list(dict.fromkeys(flow_tool_names(tools or [])))
 
 
 def _tool_ids(tools: Any, builtin: set[str]) -> dict[str, str]:
@@ -360,6 +354,8 @@ def review_edit(
     account_id: UUID,
     flow: models.Flow,
     sent: dict[str, Any],
+    can_preview: bool,
+    can_view_projects: bool,
     now: datetime | None = None,
 ) -> EditReview:
     """Compare a draft with the stored flow and preview what it allows.
@@ -369,6 +365,8 @@ def review_edit(
         account_id: The caller's account; the flow belongs to it.
         flow: Stored flow.
         sent: The draft's sent fields, JSON-encoded and already validated.
+        can_preview: Whether tool policy samples may be disclosed.
+        can_view_projects: Whether project names may be disclosed.
         now: Clock for the recent-calls window.
 
     Returns:
@@ -378,31 +376,48 @@ def review_edit(
 
     now = now or datetime.now(timezone.utc)
     changes = changed_fields(flow, sent)
-    repositories, total = affected_repositories(db, account_id, flow, sent)
+    repositories, total = (
+        affected_repositories(db, account_id, flow, sent)
+        if can_view_projects
+        else ([], 0)
+    )
     stored_tools = jsonable_encoder(flow.allowed_mcp_tools or [])
     draft_tools = sent.get("allowed_mcp_tools", stored_tools)
     before, after = tool_names(stored_tools), tool_names(draft_tools)
     access_changed = any(
         c.field.split(".")[0] in {"allowed_mcp_tools", "allowed_mcp_servers"}
+        or c.field
+        in {
+            "agent_config.target_agent_id",
+            "trigger_config.employee_events",
+            "git_clone_config.review_publication",
+            "agent_config",
+            "trigger_config",
+            "git_clone_config",
+        }
         for c in changes
     )
     unknowns: list[str] = []
     samples: list[FlowSample] = []
-    if access_changed:
+    if access_changed and not can_preview:
+        unknowns.append("Ask an admin to check the flow’s tool rules.")
+    elif access_changed:
         builtin = {str(t["name"]) for t in BUILTIN_TOOLS}
         ids = {
             **{n: f"builtin/{n}" for n in builtin},
             **_tool_ids(stored_tools, builtin),
             **_tool_ids(draft_tools, builtin),
         }
-        inventory = {t.tool_name: t for t in access_samples.inventory(db, account_id)}
+        inventory = {
+            f"{t.server_id}/{t.tool_name}": t
+            for t in access_samples.inventory(db, account_id)
+        }
         account = crud_account.get(db, id=account_id)
-        owner = getattr(account, "primary_user_id", None)
-        if owner is None:
-            unknowns.append(
-                "This account has no primary member, so a run's sign-in "
-                "cannot be named yet."
-            )
+        scope = (
+            resolve_flow_subject(db, account, flow, changes=sent) if account else None
+        )
+        if scope is None:
+            unknowns.append("The execution identity could not be verified.")
         else:
             principals = crud_flow_execution.recent_ids(
                 db,
@@ -413,11 +428,14 @@ def review_edit(
             recent = [
                 c.exposed_name
                 for c in access_samples.recent_calls(
-                    db, account_id, principals, now - timedelta(days=HISTORY_DAYS)
+                    db,
+                    account_id,
+                    principals,
+                    now - timedelta(days=HISTORY_DAYS),
+                    principal_type="flow_execution",
                 )
             ]
             rules = [name for _, name in access_samples.rule_targets(db, account_id)]
-            scope = FlowScope(str(flow.id), frozenset(after), proposed=True)
             for name, reason in choose_flow_samples(
                 recent=recent,
                 rule_names=rules,
@@ -430,15 +448,15 @@ def review_edit(
                 server_name = "Preloop"
                 read_only = _reads(name)
                 if not tool_id.startswith("builtin/"):
-                    row = inventory.get(name)
+                    row = inventory.get(tool_id)
                     server_name = row.server_name if row else ""
                     read_only = bool(row.read_only) if row else read_only
                 try:
                     preview = preview_access(
                         db,
                         account_id=account_id,
-                        subject_kind="member",
-                        subject_id=str(owner),
+                        subject_kind="flow",
+                        subject_id=str(flow.id),
                         tool_id=tool_id,
                         arguments={},
                         flow=scope,

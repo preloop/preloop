@@ -134,7 +134,14 @@ def test_create_and_edit_snapshot_before_commit(client: TestClient) -> None:
             f"{SAVED_URL}/{created.json()['id']}", json={"query": "ledger"}
         )
         assert updated.status_code == 200 and updated.json()["query"] == "ledger"
-    assert [call[0] for call in order.mock_calls] == ["read", "commit"] * 2
+    # The edit reads the locked definition for validation, then snapshots the change.
+    assert [call[0] for call in order.mock_calls] == [
+        "read",
+        "commit",
+        "read",
+        "read",
+        "commit",
+    ]
 
 
 def test_an_unknown_filter_key_is_refused_at_save_time(client):

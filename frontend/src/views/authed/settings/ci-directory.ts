@@ -64,6 +64,12 @@ const labels: Record<CiAction, string> = {
 const actions = (grant: CiGrant): string =>
   grant.actions.map((a) => labels[a]).join(', ');
 const input = (e: Event): string => (e.target as HTMLInputElement).value;
+const checked = (e: Event): boolean => (e.target as HTMLInputElement).checked;
+function triggerStatus(selected?: boolean): string {
+  if (selected === true) return 'Automatic trigger selected';
+  if (selected === false) return 'Checkout only · automatic reviews paused';
+  return 'In checkout · automatic trigger status unknown';
+}
 const expired = (key: CiKey): boolean =>
   !!key.expires_at && !(parseUTCDate(key.expires_at).getTime() > Date.now());
 function expiryLabel(value: string): unknown {
@@ -104,6 +110,7 @@ export class CiDirectory extends AgentCollection<Identity> {
   @state() private flows: FlowChoice[] = [];
   @state() private scope?: SharedBinding;
   @state() private admitted: string[] = [];
+  @state() private confirmedScope = '';
   @state() private anchor = '';
   @state() private dispatch = false;
   @state() private url = '';
@@ -204,6 +211,7 @@ export class CiDirectory extends AgentCollection<Identity> {
     this.issue = this.busy = this.dispatch = false;
     this.allowed = [];
     this.admitted = [];
+    this.confirmedScope = '';
     this.projects = [];
     this.flows = [];
     this.eventType = 'preloop-review-completed';
@@ -249,8 +257,14 @@ export class CiDirectory extends AgentCollection<Identity> {
     } catch {
       if (!this.current(ticket)) return;
       this.preview = undefined;
-      this.error =
-        'Could not confirm the change. Check the current binding, permissions and expiry before trying again.';
+      if (this.mode === 'Shared review flow') {
+        this.setScope('');
+        this.error =
+          'Could not confirm the current repositories. Select the flow again to review the latest revision.';
+      } else {
+        this.error =
+          'Could not confirm the change. Check the current binding, permissions and expiry before trying again.';
+      }
       this.refresh();
     } finally {
       if (this.current(ticket)) this.busy = false;
@@ -432,23 +446,66 @@ export class CiDirectory extends AgentCollection<Identity> {
       if (this.current(ticket)) this.refresh();
     });
   }
-  private async loadScope(flow: string): Promise<void> {
-    this.scope = undefined;
+  private setScope(flow: string, scope?: SharedBinding): void {
+    if (
+      scope &&
+      (scope.flow_id !== flow ||
+        !Number.isSafeInteger(scope.revision) ||
+        scope.revision < 1)
+    )
+      throw new Error('Invalid shared flow revision');
     this.flow = flow;
+    this.scope = scope;
+    this.confirmedScope = '';
+    this.admitted = scope
+      ? scope.projects
+          .filter((p) => p.trigger_selected === true)
+          .map((p) => p.project_id)
+      : [];
+  }
+  private async loadScope(flow: string): Promise<void> {
+    this.setScope(flow);
     if (!flow) return;
     await this.run(async (ticket) => {
       const scope = await api.shared(flow);
-      if (this.current(ticket) && flow === this.flow) {
-        this.scope = scope;
-        this.admitted = scope.projects.map((p) => p.project_id);
-      }
+      if (this.current(ticket) && flow === this.flow)
+        this.setScope(flow, scope);
     });
+  }
+  private get scopeConfirmation(): string {
+    return this.scope?.projects.some((p) => p.trigger_selected !== true)
+      ? JSON.stringify([this.scope, this.admitted])
+      : '';
+  }
+  private get canSaveScope(): boolean {
+    return (
+      this.scope?.read_only === true &&
+      this.scope.flow_id === this.flow &&
+      this.admitted.length > 0 &&
+      this.confirmedScope === this.scopeConfirmation
+    );
   }
   private async saveScope(): Promise<void> {
     const scope = this.scope;
-    if (!scope?.read_only || !this.admitted.length) return;
+    const admitted = this.admitted;
+    if (!scope || !this.canSaveScope) return;
     await this.run(async (ticket) => {
-      await api.share(scope.flow_id, this.admitted, scope.revision);
+      // Binding counts can change independently of the flow revision.
+      const current = await api.shared(scope.flow_id);
+      if (
+        !this.current(ticket) ||
+        scope !== this.scope ||
+        admitted !== this.admitted ||
+        !this.canSaveScope
+      )
+        return;
+      if (JSON.stringify(current) !== JSON.stringify(scope)) {
+        this.setScope(scope.flow_id, current);
+        this.error =
+          'The flow or its bindings changed. Review the current repositories again.';
+        return;
+      }
+      await api.share(scope.flow_id, admitted, scope.revision);
       if (this.current(ticket)) {
         this.refresh();
         this.close();
@@ -530,8 +587,20 @@ export class CiDirectory extends AgentCollection<Identity> {
       ${this.hook || this.dispatch ? html`<label>Dispatch token<input autocomplete="off" type="password" /></label><small>Use a dedicated token limited to this repository.</small>` : nothing}`;
   }
   private shared(): unknown {
+    const scope = this.scope;
+    const confirmation = this.scopeConfirmation;
+    const existing = new Map(scope?.projects.map((p) => [p.project_id, p]));
+    const choices = new Map(this.projects.map((p) => [p.id, p.name]));
+    // Checkout can still include projects missing from the current picker.
+    for (const [id, project] of existing) {
+      choices.set(
+        id,
+        project.repository_slug || choices.get(id) || project.name || id
+      );
+    }
     return html`<label
         >Read-only review flow<select
+          .value=${this.flow}
           @change=${(e: Event) => this.loadScope(input(e))}
         >
           <option value="">Choose a flow</option>
@@ -539,31 +608,62 @@ export class CiDirectory extends AgentCollection<Identity> {
         </select></label
       >
       ${
-        this.scope && !this.scope.read_only
-          ? html`<p role="alert">Choose a read-only review flow.</p>`
-          : this.scope
-            ? html`<p>
-                  Only checked projects can use this flow. Removing one stops
-                  its existing bindings on their next request. Each new identity
-                  needs a separate grant.
+        !scope
+          ? nothing
+          : scope.read_only !== true
+            ? html`<p role="alert">Choose a read-only review flow.</p>`
+            : html`<p>
+                  Saving replaces both the checkout and automatic trigger lists
+                  with the checked projects. Leaving a project unchecked removes
+                  it from checkout and stops its bindings on their next request.
+                  Each new identity needs a separate grant.
                 </p>
                 <fieldset>
                   <legend>Approved repositories</legend>
-                  ${this.projects.map((p) => {
-                    const existing = this.scope?.projects.find(
-                      (old) => old.project_id === p.id
-                    );
+                  ${Array.from(choices, ([id, name]) => {
+                    const project = existing.get(id);
                     return html`<label
                       ><input
                         type="checkbox"
-                        .checked=${this.admitted.includes(p.id)}
-                        @change=${() => (this.admitted = this.admitted.includes(p.id) ? this.admitted.filter((id) => id !== p.id) : [...this.admitted, p.id])}
-                      />${existing?.repository_slug || p.name}
-                      ${existing ? ' · ' + existing.identities + ' identities' : ''}</label
+                        .checked=${this.admitted.includes(id)}
+                        @change=${(e: Event) => {
+                          this.confirmedScope = '';
+                          this.admitted = checked(e)
+                            ? [...this.admitted, id]
+                            : this.admitted.filter((item) => item !== id);
+                        }}
+                      />${name}
+                      ${
+                        project
+                          ? ` · ${project.identities} ${project.identities === 1 ? 'identity' : 'identities'} · ${triggerStatus(project.trigger_selected)}`
+                          : nothing
+                      }</label
                     >`;
                   })}
-                </fieldset>`
-            : nothing
+                </fieldset>
+                ${
+                  confirmation
+                    ? html`<p role="alert">
+                          Shared CI needs matching lists. A mismatch can block
+                          bindings for every project. Including projects with
+                          paused or unknown triggers can restart automatic
+                          reviews.
+                        </p>
+                        <label>
+                          <input
+                            type="checkbox"
+                            .checked=${this.confirmedScope === confirmation}
+                            @change=${(e: Event) => {
+                              this.confirmedScope = checked(e)
+                                ? confirmation
+                                : '';
+                            }}
+                          />
+                          I confirm replacing both lists for ${scope.name} at
+                          revision ${scope.revision}.
+                        </label>`
+                    : nothing
+                }`
       }`;
   }
   private form(): unknown {
@@ -713,7 +813,7 @@ export class CiDirectory extends AgentCollection<Identity> {
         slot="footer"
         variant="primary"
         ?loading=${this.busy}
-        ?disabled=${this.busy || (!this.secret && (shared ? !this.scope?.read_only || !this.admitted.length : !subscribe && !this.ready))}
+        ?disabled=${this.busy || (!this.secret && (shared ? !this.canSaveScope : !subscribe && !this.ready))}
         @click=${this.secret ? this.close : action}
         >${this.secret ? 'Close and forget secret' : shared ? 'Save repositories' : this.preview && mode === 'Add CI identity' && this.issue ? 'Create identity and key' : subscribe || this.preview ? mode : 'Preview binding'}</sl-button
       >
@@ -881,7 +981,7 @@ export class CiDirectory extends AgentCollection<Identity> {
                   </div>
                   ${this.error && !this.mode ? html`<p role="alert">${this.error}</p>` : nothing}
                   ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
-                  ${this.directory?.render('CI identities', columns, (r) => this.present(r), this.sort, this.empty(this.manage ? 'Add a CI identity to let a build start a specific flow.' : 'No visible CI identities.'))}`
+                  ${this.directory?.render('CI identities', columns, (r) => this.present(r), this.sort, this.empty(this.manage ? 'No CI identities yet. Add a CI identity to let a build start a specific flow.' : 'No visible CI identities.'))}`
       }
       ${this.manage && this.mode ? this.dialog(this.mode) : nothing}
     </div>`;

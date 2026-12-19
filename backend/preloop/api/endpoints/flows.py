@@ -33,7 +33,6 @@ from preloop.plugins.account_hooks import AuthorizationContext
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
-from preloop.api.auth.permissions import has_permission
 from preloop.api.webhook_payload import parse_webhook_payload
 from preloop.api.flow_preconditions import (
     CONDITIONAL_RESPONSES,
@@ -72,7 +71,11 @@ from preloop.models.crud import (
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.flow import CRUDFlow, FlowDeleteBlockers
 from preloop.models.crud.flow_list import FlowListQuery
-from preloop.services.console_groups import FlowStatus, flow_catalogue
+from preloop.services.console_groups import (
+    FlowStatus,
+    flow_catalogue,
+    visible_run_flow_ids,
+)
 from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
 from preloop.models.db.session import get_db_session as get_db
@@ -115,17 +118,14 @@ from preloop.services.ci_execution import (
     public_ci_result,
     trigger_ci_review,
 )
-from preloop.services.execution_event_cost import without_result_cost
 from preloop.services.execution_metrics import (
     project_execution_totals,
     project_resume_lineage,
 )
 from preloop.services.execution_visibility import (
-    can_view_execution_cost,
-    project_group_cost,
-    withhold_execution_cost,
-    without_event_cost,
-    without_metric_cost,
+    mask_execution_usage,
+    without_event_usage,
+    without_result_usage,
 )
 from preloop.services.gateway_event_history import (
     elide_replayed_history,
@@ -1011,31 +1011,34 @@ def flow_creation_choices(
     requirements = flow_creation.preset_requirements(db, current_user, presets)
     sources = choices.originals(db, current_user, presets)
     _annotate_presets([*presets, *sources.values()])
-    return {
-        "items": [
+    items = []
+    for p in presets:
+        source_id = getattr(p, "source_preset_id", None)
+        original = sources.get(source_id) if source_id is not None else None
+        clone: dict[str, Any] = (
+            p.git_clone_config if isinstance(p.git_clone_config, dict) else {}
+        )
+        items.append(
             dict(
                 id=str(p.id),
                 name=p.name,
                 description=p.description,
                 prerequisite=requirements.get(p.id),
-                origin=sources[p.source_preset_id].name
-                if p.source_preset_id in sources
-                else None,
+                origin=original.name if original is not None else None,
                 reads_artifacts="search_artifacts"
                 in flow_creation.tool_names(p.allowed_mcp_tools),
                 slug=getattr(p, "slug", None),
                 account_id=str(p.account_id) if p.account_id else None,
                 agent_type=p.agent_type,
-                supports_persistent=p.supports_persistent,
+                supports_persistent=getattr(p, "supports_persistent", False),
                 trigger_event_source=p.trigger_event_source,
                 trigger_event_types=p.trigger_event_types,
                 tool_count=len(p.allowed_mcp_tools or []),
-                clones=bool((p.git_clone_config or {}).get("enabled")),
-                publishes=bool((p.git_clone_config or {}).get("create_pull_request")),
+                clones=bool(clone.get("enabled")),
+                publishes=bool(clone.get("create_pull_request")),
             )
-            for p in presets
-        ]
-    }
+        )
+    return {"items": items}
 
 
 def _reject_invalid_precheck(
@@ -1162,6 +1165,7 @@ def _page_viewable_flows(
     lightweight: bool,
     catalogue: FlowListQuery | None = None,
     lookup: Literal["ci", "chat"] | None = None,
+    include_retired: bool = False,
     name_query: str = "",
 ) -> list[Any]:
     """Return one page of the flows the caller may view, and set the total.
@@ -1179,20 +1183,30 @@ def _page_viewable_flows(
         lightweight: Load only the summary columns.
         lookup: Load only selector inputs.
         catalogue: Optional interactive summary filters and order.
+        include_retired: Also list retired flows (left out by default).
         name_query: Literal substring of the display name.
 
     Returns:
         The requested page of visible flows, in creation order by default.
     """
     projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
-    scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
+    projection["include_retired"] = include_retired
+    # Retired flows stay out under the catalogue filters too: the
+    # retirement predicate is applied beside ``catalogue.apply``.
+    scope: dict[str, Any] = {}
     if name_query:
         scope["name_query"] = name_query
     if get_authorizer() is None:
+        if catalogue:
+            scope["catalogue"] = catalogue
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
             crud_flow.count_multi(
-                db, account_id=current_user.account_id, include_shared=True, **scope
+                db,
+                account_id=current_user.account_id,
+                include_shared=True,
+                include_retired=include_retired,
+                **scope,
             )
         )
         if limit == 0:
@@ -1209,11 +1223,7 @@ def _page_viewable_flows(
                 **scope,
             )
         )
-    # A per-resource refusal must precede any execution-derived ranking or
-    # filtering. Authorize the lightweight definitions first in that case.
-    deferred = catalogue if catalogue and catalogue.uses_history() else None
-    if deferred:
-        scope.pop("catalogue")
+    # Resolve resource refusals before any run-dependent filters or ordering.
     visible = filter_viewable(
         db,
         current_user,
@@ -1229,8 +1239,10 @@ def _page_viewable_flows(
             **scope,
         ),
     )
-    if deferred:
-        visible = deferred.order_visible(db, visible)
+    if catalogue and visible:
+        by_id = {row.id: row for row in visible}
+        matches = catalogue.matching_ids(db, visible=list(by_id), ordered=limit > 0)
+        visible = [by_id[key] for key in matches]
     response.headers["X-Total-Count"] = str(len(visible))
     return visible[max(skip, 0) : max(skip, 0) + max(limit, 0)]
 
@@ -1383,6 +1395,10 @@ def read_flow_summaries(
     limit: int = Query(100, ge=0, le=500),
     include_stats: bool = False,
     stats_since: Optional[datetime] = None,
+    include_retired: Annotated[
+        bool,
+        Query(description="Also list retired flows, which are left out by default."),
+    ] = False,
     q: Annotated[str, Query(max_length=200, description="Match flow names")] = "",
     current_user: User = Depends(get_current_active_user),
     search: str = "",
@@ -1416,38 +1432,19 @@ def read_flow_summaries(
     Asking for the ``retired`` status lists retired flows without
     ``include_retired``; every other status leaves them out by default.
     """
+    if statuses and "retired" in statuses:
+        include_retired = True
     usage_sort = any(key.removeprefix("-") in {"cost", "tokens"} for key in sort or [])
-    cost_visible = (include_stats or usage_sort) and can_view_execution_cost(
-        db, current_user
+    cost_visible = (include_stats or usage_sort) and work_selection.holds_permission(
+        db, current_user, "view_cost"
     )
     if usage_sort and not cost_visible:
         raise HTTPException(403, "Cost access required")
-    catalogue = None
-    if search.strip() or types or statuses or sort:
-        if stats_since is None:
-            stats_since = datetime.now(UTC) - timedelta(days=30)
-        triggers: dict[uuid.UUID, str] = {}
-        presets: dict[uuid.UUID, str] = {}
-        if search.strip() or any(key.lstrip("-") == "trigger" for key in sort or []):
-            triggers = _trigger_labels(db, current_user)
-        if search.strip():
-            presets = {
-                row.id: str(row.name)
-                for row in crud_flow.get_presets_for_account(
-                    db, account_id=current_user.account_id, summary=True
-                )
-            }
-        catalogue = FlowListQuery(
-            account_id=current_user.account_id,
-            owner_user_id=own_work_user_id(db, current_user),
-            since=stats_since,
-            search=search.strip(),
-            types=[str(value) for value in types or []],
-            statuses=list(statuses or []),
-            sort=sort or [],
-            triggers=triggers,
-            presets=presets,
-        )
+    catalogue = flow_catalogue(
+        db, current_user, search, types or [], statuses or [], stats_since, sort or []
+    )
+    if catalogue:
+        stats_since = catalogue.since
     rows = _page_viewable_flows(
         db,
         current_user,
@@ -1456,6 +1453,7 @@ def read_flow_summaries(
         limit=limit,
         lightweight=True,
         catalogue=catalogue,
+        include_retired=include_retired,
         name_query=q.strip(),
     )
     if include_stats:
@@ -1511,20 +1509,8 @@ def _attach_flow_stats(
         cost_visible: Whether the caller can see spend and token usage.
         lifetime_usage: Also sum the lifetime spend and tokens. When False,
             ``estimated_cost`` is None.
-        catalogue: Reuse the execution scope applied to ordering and filters.
+        catalogue: Reuse the creator scope already used for ranking, if any.
     """
-    owner = catalogue.owner_user_id if catalogue else own_work_user_id(db, current_user)
-    if owner is not None:
-        visible = []
-        for flow in flows:
-            if (
-                flow.account_id == current_user.account_id
-                and flow.created_by_user_id != owner
-            ):
-                _clear_flow_history(flow)
-            else:
-                visible.append(flow)
-        flows = visible
     if flows:
         if cost_visible is None:
             cost_visible = work_selection.holds_permission(
@@ -1824,7 +1810,9 @@ def _review_preset(db: Session, current_user: User) -> Any:
     )
 
 
-def _review_project(db: Session, current_user: User, tracker: Any, project_id: Any):
+def _review_project(
+    db: Session, current_user: User, tracker: Any, project_id: Any
+) -> Any:
     """Load a repository that belongs to the tracker, or None."""
     from preloop.models.crud.tracker import visible_project
 
@@ -2196,10 +2184,8 @@ def read_review_receipts(
         db, flow_id=flow.id, account_id=current_user.account_id
     )
 
-    from preloop.api.auth.permissions import has_permission
-
     costs = {}
-    if attempts[0] and has_permission(current_user, "view_cost", db):
+    if attempts[0] and work_selection.holds_permission(db, current_user, "view_cost"):
         costs = {
             row.id: float(row.cost)
             for row in review_scope.comparable_usage(
@@ -2668,13 +2654,15 @@ def read_flow_executions(
     # Tool calls and cost from the same aggregation the execution page shows,
     # so a row and the page it opens never state different numbers.
     project_execution_totals(db, executions)
-    project_resume_lineage(db, executions, account_id=current_user.account_id)
-
-    if not executions or can_view_execution_cost(db, current_user):
+    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
+    project_resume_lineage(
+        db, executions, account_id=current_user.account_id, include_totals=cost_visible
+    )
+    if cost_visible:
         return executions
     rows = [schemas.FlowExecutionListResponse.model_validate(row) for row in executions]
     for item in rows:
-        withhold_execution_cost(item)
+        mask_execution_usage(item)
     return rows
 
 
@@ -2812,17 +2800,9 @@ def read_batch_executions(
     _project_models_used(db, executions, account_id=current_user.account_id)
     _project_execution_runners(db, executions, resolve_pool_from_flow=True)
 
-    by_status: Dict[str, int] = {}
-    total_tokens = 0
-    total_tool_calls = 0
-    completed = 0
+    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
     items = []
     for execution in executions:
-        by_status[execution.status] = by_status.get(execution.status, 0) + 1
-        total_tokens += execution.total_tokens or 0
-        total_tool_calls += execution.tool_calls_count or 0
-        if execution.status in _TERMINAL_EXECUTION_STATUSES:
-            completed += 1
         cell = (execution.trigger_event_details or {}).get(MATRIX_OVERRIDES_KEY)
         item = schemas.BatchExecutionListItem.model_validate(execution)
         if not cost_visible:
@@ -2849,18 +2829,10 @@ def read_batch_executions(
         )
     )
 
-    cost_visible = can_view_execution_cost(db, current_user)
     return schemas.BatchExecutionsResponse(
         batch_id=batch_id,
         flow_id=executions[0].flow_id,
-        rollup=schemas.BatchRollup(
-            total=len(executions),
-            by_status=by_status,
-            completed=completed,
-            total_tokens=total_tokens,
-            total_estimated_cost=project_group_cost(items, allowed=cost_visible),
-            total_tool_calls=total_tool_calls,
-        ),
+        rollup=_execution_rollup(items, cost_visible=cost_visible),
         executions=items,
     )
 
@@ -2875,11 +2847,12 @@ def _execution_rollup(
         cost_visible: Whether the rollup may include usage.
 
     Returns:
-        Aggregate fields with hidden totals represented by null.
+        Status counts and reported subtotals. Empty subtrees have zero cost.
     """
     by_status: Dict[str, int] = {}
     for row in rows:
         by_status[row.status] = by_status.get(row.status, 0) + 1
+    amounts = [row.estimated_cost for row in rows if row.estimated_cost is not None]
     return schemas.BatchRollup(
         total=len(rows),
         by_status=by_status,
@@ -2888,10 +2861,8 @@ def _execution_rollup(
         total_tokens=sum(row.total_tokens or 0 for row in rows)
         if cost_visible
         else None,
-        total_estimated_cost=round(
-            sum(float(row.estimated_cost or 0) for row in rows), 4
-        )
-        if cost_visible
+        total_estimated_cost=round(sum(amounts, 0.0), 4)
+        if cost_visible and (not rows or amounts)
         else None,
     )
 
@@ -2995,40 +2966,23 @@ def read_execution_tree(
                 next_frontier.append(row.id)
         frontier = next_frontier
 
-    by_status: Dict[str, int] = {}
-    total_tokens = 0
-    total_tool_calls = 0
-    completed = 0
-    for row in subtree:
-        by_status[row.status] = by_status.get(row.status, 0) + 1
-        total_tokens += row.total_tokens or 0
-        total_tool_calls += row.tool_calls_count or 0
-        if row.status in _TERMINAL_EXECUTION_STATUSES:
-            completed += 1
-
-    cost_visible = can_view_execution_cost(db, current_user)
-    parent = _tree_node(
-        execution,
-        label=_label_from_trigger_details(execution.trigger_event_details),
-    )
-    if not cost_visible:
-        withhold_execution_cost(parent)
+    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
     nodes = [
-        _tree_node(row, label=getattr(row, "delegation_label", None)) for row in subtree
+        _tree_node(
+            row, label=getattr(row, "delegation_label", None), cost_visible=cost_visible
+        )
+        for row in subtree
     ]
     return schemas.ExecutionTreeResponse(
         execution_id=execution.id,
         root_execution_id=root_execution_id,
-        execution=parent,
-        executions=nodes,
-        rollup=schemas.BatchRollup(
-            total=len(subtree),
-            by_status=by_status,
-            completed=completed,
-            total_tokens=total_tokens,
-            total_estimated_cost=project_group_cost(nodes, allowed=cost_visible),
-            total_tool_calls=total_tool_calls,
+        execution=_tree_node(
+            execution,
+            label=_label_from_trigger_details(execution.trigger_event_details),
+            cost_visible=cost_visible,
         ),
+        executions=nodes,
+        rollup=_execution_rollup(nodes, cost_visible=cost_visible),
         truncated=truncated,
     )
 
@@ -3170,11 +3124,11 @@ def read_flow_execution(
         db, execution_id=execution.id, account_id=current_user.account_id
     )
 
-    if can_view_execution_cost(db, current_user):
-        return execution
-    item = schemas.FlowExecutionResponse.model_validate(execution)
-    withhold_execution_cost(item)
-    return item
+    if not cost_visible:
+        item = schemas.FlowExecutionResponse.model_validate(execution)
+        mask_execution_usage(item)
+        return item
+    return execution
 
 
 #: Marks "not fetched yet" apart from a fetch that failed (None).
@@ -3971,13 +3925,12 @@ def get_flow_execution_result(
     if result_availability(execution) != "available" or not _is_terminal(execution):
         _raise_result_missing(execution)
     counts = _tool_evidence_summary(db, execution)
-    result = execution.result
-    if isinstance(result, dict) and not can_view_execution_cost(db, current_user):
-        result = without_result_cost(result)
     return {
         "execution_id": str(execution.id),
         "status": execution.status,
-        "result": result,
+        "result": execution.result
+        if work_selection.holds_permission(db, current_user, "view_cost")
+        else without_result_usage(execution.result),
         # Digest of the restricted projection of ``result`` (members a CI
         # identity would not see are excluded), the value the publish call
         # compares ``expected_result_sha256`` with.
@@ -4772,12 +4725,12 @@ async def get_flow_execution_logs(
     elif execution.execution_logs and isinstance(execution.execution_logs, list):
         # Legacy fallback for executions logged before the migration
         logs = execution.execution_logs
-        has_more = False
     else:
-        return {"logs": [], "source": "database", "has_more": False}
-    if not can_view_execution_cost(db, current_user):
+        logs = []
+    if logs and not work_selection.holds_permission(db, current_user, "view_cost"):
         logs = [
-            without_event_cost(row) if isinstance(row, dict) else row for row in logs
+            without_event_usage(entry) if isinstance(entry, dict) else entry
+            for entry in logs
         ]
     return {"logs": logs, "source": "database", "has_more": has_more}
 
@@ -4985,8 +4938,6 @@ def get_flow_execution_gateway_events(
         pagination["total"] = crud_flow_execution_log.count_by_execution_id(
             db, execution_id, log_types=[MODEL_GATEWAY_CALL_LOG_TYPE]
         )
-    if events and not can_view_execution_cost(db, current_user):
-        events = [without_event_cost(event) for event in events]
     return {
         "logs": events,
         "source": "database",
@@ -5023,11 +4974,9 @@ def get_flow_execution_gateway_event(
         "type": row.log_type or "log",
         "payload": {**(row.metadata_ or {}), "message": row.message},
     }
-    return (
-        event
-        if can_view_execution_cost(db, current_user)
-        else without_event_cost(event)
-    )
+    if not work_selection.holds_permission(db, current_user, "view_cost"):
+        return without_event_usage(event)
+    return event
 
 
 @router.get("/flows/executions/{execution_id}/metrics")
@@ -5040,8 +4989,7 @@ def get_flow_execution_metrics(
 ) -> Dict[str, Any]:
     """Get execution metrics including tool calls, API usage, and costs.
 
-    Without view_cost the response keeps counters and nonmonetary limits,
-    sets cost_withheld, and omits pricing details and USD limits.
+    Requires ``view_cost`` in addition to ``view_flows``.
 
     Returns:
         Dictionary with:
@@ -5072,7 +5020,10 @@ def get_flow_execution_metrics(
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
 
-    cost_visible = can_view_execution_cost(db, current_user)
+    if not work_selection.holds_permission(db, current_user, "view_cost"):
+        raise HTTPException(403, "Cost access required")
+
+    # Calculate metrics
     metrics_service = ExecutionMetricsService(db)
     try:
         metrics = metrics_service.get_execution_metrics(
@@ -5096,6 +5047,7 @@ def get_flow_execution_metrics(
             # $0); max_usd compares estimated_cost_usd plus this.
             "api_equivalent_cost_usd": usage.api_equivalent_cost_usd,
         }
+        return metrics
     except Exception as e:
         # Log error but return zero metrics instead of failing
         import logging
@@ -5104,7 +5056,7 @@ def get_flow_execution_metrics(
         logger.error(
             f"Failed to calculate metrics for execution {execution_id}: {type(e).__name__}"
         )
-        metrics = {
+        return {
             "tool_calls": 0,
             "api_requests": 0,
             "token_usage": {"total_tokens": 0, "input_tokens": 0, "output_tokens": 0},
@@ -5124,7 +5076,6 @@ def get_flow_execution_metrics(
                 "api_equivalent_cost_usd": None,
             },
         }
-    return metrics if cost_visible else without_metric_cost(metrics)
 
 
 @router.get(
@@ -6073,7 +6024,9 @@ def _require_terminal(original: Any) -> None:
         )
 
 
-def _retry_trigger_data(original: Any) -> Dict[str, Any]:
+def _retry_trigger_data(
+    original: Any, *, manual_repair: bool = False
+) -> Dict[str, Any]:
     """Return the original trigger to replay, refusing parked continuations.
 
     Continuations owned by a review controller, a conversation or a parked
@@ -6082,6 +6035,7 @@ def _retry_trigger_data(original: Any) -> Dict[str, Any]:
 
     Args:
         original: The execution to run again.
+        manual_repair: Only direct retry can ask the controller for a new attempt.
 
     Returns:
         A copy of the original trigger without its routing record.
@@ -6090,18 +6044,10 @@ def _retry_trigger_data(original: Any) -> Dict[str, Any]:
         HTTPException: 409 for a continuation that cannot be replayed alone.
     """
     from preloop.models.models.flow_execution import ROUTING_RECORD_KEY
-    from preloop.models.crud.flow_feedback import RepairRetryConflictError
-    from preloop.services.flow_trigger_service import FlowTriggerService
 
     trigger_data = dict(original.trigger_event_details or {})
     resume = trigger_data.get("_resume")
-    repair = isinstance(resume, dict) and bool(resume.get("thread_id"))
-    if not repair and trigger_data.get("type") == "implementation_feedback":
-        raise HTTPException(409, "This repair has no valid continuation thread.")
-    if repair and (
-        trigger_data.get("type") != "implementation_feedback"
-        or original.status not in {"FAILED", "TIMED_OUT"}
-    ):
+    if not manual_repair and isinstance(resume, dict) and resume.get("thread_id"):
         publisher = resume.get("resume_root") or resume.get("execution_id")
         raise HTTPException(
             status_code=409,
@@ -6113,7 +6059,9 @@ def _retry_trigger_data(original: Any) -> Dict[str, Any]:
                 "feedback will determine whether another repair is needed."
             ),
         )
-    if not repair and isinstance(resume, dict) and resume.get("resume_root"):
+    if not manual_repair and trigger_data.get("type") == "implementation_feedback":
+        raise HTTPException(409, "This repair requires its review and CI controller.")
+    if not manual_repair and isinstance(resume, dict) and resume.get("resume_root"):
         raise HTTPException(
             status_code=409,
             detail="This run continued a conversation. Open the conversation "
@@ -6177,10 +6125,22 @@ async def retry_flow_execution(
             detail="The flow associated with this execution no longer exists.",
         )
 
-    # Trigger a new execution with the same trigger event data
+    _reject_retired(flow)
+
+    from preloop.models.crud.flow_feedback import RepairRetryConflictError
     from preloop.services.flow_trigger_service import FlowTriggerService
 
-    trigger_data = _retry_trigger_data(original)
+    # Only the stored execution can opt into controller revalidation. Guided
+    # editing always uses the standalone guard and cannot replay a repair.
+    details = cast(dict[str, Any] | None, original.trigger_event_details) or {}
+    resume = details.get("_resume")
+    repair = (
+        isinstance(resume, dict)
+        and bool(resume.get("thread_id"))
+        and details.get("type") == "implementation_feedback"
+        and original.status in {"FAILED", "TIMED_OUT"}
+    )
+    trigger_data = _retry_trigger_data(original, manual_repair=repair)
 
     trigger_service = FlowTriggerService(db)
     try:
@@ -6200,6 +6160,7 @@ async def retry_flow_execution(
     except (
         TriageControllerError,
         ReadOnlyHumanTriggerError,
+        FlowRetiredError,
         RepairRetryConflictError,
     ) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -6292,6 +6253,8 @@ def _repair_digest(
 def _repair_target_blockers(flow: Any, trigger: Dict[str, Any]) -> List[str]:
     """Explain why the original event no longer fits the flow, if it does not."""
     blockers: List[str] = []
+    if is_retired(flow):
+        blockers.append(FLOW_RETIRED_MESSAGE)
     project = trigger.get("project_id")
     scope = [str(item) for item in (flow.trigger_project_ids or [])]
     if project and scope and str(project) not in scope:
@@ -6406,7 +6369,7 @@ def _validate_repair_changes(
 
 @router.post("/flows/executions/{execution_id}/repair-preview")
 @require_permission("execute_flows")
-async def preview_run_repair(
+def preview_run_repair(
     *,
     db: Session = Depends(get_db),
     execution_id: uuid.UUID,
@@ -6437,7 +6400,8 @@ async def preview_run_repair(
         HTTPException: 404 when the run or flow is outside the caller's scope.
     """
     from preloop.api.auth.permissions import has_permission
-    from preloop.models.crud import run_repair
+    from preloop.models.crud import review_scope, run_repair
+    from preloop.tools.utils import run_async
 
     response.headers["Cache-Control"] = "private, no-store"
 
@@ -6452,8 +6416,10 @@ async def preview_run_repair(
     except HTTPException as exc:
         blockers.append(str(exc.detail))
     blockers.extend(_repair_target_blockers(flow, trigger))
-    evidence = await review_checks.repair_check(
-        db, current_user, flow, trigger, blockers, check=body.check
+    evidence = run_async(
+        review_checks.repair_check(
+            db, current_user, flow, trigger, blockers, check=body.check
+        )
     )
     can_save = has_permission(current_user, "edit_flows", db)
     if changes and not can_save:
@@ -6471,9 +6437,12 @@ async def preview_run_repair(
                     "after": value,
                 }
             )
-    from preloop.models.crud import review_scope
-
-    attempts = review_scope.comparable_usage(db, current_user.account_id, [flow.id])
+    cost_visible = work_selection.holds_permission(db, current_user, "view_cost")
+    attempts = (
+        review_scope.comparable_usage(db, current_user.account_id, [flow.id])
+        if cost_visible
+        else []
+    )
     costs = [
         float(attempt.cost)
         for attempt in attempts
@@ -6504,7 +6473,9 @@ async def preview_run_repair(
         },
         "estimated_cost": sum(costs) / len(costs) if costs else None,
         "cost_basis": (
-            f"Based on {len(costs)} of {len(attempts)} recent runs at their original prices."
+            "Cost access required."
+            if not cost_visible
+            else f"Based on {len(costs)} of {len(attempts)} recent runs at their original prices."
             if costs
             else "Estimate unavailable: no fully metered runs of this flow yet."
         ),
@@ -6626,8 +6597,10 @@ def apply_run_repair(
     _require_terminal(original)
     trigger = _retry_trigger_data(original)
     blockers = _repair_target_blockers(flow, trigger)
-    evidence = await review_checks.repair_check(
-        db, current_user, flow, trigger, blockers, check=body.check
+    evidence = run_async(
+        review_checks.repair_check(
+            db, current_user, flow, trigger, blockers, check=body.check
+        )
     )
     if blockers:
         raise HTTPException(status_code=409, detail=blockers[0])
@@ -6741,8 +6714,10 @@ def apply_run_repair(
             raise PermissionError("Run access was revoked.")
         if evidence["target"] or body.check == "signin":
             after: list[str] = []
-            confirmed = await review_checks.repair_check(
-                db, current_user, flow, trigger, after, check=body.check
+            confirmed = run_async(
+                review_checks.repair_check(
+                    db, current_user, flow, trigger, after, check=body.check
+                )
             )
             if after or confirmed != evidence:
                 raise PermissionError(after[0] if after else REPAIR_STALE)
@@ -6750,18 +6725,22 @@ def apply_run_repair(
             db, current_user, VISIBLE_FLOW, [flow]
         ):
             raise PermissionError("Run access was revoked.")
-        result = await trigger_service.trigger_flow(
-            expected_revision=parse_if_match(
-                flow_etag(revision_after if revision_after is not None else revision)
-            ),
-            flow_id=flow.id,
-            test_mode=False,
-            trigger_event_data=trigger,
-            retry_of_execution_id=original.id,
-            triggered_by=_display_name(current_user),
-            authorization_context=AuthorizationContext(
-                account_id=current_user.account_id, db=db, user=current_user
-            ),
+        result = run_async(
+            trigger_service.trigger_flow(
+                expected_revision=parse_if_match(
+                    flow_etag(
+                        revision_after if revision_after is not None else revision
+                    )
+                ),
+                flow_id=flow.id,
+                test_mode=False,
+                trigger_event_data=trigger,
+                retry_of_execution_id=original.id,
+                triggered_by=_display_name(current_user),
+                authorization_context=AuthorizationContext(
+                    account_id=current_user.account_id, db=db, user=current_user
+                ),
+            )
         )
     except FlowRevisionMismatchError:
         error = REPAIR_STALE
@@ -6856,47 +6835,136 @@ def read_flow(
     flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
-    owner = own_work_user_id(db, current_user)
-    if owner is not None and flow.created_by_user_id != owner:
-        _clear_flow_history(flow)
-    else:
-        _attach_flow_detail_history(db, flow, current_user)
-    set_flow_etag(response, getattr(flow, "config_revision", None))
-    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+    from preloop.models.crud import flow_state
+    from preloop.services.ci_health.ledger import LEDGER_KEY
 
-
-def _attach_flow_detail_history(db: Session, flow: Any, current_user: User) -> None:
-    """Attach counts and duplicate-commit links for a visible execution history."""
     # The same lifetime counts the list carries. The detail page shows ten
     # recent runs and has to be able to say how many there are in total; a
     # link that reads "View all executions" over 95 of them tells the operator
     # nothing about whether it is worth the click.
-    cost_visible = can_view_execution_cost(db, current_user)
-    stats = crud_flow_execution.get_execution_stats_for_flows(
-        db, [flow.id], include_lifetime_usage=cost_visible
+    owner = own_work_user_id(db, current_user)
+    visible_runs = owner is None or bool(flow.created_by_user_id == owner)
+    cost_visible = visible_runs and work_selection.holds_permission(
+        db, current_user, "view_cost"
+    )
+    stats = (
+        crud_flow_execution.get_execution_stats_for_flows(
+            db, [flow.id], include_lifetime_usage=cost_visible
+        )
+        if visible_runs
+        else []
     )
     stat = stats[0] if stats else None
-    cost = getattr(stat, "estimated_cost", None) if cost_visible else None
-    flow.execution_stats = {
-        "total_execs": int(getattr(stat, "total_execs", 0) or 0),
-        "running_execs": int(getattr(stat, "running_execs", 0) or 0),
-        "last_seen_at": (
-            stat.last_seen_at.isoformat()
-            if stat and getattr(stat, "last_seen_at", None)
-            else None
-        ),
-        "estimated_cost": float(cost) if cost is not None else None,
-        "unpriced_requests": getattr(stat, "unpriced_requests", None)
-        if cost_visible
-        else None,
-        "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
-    }
-    flow.recent_commit_trigger_skips = [
-        {**event.event_data, "timestamp": event.timestamp}
-        for event in crud.crud_event.recent_flow_commit_skips(
+    flow.execution_stats = (
+        {
+            "total_execs": int(getattr(stat, "total_execs", 0) or 0),
+            "running_execs": int(getattr(stat, "running_execs", 0) or 0),
+            "last_seen_at": (
+                stat.last_seen_at.isoformat()
+                if stat and getattr(stat, "last_seen_at", None)
+                else None
+            ),
+            "runs": int(getattr(stat, "lifetime_runs", 0) or 0),
+            "failed": int(getattr(stat, "lifetime_failed", 0) or 0),
+            "has_ci_health": flow_state.has_state(
+                db, account_id=current_user.account_id, flow_id=flow.id, key=LEDGER_KEY
+            ),
+            "first_execution_id": crud_flow_execution.first_run_id(db, flow_id=flow.id)
+            if stat and getattr(stat, "lifetime_runs", 0)
+            else None,
+            "estimated_cost": float(stat.estimated_cost)
+            if cost_visible and stat and getattr(stat, "has_priced_usage", False)
+            else None,
+            "unpriced_requests": getattr(stat, "lifetime_unpriced", None)
+            if cost_visible
+            else None,
+            "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
+        }
+        if visible_runs
+        else None
+    )
+    skips = (
+        crud.crud_event.recent_flow_commit_skips(
             db, account_id=current_user.account_id, flow_id=flow.id
         )
+        if visible_runs
+        else []
+    )
+    flow.recent_commit_trigger_skips = [
+        {**event.event_data, "timestamp": event.timestamp} for event in skips
     ]
+    set_flow_etag(response, getattr(flow, "config_revision", None))
+    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+
+
+@router.get("/flows/{flow_id}/review-cost")
+@require_permission("view_flows")
+def read_flow_review_cost(
+    *,
+    db: Session = Depends(get_db),
+    flow_id: uuid.UUID,
+    days: int = Query(default=30, ge=1, le=365),
+    tz: str | None = Query(default=None, max_length=64),
+    current_user: User = Depends(get_current_active_user),
+) -> Dict[str, Any]:
+    """Cost per posted review over a range, with its numerator and denominator.
+
+    ``per_review`` is given only when every attempt request was priced and at
+    least one review was posted; otherwise the subtotal is labelled partial
+    and no exact average is returned.
+
+    Args:
+        db: Database session.
+        flow_id: Reviewer flow.
+        days: Range in days, ending now.
+        tz: IANA zone of the reader. When given, attempts and priced cost are
+            also returned per local calendar day, with the exact range.
+        current_user: Caller.
+
+    Returns:
+        Range, cost, attempts, posted reviews, unpriced requests, completeness,
+        ``per_review`` and the first and latest posted receipts in range.
+
+    Raises:
+        HTTPException: 404 for an unseen flow, 403 without cost access, 422
+            for an unknown time zone.
+    """
+    from preloop.models.crud import crud_tracker
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    from preloop.services.flow_cost import review_cost
+
+    if tz is not None:
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise HTTPException(422, "Unknown time zone") from None
+    flow = crud_flow.get(db, id=flow_id, account_id=current_user.account_id)
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(status_code=404, detail="Flow not found")
+    owner = own_work_user_id(db, current_user)
+    if owner is not None and flow.created_by_user_id != owner:
+        raise HTTPException(404, "Flow not found")
+    if not work_selection.holds_permission(db, current_user, "view_cost"):
+        raise HTTPException(403, "Cost access required")
+    tracker = None
+    if flow.trigger_event_source and _is_uuid(flow.trigger_event_source):
+        tracker = crud_tracker.get(
+            db,
+            id=uuid.UUID(str(flow.trigger_event_source)),
+            account_id=str(current_user.account_id),
+        )
+    return review_cost(
+        db,
+        account_id=current_user.account_id,
+        flow_id=flow_id,
+        tracker=tracker,
+        can_view_projects=work_selection.holds_permission(
+            db, current_user, "view_projects"
+        ),
+        days=days,
+        timezone=tz,
+    )
 
 
 @router.post(
@@ -7291,6 +7359,33 @@ def prepare_flow_update(
     )
 
 
+def _validate_updated_precheck(
+    db: Session, current_user: User, flow: models.Flow, flow_in: schemas.FlowUpdate
+) -> None:
+    """Check the same effective precondition on preview and conditional save."""
+    sent = flow_in.model_fields_set
+    if sent & {"precheck", "trigger_project_ids", "git_clone_config"} or (
+        "is_enabled" in sent and flow_in.is_enabled is True and not flow.is_enabled
+    ):
+        # The scope is the flow after the save: a sent field replaces the
+        # stored one, an omitted field keeps it.
+        _reject_invalid_precheck(
+            db,
+            account_id=current_user.account_id,
+            precheck=flow_in.precheck if "precheck" in sent else flow.precheck,
+            trigger_project_ids=(
+                flow_in.trigger_project_ids
+                if "trigger_project_ids" in sent
+                else flow.trigger_project_ids
+            ),
+            git_clone_config=(
+                flow_in.git_clone_config
+                if "git_clone_config" in sent
+                else flow.git_clone_config
+            ),
+        )
+
+
 class FlowEditPreviewRequest(BaseModel):
     """An unsaved edit, exactly as ``PUT /flows/{id}`` would receive it."""
 
@@ -7307,6 +7402,7 @@ def preview_flow_edit(
     db: Session = Depends(get_db),
     flow_id: uuid.UUID,
     body: FlowEditPreviewRequest,
+    response: Response,
     current_user: User = Depends(get_current_active_user),
     if_match: Optional[str] = Header(
         default=None, alias="If-Match", description=IF_MATCH_DESCRIPTION
@@ -7335,6 +7431,10 @@ def preview_flow_edit(
     from preloop.api.endpoints.effective_access import SampleView, _view
     from preloop.services.flow_edit_preview import review_edit
 
+    from preloop.models.crud import tool_sets
+    from preloop.services.work_selection import holds_permission
+
+    response.headers["Cache-Control"] = "private, no-store"
     ensure_permission_in_oss(db, current_user, "edit_flows")
     condition = if_match_condition(if_match)
     flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
@@ -7344,6 +7444,7 @@ def preview_flow_edit(
     draft = body.changes.model_copy(deep=True)
     # Validation only normalizes the copied input; the stored row is untouched.
     prepare_flow_update(db=db, flow=flow, flow_in=draft, current_user=current_user)
+    _validate_updated_precheck(db, current_user, flow, draft)
     # Compare what the person sent, with the values a save would store. A
     # field the normalization adds on its own (a webhook secret generated
     # for a flow that has none) is not their change.
@@ -7354,7 +7455,16 @@ def preview_flow_edit(
         if k in body.changes.model_fields_set
         or k in {"trigger_event_types", "schedule_config"}
     }
-    review = review_edit(db, account_id=current_user.account_id, flow=flow, sent=sent)
+    review = review_edit(
+        db,
+        account_id=current_user.account_id,
+        flow=flow,
+        sent=sent,
+        can_preview=tool_sets.can_manage(db, current_user)
+        and holds_permission(db, current_user, "view_policies")
+        and holds_permission(db, current_user, "view_tools"),
+        can_view_projects=holds_permission(db, current_user, "view_projects"),
+    )
     samples = [
         SampleView(
             tool_id=s.tool_id,
@@ -7421,32 +7531,12 @@ def update_flow(
     flow = crud_flow.get(
         db=db, id=flow_id, account_id=current_user.account_id, for_update=True
     )
-    if not flow:
+    if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
     require_flow_revision(condition, flow)
 
     prepare_flow_update(db=db, flow=flow, flow_in=flow_in, current_user=current_user)
-    sent = flow_in.model_fields_set
-    if sent & {"precheck", "trigger_project_ids", "git_clone_config"} or (
-        "is_enabled" in sent and flow_in.is_enabled is True and not flow.is_enabled
-    ):
-        # The scope is the flow after the save: a sent field replaces the
-        # stored one, an omitted field keeps it.
-        _reject_invalid_precheck(
-            db,
-            account_id=current_user.account_id,
-            precheck=flow_in.precheck if "precheck" in sent else flow.precheck,
-            trigger_project_ids=(
-                flow_in.trigger_project_ids
-                if "trigger_project_ids" in sent
-                else flow.trigger_project_ids
-            ),
-            git_clone_config=(
-                flow_in.git_clone_config
-                if "git_clone_config" in sent
-                else flow.git_clone_config
-            ),
-        )
+    _validate_updated_precheck(db, current_user, flow, flow_in)
     existing_secret = (flow.webhook_config or {}).get("webhook_secret")
     old_enabled = flow.is_enabled
     from preloop.services.flow_result_schema import ResultSchemaError
@@ -7614,6 +7704,9 @@ def delete_flow(
                 f"(belongs to {flow_any.account_id}, is_preset={flow_any.is_preset})"
             )
             raise HTTPException(status_code=404, detail="Flow not found")
+
+    if not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
+        raise HTTPException(404, "Flow not found")
 
     from preloop.services.flow_deletion import (
         FlowDeleteRefusedError,

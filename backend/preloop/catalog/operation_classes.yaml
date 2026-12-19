@@ -122,10 +122,16 @@
   update_gateway_identity_provider_api_v1_account_gateway_identity_providers__provider_id__patch
 - H POST /api/v1/account/gateway-identity-providers/{provider_id}/test
   test_gateway_identity_provider_api_v1_account_gateway_identity_providers__provider_id__test_post
+- R GET /api/v1/account/gateway-usage/coverage
+  get_account_gateway_coverage_api_v1_account_gateway_usage_coverage_get
 - R GET /api/v1/account/gateway-usage/export
   export_account_gateway_usage_api_v1_account_gateway_usage_export_get
 - R GET /api/v1/account/gateway-usage/rate-limits
   get_account_rate_limit_report_api_v1_account_gateway_usage_rate_limits_get
+- R GET /api/v1/account/gateway-usage/requests
+  list_account_gateway_requests_api_v1_account_gateway_usage_requests_get
+- R GET /api/v1/account/gateway-usage/requests/count
+  count_account_gateway_requests_api_v1_account_gateway_usage_requests_count_get
 - R GET /api/v1/account/gateway-usage/search
   search_account_gateway_usage_api_v1_account_gateway_usage_search_get
 - R GET /api/v1/account/gateway-usage/summary
@@ -242,6 +248,8 @@
   create_account_managed_agent_credential_api_v1_agents__agent_id__credentials_post
 - P DELETE /api/v1/agents/{agent_id}/credentials/{credential_id}
   revoke_account_managed_agent_credential_api_v1_agents__agent_id__credentials__credential_id__delete
+- H GET /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use
+  get_managed_agent_credential_first_use_api_v1_agents__agent_id__credentials__credential_id__first_use_get
 - P POST /api/v1/agents/{agent_id}/desktop-views
   create_agent_desktop_view_api_v1_agents__agent_id__desktop_views_post
 - P DELETE /api/v1/agents/{agent_id}/desktop-views/{view_id}
@@ -702,6 +710,16 @@
   submit_account_runtime_session_optimization_job_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_jobs_post
 - R GET /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/jobs/{job_id}
   get_account_runtime_session_optimization_job_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_jobs__job_id__get
+- P POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/confirm
+  confirm_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_confirm_post
+- W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/generate
+  generate_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_generate_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/history
+  selection_history_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_history_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/preview
+  preview_selection_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_preview_post
+- R POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/optimizations/scope
+  optimization_scope_api_v1_billing_cost_runtime_sessions__runtime_session_id__optimizations_scope_post
 - W POST /api/v1/billing/cost/runtime-sessions/{runtime_session_id}/replay
   replay_account_runtime_session_api_v1_billing_cost_runtime_sessions__runtime_session_id__replay_post
 - R GET /api/v1/billing/cost/runtime-sessions/example/optimization
@@ -1062,6 +1080,8 @@
   start_conversation_api_v1_flows__flow_id__conversations_post
 - W POST /api/v1/flows/{flow_id}/dismiss-preset-update
   dismiss_preset_update_api_v1_flows__flow_id__dismiss_preset_update_post
+- R POST /api/v1/flows/{flow_id}/edit-preview
+  preview_flow_edit_api_v1_flows__flow_id__edit_preview_post
 - R GET /api/v1/flows/{flow_id}/gateway-usage/summary
   get_flow_gateway_usage_summary_api_v1_flows__flow_id__gateway_usage_summary_get
 - R POST /api/v1/flows/{flow_id}/precheck/evaluate
@@ -1158,6 +1178,16 @@
   preview_flow_schedule_api_v1_flows_schedule_preview_post
 - R GET /api/v1/flows/summary
   read_flow_summaries_api_v1_flows_summary_get
+- R GET /api/v1/flows/count
+  read_flow_count_api_v1_flows_count_get
+- R GET /api/v1/flows/groups
+  read_flow_groups_api_v1_flows_groups_get
+- R GET /api/v1/flows/groups/{by}/{key}/flows
+  read_flow_group_members_api_v1_flows_groups__by___key__flows_get
+- P POST /api/v1/flows/{flow_id}/restore
+  restore_flow_api_v1_flows__flow_id__restore_post
+- P POST /api/v1/flows/{flow_id}/retire
+  retire_flow_api_v1_flows__flow_id__retire_post
 - R GET /api/v1/guide/me
   read_guide_preference_api_v1_guide_me_get
 - W PATCH /api/v1/guide/me
@@ -1174,6 +1204,8 @@
   resend_invitation_api_v1_invitations__invitation_id__resend_post
 - P POST /api/v1/invitations/accept
   accept_invitation_api_v1_invitations_accept_post
+- H POST /api/v1/invitations/accept/existing
+  join_with_existing_account_api_v1_invitations_accept_existing_post
 - H POST /api/v1/invitations/accept/sso
   accept_sso_invitation_api_v1_invitations_accept_sso_post
 - R GET /api/v1/invitations/public/{token}
@@ -1230,6 +1262,8 @@
   create_mcp_oauth_authorize_token_api_v1_mcp_servers__server_id__oauth_authorize_token_post
 - P POST /api/v1/mcp-servers/{server_id}/oauth/disconnect
   disconnect_mcp_oauth_api_v1_mcp_servers__server_id__oauth_disconnect_post
+- H PUT /api/v1/mcp-servers/{server_id}/reviewed
+  update_reviewed_mcp_server_api_v1_mcp_servers__server_id__reviewed_put
 - P POST /api/v1/mcp-servers/{server_id}/rule-suggestions
   suggest_mcp_server_rules_api_v1_mcp_servers__server_id__rule_suggestions_post
 - P POST /api/v1/mcp-servers/{server_id}/rule-suggestions/save
@@ -1322,12 +1356,20 @@
   person_api_v1_person_access__member_id__get
 - R GET /api/v1/person-access/{member_id}/activity
   activity_api_v1_person_access__member_id__activity_get
+- R GET /api/v1/policies/access-directory
+  access_directory_api_v1_policies_access_directory_get
+- R POST /api/v1/policies/access-preview
+  preview_access_rule_api_v1_policies_access_preview_post
+- P POST /api/v1/policies/apply-reviewed
+  apply_reviewed_api_v1_policies_apply_reviewed_post
 - P POST /api/v1/policies/classifiers/{name}/test
   test_policy_classifier_api_v1_policies_classifiers__name__test_post
 - P POST /api/v1/policies/classifiers/eval/report
   classifier_eval_report_api_v1_policies_classifiers_eval_report_post
 - R GET /api/v1/policies/classifiers/status
   get_classifier_status_api_v1_policies_classifiers_status_get
+- R GET /api/v1/policies/current
+  current_file_api_v1_policies_current_get
 - R POST /api/v1/policies/diff
   diff_policy_api_v1_policies_diff_post
 - R POST /api/v1/policies/evaluate
@@ -1338,6 +1380,8 @@
   generate_policy_api_v1_policies_generate_post
 - P POST /api/v1/policies/generate-from-audit
   generate_policy_from_audit_api_v1_policies_generate_from_audit_post
+- R GET /api/v1/policies/history
+  history_directory_api_v1_policies_history_get
 - R GET /api/v1/policies/model-io-rules
   list_model_io_rules_api_v1_policies_model_io_rules_get
 - P POST /api/v1/policies/model-io-rules
@@ -1352,10 +1396,24 @@
   get_policy_blocks_api_v1_policies_notices_blocks_get
 - R GET /api/v1/policies/notices/summary
   get_policy_notice_summary_api_v1_policies_notices_summary_get
+- H GET /api/v1/policies/proposals
+  pending_api_v1_policies_proposals_get
+- H POST /api/v1/policies/proposals
+  propose_api_v1_policies_proposals_post
+- H POST /api/v1/policies/proposals/{pid}/apply
+  apply_api_v1_policies_proposals__pid__apply_post
+- H POST /api/v1/policies/proposals/{pid}/decline
+  decline_api_v1_policies_proposals__pid__decline_post
+- P POST /api/v1/policies/prune-plan
+  preview_pruning_api_v1_policies_prune_plan_post
+- R POST /api/v1/policies/review
+  review_policy_api_v1_policies_review_post
 - R GET /api/v1/policies/schema
   get_policy_schema_api_v1_policies_schema_get
 - P POST /api/v1/policies/sensitive-data/apply-to-stored
   sensitive_data_apply_to_stored_api_v1_policies_sensitive_data_apply_to_stored_post
+- R GET /api/v1/policies/sensitive-data/directory
+  data_directory_api_v1_policies_sensitive_data_directory_get
 - R POST /api/v1/policies/sensitive-data/hash-check
   sensitive_data_hash_check_api_v1_policies_sensitive_data_hash_check_post
 - R POST /api/v1/policies/sensitive-data/test
@@ -1490,6 +1548,24 @@
   runner_fleet_summary_api_v1_runners_fleet_summary_get
 - P POST /api/v1/runners/register
   register_runner_api_v1_runners_register_post
+- R GET /api/v1/runners/count
+  read_runner_count_api_v1_runners_count_get
+- R GET /api/v1/runners/groups
+  read_runner_groups_api_v1_runners_groups_get
+- R GET /api/v1/runners/groups/{by}/{key}/runners
+  read_runner_group_members_api_v1_runners_groups__by___key__runners_get
+- R GET /api/v1/runners/{runner_id}/impact
+  read_runner_impact_api_v1_runners__runner_id__impact_get
+- P POST /api/v1/runners/{runner_id}/retire
+  retire_runner_api_v1_runners__runner_id__retire_post
+- R GET /api/v1/runs/count
+  read_run_count_api_v1_runs_count_get
+- R GET /api/v1/runs/groups
+  read_run_groups_api_v1_runs_groups_get
+- R GET /api/v1/runs/groups/{by}/{key}/count
+  read_run_group_count_api_v1_runs_groups__by___key__count_get
+- R GET /api/v1/runs/groups/{by}/{key}/runs
+  read_run_group_members_api_v1_runs_groups__by___key__runs_get
 - R GET /api/v1/runtime-sessions
   list_account_runtime_sessions_api_v1_runtime_sessions_get
 - R POST /api/v1/runtime-sessions
@@ -1674,6 +1750,8 @@
   projection_api_v1_tool_sets_projection_post
 - R POST /api/v1/tool-sets/review
   review_api_v1_tool_sets_review_post
+- R GET /api/v1/tool-sets/mine
+  member_access_api_v1_tool_sets_mine_get
 - R GET /api/v1/tool-sets/selection/{set_id}
   selection_api_v1_tool_sets_selection__set_id__get
 - R GET /api/v1/tool-sets/callers
@@ -1696,6 +1774,8 @@
   list_recent_tool_calls_api_v1_tools_recent_calls_get
 - R GET /api/v1/tools/registry
   list_registry_api_v1_tools_registry_get
+- R GET /api/v1/tools/registry/directory
+  registry_directory_api_v1_tools_registry_directory_get
 - H POST /api/v1/tools/registry/{entry_id}/decision
   decide_registry_api_v1_tools_registry__entry_id__decision_post
 - R GET /api/v1/tools/rules
@@ -1742,14 +1822,24 @@
   set_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__put
 - P POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/authorize-token
   authorize_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__authorize_token_post
+- H POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/confirm
+  confirm_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__confirm_post
+- H PUT /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed
+  set_reviewed_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_put
+- H POST /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed/authorize-token
+  authorize_reviewed_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_authorize_token_post
 - P POST /api/v1/upstream-connections/{server_id}/authorize-token
   authorize_member_api_v1_upstream_connections__server_id__authorize_token_post
 - P POST /api/v1/upstream-connections/{server_id}/consent/{assignment_id}
   record_consent_api_v1_upstream_connections__server_id__consent__assignment_id__post
+- H GET /api/v1/upstream-connections/{server_id}/machines
+  list_machines_api_v1_upstream_connections__server_id__machines_get
 - R GET /api/v1/upstream-connections/{server_id}/members
   list_members_api_v1_upstream_connections__server_id__members_get
 - P DELETE /api/v1/upstream-connections/{server_id}/members/{user_id}
   revoke_member_api_v1_upstream_connections__server_id__members__user_id__delete
+- H GET /api/v1/upstream-connections/{server_id}/mode-change
+  preview_mode_change_api_v1_upstream_connections__server_id__mode_change_get
 - P POST /api/v1/upstream-connections/{server_id}/shared-authorize-token
   authorize_shared_api_v1_upstream_connections__server_id__shared_authorize_token_post
 - P PUT /api/v1/upstream-connections/{server_id}/token
@@ -1860,6 +1950,8 @@
   change_step_api_v1_console_plan_steps__key__patch
 - R GET /api/v1/console/plan/people
   find_people_api_v1_console_plan_people_get
+- R GET /api/v1/console/plan/targets/{choice}
+  find_targets_api_v1_console_plan_targets__choice__get
 - R POST /api/v1/console/search
   search_names_api_v1_console_search_post
 - R POST /api/v1/ai-models/catalog-price
@@ -1888,6 +1980,64 @@
   count_worker_results_api_v1_runtime_sessions_workers_results_counts_get
 - R GET /api/v1/runtime-sessions/workers/spawns/{spawn_id}
   read_worker_spawn_api_v1_runtime_sessions_workers_spawns__spawn_id__get
+- R GET /api/v1/agents/{agent_id}/control/receipts/{client_request_id}
+  get_control_receipt_api_v1_agents__agent_id__control_receipts__client_request_id__get
+- P POST /api/v1/budget/policies/{policy_id}/delivery
+  send_budget_test_api_v1_budget_policies__policy_id__delivery_post
+- R GET /api/v1/budget/count
+  count_budgets_api_v1_budget_count_get
+- R GET /api/v1/budget/page
+  page_budgets_api_v1_budget_page_get
+- R GET /api/v1/budget/subjects
+  list_subjects_api_v1_budget_subjects_get
+- P POST /api/v1/budget/review
+  review_budget_api_v1_budget_review_post
+- P POST /api/v1/compliance-checks
+  run_check_api_v1_compliance_checks_post
+- P POST /api/v1/delivery-reports/schedules
+  schedule_report_api_v1_delivery_reports_schedules_post
+- P POST /api/v1/weekly-findings/{finding_id}/decisions
+  decide_finding_api_v1_weekly_findings__finding_id__decisions_post
+- R GET /api/v1/compliance-checks
+  current_check_api_v1_compliance_checks_get
+- R GET /api/v1/compliance-checks/{check}/export
+  export_check_api_v1_compliance_checks__check__export_get
+- R GET /api/v1/delivery-reports/schedules
+  schedule_status_api_v1_delivery_reports_schedules_get
+- R GET /api/v1/delivery-reports/{execution_id}/summary
+  week_summary_api_v1_delivery_reports__execution_id__summary_get
+- R GET /api/v1/weekly-findings/owners
+  finding_owners_api_v1_weekly_findings_owners_get
+- R GET /api/v1/weekly-findings/{finding_id}
+  finding_detail_api_v1_weekly_findings__finding_id__get
+- R POST /api/v1/compliance-checks/count
+  control_count_api_v1_compliance_checks_count_post
+- R POST /api/v1/compliance-checks/page
+  control_page_api_v1_compliance_checks_page_post
+- R POST /api/v1/delivery-reports/count
+  week_count_api_v1_delivery_reports_count_post
+- R POST /api/v1/delivery-reports/page
+  week_page_api_v1_delivery_reports_page_post
+- R POST /api/v1/delivery-reports/{execution_id}/work/count
+  work_count_api_v1_delivery_reports__execution_id__work_count_post
+- R POST /api/v1/delivery-reports/{execution_id}/work/page
+  work_page_api_v1_delivery_reports__execution_id__work_page_post
+- R POST /api/v1/weekly-findings/count
+  count_findings_api_v1_weekly_findings_count_post
+- R POST /api/v1/weekly-findings/page
+  findings_api_v1_weekly_findings_page_post
+- R GET /api/v1/runtime-sessions/search/saved/preview/members
+  session_view_preview_members_api_v1_runtime_sessions_search_saved_preview_members_get
+- R POST /api/v1/runtime-sessions/search/saved/preview
+  preview_session_view_api_v1_runtime_sessions_search_saved_preview_post
+- R GET /api/v1/console/map
+  read_map_api_v1_console_map_get
+- R GET /api/v1/console/map/kinds/{kind}
+  read_map_kind_api_v1_console_map_kinds__kind__get
+- R GET /api/v1/console/map/edges
+  read_map_edges_api_v1_console_map_edges_get
+- R GET /api/v1/console/map/nodes/{node}
+  read_map_node_api_v1_console_map_nodes__node__get
 - H GET /api/v1/console/rules/index
   rule_index_api_v1_console_rules_index_get
 - H GET /api/v1/console/rules/directory

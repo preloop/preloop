@@ -1,4 +1,3 @@
-import { isNewConsole } from '../../utils/console-preferences';
 import { pinControl, readPinOptions } from '../../components/pin-view';
 import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
 import { claimedBadge } from '../../utils/claimed-identity';

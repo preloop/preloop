@@ -269,6 +269,34 @@ describe('Reviewed console rules', () => {
     );
     return node.shadowRoot!;
   }
+  it('opens the exact policy review in Rules and drops it on scope loss', async () => {
+    history.replaceState(null, '', '/console/policies?proposal=example');
+    const page = await fixture(html`<policies-view></policies-view>`);
+    const rules = page.shadowRoot!.querySelector('rule-directory')!;
+    await rules.updateComplete;
+    const proposals = () => rules.shadowRoot!.querySelector('policy-proposals');
+    expect(proposals()).to.exist;
+    const reads = requests.filter((u) =>
+      u.pathname.endsWith('/policies/proposals')
+    );
+    expect(reads.map((u) => u.searchParams.get('proposal'))).to.eql([
+      'example',
+    ]);
+    expect(writes).to.be.empty;
+    session.cache.dispose();
+    await rules.updateComplete;
+    expect(proposals()).to.equal(null);
+  });
+
+  it('keeps the policy queue private from rule viewers', async () => {
+    session.permissions = ['view_tools', 'view_policies'];
+    const root = await mount();
+    expect(root.querySelector('policy-proposals')).to.equal(null);
+    expect(
+      requests.some((u) => u.pathname.endsWith('/policies/proposals'))
+    ).to.equal(false);
+  });
+
   async function editor(path = 'one'): Promise<ShadowRoot> {
     const node = await fixture<WriteRule>(
       html`<write-rule

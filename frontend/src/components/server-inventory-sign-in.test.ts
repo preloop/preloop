@@ -12,7 +12,7 @@ import {
 } from '../utils/console-preferences';
 import '../views/authed/tools-view';
 import type { ToolsView } from '../views/authed/tools-view';
-import { SETUP_RESUME } from './connection-setup-page';
+import { rememberSetup, SETUP_RESUME } from './connection-setup-page';
 
 const original = location.href;
 const setup = '/console/tools?setup=mcp&setup_service=documents';
@@ -41,6 +41,9 @@ describe('Provider sign-in in the server inventory', () => {
   let lastError: string;
   let requests: string[];
   let denied: boolean;
+  let countFailed: boolean;
+  let self: string | null;
+  let discovery: string;
   const host = (): ShadowRoot =>
     view.shadowRoot!.querySelector('server-inventory')!.shadowRoot!;
   const list = (): ShadowRoot =>
@@ -86,7 +89,9 @@ describe('Provider sign-in in the server inventory', () => {
     tools = [];
     canManage = true;
     lastError = diagnostic;
-    denied = false;
+    denied = countFailed = false;
+    self = 'disconnected';
+    discovery = 'connected';
     requests = [];
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(
@@ -102,7 +107,41 @@ describe('Provider sign-in in the server inventory', () => {
         (url.protocol !== 'data:' && path !== '/console/me')
       )
         requests.push(method + ' ' + path);
+      if (method !== 'GET') throw new Error('Unexpected write');
+      if (path === '/mcp-servers/documents/catalog-entry')
+        return Response.json({
+          url: 'https://example.com/mcp',
+          bearer_auth_note: 'API key',
+          starter_rules: [],
+        });
+      if (path === '/mcp-servers/documents')
+        return Response.json({
+          ...servers[0],
+          url: 'https://example.com/mcp',
+          connection_state: discovery,
+          member_connection_state: self,
+        });
+      if (path === '/upstream-connections') {
+        if (p.get('server_id') !== 'documents')
+          throw new Error('Unexpected member lookup');
+        return Response.json(
+          self
+            ? [
+                {
+                  server_id: 'documents',
+                  name: 'Documents',
+                  auth_type: 'oauth',
+                  state: self,
+                  can_administer: false,
+                  assignments: [],
+                },
+              ]
+            : []
+        );
+      }
       if (path === '/mcp-servers/inventory') {
+        if (countFailed && p.has('count'))
+          return Response.json({}, { status: 503 });
         if (denied) return Response.json({}, { status: 403 });
         const items = p.has('tools') ? tools : servers;
         return Response.json(
@@ -713,13 +752,19 @@ describe('Provider sign-in in the server inventory', () => {
     await detail();
     await waitUntil(() => !!list().querySelector('[data-id="route"]'));
     expect(host().querySelector('time')?.dateTime).to.equal(lastScan);
-    expect(host().textContent).to.contain('Sign in to make calls');
+    expect(host().textContent).to.contain('Not connected');
     expect(retry(host())).to.exist;
     servers = [{ ...server, status: 'active', sign_in_issue: null }];
     await detail();
-    await waitUntil(() => !retry(host()));
-    expect(host().querySelector('.state')!.textContent).to.contain('Connected');
-    expect(host().textContent).to.contain('Sign in to make calls');
+    await waitUntil(
+      () =>
+        !retry(host()) &&
+        host().querySelector('.state')?.textContent?.includes('Server · Active')
+    );
+    expect(host().querySelector('.state')!.textContent).to.contain(
+      'Server · Active'
+    );
+    expect(host().textContent).to.contain('Not connected');
     expect(list().querySelector('[data-id="route"]')).to.exist;
   });
 
@@ -735,7 +780,7 @@ describe('Provider sign-in in the server inventory', () => {
     canManage = undefined;
     await detail();
     expect(host().textContent).to.contain('Dynamic registration (DCR).');
-    expect(host().textContent).to.contain('Signed in');
+    expect(host().textContent).to.contain('Connected');
     expect(retry(host())).to.be.null;
     canManage = true;
     await detail();
@@ -802,7 +847,7 @@ describe('Provider sign-in in the server inventory', () => {
   });
 
   it('returns to the same setup service with safe diagnostics and no automatic authorization', async () => {
-    sessionStorage.setItem(SETUP_RESUME, 'discovery:documents');
+    rememberSetup('discovery:documents', session);
     await open(
       '/console/tools#setup_mcp=error&server=documents&reason=Untrusted'
     );

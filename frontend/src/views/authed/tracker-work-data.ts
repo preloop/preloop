@@ -227,6 +227,13 @@ export function callerPath(value: string | null): string {
     'status',
     'source',
   ]);
+  if (
+    url.pathname === '/console/flows/new' &&
+    url.searchParams.get('setup') === 'reviews'
+  ) {
+    url.searchParams.set('setup', 'reviews');
+    keep.add('setup');
+  }
   for (const key of [...url.searchParams.keys()])
     if (
       !keep.has(key) &&

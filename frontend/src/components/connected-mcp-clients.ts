@@ -150,7 +150,15 @@ export class ConnectedMcpClients extends LitElement {
 
   private renderInherited(client: ConnectedMcpClient) {
     const inherited = client.inherited_tool_sets ?? [];
-    if (client.tool_set_id || !inherited.length) return nothing;
+    if (!inherited.length) return nothing;
+    if (!this.newConsole)
+      return inherited.map(
+        (set) =>
+          html`<div>
+            ${set.source === 'team' ? 'Team ' + set.label : 'Member'} ·
+            ${set.name}
+          </div>`
+      );
     return html`<span class="inherited"
       >Inherits
       ${inherited
@@ -262,6 +270,7 @@ export class ConnectedMcpClients extends LitElement {
                         </th>
                         <td data-label="Signed in as">${client.user_name}</td>
                         <td class="binding">
+                          ${client.tool_set_id ? html`<div>Client · ${this.sets?.find((s) => s.id === client.tool_set_id)?.name ?? client.tool_set_name ?? 'Assigned set'}</div>` : nothing}
                           <tool-set-binding
                             .emptyLabel=${client.inherited_tool_sets?.length ? 'Use inherited sets' : 'No direct assignment'}
                             .sets=${this.sets}
@@ -272,7 +281,7 @@ export class ConnectedMcpClients extends LitElement {
                               this.requestUpdate();
                             }}
                           ></tool-set-binding>
-                          ${this.newConsole ? this.renderInherited(client) : nothing}
+                          ${this.renderInherited(client)}
                         </td>
                         <td data-label="First use">
                           ${client.first_use ? new Date(client.first_use).toLocaleString() : 'Unobserved'}

@@ -3,14 +3,12 @@
 from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_account
 from preloop.models.crud import extension_policy_delivery as deliveries
 from preloop.models.crud import extension_receipt as receipts
-from preloop.models.models.user import User
 
 URL = "/api/v1/agents/extension-policy/claude_code"
 DEVICE = "d" * 64
@@ -31,13 +29,8 @@ def _report(state: str = "delivered", **extra: object) -> dict[str, object]:
     return {**body, **extra}
 
 
-def _count(db: Session) -> int:
-    """Count every stored receipt."""
-    return int(db.scalar(select(func.count(models.ExtensionReceipt.id))) or 0)
-
-
 def test_manual_report_is_kept_as_a_manual_receipt(
-    client: TestClient, db_session: Session, test_user: User
+    client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """An administrator's report is labelled manual, never as the device's own."""
     saved = client.post(URL + "/deliveries", json=_report())
@@ -47,13 +40,23 @@ def test_manual_report_is_kept_as_a_manual_receipt(
     [item] = page["items"]
     assert item["source"] == "manual"
     assert item["result"] == "delivered"
-    row = db_session.get(models.ExtensionReceipt, item["id"])
+    [row] = receipts.page(
+        db_session, account_id=test_user.account_id, agent_kind="claude_code"
+    )
+    assert str(row.id) == item["id"]
     assert row is not None and row.reported_by_user_id == test_user.id
     assert row.runner_id is None
+    snapshot = deliveries.latest(
+        db_session,
+        account_id=test_user.account_id,
+        agent_kind="claude_code",
+        workstation_fingerprint=DEVICE,
+    )
+    assert snapshot is not None and snapshot.receipt_id == row.id
 
 
 def test_out_of_order_receipts_keep_history_and_newest_snapshot(
-    client: TestClient, db_session: Session, test_user: User
+    client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """A delayed older reply is stored but cannot replace a newer result."""
     now = datetime.now(UTC)
@@ -78,7 +81,7 @@ def test_out_of_order_receipts_keep_history_and_newest_snapshot(
 
 
 def test_future_device_clock_is_clamped_to_receipt_time(
-    client: TestClient, db_session: Session, test_user: User
+    client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """A device clock ahead of the server cannot pin the snapshot forever."""
     ahead = (datetime.now(UTC) + timedelta(days=30)).isoformat()
@@ -105,20 +108,25 @@ def test_future_device_clock_is_clamped_to_receipt_time(
 
 
 def test_fetching_the_overlay_is_never_a_receipt(
-    client: TestClient, db_session: Session, test_user: User
+    client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """Reading the settings a device should hold records nothing about it."""
     for platform in ("linux", "darwin", "windows"):
         assert (
             client.get(URL + f"/device-overlay?platform={platform}").status_code == 200
         )
-    assert _count(db_session) == 0
+    assert (
+        receipts.count(
+            db_session, account_id=test_user.account_id, agent_kind="claude_code"
+        )
+        == 0
+    )
     page = client.get(URL + "/receipts").json()
     assert (page["total"], page["items"]) == (0, [])
 
 
 def test_receipts_page_by_cursor_with_independent_total(
-    client: TestClient, test_user: User
+    client: TestClient, test_user: models.User
 ) -> None:
     """Totals do not depend on loaded rows and the cursor never repeats a row."""
     base = datetime.now(UTC) - timedelta(hours=1)
@@ -152,7 +160,7 @@ def test_receipts_page_by_cursor_with_independent_total(
 
 
 def test_receipts_are_scoped_to_the_reader_account(
-    client: TestClient, db_session: Session, test_user: User
+    client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """Another account's receipt for the same fingerprint is never visible."""
     other = crud_account.create(
@@ -183,3 +191,37 @@ def test_receipts_are_scoped_to_the_reader_account(
         )
         is None
     )
+
+
+def test_delayed_first_receipt_preserves_pre_upgrade_snapshot(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An old observation must not supersede a snapshot from an earlier writer."""
+    deliveries.record(
+        db_session,
+        account_id=test_user.account_id,
+        agent_kind="claude_code",
+        workstation_fingerprint=DEVICE,
+        platform="linux",
+        state="not_delivered",
+        policy_revision_hash=None,
+        reason="unavailable",
+        target_path=None,
+    )
+    db_session.commit()
+    observed = datetime.now(UTC) - timedelta(hours=2)
+    result = client.post(
+        URL + "/deliveries", json=_report(observed_at=observed.isoformat())
+    )
+    assert result.status_code == 200
+    assert result.json()["state"] == "not_delivered"
+    assert client.get(URL + "/receipts").json()["total"] == 1
+
+
+def test_observation_requires_an_offset(client: TestClient) -> None:
+    """Time zone ambiguity must be rejected before comparing observation times."""
+    result = client.post(
+        URL + "/deliveries", json=_report(observed_at="2026-01-03T00:00:00")
+    )
+    assert result.status_code == 422
+    assert client.get(URL + "/receipts").json()["total"] == 0

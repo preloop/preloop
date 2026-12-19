@@ -48,6 +48,13 @@ export class WorkSelection {
   group?: SelectionGroup;
   matched = 0;
   filtersKey = '';
+  private revision = 0;
+
+  /** Detect edits to selected rows and exclusions while a review is open. */
+  track(): () => boolean {
+    const revision = this.revision;
+    return () => revision === this.revision && !this.empty;
+  }
 
   get size(): number {
     if (this.mode === 'all')
@@ -62,6 +69,7 @@ export class WorkSelection {
   }
 
   clear(): void {
+    this.revision++;
     this.mode = 'ids';
     this.ids.clear();
     this.excluded.clear();
@@ -103,6 +111,7 @@ export class WorkSelection {
 
   toggle(id: string, name: string, groupKey: string, filtersKey: string): void {
     if (!this.canToggle(groupKey)) return;
+    this.revision++;
     if (this.mode === 'ids') {
       if (!this.ids.size) this.filtersKey = filtersKey;
       if (this.ids.has(id)) this.ids.delete(id);

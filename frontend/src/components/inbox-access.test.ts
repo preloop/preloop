@@ -126,7 +126,6 @@ describe('inbox-needs-you on Home', () => {
     delay = undefined;
     localStorage.setItem('accessToken', 'test-only');
     sinon.stub(window, 'fetch').callsFake(async (input) => {
-      await delay;
       const url = String(input);
       if (!url.includes('/console/inbox/count')) await delay;
       if (url.includes('/console/inbox/count'))
@@ -376,38 +375,4 @@ describe('inbox-needs-you on Home', () => {
       expect(el.offsetHeight).to.equal(reserved);
       expect(root.querySelector('.count')!.textContent).to.contain('3 of 41');
     });
-    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
-      if (String(input).includes('/inbox/count'))
-        return json({
-          waiting: 41,
-          by_kind: { limits: 41 },
-          decided: 0,
-          mine: 0,
-        });
-      await pending;
-      return json({
-        items: [1, 2, 3].map((i) => ({
-          ...approval(i),
-          kind: 'limits',
-          title: 'Example model needs a price',
-          detail: 'Review unpriced requests',
-          evidence: { price_gap: true, requests: 34 },
-        })),
-        next_cursor: null,
-      });
-    });
-    const el = await fixture<InboxNeedsYou>(
-      html`<inbox-needs-you style="width: 760px"></inbox-needs-you>`
-    );
-    const root = el.shadowRoot!;
-    await waitUntil(
-      () => root.querySelectorAll('.reserved article.notice').length === 3
-    );
-    const reserved = el.offsetHeight;
-    finish();
-    await waitUntil(() => root.querySelector('.count'));
-    expect(reserved).to.be.at.most(180);
-    expect(el.offsetHeight).to.equal(reserved);
-    expect(root.querySelector('.count')!.textContent).to.contain('3 of 41');
-  });
 });

@@ -1,3 +1,4 @@
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
@@ -5,6 +6,7 @@ import {
   getUserProfile,
   invalidateApiCaches,
   invalidateUserProfileCache,
+  type UserProfile,
   onUserProfileRead,
 } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -13,9 +15,17 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
+  writeConsoleSnapshot,
 } from '../../utils/console-snapshot';
-import { FlowsView } from './flows-view';
+import {
+  getConsolePreferences,
+  isNewConsole,
+  resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
+} from '../../utils/console-preferences';
+import { FlowsView, sortFlowListRows } from './flows-view';
 
+type Frame = 'Classic' | 'unset' | 'off' | 'New';
 const granted = ['view_flows', 'view_cost'];
 const viewer = ['view_flows'];
 const usage = { total_tokens: 321, prompt_tokens: 300, completion_tokens: 21 };
@@ -30,26 +40,35 @@ function summary(stats: object) {
   };
 }
 
-function reply(data: unknown, status = 200): Response {
+function reply(data: unknown, status = 200, total = 1): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'X-Total-Count': '1', 'Content-Type': 'application/json' },
+    headers: {
+      'X-Total-Count': String(total),
+      'Content-Type': 'application/json',
+    },
   });
 }
 
 describe('Flow list usage', () => {
   let stop: (() => void) | undefined;
   let original: string;
-  let permissions: string[] | null | undefined;
+  let permissions: string[] | null;
   let page: (url: URL) => Promise<Response>;
   let reads: string[][];
+  let choice: boolean | null | undefined;
+  let active: Response | undefined;
+  let total: number;
 
   beforeEach(() => {
     original = location.href;
     localStorage.setItem('accessToken', 'test-only');
     localStorage.setItem('preloop.flows.view_mode', 'list');
+    localStorage.setItem('preloop.console.flows.group', 'none');
     permissions = granted;
     reads = [];
+    active = undefined;
+    total = 1;
     page = async () =>
       reply([
         summary({
@@ -62,8 +81,15 @@ describe('Flow list usage', () => {
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       expect(init?.method || 'GET').to.equal('GET');
       const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/me'))
+        return choice === undefined
+          ? reply({}, 404)
+          : reply({ new_console: choice, revision: '1', scope: 'example' });
       if (url.pathname.endsWith('/auth/users/me'))
         return reply({ id: 'member', account_id: 'account', permissions });
+      if (url.pathname.endsWith('/flows/executions') && active)
+        return active.clone();
+      if (url.searchParams.get('limit') === '0') return reply([], 200, total);
       if (url.pathname.endsWith('/flows/summary')) {
         reads.push(url.searchParams.getAll('sort'));
         return page(url);
@@ -78,37 +104,196 @@ describe('Flow list usage', () => {
     stop = undefined;
     setConsoleSession(null);
     setConsoleReader(null);
+    resetConsolePreferencesForTest();
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
   });
 
-  function session(): void {
-    const cache = new ConsoleReadCache({
-      account: 'account',
-      person: 'member',
-      effectivePerson: 'member',
-      scope: 'example',
-      accessRevision: String(permissions),
-    });
-    setConsoleSession({
-      enabled: true,
-      cache,
-      permissions: permissions ?? null,
-    });
-  }
-
-  async function mount(paged: boolean): Promise<FlowsView> {
-    setConsoleReader(await getUserProfile());
-    if (paged) {
-      session();
-      stop = onUserProfileRead(session);
+  async function mount(frame: Frame): Promise<FlowsView> {
+    // The shell publishes a scoped cache only when preferences are available.
+    choice = { Classic: undefined, unset: null, off: false, New: true }[frame];
+    await setConsoleFramesAvailable(true);
+    const { scope } = getConsolePreferences();
+    expect(!!scope).to.equal(frame !== 'Classic');
+    expect(isNewConsole()).to.equal(frame === 'New');
+    let view: FlowsView | undefined;
+    function accept(profile: UserProfile): void {
+      setConsoleReader(profile);
+      if (scope) {
+        const cache = new ConsoleReadCache({
+          account: profile.account_id,
+          person: profile.id,
+          effectivePerson: profile.id,
+          scope,
+          accessRevision: String(profile.permissions),
+        });
+        setConsoleSession({
+          enabled: isNewConsole(),
+          cache,
+          permissions: profile.permissions ?? null,
+        });
+        view?.requestUpdate();
+      }
     }
-    return fixture<FlowsView>(html`<flows-view></flows-view>`);
+    accept(await getUserProfile());
+    stop = onUserProfileRead(accept);
+    view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    return view;
   }
 
-  for (const paged of [false, true]) {
-    const frame = paged ? 'paged' : 'Classic';
+  for (const frame of ['Classic', 'New'] as const) {
+    it(`${frame} clears an independently refused in-flight link`, async () => {
+      await loadShoelaceTokens();
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 1);
+      await nextFrame();
+      active = reply([
+        {
+          id: 'active-run',
+          flow_id: 'flow-1',
+          start_time: new Date().toISOString(),
+          flow_name: 'Example',
+          status: 'RUNNING',
+        },
+      ]);
+      await view.refreshExecutions();
+      const link = () =>
+        view.shadowRoot!.querySelector('a[href*="active-run"]');
+      await waitUntil(() => !!link());
+      await nextFrame();
+      active = reply({}, 503);
+      await view.refreshExecutions();
+      await view.updateComplete;
+      expect(link()).to.exist;
+      active = reply({}, 403);
+      await view.refreshExecutions();
+      await view.updateComplete;
+      expect(!!link()).to.be.false;
+      expect(view.rows[0].name).to.equal('Example');
+    });
+
+    it(`${frame} ignores stale samples when the summary withholds history`, async () => {
+      total = 2;
+      page = async () =>
+        reply(
+          [
+            {
+              ...summary({}),
+              execution_stats: null,
+              trigger_event_source: null,
+            },
+            {
+              ...summary({ runs: 0, failed: 0, total_execs: 0 }),
+              id: 'flow-2',
+              name: 'Idle',
+            },
+          ],
+          200,
+          total
+        );
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 2);
+      view['executions'] = [
+        {
+          id: 'old-run',
+          flow_id: 'flow-1',
+          start_time: new Date().toISOString(),
+          status: 'FAILED',
+        },
+      ];
+      view['activeExecutions'] = [
+        {
+          id: 'hidden-active',
+          flow_id: 'flow-1',
+          start_time: new Date().toISOString(),
+          status: 'RUNNING',
+        },
+      ];
+      await view.updateComplete;
+      await nextFrame();
+      expect(!!view.shadowRoot!.querySelector('a[href*="hidden-active"]')).to.be
+        .false;
+      const root =
+        view.shadowRoot!.querySelector('flow-windowed-list')?.shadowRoot ??
+        view.shadowRoot!;
+      const hidden = view.rows.find((row) => row.id === 'flow-1')!;
+      expect(hidden.lastRun).to.equal(null);
+      expect(hidden.runs).to.equal(null);
+      expect(hidden.failed).to.equal(null);
+      for (const order of ['asc', 'desc'] as const) {
+        expect(sortFlowListRows(view.rows, 'runs', order)[0].id).to.equal(
+          'flow-2'
+        );
+      }
+      expect(hidden.status).to.equal('enabled');
+      expect(root.textContent).to.include('Last run unavailable');
+      expect(root.querySelector('a[href*="old-run"]')).to.equal(null);
+      expect(view.rows.find((row) => row.id === 'flow-2')!.runs).to.equal(0);
+    });
+
+    it(`${frame} ignores an older active page after a refusal`, async () => {
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 1);
+      await nextFrame();
+      // Return the headers so the next GET is independent. Delay only the
+      // body of the older response until the newer refusal has been handled.
+      let finish!: () => void;
+      active = new Response(
+        new ReadableStream({
+          start(controller) {
+            finish = () => {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  JSON.stringify([
+                    {
+                      id: 'old-active',
+                      flow_id: 'flow-1',
+                      status: 'RUNNING',
+                      start_time: new Date().toISOString(),
+                    },
+                  ])
+                )
+              );
+              controller.close();
+            };
+          },
+        })
+      );
+      const pending = view.refreshExecutions();
+      await nextFrame();
+      active = reply({}, 403);
+      try {
+        await view.refreshExecutions();
+      } finally {
+        finish();
+      }
+      await pending;
+      await view.updateComplete;
+      expect(view['activeExecutions']).to.be.empty;
+      expect(!!view.shadowRoot!.querySelector('a[href*="old-active"]')).to.be
+        .false;
+    });
+
+    it(`${frame} keeps an empty foreign projection out of Draft`, async () => {
+      page = async () =>
+        reply([
+          {
+            ...summary({ runs: 0, failed: 0, total_execs: 0 }),
+            account_id: 'other',
+            trigger_event_source: null,
+          },
+        ]);
+      const view = await mount(frame);
+      await waitUntil(() => view.rows.length === 1);
+      expect(view.rows[0]).to.include({
+        runs: null,
+        failed: null,
+        lastRun: null,
+        status: 'enabled',
+      });
+    });
+
     it(`${frame} preserves missing fields, withheld usage and approved zero`, async () => {
       permissions = null;
       page = async () =>
@@ -117,7 +302,7 @@ describe('Flow list usage', () => {
           { ...summary({ cost: null, token_usage: null }), id: 'flow-2' },
           { ...summary({}), id: 'flow-3' },
         ]);
-      const view = await mount(paged);
+      const view = await mount(frame);
       await waitUntil(() => view.rows.length === 3);
       expect(view.rows.map((row) => row.cost)).to.deep.equal([0, null, null]);
       expect(view.rows.map((row) => row.tokenUsage)).to.deep.equal([
@@ -134,7 +319,7 @@ describe('Flow list usage', () => {
           summary({ cost: null, window_unpriced_requests: 1 }),
           { ...summary({}), id: 'private', execution_stats: null },
         ]);
-      const view = await mount(paged);
+      const view = await mount(frame);
       await waitUntil(() => view.rows.length === 2);
       const [unpriced, hidden] = view.rows;
       expect(unpriced.unpricedRequests).to.equal(1);
@@ -144,72 +329,9 @@ describe('Flow list usage', () => {
       expect(hidden.unpricedRequests).to.equal(null);
     });
 
-    it(`${frame} drops usage and secondary sorting on reduction`, async () => {
-      history.replaceState(null, '', '?sort=-runs,cost,-tokens');
-      const view = await mount(paged);
-      await waitUntil(() => view.rows[0]?.cost === 1.25);
-      permissions = viewer;
-      reads = [];
-      invalidateUserProfileCache();
-      setConsoleReader(await getUserProfile());
-      await nextFrame();
-      await waitUntil(() => view.rows[0]?.runs === 2);
-      expect(view.rows[0].cost).to.equal(null);
-      expect(view.rows[0].tokenUsage).to.equal(null);
-      expect(view.table.sorting).to.deep.equal([{ id: 'runs', desc: true }]);
-      expect(location.search).not.to.match(/cost|tokens/);
-      const columns = view.table.pickerColumns.map((column) => column.id);
-      expect(columns).not.to.include('tokens');
-      expect(columns).not.to.include('cost');
-      expect(
-        view.shadowRoot!.querySelector(
-          'option[value*="tokens"],option[value*="cost"]'
-        )
-      ).to.equal(null);
-      if (paged) expect(reads).to.deep.equal([['-runs']]);
-    });
-
-    it(`${frame} withdraws both values during renewal and rejects a late read`, async () => {
-      const view = await mount(paged);
-      await waitUntil(() => view.rows[0]?.cost === 1.25);
-      expect(view.rows[0].unpricedRequests).to.equal(1);
-      let release!: (response: Response) => void;
-      page = () => new Promise((resolve) => (release = resolve));
-      const pending = paged ? view.refreshExecutions() : view.loadData();
-      await waitUntil(() => !!release);
-      permissions = viewer;
-      page = async () =>
-        reply([
-          summary({ cost: 9, window_unpriced_requests: 2, token_usage: usage }),
-        ]);
-      invalidateApiCaches('refresh');
-      expect(view.rows).to.be.empty;
-      await waitUntil(() => view.rows[0]?.runs === 2);
-      expect(view.rows[0].cost).to.equal(null);
-      expect(view.rows[0].tokenUsage).to.equal(null);
-      expect(view.rows[0].unpricedRequests).to.equal(null);
-      permissions = granted;
-      page = async () =>
-        reply([
-          summary({ cost: 0, window_unpriced_requests: 0, token_usage: usage }),
-        ]);
-      invalidateApiCaches('refresh');
-      await waitUntil(() => view.rows[0]?.cost === 0);
-      release(
-        reply([
-          summary({ cost: 8, window_unpriced_requests: 3, token_usage: usage }),
-        ])
-      );
-      await pending;
-      await nextFrame();
-      expect(view.rows[0].cost).to.equal(0);
-      expect(view.rows[0].unpricedRequests).to.equal(0);
-      expect(view.rows[0].tokenUsage).to.deep.equal(usage);
-    });
-
     it(`${frame} makes no list read without view access`, async () => {
       permissions = [];
-      const view = await mount(paged);
+      const view = await mount(frame);
       await nextFrame();
       expect(reads).to.be.empty;
       expect(view.shadowRoot!.textContent).to.include(
@@ -218,10 +340,92 @@ describe('Flow list usage', () => {
     });
   }
 
+  for (const frame of ['Classic', 'unset', 'off', 'New'] as const) {
+    it(`${frame} retires a held read across reduction and a fresh grant`, async () => {
+      const view = await mount(frame);
+      await waitUntil(() => view.rows[0]?.cost === 1.25);
+      expect(view.rows[0].unpricedRequests).to.equal(1);
+      view.table.setSorting([
+        { id: 'runs', desc: true },
+        { id: 'cost', desc: false },
+        { id: 'tokens', desc: true },
+      ]);
+      await view.updateComplete;
+      if (frame === 'New')
+        await waitUntil(() => view.rows[0]?.cost === 1.25 && reads.length > 1);
+      let release!: (response: Response) => void;
+      page = () => new Promise((resolve) => (release = resolve));
+      const pending =
+        frame === 'New' ? view.refreshExecutions() : view.loadData();
+      await waitUntil(() => !!release);
+      try {
+        permissions = viewer;
+        reads = [];
+        page = async () =>
+          reply([
+            summary({
+              runs: 5,
+              cost: 9,
+              window_unpriced_requests: 2,
+              token_usage: usage,
+            }),
+          ]);
+        invalidateApiCaches('refresh');
+        await view.updateComplete;
+        expect(view.rows[0]).to.include({ cost: null, tokenUsage: null });
+        expect(view.rows[0].source.execution_stats?.window_unpriced_requests)
+          .not.to.exist;
+        await getUserProfile();
+        await waitUntil(() => view.rows[0]?.runs === 5);
+        expect(view.rows[0]).to.include({ cost: null, tokenUsage: null });
+        expect(view.rows[0].source.execution_stats?.window_unpriced_requests)
+          .not.to.exist;
+        expect(view.table.sorting).to.deep.equal([{ id: 'runs', desc: true }]);
+        const columns = view.table.pickerColumns.map((column) => column.id);
+        expect(columns).not.to.include('tokens');
+        expect(columns).not.to.include('cost');
+        expect(
+          view.shadowRoot!.querySelector(
+            'option[value*="tokens"],option[value*="cost"]'
+          )
+        ).to.equal(null);
+        expect(location.search).not.to.match(/cost|tokens/);
+        if (frame === 'New') expect(reads).to.deep.equal([['-runs']]);
+        permissions = granted;
+        page = async () =>
+          reply([
+            summary({
+              cost: 0,
+              window_unpriced_requests: 0,
+              token_usage: usage,
+            }),
+          ]);
+        invalidateApiCaches('refresh');
+        await getUserProfile();
+        await waitUntil(() => view.rows[0]?.cost === 0);
+      } finally {
+        release(
+          reply([
+            summary({
+              cost: 8,
+              window_unpriced_requests: 3,
+              token_usage: usage,
+            }),
+          ])
+        );
+        await pending;
+      }
+      await nextFrame();
+      expect(view.rows[0].cost).to.equal(0);
+      expect(view.rows[0].unpricedRequests).to.equal(0);
+      expect(view.rows[0].tokenUsage).to.deep.equal(usage);
+    });
+  }
+
   for (const status of [200, 403]) {
     it(`keeps the newer Classic ${status} after a late focus refresh`, async () => {
       sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
-      const view = await mount(false);
+      const view = await mount('Classic');
       await waitUntil(() => view.rows[0]?.cost === 1.25);
       const scope = await getConsoleSnapshotScope(viewer);
       const saved = () =>
@@ -272,13 +476,14 @@ describe('Flow list usage', () => {
         return new Promise<Response>((resolve) => (release = resolve));
       return reply({ detail: 'Access denied' }, 403);
     };
-    const original = await mount(false);
+    const original = await mount('Classic');
     await waitUntil(() => !!release);
     expect(currentUserProfile()?.permissions).to.deep.equal(granted);
     original.remove();
+    stop?.();
     permissions = viewer;
     invalidateUserProfileCache();
-    const view = await mount(false);
+    const view = await mount('Classic');
     await waitUntil(() => reads.length === 2, 'independent summary read');
     expect(currentUserProfile()?.permissions).to.deep.equal(viewer);
     expect(windows[0].searchParams.get('stats_since')).to.be.ok;
@@ -305,12 +510,13 @@ describe('Flow list usage', () => {
 
   it('offers retry when a focus refresh overtakes a saved Classic list read and both fail', async () => {
     sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
-    const first = await mount(false);
+    const first = await mount('Classic');
     await waitUntil(() => first.rows[0]?.cost === 1.25);
     first.remove();
+    stop?.();
     let release!: (response: Response) => void;
     page = () => new Promise((resolve) => (release = resolve));
-    const view = await mount(false);
+    const view = await mount('Classic');
     await waitUntil(() => !!release && view.rows[0]?.runs === 2);
     page = async () => reply({}, 503);
     window.dispatchEvent(new Event('focus'));
@@ -325,14 +531,39 @@ describe('Flow list usage', () => {
     expect(view.shadowRoot!.textContent).to.include('Try again');
   });
 
-  it('does not save Classic usage or restore a held reply on a later grant', async () => {
-    const view = await mount(false);
-    await waitUntil(() => view.rows[0]?.cost === 1.25);
-    const saved = Object.values(localStorage).find((value) =>
-      value.includes('flow-1')
+  it('keeps the Classic sample fallback only for legacy omissions', async () => {
+    localStorage.setItem('preloop.flows.view_mode', 'cards');
+    page = async () =>
+      reply([
+        { id: 'flow-1', name: 'Private', execution_stats: null },
+        { id: 'flow-2', name: 'Legacy' },
+      ]);
+    const view = await mount('Classic');
+    await waitUntil(() => view.rows.length === 2);
+    view['executions'] = ['flow-1', 'flow-2'].map((flow_id) => ({
+      id: 'sample-' + flow_id,
+      flow_id,
+      start_time: new Date().toISOString(),
+      status: 'FAILED',
+    }));
+    await view.updateComplete;
+    expect(view.rows[0].lastRun).to.equal(null);
+    expect(view.rows[1].lastRun?.id).to.equal('sample-flow-2');
+    expect(view.shadowRoot!.textContent).to.include('Last run unavailable');
+    expect(view.shadowRoot!.querySelector('a[href*="sample-flow-1"]')).to.equal(
+      null
     );
-    expect(saved).to.be.a('string');
-    expect(saved).not.to.match(/1\.25|total_tokens|unpriced_requests/);
+    expect(view.shadowRoot!.querySelector('a[href*="sample-flow-2"]')).to.exist;
+  });
+
+  it('restores only counts from a Classic snapshot predating usage checks', async () => {
+    const scope = await getConsoleSnapshotScope(['view_flows']);
+    writeConsoleSnapshot(scope, 'flows-summary-v1:month', {
+      rows: [
+        summary({ cost: 9, window_unpriced_requests: 1, token_usage: usage }),
+      ],
+      total: 1,
+    });
     let release!: (response: Response) => void;
     page = () => new Promise((resolve) => (release = resolve));
     const view = await mount('Classic');
@@ -393,7 +624,7 @@ describe('Flow list usage', () => {
         summary({ cost: 0, token_usage: { total_tokens: 0 } }),
         { ...summary({}), id: 'flow-2' },
       ]);
-    const view = await mount(false);
+    const view = await mount('Classic');
     await waitUntil(() => view.rows.length === 2);
     await nextFrame();
     const rows = view.shadowRoot!.querySelectorAll('tr.flow-row');
@@ -405,26 +636,12 @@ describe('Flow list usage', () => {
   });
 
   it('keeps a general paged 403 terminal even on an old usage URL', async () => {
-    history.replaceState(null, '', '?sort=-cost');
+    history.replaceState(null, '', '/console/flows?sort=-cost');
     page = async () => reply({ detail: 'Access denied' }, 403);
-    const view = await mount(true);
+    const view = await mount('New');
     await waitUntil(() =>
       view.shadowRoot!.textContent?.includes('Access to flows is unavailable')
     );
     expect(reads).to.deep.equal([['-cost']]);
-  });
-
-  it('recovers a paged usage URL only on a specific ordering refusal', async () => {
-    history.replaceState(null, '', '?sort=-tokens,flow');
-    page = async (url) =>
-      url.searchParams.has('sort', '-tokens')
-        ? reply({ detail: 'Cost access required' }, 403)
-        : reply([summary({ cost: null, token_usage: null })]);
-    const view = await mount(true);
-    await waitUntil(() => view.rows[0]?.runs === 2);
-    expect(reads).to.deep.equal([['-tokens', 'flow'], ['flow']]);
-    expect(view.rows[0].cost).to.equal(null);
-    expect(location.search).not.to.include('tokens');
-    expect(view.table.headers.map((h) => h.column.id)).not.to.include('cost');
   });
 });

@@ -120,6 +120,32 @@ def test_private_queue_scope(
         test_user.__dict__.pop("_auth_api_key", None)
 
 
+def test_private_history_facets(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Renaming consent must not reveal it through history, tool facets or totals."""
+    other = _member(db_session, test_user.account_id)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    for owner, requester, tool in (
+        (other, test_user, "hidden_tool"),
+        (test_user, other, "visible_tool"),
+    ):
+        row = _consent(db_session, owner, requester)
+        crud.crud_approval_request.update(
+            db_session,
+            db_obj=row,
+            obj_in={"status": "approved", "resolved_at": now, "tool_name": tool},
+        )
+    inbox = "/api/v1/console/inbox"
+    params = {"state": "decided", "status": "approved"}
+    counts = client.get(inbox + "/count", params=params).json()
+    assert counts["tools"] == ["visible_tool"]
+    assert counts["decided"] == 1
+    hidden = {**params, "tool": "hidden_tool"}
+    assert client.get(inbox, params=hidden).json()["items"] == []
+    assert client.get(inbox + "/count", params=hidden).json()["decided"] == 0
+
+
 def test_private_decision_oversight(
     db_session: Session, test_user: models.User
 ) -> None:

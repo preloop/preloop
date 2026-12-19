@@ -7,7 +7,7 @@
  * answer or a version choice is decided one at a time.
  */
 import { decideApprovalsBatch } from './api';
-import type { InboxRow } from './console-inbox-item';
+import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
 import type { Selection } from './components/extension-evidence';
 
 export type BulkChoice = 'approve' | 'deny' | 'review';

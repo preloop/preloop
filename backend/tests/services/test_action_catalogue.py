@@ -53,11 +53,10 @@ def test_complete_inventory(openapi: dict[str, Any]) -> None:
     """Check primary and related methods, operation ids and dialog schemas."""
     catalogue = definitions()
     assert catalogue.version == 2
-    assert len({a.id for a in catalogue.actions}) == 84
+    assert len({a.id for a in catalogue.actions}) == 86
     assert Counter(a.status for a in catalogue.actions) == {
-        "existing": 81,
+        "existing": 83,
         "plugin-client": 3,
-        "new": 1,
     }
     for action in catalogue.actions:
         assert action.phrases and action.sources and action.preview.sentence
@@ -121,13 +120,12 @@ def test_endpoint_is_filtered_and_private(
             "role.assign",
             "price.edit",
             "subaccount.create",
-            "report.schedule",
-            "flow.retire",
-            "flow.restore",
         }
     )
+    assert {"flow.update", "flow.delete", "flow.retire", "flow.restore"} <= ids
     assert "period" in data["$defs"]
-    assert "weekday" not in data["$defs"]
+    assert "report.schedule" in ids
+    assert data["$defs"]["weekday"]["maximum"] == 6
     installed_schema = actions.action_schema(app)
     for action in definitions().actions:
         for binding in (action, *action.related):
@@ -212,7 +210,23 @@ def test_missing_tracker_body_and_wrong_flow_method(openapi: dict[str, Any]) -> 
     visible = catalogue_for({**openapi, "paths": paths}, actor)
     assert not visible.find("tracker.connect")
     assert not visible.find("flow.pause")
-    assert not visible.find("flow.retire")
+    assert not visible.find("flow.update")
+    assert visible.find("flow.retire")
+    paths.pop("/api/v1/flows/{flow_id}/retire")
+    assert not catalogue_for({**openapi, "paths": paths}, actor).find("flow.retire")
+
+
+def test_flow_review_needs_both_operations(openapi: dict[str, Any]) -> None:
+    """A missing comparison hides Edit. Deletion has independent authority."""
+    actor = access("edit_flows")
+    allowed = catalogue_for(openapi, actor)
+    assert allowed.find("flow.update") and not allowed.find("flow.delete")
+    paths = dict(openapi["paths"])
+    paths.pop("/api/v1/flows/{flow_id}/edit-preview")
+    visible = catalogue_for({**openapi, "paths": paths}, actor)
+    assert not visible.find("flow.update")
+    assert visible.find("flow.pause")
+    assert not catalogue_for(openapi, access("view_flows")).find("flow.update")
 
 
 def installed(binding: ActionBinding, fields: list[str], key: str) -> dict[str, Any]:
@@ -254,11 +268,6 @@ def installed(binding: ActionBinding, fields: list[str], key: str) -> dict[str, 
             ],
         ),
         ("subaccount.create", "account_hierarchy", ["name"]),
-        (
-            "report.schedule",
-            None,
-            ["project", "weekday", "time", "zone", "channel", "recipients"],
-        ),
     ],
 )
 def test_optional_routes_require_schema_and_rights(
@@ -353,7 +362,7 @@ def test_permission_intersection_and_visibility_revision(
     elevated = access(
         *actor.permissions,
         "manage_agents",
-        "manage_policies",
+        "view_approvals",
         "ci.can_manage",
         "tool_sets.can_manage",
         "edit_flows",
@@ -428,6 +437,11 @@ def test_conditional_inputs_and_aliases(openapi: dict[str, Any]) -> None:
 @pytest.mark.parametrize(
     ("name", "effect", "expected"),
     [
+        ("flow.update", {"prompt_template": "Check the change"}, "flow.update"),
+        ("flow.update", {"is_retired": True}, None),
+        ("flow.retire", {"config_revision": 5}, "flow.retire"),
+        ("flow.restore", {"config_revision": 6}, "flow.restore"),
+        ("flow.delete", {}, "flow.delete"),
         ("flow.pause", {"is_enabled": False}, "flow.pause"),
         ("flow.pause", {"is_enabled": True}, "flow.resume"),
         ("flow.pause", {"is_enabled": 0}, None),
@@ -633,3 +647,19 @@ def test_invitation_undo_is_only_for_pending_invites(openapi: dict[str, Any]) ->
             invitation_pending=pending,
         )
         assert bool(inverse) == pending
+
+
+def test_personal_signin_and_rule_suggestions(openapi: dict[str, Any]) -> None:
+    """Personal setup and routed suggestions grant no management operations."""
+    member = catalogue_for(openapi, access(features=("interactive_member",)))
+    personal = member.find("connection.signin")
+    assert personal and personal.apply == "GET /api/v1/agents/connections/setup"
+    assert not personal.held_for_agent and not personal.related
+    assert not member.find("agent.connect")
+    assert not catalogue_for(openapi, access()).find("connection.signin")
+    reviewer = catalogue_for(openapi, access("view_approvals", "decide_approvals"))
+    assert reviewer.find("rule.propose") and not reviewer.find("rule.derive")
+    assert not reviewer.find("rule.create")
+    manager = catalogue_for(openapi, access("view_approvals", "manage_tools"))
+    assert manager.find("rule.derive") is manager.find("rule.create")
+    assert not manager.find("rule.propose")

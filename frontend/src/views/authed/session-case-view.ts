@@ -33,6 +33,10 @@ import '../../components/work-case';
 import '../../components/preloop-session-observer';
 import '../../components/talk-composer';
 import '../../components/session-live-transcript';
+import {
+  CaseOptimization,
+  caseOptimizationStyles,
+} from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
 import '../../components/session-new-dialog';
 import { formatEstimate, type CaseLink } from '../../work-case-api';
@@ -225,16 +229,7 @@ export function readOnlyReason(
   return '';
 }
 
-/**
- * How long a session has run, at a readable grain: "45s", "12m 3s",
- * "5h 20m", "1d 2h", then whole days from a week on.
- */
-export function caseDuration(seconds: number): string {
-  if (seconds == null || seconds < 86400) return duration(seconds);
-  const days = Math.floor(seconds / 86400);
-  if (days >= 7) return days.toLocaleString() + ' days';
-  return days + 'd ' + Math.floor((seconds % 86400) / 3600) + 'h';
-}
+export { duration as caseDuration };
 
 /**
  * The header facts, most useful first. Missing values are named; an unknown
@@ -248,7 +243,7 @@ export function sessionFacts(
   if (row.agent_name) facts.push(row.agent_name);
   facts.push(row.model || 'Model not reported');
   facts.push('Started ' + formatRelativeTime(row.started_at));
-  facts.push(caseDuration(row.duration_seconds));
+  facts.push(duration(row.duration_seconds));
   facts.push(
     row.turn_count === 1 ? '1 turn' : row.turn_count.toLocaleString() + ' turns'
   );
@@ -965,16 +960,18 @@ export class SessionCaseView extends LitElement {
         include: [],
         lightweight: true,
       });
-      if (generation === this.generation && this.row?.agent_id === agent.id)
-        this.agent = agent;
-    } catch {
-      if (
-        generation === this.generation &&
-        this.row?.agent_id === row.agent_id
-      ) {
-        this.agent = null;
+      if (generation !== this.generation || this.agentFor !== row.agent_id)
+        return;
+      if (agent.id !== row.agent_id || this.row?.agent_id !== agent.id) {
         this.agentFor = '';
+        return;
       }
+      this.agent = agent;
+    } catch {
+      if (generation !== this.generation || this.agentFor !== row.agent_id)
+        return;
+      this.agent = null;
+      this.agentFor = '';
     }
     void this.focusOnAdmission();
   }
@@ -1050,12 +1047,13 @@ export class SessionCaseView extends LitElement {
     if (!composer || this.releasing) return;
     this.releasing = true;
     this.controlError = '';
-    const composer = this.composer;
+    const generation = this.generation;
     const ok = await composer.release();
+    if (generation !== this.generation) return;
     this.releasing = false;
     if (this.composer !== composer) return;
     // The talk-control-changed event already refreshed and broadcast.
-    if (!ok && composer === this.composer)
+    if (!ok)
       this.controlError =
         composer.lastControlError || 'Release failed. Try again.';
   }

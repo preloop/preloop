@@ -10,7 +10,6 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from preloop.api.auth.permissions import has_permission
 from preloop.models import crud, models
 from preloop.services import session_reader
 from preloop.services.context_analysis import GatewayCallEvent
@@ -34,6 +33,7 @@ from preloop.services.subject_governance import (
     is_tool_enabled_for_subject,
     set_subject_governance,
 )
+from preloop.services.work_selection import holds_permission
 
 
 class OptimizationReview(BaseModel):
@@ -201,7 +201,7 @@ def review(
 ) -> Proposal:
     """Check current reader, model, action and target rights on every request."""
     viewer = reader_key(db, user, session_id)
-    if not has_permission(user, "edit_ai_models", db):
+    if not holds_permission(db, user, "edit_ai_models"):
         raise HTTPException(403, "You need permission to edit models.")
     job = crud.crud_optimization_job.get_for_session(
         db,
@@ -240,7 +240,7 @@ def review(
         action = suggestion["action"]
         kind = action["type"]
         permission = ACTION_PERMISSIONS.get(kind)
-        if not permission or not has_permission(user, permission, db):
+        if not permission or not holds_permission(db, user, permission):
             raise HTTPException(
                 403, "You no longer have permission to make this change."
             )

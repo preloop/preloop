@@ -8,7 +8,9 @@ import {
   toolsStyles,
   type ToolDirectoryList,
 } from '../../components/tool-directory';
+import { SectionRefused } from '../../console-read-cache';
 import { type ConsoleSession, isHistoryTraversal } from '../../console-session';
+import { pressConsoleLink } from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { formatRelativeTime, parseUTCDate } from '../../utils/date';
 import { formatCount } from '../../utils/count-format';
@@ -58,12 +60,8 @@ export function deviceGaps(summary?: DeviceGaps): unknown {
   `;
 }
 
-/**
- * A refused optional section, such as the waiting-work summary. It carries
- * no status, so the shared cache keeps the scope: the page stays usable and
- * only the section is left out. A 401 still ends the scope.
- */
-export class SectionRefused extends Error {}
+// A refused optional section: see `SectionRefused` in the read cache.
+export { SectionRefused };
 
 /** Wrap the loader of a section the page can render without. */
 export function optionalSection<T>(
@@ -226,6 +224,7 @@ export abstract class AgentCollection<
       }
       .notice {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: var(--sl-spacing-small);
         background: color-mix(
@@ -248,7 +247,7 @@ export abstract class AgentCollection<
         width: 100%;
       }
       .notice span {
-        flex: 1;
+        flex: 1 1 12rem;
       }
       .notice a {
         display: inline-flex;
@@ -469,7 +468,7 @@ export abstract class AgentCollection<
         k !== 'sort' && k !== 'group' && this.filters[k] !== this.defaults[k]
     );
   }
-  protected empty(message: string): unknown {
+  protected empty(message: unknown): unknown {
     return this.filtered
       ? html`No matches.
           <sl-button size="small" @click=${this.clear}

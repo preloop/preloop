@@ -474,6 +474,11 @@ export class PolicyGenerateDialog extends LitElement {
         --track-width: 3px;
       }
 
+      /* Shoelace alerts use display: contents, which cannot receive focus. */
+      sl-alert[tabindex] {
+        display: block;
+      }
+
       .draft-review {
         overflow-wrap: anywhere;
       }
@@ -1312,6 +1317,7 @@ export class PolicyGenerateDialog extends LitElement {
         ? ''
         : await this._loadDiffSummary(result.yaml, review.signal);
       if (!this._isCurrent(review)) return;
+      this._publishPreview(result);
       this._checks = result.checks || [];
       this._unchangedElsewhere = Boolean(result.unchanged_elsewhere);
       this._changes = withWorkflowRules(
@@ -1325,7 +1331,6 @@ export class PolicyGenerateDialog extends LitElement {
             (old) => JSON.stringify(old) === JSON.stringify(rule)
           )
       );
-      this._publishPreview(result);
       this._generatedYaml = result.yaml;
       this._unchanged = unchanged;
       this._unifiedDiff = diff;

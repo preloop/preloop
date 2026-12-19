@@ -1,3 +1,4 @@
+import type { WorkSelectionDialog } from '../../components/work-selection';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
@@ -249,6 +250,31 @@ describe('Runners grouped behind the personal switch', () => {
     };
   };
 
+  it('invalidates the frozen review when selection changes and retries only failed ids', async () => {
+    const view = await mount(true);
+    const root = await ready(view);
+    await openBuilds(root);
+    root
+      .querySelector<HTMLInputElement>('.member.runner input[type=checkbox]')!
+      .click();
+    await waitUntil(() => button(root, 'Pause'));
+    const dialog = root.querySelector<WorkSelectionDialog>(
+      'work-selection-dialog'
+    )!;
+    const open = sinon.stub(dialog, 'open');
+    button(root, 'Pause')!.click();
+    const [review] = open.firstCall.args;
+    expect(review.isCurrent?.()).to.equal(true);
+    expect(review.retry(['failed-id'])).to.deep.equal({
+      kind: 'runner',
+      action: 'pause',
+      scope: { type: 'ids', ids: ['failed-id'] },
+      exclude_ids: [],
+    });
+    button(root, 'Clear')!.click();
+    expect(review.isCurrent?.()).to.equal(false);
+  });
+
   it('keeps the legacy table when the switch is off', async () => {
     const view = await mount(false);
     await waitUntil(() =>
@@ -291,6 +317,16 @@ describe('Runners grouped behind the personal switch', () => {
     await waitUntil(() => root.querySelector('sl-dialog.add-runner[open]'));
     expect(root.querySelector('.command code')!.textContent).to.contain(
       '--flow-execution-consent ask_me'
+    );
+    const name = root.querySelector<HTMLInputElement>(
+      '.add-runner input[placeholder="Host name"]'
+    )!;
+    name.value = "Team's host";
+    name.dispatchEvent(new Event('input'));
+    await waitUntil(() =>
+      root
+        .querySelector('.command code')
+        ?.textContent?.includes("--name 'Team'\\''s host'")
     );
     expect(button(root, 'Default pool')).to.exist;
   });
@@ -378,6 +414,26 @@ describe('Runners grouped behind the personal switch', () => {
       'focus returns',
       { timeout: 4000 }
     );
+  });
+
+  it('sends the revision shown in a single retirement preview', async () => {
+    route(/\/runners\/runner-0\/impact$/, () =>
+      json(impact({ revision: 7, blockers: [], flows: [], only_runner_for: 0 }))
+    );
+    route(/\/runners\/runner-0\/retire$/, () => json(record(0, ME)));
+    const root = await ready(await mount(true));
+    await openBuilds(root);
+    (await menuItem(root, 'runner-0', 'Retire')).item!.click();
+    const confirm = () => button(dialog(root).shadowRoot!, 'Retire runner');
+    await waitUntil(() => confirm()?.disabled === false);
+    confirm()!.click();
+    const write = () =>
+      calls.find(({ url }) => url.pathname.endsWith('/retire'));
+    await waitUntil(() => !!write());
+    expect(write()?.init?.method).to.equal('POST');
+    expect(JSON.parse(String(write()?.init?.body))).to.deep.equal({
+      expected_revision: 7,
+    });
   });
 
   it('previews consent and reads again when the runner changed', async () => {

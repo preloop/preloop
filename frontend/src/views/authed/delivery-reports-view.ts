@@ -6,7 +6,6 @@ import {
 import {
   mountReports,
   reportStyles,
-  ReportsPage,
   day,
   selectField,
   warm,
@@ -38,7 +37,8 @@ import {
   periodLabel,
   runLabel,
 } from '../../utils/delivery-report';
-import { ClassicReportAccess, projectReport } from './delivery-report-access';
+import { ReportAccess, DeliveryPage } from './delivery-report-access';
+import { reportPriceReadable, visibleDeliveryReport } from './execution-cost';
 import '../../components/view-header';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -95,6 +95,7 @@ export function reportSpend(row: DeliveryReportRow): TemplateResult {
  */
 @customElement('delivery-reports-view')
 export class DeliveryReportsView extends LitElement {
+  private access?: ReportAccess;
   private reports?: DeliveryWeeks;
   static styles = [
     reportStyles,
@@ -261,30 +262,38 @@ export class DeliveryReportsView extends LitElement {
     this.narrow = Boolean(this.media?.matches);
   };
 
-  private access?: ClassicReportAccess;
-
   connectedCallback(): void {
     super.connectedCallback();
-    if (typeof window.matchMedia === 'function') {
-      this.media = window.matchMedia('(max-width: 640px)');
-      this.narrow = this.media.matches;
-      this.media.addEventListener?.('change', this.onMedia);
-    }
-    this.access = new ClassicReportAccess(
+    mountReports(
       this,
-      () => this.withhold(),
-      (error) => {
-        this.clearReport();
-        this.permissionError = error;
+      (session) => {
+        this.reports = new DeliveryWeeks(this, session);
+      },
+      () => {
+        if (typeof window.matchMedia === 'function') {
+          this.media = window.matchMedia('(max-width: 640px)');
+          this.narrow = this.media.matches;
+          this.media.addEventListener?.('change', this.onMedia);
+        }
+        this.access = new ReportAccess(
+          this,
+          () => this.withhold(),
+          (error) => {
+            this.clearReport();
+            this.permissionError = error;
+          }
+        );
+        void this.load();
       }
     );
-    void this.load();
   }
 
   disconnectedCallback(): void {
     this.access?.disconnect();
     this.access = undefined;
     this.clearReport();
+    this.reports?.disconnect();
+    this.reports = undefined;
     this.media?.removeEventListener?.('change', this.onMedia);
     super.disconnectedCallback();
   }
@@ -296,7 +305,7 @@ export class DeliveryReportsView extends LitElement {
   }
 
   private withhold(): void {
-    this.rows = this.rows.map((row) => projectReport(row, false));
+    this.rows = this.rows.map((row) => visibleDeliveryReport(row, false));
   }
 
   private clearReport(): void {
@@ -324,7 +333,7 @@ export class DeliveryReportsView extends LitElement {
           signal
         ),
       (page, priced) => {
-        this.rows = page.items.map((row) => projectReport(row, priced));
+        this.rows = page.items.map((row) => visibleDeliveryReport(row, priced));
         this.total = page.total;
         this.failing = page.failing_flows ?? [];
         this.loading = false;
@@ -470,8 +479,9 @@ export class DeliveryReportsView extends LitElement {
                 collectionFailed(row)
                   ? this.renderFailure(row)
                   : html`${row.shipped} shipped ·
-                      ${row.closed_unverified}&nbsp;unverified closes ·
-                      ${row.proposals} proposals
+                      ${row.closed_unverified}&nbsp;unverified
+                      ${row.closed_unverified === 1 ? 'close' : 'closes'} ·
+                      ${row.proposals}&nbsp;${row.proposals === 1 ? 'proposal' : 'proposals'}
                       <span class="spend">Spend ${reportSpend(row)}</span>`
               }
             </div>
@@ -481,18 +491,16 @@ export class DeliveryReportsView extends LitElement {
   }
 
   private renderBody() {
-    if (this.access?.needsRetry && !this.rows.length) return nothing;
     if (this.loading && this.rows.length === 0) {
       return html`<div class="empty">Loading…</div>`;
     }
     if (this.error) {
       return html`<div class="empty" role="alert">${this.error}</div>`;
     }
-    const visible = this.visibleRows();
-    const rows =
-      !this.loading && this.access?.can('view_cost')
-        ? visible
-        : visible.map((row) => projectReport(row, false));
+    const priced = !this.loading && !!this.access?.can('view_cost');
+    const rows = this.visibleRows().map((row) =>
+      visibleDeliveryReport(row, priced)
+    );
     if (rows.length === 0) {
       return html`<div class="empty">
         ${
@@ -556,7 +564,10 @@ export class DeliveryReportsView extends LitElement {
   }
 
   render() {
-    if (this.reports) return this.reports.render();
+    if (this.reports)
+      return this.reports.readable
+        ? this.reports.render()
+        : html`<p role="alert">An admin can grant the required access.</p>`;
     if (this.permissionError) {
       return html`<view-header
           headerText="Delivery reports"
@@ -581,20 +592,7 @@ export class DeliveryReportsView extends LitElement {
       ></view-header>
       <div class="column-layout wide">
         <div class="main-column">
-          ${
-            this.access?.needsRetry
-              ? html`<div role="alert">
-                  Could not verify report access.
-                  <sl-button
-                    size="small"
-                    data-testid="retry-report"
-                    @click=${() => void this.load()}
-                    >Retry</sl-button
-                  >
-                </div>`
-              : nothing
-          }
-          ${this.renderFailing()}
+          ${this.access?.notice} ${this.renderFailing()}
           <div class="filter-bar">
             <sl-input
               size="small"
@@ -745,12 +743,13 @@ function deliveryTime(when: string, zone: string): string {
   });
 }
 
-class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
+class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
   private range = 'all';
   private preference?: boolean;
   private undoUntil = 0;
   constructor(host: LitElement, session: ConsoleSession) {
     super(host, session, 'Delivery');
+    if (!this.readable) return;
     const { state, days } = readPinOptions('reports');
     this.range = days || 'all';
     this.bind(
@@ -906,6 +905,7 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
               ${data.email ? html`<label><input type="checkbox" .checked=${draft.email} @change=${(e: Event) => (draft.email = (e.target as HTMLInputElement).checked)} />Also email a link to recipients who opted in</label>` : html`<p>Email is unavailable. Inbox stays on.</p>`}
             </details>`,
         submit: async () => {
+          if (!this.can('edit_flows')) throw Error('Report access changed.');
           if (!draft.project || !draft.recipients.length)
             throw Error('Choose recipients who can read this project.');
           if (!draft.at) throw Error('Choose a time.');
@@ -959,6 +959,8 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
                 )}
                 <button @click=${edit}>Edit schedule</button>`,
             submit: async () => {
+              if (!this.can('edit_flows'))
+                throw Error('Report access changed.');
               const saved = await recordRead<Preview>(SCHEDULES, undefined, {
                 ...draft,
                 review: preview.review,
@@ -1012,6 +1014,13 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
     }
   };
   render(): unknown {
+    if (this.holdResults)
+      return this.shell(
+        'Checking report access…',
+        nothing,
+        this.access.notice,
+        nothing
+      );
     const data = this.data,
       s = data?.schedules[0],
       receipts = data?.receipts ?? [];
@@ -1045,11 +1054,13 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
       this.can('edit_flows')
         ? this.primary('Schedule report', this.schedule, !data)
         : nothing,
-      html`${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
+      html`${this.access.notice}${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
       ${this.table(
         'Weekly reports',
         ['Week', 'Delivery', 'Repository'],
-        (r) => {
+        (raw) => {
+          const r = visibleDeliveryReport(raw, this.mayReadCost);
+          const priced = this.pageConfirmed && reportPriceReadable(r);
           const failed = collectionFailed(r),
             sent =
               r.delivered ||
@@ -1068,17 +1079,27 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
                 failed ? 'Failed' : sent ? 'Delivered' : 'Generated',
                 failed ? 'danger' : sent ? 'success' : 'neutral'
               ),
-              (r.projects.join(', ') || r.flow_name || 'No repository') +
-                (this.can('view_cost') && r.cost_per_pr != null
-                  ? ' · ' + spendLabel(r.cost_per_pr) + ' per pull request'
-                  : ''),
+              html`<span style="white-space: normal; overflow-wrap: anywhere"
+                >${r.projects.join(', ') || r.flow_name || 'No repository'}${
+                  !failed && this.pageConfirmed
+                    ? html` ·
+                      ${
+                        priced && Number.isFinite(r.cost_per_pr)
+                          ? spendLabel(r.cost_per_pr) + ' per pull request'
+                          : html`Report run · ${reportSpend(r)}`
+                      }`
+                    : nothing
+                }</span
+              >`,
             ],
             actions: html`<p>
-                ${periodLabel(r.window)} · ${r.flow_name} · ${r.shipped} pull
-                requests · ${r.closed} closed · ${r.closed_unverified}
-                unverified · ${r.proposals} proposals
+                ${periodLabel(r.window)} · ${r.flow_name} ·
+                ${r.shipped}&nbsp;${r.shipped === 1 ? 'pull request' : 'pull requests'}
+                · ${r.closed}&nbsp;closed ·
+                ${r.closed_unverified}&nbsp;unverified ·
+                ${r.proposals}&nbsp;${r.proposals === 1 ? 'proposal' : 'proposals'}
               </p>
-              ${this.can('view_cost') ? html`<p>Per pull request · ${spendLabel(r.cost_per_pr)} · Report run · ${spendLabel(r.cost_usd)}</p>` : nothing}
+              ${priced && !failed ? html`<p>Per pull request · ${Number.isFinite(r.cost_per_pr) ? spendLabel(r.cost_per_pr) : r.cost_withheld === false ? 'Unknown' : 'Unavailable'} · Report run · ${reportSpend(r)}</p>` : nothing}
               <a href=${href}
                 >${failed && this.can('execute_flows') ? 'Review and run again' : 'Open delivery report'}</a
               >`,
@@ -1105,7 +1126,7 @@ class DeliveryWeeks extends ReportsPage<DeliveryReportRow, ScheduleStatus> {
         <p>Only people with current project access receive the report.</p>
         <p>Weekly reports cover repository changes and closed issues.</p>
         <a href="/console/delivery">What counts as delivery on Home?</a>
-        ${this.can('view_cost') ? html`<a href="/console/spend">Spend</a>` : nothing}
+        ${this.pageConfirmed && this.mayReadCost && this.list?.pager?.rows.some(reportPriceReadable) ? html`<a href="/console/spend">Spend</a>` : nothing}
         <details>
           <summary>More</summary>
           <button @click=${this.changeMail}>Change delivery</button>

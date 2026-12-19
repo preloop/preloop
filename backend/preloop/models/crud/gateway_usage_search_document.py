@@ -10,6 +10,7 @@ from sqlalchemy import String, and_, case, cast, func, or_, select, tuple_
 from sqlalchemy.orm import Session, defer
 
 from preloop.models.crud.report_visibility import ordinary_usage
+from preloop.models.crud.spend_visibility import ordinary_interaction
 from ..models.api_usage import ApiUsage
 from ..models.api_key import ApiKey
 from ..models.flow import Flow
@@ -298,7 +299,9 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             .filter(
                 ApiUsage.action_type == "model_gateway",
                 ApiUsage.account_id == account_id,
-                ordinary_usage(account_id),
+                ordinary_interaction(account_id)
+                if api_usage_ids is not None
+                else ordinary_usage(account_id),
             )
         )
 
@@ -436,6 +439,9 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
                     "api_key_id": str(usage.api_key_id) if usage.api_key_id else None,
                     "api_key_name": row.api_key_name,
                     "estimated_cost": float(usage.estimated_cost or 0.0),
+                    "rate_source": usage.cost_source,
+                    "unpriced": usage.estimated_cost is None
+                    and int(usage.total_tokens or 0) > 0,
                     "cost_is_known": usage.estimated_cost is not None,
                     "prompt_tokens": int(usage.prompt_tokens or 0),
                     "completion_tokens": int(usage.completion_tokens or 0),
@@ -509,7 +515,7 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             ApiUsage.action_type == "model_gateway",
             ApiUsage.timestamp >= start_date,
             ApiUsage.timestamp < end_date,
-            ordinary_usage(account_id),
+            ordinary_interaction(account_id),
             has_document,
         )
         if session_scope is not None:

@@ -1,3 +1,4 @@
+import { peopleControls, peopleSearch } from './people-controls';
 import { pinControl } from '../../components/pin-view';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -412,14 +413,9 @@ export class RolesView extends LitElement {
           }
         }}
       >
-        <div slot="filters">
-          <input
-            type="search"
-            placeholder="Search roles"
-            aria-label="Search roles"
-            .value=${this.search}
-            @input=${(e: Event) => (this.search = (e.target as HTMLInputElement).value)}
-          />
+        <div slot="filters" class="filters">
+          ${peopleSearch('Search roles', this.search, (value) => (this.search = value))}
+          ${this.enforced ? html`<a href="/console/people/roles?editor=custom">Custom roles</a>` : nothing}
           ${pinControl('roles', {})}
         </div>
         ${

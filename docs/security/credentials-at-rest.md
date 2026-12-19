@@ -139,6 +139,8 @@ tracked as follow-up work.
 | `account_verified_domain.challenge_token` | Not a secret: published in DNS for domain verification | `20261112_enterprise_sso` |
 | `activity_rollup.prompt_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
 | `activity_rollup.completion_tokens` | Not a secret: count, type or timestamp | `20261031_live_activity` |
+| `agent_access.credential_id` | UUID identifying the current managed credential for verification and revocation | `agent_access` |
+| `agent_access.previous_credential_id` | UUID identifying the replaced credential for duplicate replacement detection | `agent_access` |
 | `agent_control_command.repo_key` | Not a secret: identifier, dedupe or lookup key | `20270125_human_items` |
 | `agent_usage_total.prompt_tokens` | Not a secret: count, type or timestamp | - |
 | `agent_usage_total.completion_tokens` | Not a secret: count, type or timestamp | - |
@@ -186,8 +188,10 @@ tracked as follow-up work.
 | `desktop_endpoint.created_by_api_key_id` | Not a secret: foreign key | `20261011_desktop_views` |
 | `desktop_view.view_token_hash` | One-way hash | `20261011_desktop_views` |
 | `desktop_view.token_expires_at` | Not a secret: count, type or timestamp | `20261011_desktop_views` |
+| `discovery_review.event_key` | Digest used to deduplicate discovery events within an account | `discovery_review` |
 | `exception_digest_state.exception_key` | Not a secret: identifier, dedupe or lookup key | `20261121_exception_digest` |
 | `exception_digest_week.synthesis_tokens` | Not a secret: count, type or timestamp | `20261121_exception_digest` |
+| `extension_decision_event.request_key` | Plaintext retry UUID scoped to the account and reviewer. The request digest must match before the original receipt can be returned. | `extension_decision_revision` |
 | `fleet_finding.subject_key` | Not a secret: identifier, dedupe or lookup key | `20261021_device_fleet` |
 | `fleet_finding.device_key` | Not a secret: identifier, dedupe or lookup key | `20261021_device_fleet` |
 | `flow.webhook_secret_rotated_at` | Not a secret: rotation timestamp | `20261210_flow_webhook_rotation` |

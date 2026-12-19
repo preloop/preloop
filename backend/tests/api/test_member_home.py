@@ -11,6 +11,7 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import console_outcomes
 from preloop.models import models
 from preloop.models.crud import crud_user
+from preloop.models.crud.base import CRUDBase
 
 PLAN = "/api/v1/console/plan"
 
@@ -72,7 +73,40 @@ def test_two_sign_ins_and_a_missing_provider(
     assert [s["state"] for s in steps] == ["todo", "done", "todo"]
     assert [s["facts"].get("provider") for s in steps[1:]] == ["Billing", "Support"]
     assert body["personal"]["progress"]["verified"] == 1
+    assert [s["facts"]["member_connection_state"] for s in steps[1:]] == [
+        "connected",
+        "disconnected",
+    ]
     assert body["rails"] == [] and body["team"] is None
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [("access_denied", "access_denied"), ("untrusted detail", "authorization_failed")],
+)
+def test_member_plan_limits_sign_in_reason(
+    client: TestClient,
+    db_session: Session,
+    member: models.User,
+    code: str,
+    reason: str,
+) -> None:
+    """Expose only the affected member's public diagnostic on Home."""
+    service = provider(db_session, member.account_id, "Calendar")
+    CRUDBase(models.UpstreamConnection).create(
+        db_session,
+        obj_in=dict(
+            server_id=service.id,
+            user_id=member.id,
+            state="reconnect_required",
+            sign_in_error=code,
+        ),
+    )
+    response = client.get(PLAN)
+    facts = response.json()["personal"]["steps"][1]["facts"]
+    assert facts["member_connection_state"] == "reconnect_required"
+    assert facts["member_sign_in_error"] == reason
+    assert "untrusted detail" not in response.text
 
 
 def test_no_other_member_evidence_leaks(

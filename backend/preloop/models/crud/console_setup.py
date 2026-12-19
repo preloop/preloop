@@ -20,7 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
-from preloop.models.crud import tool_sets
+from preloop.models.crud import tool_sets, upstream_connections
 from preloop.plugins import account_hooks
 
 DONE = "done"
@@ -1132,8 +1132,10 @@ def personal_plan(
         .order_by(server.name, server.id)
         .offset(offset)
         .limit(50)
-    )
+    ).all()
+    states = upstream_connections.member_states(db, user, [row.id for row in providers])
     for row in providers:
+        personal = states.get(row.id)
         steps.append(
             Step(
                 f"sign_in:{row.id}",
@@ -1144,6 +1146,10 @@ def personal_plan(
                     "provider": row.name,
                     "server_id": str(row.id),
                     "auth_type": row.auth_type,
+                    "member_connection_state": personal.state if personal else None,
+                    "member_sign_in_error": personal.sign_in_error
+                    if personal
+                    else None,
                 },
             )
         )

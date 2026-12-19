@@ -590,3 +590,42 @@ def test_directory_reuses_only_the_current_requests_agent_scope(
         assert counts["matched"] == 3 and counts["total"] == 8
         assert counts["kinds"] == ["codex", "custom"]
         assert counts["sources"] == ["cli", "discovery"]
+
+
+def test_device_gap_links_are_scoped(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Expose separate machine identities only when fleet visibility is granted."""
+    from preloop.models.crud import agent_directory, extension_policy_delivery
+
+    account = test_user.account_id
+    CRUDBase(models.ExpectedDevice).create(
+        db_session,
+        obj_in=dict(
+            account_id=account,
+            device_ref_hash="a" * 64,
+            platform="darwin",
+            attributes={},
+        ),
+    )
+    extension_policy_delivery.record(
+        db_session,
+        account_id=account,
+        agent_kind="claude_code",
+        workstation_fingerprint="b" * 64,
+        platform="darwin",
+        state="not_delivered",
+        policy_revision_hash=None,
+        reason="locked",
+        target_path=None,
+    )
+    hidden = agent_directory.discovery_summary(
+        db_session, test_user, include_fleet=False, admin=False
+    )
+    assert not {"missing_device", "failed_device", "missing", "failed"} & hidden.keys()
+    summary = agent_directory.discovery_summary(
+        db_session, test_user, include_fleet=True, admin=True
+    )
+    assert summary["failed"] == summary["missing"] == 1
+    assert summary["missing_device"] == "a" * 64
+    assert summary["failed_device"] == "b" * 64

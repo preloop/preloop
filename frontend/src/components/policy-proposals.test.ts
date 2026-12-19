@@ -407,25 +407,6 @@ describe('Policy proposals', () => {
         : 'shows the reviewed evidence and a stale conflict without retrying',
       async () => {
         const detail = retryable ? 'Policy busy' : 'Policy changed';
-        const proposal = {
-          id: 'sample',
-          kind: 'policy_change',
-          status: 'pending',
-          summary: { added: 0, changed: 1, removed: 0, loosens: true },
-          proposer: { api_key_id: 'example' },
-          expires_at: new Date(Date.now() + 3600000).toISOString(),
-          checks: { schema: 'passed', examples: [], warnings: [] },
-          simulation: { days: 7, compared: 10, changed: 2, sampled: 10 },
-          diff: {
-            changes: [
-              {
-                path: '$.defaults',
-                old_value: { unknown_tools: 'deny' },
-                new_value: { unknown_tools: 'allow' },
-              },
-            ],
-          },
-        };
         const request = sinon
           .stub(window, 'fetch')
           .callsFake(async (_, init) =>

@@ -7,6 +7,7 @@ import {
   type SessionViewPreview,
   type SessionViewProposal,
 } from '../session-reader-api';
+import { statusBadge } from '../utils/status-badge';
 import { outcomeLabel, outcomeVariant } from './what-this-allows';
 
 /** Transient state belongs to this dialog only. Never cache a decision. */
@@ -104,9 +105,7 @@ export class SessionViewAccess {
       value === 'allowed' || value === 'blocked' ? value : 'indeterminate';
     return html`<div class="access-row">
       <strong>${title}</strong>
-      <sl-badge class="chip" pill variant=${outcomeVariant(outcome)}
-        >${outcomeLabel(outcome)}</sl-badge
-      >
+      ${statusBadge(outcomeLabel(outcome), outcomeVariant(outcome))}
       <span class="meta">${rule}</span>
     </div>`;
   }

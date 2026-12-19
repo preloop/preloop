@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from sqlalchemy.orm import Session
 
@@ -140,9 +140,9 @@ def runner_change_impact(
     others = _alternatives(db, runner)
     routed: List[Dict[str, Any]] = []
     for flow in crud_flow.grouping_rows(db, account_id=runner.account_id):
-        if not flow.is_enabled or flow.retired_at is not None:
+        if flow.is_preset or not flow.is_enabled or flow.retired_at is not None:
             continue
-        pool, _ = _pool_key(flow.runner_pool, default_pool)
+        pool, _ = _pool_key(cast(str | None, flow.runner_pool), default_pool)
         if pool in ("auto", "server") or not runner_matches_pool(runner, pool):
             continue
         routed.append({"flow": flow, "pool": pool})
@@ -282,7 +282,8 @@ def default_pool_impact(db: Session, user: Any, pool: Optional[str]) -> Dict[str
     inheriting = [
         flow
         for flow in crud_flow.grouping_rows(db, account_id=user.account_id)
-        if flow.is_enabled
+        if not flow.is_preset
+        and flow.is_enabled
         and flow.retired_at is None
         and not (flow.runner_pool or "").strip()
     ]

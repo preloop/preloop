@@ -43,6 +43,15 @@ export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
   );
 }
 
+/**
+ * A refused optional section, such as the waiting-work summary. It carries
+ * no status, so the cache keeps the scope: the page stays usable and only the
+ * section is left out. The section's earlier answer is forgotten, so it is
+ * never painted again for a person who may no longer see it. A 401 still ends
+ * the scope.
+ */
+export class SectionRefused extends Error {}
+
 export function readStatus(error: unknown): number | undefined {
   return (error as { status?: number } | null)?.status;
 }
@@ -223,6 +232,7 @@ export class ConsoleReadCache {
       } catch (error) {
         controller.signal.throwIfAborted();
         if ([401, 403].includes(readStatus(error) ?? 0)) this.dispose();
+        if (error instanceof SectionRefused) entry.saved = undefined;
         throw error;
       } finally {
         if (entry.controller === controller) {

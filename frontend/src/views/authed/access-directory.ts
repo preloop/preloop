@@ -1,5 +1,11 @@
+import {
+  peopleControls,
+  peopleSearch,
+  peopleFilters,
+  peopleSelect,
+} from './people-controls';
+import { LitElement, html, nothing } from 'lit';
 import { pinControl } from '../../components/pin-view';
-import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { ApiError } from '../../api';
@@ -81,16 +87,8 @@ export class AccessDirectory extends LitElement {
     this.search = params.get('q') || '';
     this.source = params.get('source') || '';
     this.sort = params.get('sort') || 'name';
-    if (!this.session?.enabled) return;
     document.title = pageTitle(this.teams ? 'Teams' : 'Access');
-    this.cleanup.push(
-      this.session.cache.onDispose(() => {
-        this.grant = null;
-        this.team = undefined;
-        this.denied = true;
-        this.manager = false;
-      })
-    );
+    this.cleanup.push(session.cache.onDispose(this.reset));
     this.route();
     this.start();
     void this.updateComplete.then(() => {
@@ -131,6 +129,7 @@ export class AccessDirectory extends LitElement {
     this.session = null;
     this.filtersOpen = false;
     this.trigger = undefined;
+    this.teamRoles = null;
     this.grant = null;
     this.team = undefined;
     this.denied = true;
@@ -393,18 +392,36 @@ export class AccessDirectory extends LitElement {
               this.search = value;
               clearTimeout(this.timer);
               this.timer = window.setTimeout(() => this.filter(), 220);
-            }}
-          />
-          <select
-            aria-label="Source"
-            @change=${(e: Event) => {
-              this.source = (e.target as HTMLSelectElement).value;
-              this.filter();
-            }}
-          >
-            <option value="">All sources</option>
-            ${sources.map(([key, label]) => html`<option value=${key} ?selected=${key === this.source}>${label}</option>`)}
-          </select>
+            }
+          )}
+          ${peopleFilters(
+            this.filtersOpen,
+            () => (this.filtersOpen = !this.filtersOpen),
+            html`
+              ${peopleSelect(
+                'Source',
+                this.source,
+                [['', 'All sources'], ...sources],
+                (value) => {
+                  this.source = value;
+                  this.filter();
+                }
+              )}
+              ${peopleSelect(
+                'Sort by',
+                this.sort,
+                [
+                  ['name', 'Name A–Z'],
+                  ['-name', 'Name Z–A'],
+                ],
+                (value) => {
+                  this.sort = value;
+                  this.filter();
+                },
+                true
+              )}
+            `
+          )}
           ${this.denied ? nothing : pinControl(this.teams ? 'teams' : 'grants', { source: this.source, sort: this.sort })}
         </div>
         ${

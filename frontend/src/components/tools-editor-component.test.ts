@@ -186,7 +186,7 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       };
       const el = await fixture<ToolsEditorComponent>(
         html`<tools-editor-component
-          .canManageConnections=${true}
+          .canManageDiscovery=${true}
           .serverDirectory=${true}
           .mcpServers=${[row]}
           .tools=${[tool]}
@@ -304,7 +304,7 @@ describe('ToolsEditorComponent – MCP server actions', () => {
     expect(root.textContent).not.to.contain('Edit connection');
     expect(root.querySelector('[data-action=refresh], [data-action=edit]')).to
       .be.null;
-    el.canManageConnections = true;
+    el.canManageDiscovery = true;
     el.permissions = ['manage_account'];
     await el.updateComplete;
     expect(root.textContent).not.to.contain('Sign in for discovery');

@@ -1,7 +1,7 @@
 """Index grouped run reads by cause and by flow, newest first.
 
 Revision ID: work_09
-Revises: 20270218_console_merge
+Revises: evidence_job
 
 The grouped runs view (``GET /runs/groups``) counts and pages runs by
 failure cause and by flow inside a start-time window, then reads each
@@ -19,7 +19,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "work_09"
-down_revision = "20270218_console_merge"
+down_revision = "evidence_job"
 branch_labels = None
 depends_on = None
 

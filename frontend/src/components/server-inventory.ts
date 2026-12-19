@@ -1,5 +1,6 @@
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import {
+  serviceQuery,
   anyOf,
   inventoryFilters,
   serverColumns as columns,
@@ -16,6 +17,7 @@ import {
   deleteMCPServer,
   getApprovalWorkflows,
   getMCPServer,
+  getMcpServerCatalogEntry,
   scanMCPServer,
 } from '../api';
 import { type ConsoleSession, isHistoryTraversal } from '../console-session';
@@ -58,6 +60,7 @@ import {
   selections,
   tabs,
   toolsStyles,
+  withMemberStates,
   type ToolDirectoryList,
   type ServerSummary,
   type ToolRoute,
@@ -97,7 +100,8 @@ function serverState(row: ServerSummary): string {
   if (row.status === 'error')
     return signInIssue(row) ? 'Sign-in needed' : 'Scan failed';
   if (row.status !== 'active') return 'Unknown';
-  return row.last_scan_at ? 'Connected' : 'Unverified';
+  if (!row.last_scan_at) return 'Unverified';
+  return row.connection_mode === 'per_member' ? 'Active' : 'Connected';
 }
 const signin = (row: ServerSummary): string =>
   row.connection_mode === 'per_member'
@@ -481,6 +485,8 @@ export class ServerInventory extends LitElement {
   private caseRequest?: AbortController;
   private launch?: AbortSignal;
   private editRequest = 0;
+  private editingRead?: AbortController;
+  private consumedAddress = '';
   private get row(): ServerSummary | undefined {
     return this.source?.pager.rows[0];
   }
@@ -531,6 +537,9 @@ export class ServerInventory extends LitElement {
     this.tools = undefined;
     this.source = undefined;
     this.caseRequest?.abort();
+    this.discoveryRead?.abort();
+    this.editingRead?.abort();
+    this.selfError = this.discovery = this.selfState = undefined;
     window.clearTimeout(this.timer);
   }
   disconnectedCallback(): void {
@@ -541,7 +550,13 @@ export class ServerInventory extends LitElement {
   protected willUpdate(changed: PropertyValues<this>): void {
     if (!changed.has('address') && !changed.has('session')) return;
     if (this.session.cache.disposed) return;
+    if (changed.has('session')) this.signInDenied = false;
+    if (this.signInDenied) return;
     const url = new URL(this.address || location.href, location.href);
+    // The shell can deliver the cleaned address after the initial render.
+    // Keep the receipt and recovery controls until an actual navigation.
+    if (!changed.has('session') && url.href === this.consumedAddress) return;
+    this.consumedAddress = '';
     const params = url.searchParams;
     this.editRequest++;
     this.form = false;
@@ -549,12 +564,12 @@ export class ServerInventory extends LitElement {
     this.editing = undefined;
     this.resume = '';
     this.message = '';
-    this.recovery = '';
+    this.recovery = this.apiKeyUrl = '';
+    this.editWithKey = false;
     const hash = new URLSearchParams(url.hash.slice(1));
-    this.server = params.get('server') || params.get('connect') || '';
-    this.panel = params.has('connect')
-      ? 'connections'
-      : params.get('section') || 'tools';
+    const personal = params.get('connect');
+    this.server = personal || params.get('server') || '';
+    this.panel = personal ? 'connections' : params.get('section') || 'tools';
     this.filters = inventoryFilters(params, url.hash);
     this.advanced = !!(
       this.filters.workflow ||
@@ -634,27 +649,41 @@ export class ServerInventory extends LitElement {
       void this.openForm();
     }
     this.reload(params);
-    if (params.get('dialog') === 'connect' || params.has('add_server'))
-      void this.openForm();
-    if (result === 'success') {
-      this.resume = pendingRuleSuggestions() || '';
-      if (this.resume) this.form = true;
-      else
-        this.message =
-          'Provider sign-in completed. Check the last scan before making a call.';
-      clearRuleSuggestions();
-    } else if (result === 'error') {
-      this.message =
-        'Provider sign-in did not finish. Open the saved server and try again.';
-      this.recovery = hash.get('server') || pendingRuleSuggestions() || '';
-      clearRuleSuggestions();
-    }
   }
   protected updated(): void {
     if (this.isConnected) document.title = pageTitle(this.row?.name || 'Tools');
   }
   private listFilters: Record<string, string> = {};
   private recovery = '';
+  @state() private apiKeyUrl = '';
+  private editWithKey = false;
+
+  private recoveryActions(): unknown {
+    if (!this.recovery) return nothing;
+    const row = (this.source ?? this.list)?.pager.rows.find(
+      (item) => item.id === this.recovery
+    );
+    return html`<a href=${serverHref(this.recovery)}>Open server</a> ${
+        row?.connection_mode === 'per_member' &&
+        !row.shared &&
+        row.status !== 'disabled'
+          ? html`<a href=${serverHref(this.recovery) + '&section=connections'}
+              >Check your connection</a
+            >`
+          : nothing
+      }
+      ${
+        this.apiKeyUrl &&
+        row?.auth_type === 'oauth' &&
+        row.status !== 'disabled' &&
+        this.canChange(row, 'edit_mcp_servers')
+          ? html`<sl-button size="small" @click=${() => this.edit(row, true)}
+              >Change server authentication to a bearer token</sl-button
+            >`
+          : nothing
+      }`;
+  }
+
   private reload(params = new URLSearchParams(location.search)): void {
     this.stop();
     this.cases = undefined;
@@ -688,6 +717,7 @@ export class ServerInventory extends LitElement {
         server_id: this.server,
       });
       if (this.can('view_audit_logs')) this.loadCases();
+      if (this.panel === 'connections') void this.readDiscovery();
     }
     if (tools) {
       if (this.panel !== 'connections')
@@ -707,6 +737,34 @@ export class ServerInventory extends LitElement {
         );
     }
   }
+  /** Only the open connection detail needs the account's OAuth state. */
+  private async readDiscovery(): Promise<void> {
+    this.discoveryRead?.abort();
+    const { signal } = (this.discoveryRead = new AbortController());
+    this.discovery = undefined;
+    const id = this.server;
+    try {
+      const row = await request<MCPServer>(
+        '/mcp-servers/' + encodeURIComponent(id),
+        {
+          signal,
+          cache: 'no-store',
+        }
+      );
+      if (signal.aborted || this.session.cache.disposed) return;
+      this.discovery =
+        row.id === id &&
+        !row.is_shared &&
+        row.status !== 'disabled' &&
+        row.connection_mode === 'per_member' &&
+        knownState(row.connection_state)
+          ? row.connection_state
+          : null;
+    } catch {
+      if (!signal.aborted) this.discovery = null;
+    }
+  }
+
   private loadCases(): void {
     this.caseRequest?.abort();
     const controller = (this.caseRequest = new AbortController());
@@ -734,6 +792,8 @@ export class ServerInventory extends LitElement {
   refresh(): void {
     invalidateTools(this.session.cache);
     this.generation++;
+    this.selfState = null;
+    if (this.panel === 'connections' && this.source) void this.readDiscovery();
     for (const dir of [this.source, this.tools, this.list])
       void dir?.pager.refresh();
     if (this.server && this.can('view_audit_logs')) this.loadCases();
@@ -790,16 +850,95 @@ export class ServerInventory extends LitElement {
       this.renderRoot.querySelector<HTMLElement>('[data-primary]')?.focus()
     );
   }
-  private async edit(id: string): Promise<void> {
+  private canChange(row: ServerSummary, permission: string): boolean {
+    const directory = this.source ?? this.list;
+    return (
+      !!directory &&
+      !directory.pager.pageFailed &&
+      !this.session.cache.disposed &&
+      !row.shared &&
+      !row.read_only &&
+      this.can(permission) &&
+      (permission === 'delete_mcp_servers' ||
+        row.connection_mode === 'shared' ||
+        (row.connection_mode === 'per_member' &&
+          !directory.pager.countFailed &&
+          directory.confirmedCount?.can_manage === true))
+    );
+  }
+
+  private canScan(row: ServerSummary): boolean {
+    return (
+      row.status !== 'disabled' &&
+      !signInIssue(row) &&
+      this.canChange(row, 'manage_mcp_servers')
+    );
+  }
+
+  private personal(row: ServerSummary): unknown {
+    if (
+      row.connection_mode !== 'per_member' ||
+      row.shared ||
+      row.status === 'disabled'
+    )
+      return nothing;
+    const state = (this.source ?? this.list)?.pager.pageFailed
+      ? null
+      : this.panel === 'connections' && this.selfState !== undefined
+        ? this.selfState
+        : row.personal_state;
+    const reason =
+      this.panel === 'connections' && this.selfState !== undefined
+        ? this.selfError
+        : row.personal_sign_in_error;
+    const member = memberConnection(knownState(state) ? state : null, reason);
+    return html`<span class="personal"
+      >${member.label}
+      ${
+        member.action && this.panel !== 'connections'
+          ? html`<a
+              href=${serverHref(row.id) + '&section=connections'}
+              aria-label=${(member.connected ? 'Manage' : member.action) + ' · ' + row.name}
+              >${member.connected ? 'Manage' : member.action}</a
+            >`
+          : nothing
+      }</span
+    >`;
+  }
+
+  private async edit(row: ServerSummary, useApiKey = false): Promise<void> {
+    if (!this.canChange(row, 'edit_mcp_servers')) return;
+    const id = row.id;
     const generation = ++this.editRequest;
     try {
-      const data = await getMCPServer(id);
+      this.editingRead?.abort();
+      const { signal } = (this.editingRead = new AbortController());
+      const [data] = await withMemberStates([await getMCPServer(id)], signal);
+      if (signal.aborted) return;
       if (
         generation !== this.editRequest ||
         !this.isConnected ||
         this.session.cache.disposed
       )
         return;
+      if (
+        data.id !== id ||
+        data.is_shared ||
+        data.read_only ||
+        (useApiKey &&
+          (data.url !== this.apiKeyUrl ||
+            data.status === 'disabled' ||
+            data.auth_type !== 'oauth')) ||
+        !this.canChange(
+          {
+            ...row,
+            connection_mode: data.connection_mode ?? row.connection_mode,
+          },
+          'edit_mcp_servers'
+        )
+      )
+        throw new Error('Connection unavailable');
+      this.editWithKey = useApiKey;
       this.editing = data;
       this.form = true;
     } catch {
@@ -810,7 +949,7 @@ export class ServerInventory extends LitElement {
   private async act(row: ServerSummary, action: string): Promise<void> {
     if (this.pending) return;
     if (action === 'edit') {
-      await this.edit(row.id);
+      await this.edit(row);
       return;
     }
     const scan = action === 'scan',
@@ -997,7 +1136,7 @@ export class ServerInventory extends LitElement {
       ? 'warning'
       : row.status === 'error'
         ? 'danger'
-        : label === 'Connected'
+        : label === 'Connected' || label === 'Active'
           ? 'success'
           : 'neutral';
     const warm = (): void => {
@@ -1045,6 +1184,12 @@ export class ServerInventory extends LitElement {
       warm,
       activate,
       busy: this.pending === row.id,
+      compactSummary:
+        row.connection_mode === 'per_member' &&
+        !row.shared &&
+        row.status !== 'disabled'
+          ? this.personal(row)
+          : undefined,
       facts: [
         statusBadge(label, variant),
         row.no_rule == null
@@ -1055,7 +1200,11 @@ export class ServerInventory extends LitElement {
               >${row.no_rule}</a
             >`,
         row.no_rule == null && !row.tools ? 'Unknown' : row.tools,
-        signin(row),
+        row.connection_mode === 'per_member' &&
+        !row.shared &&
+        row.status !== 'disabled'
+          ? this.personal(row)
+          : signin(row),
         stamp(row.last_scan_at),
       ],
       actions: this.serverActions(row),
@@ -1097,15 +1246,25 @@ export class ServerInventory extends LitElement {
       >
         ${
           row && !row.shared
-            ? html` ${!signInIssue(row) && this.can('manage_mcp_servers') ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
+            ? html` ${this.canScan(row) ? html`<sl-menu-item value="scan">Scan tools</sl-menu-item>` : nothing}
               ${
-                this.can('edit_mcp_servers')
+                this.canChange(row, 'edit_mcp_servers')
                   ? html`<sl-menu-item value="edit">Edit server</sl-menu-item>
                       <sl-menu-item value="toggle"
                         >${row.status === 'disabled' ? 'Enable' : 'Disable'}
                         server</sl-menu-item
                       >
-                      ${row.auth_type === 'oauth' ? html`<sl-menu-item value="disconnect">Disconnect</sl-menu-item>` : nothing}`
+                      ${
+                        row.auth_type === 'oauth' &&
+                        row.status !== 'disabled' &&
+                        (row.connection_mode === 'shared' ||
+                          (!!this.discovery &&
+                            this.discovery !== 'disconnected'))
+                          ? html`<sl-menu-item value="disconnect"
+                              >${this.disconnectLabel(row)}</sl-menu-item
+                            >`
+                          : nothing
+                      }`
                   : nothing
               }`
             : nothing
@@ -1115,7 +1274,7 @@ export class ServerInventory extends LitElement {
         <sl-menu-item value="advanced">Bulk actions and usage</sl-menu-item>
         ${canConfigureTool(this.session.permissions) ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
         <sl-menu-item value="export">Export</sl-menu-item>
-        ${row && !row.shared && this.can('delete_mcp_servers') ? html`<sl-menu-item class="danger" value="delete">Delete server</sl-menu-item>` : nothing}
+        ${row && this.canChange(row, 'delete_mcp_servers') ? html`<sl-menu-item class="danger" value="delete">Delete server</sl-menu-item>` : nothing}
       </sl-menu></sl-dropdown
     >`;
   }
@@ -1319,15 +1478,46 @@ export class ServerInventory extends LitElement {
   private connections(): unknown {
     const row = this.row;
     if (!row) return nothing;
+    if (
+      row.shared ||
+      row.status === 'disabled' ||
+      this.source?.pager.pageFailed
+    )
+      return html`<p>Personal sign-in is unavailable for this server.</p>`;
     return row.connection_mode === 'per_member'
       ? html`<p>
             Each member signs in personally. A service connection applies only
             to its assigned key or agent.
           </p>
-          <upstream-connections .serverId=${row.id}></upstream-connections>`
+          ${keyed(
+            this.generation,
+            html`<upstream-connections
+              .serverId=${row.id}
+              @member-connection-read=${(
+                event: CustomEvent<{
+                  state: MCPServer['member_connection_state'];
+                  sign_in_error: string | null;
+                }>
+              ) => {
+                this.selfState = event.detail.state;
+                this.selfError = event.detail.sign_in_error;
+              }}
+            ></upstream-connections>`
+          )}
+          <section class="surface">
+            <h2>Discovery connection</h2>
+            <div class="line">
+              <span
+                >${row.auth_type === 'oauth' ? memberConnection(this.discovery).label + ' · ' : nothing}Lists
+                tools for the account.</span
+              >
+              ${this.canChange(row, 'edit_mcp_servers') ? html`<sl-button size="small" @click=${() => this.edit(row)}>Edit connection</sl-button>` : nothing}
+            </div>
+          </section>`
       : html`<div class="surface">
+          ${new URLSearchParams(location.search).has('connect') ? html`<p>Personal sign-in is unavailable for this server.</p>` : nothing}
           ${row.auth_type === 'none' ? 'This server does not require sign-in.' : 'Calls use the shared service connection. Members still follow the same rules.'}
-          ${this.can('edit_mcp_servers') && !row.shared ? html`<sl-button size="small" @click=${() => this.edit(row.id)}>Edit connection</sl-button>` : nothing}
+          ${this.canChange(row, 'edit_mcp_servers') ? html`<sl-button size="small" @click=${() => this.edit(row)}>Edit connection</sl-button>` : nothing}
         </div>`;
   }
   private recent(): unknown {
@@ -1360,6 +1550,7 @@ export class ServerInventory extends LitElement {
           this.editing?.id || this.resume || 'new',
           html`<connect-server
             .server=${this.editing}
+            .useApiKey=${!!this.editing && this.editWithKey}
             .resume=${this.resume}
             .resumeMode=${this.resume ? this.resumeMode : undefined}
             .canList=${this.can('view_mcp_servers')}
@@ -1502,6 +1693,10 @@ export class ServerInventory extends LitElement {
   }
 
   render(): unknown {
+    if (this.signInDenied)
+      return html`<p role="alert">
+        Access changed. Reload Tools to check your access.
+      </p>`;
     if (
       this.session.cache.disposed ||
       !this.can('view_tools') ||
@@ -1533,7 +1728,7 @@ export class ServerInventory extends LitElement {
     const canWrite = canReviewToolRule(this.session.permissions);
     return keyed(
       this.server || all,
-      html`<div class="page">
+      html`<div class="page" @member-connections-changed=${this.refresh}>
         ${this.server || all ? html`<div class="links"><a href="/console/tools">← Tools</a></div>` : nothing}
         <header>
           <div>
@@ -1543,21 +1738,10 @@ export class ServerInventory extends LitElement {
             <div class="state">
               ${
                 row
-                  ? html`${issue ? this.discoveryNotice(row) : serverState(row) + ' ·'}
+                  ? html`${issue ? this.discoveryNotice(row) : (row.connection_mode === 'per_member' ? 'Server · ' : '') + serverState(row) + ' ·'}
                     ${row.no_rule == null && !row.tools ? 'Tool count unknown' : row.tools + ' tools'}
                     · Last scan ${stamp(row.last_scan_at)} ·
-                    ${row.auth_type === 'none' ? 'No' : signin(row)} sign-in
-                    ${
-                      row.connection_mode === 'per_member' &&
-                      !row.shared &&
-                      row.status !== 'disabled'
-                        ? html` ·
-                            <a
-                              href=${serverHref(row.id) + '&section=connections'}
-                              >${row.personal_state === 'connected' ? 'Signed in' : row.personal_state === 'connecting' ? 'Check sign-in' : 'Sign in to make calls'}</a
-                            >`
-                        : nothing
-                    }`
+                    ${row.connection_mode === 'per_member' && !row.shared && row.status !== 'disabled' ? html`Your connection · ${this.personal(row)}` : html`${row.auth_type === 'none' ? 'No' : signin(row)} sign-in`}`
                   : this.server && !missing
                     ? html`<sl-skeleton effect="none"></sl-skeleton>`
                     : this.server
@@ -1660,7 +1844,7 @@ export class ServerInventory extends LitElement {
                       ? waitingForSignIn
                         ? 'Tools will appear after provider sign-in and a successful scan.'
                         : html`Scan this server to see the tools it offers.
-                          ${this.can('manage_mcp_servers') && !row.shared ? html`<sl-button size="small" @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}`
+                          ${this.canScan(row) ? html`<sl-button size="small" @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}`
                       : noMatches
                   )}
                   ${this.tools && !waitingForSignIn ? html`<small>Conditional rules may cover only some calls. A read hint comes from the server.</small>` : nothing}`

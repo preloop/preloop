@@ -25,8 +25,8 @@ import type { ToolWithRules } from './tools-editor-component';
 import {
   incompleteSignIn,
   memberConnection,
-  knownState,
   personalServer,
+  knownState,
 } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
@@ -94,6 +94,7 @@ export class McpConnectionSetup extends LitElement {
     'loading';
   @state() private personalServerId = '';
   @state() private slug = '';
+  private selectionId = '';
   @state() private client: keyof typeof MCP_SETUP_CLIENTS | 'other' = 'other';
   @state() private clients: ConnectedMcpClient[] | null = null;
   @state() private clientError = false;
@@ -261,8 +262,8 @@ export class McpConnectionSetup extends LitElement {
           memberConnection(s.member_connection_state).action
       )
     ) {
+      if (this.personalServerId) this.send('setup-personal-finished');
       this.personalServerId = '';
-      this.send('setup-personal-finished');
     }
     if (changed.has('serverId')) {
       this.slug = this.selectionId = '';
@@ -426,17 +427,7 @@ export class McpConnectionSetup extends LitElement {
           (member) =>
             member.mcp_server_id === serverId && member.tool_name !== null
         ) &&
-        tools.some(
-          (tool) =>
-            (!set.read_only ||
-              tool.read_only_hint === true ||
-              tool.code_inspection) &&
-            set.members.some(
-              (member) =>
-                member.mcp_server_id === tool.source_id &&
-                member.tool_name === (tool.upstream_name ?? tool.name)
-            )
-        )
+        tools.some((tool) => includesSetupTool(set, tool))
     );
   }
 
@@ -447,7 +438,12 @@ export class McpConnectionSetup extends LitElement {
     const writable = server && !server.is_shared && !server.read_only;
     const canManageDiscovery =
       writable &&
-      (server.connection_mode !== 'per_member' || this.setStatus === 'ready');
+      this.inventoryReady &&
+      !this.loading &&
+      (server.connection_mode !== 'per_member' ||
+        (this.setStatus === 'ready' &&
+          (this.memberAccess === undefined ||
+            this.memberAccess?.can_manage === true)));
     const diagnostic = incompleteSignIn(server);
     const oauthPending =
       server?.auth_type === 'oauth' && server.connection_state !== 'connected';
@@ -609,10 +605,10 @@ export class McpConnectionSetup extends LitElement {
           }
           ${
             this.inventoryReady &&
-            member &&
+            member?.action &&
+            !this.loading &&
             server &&
-            personalServer(server) &&
-            knownState(server.member_connection_state)
+            server.status !== 'disabled'
               ? html`<sl-button
                   size="small"
                   @click=${() => {
@@ -799,15 +795,17 @@ export class McpConnectionSetup extends LitElement {
                 <label>
                   Saved tool set for this client
                   <select
-                    .value=${this.slug}
+                    .value=${sets.some((row) => row.id === this.selectionId && row.slug === this.slug) ? this.slug : ''}
                     @change=${(event: Event) => {
                       this.slug = (event.target as HTMLSelectElement).value;
+                      this.selectionId =
+                        sets.find((row) => row.slug === this.slug)?.id ?? '';
                       this.clients = null;
                       this.clientError = false;
                     }}
                   >
                     <option value="">Choose a scoped set</option>
-                    ${sets.map((set) => html`<option value=${set.slug} .selected=${set.slug === this.slug}>${set.name}</option>`)}
+                    ${sets.map((set) => html`<option value=${set.slug} .selected=${set.slug === this.slug && set.id === this.selectionId}>${set.name}</option>`)}
                   </select>
                 </label>
                 ${sets.length ? nothing : html`<p>No enabled set with individual tools for this service. ${this.toolSetsHref ? html`After saving, select <strong>Continue connection setup</strong>.` : 'Refresh setup status after saving changes.'}</p>`}`
@@ -867,9 +865,13 @@ export class McpConnectionSetup extends LitElement {
     if (!discovered)
       return 'Enable or discover at least one tool for this service.';
     if (this.setupBlocked) return 'Check tool set access before connecting.';
+    if (!eligible)
+      return 'No tools from this service are confirmed in all your assigned sets. Check What you can call or ask an account admin.';
     if (this.setStatus === 'loading') return 'Checking tool set access…';
     if (this.setStatus === 'error')
       return 'Refresh setup status to check tool set access again.';
+    if (this.slug && !set)
+      return 'This tool set is unavailable. Choose a scoped set again.';
     if (this.setStatus === 'ready' && !set)
       return 'Choose a scoped set in Limit tool access. Open Tool sets to create one if needed.';
     return '';
@@ -913,6 +915,7 @@ export class McpConnectionSetup extends LitElement {
               <preloop-deploy-wizard
                 .initialPath=${'custom'}
                 .initialUsage=${'mcp'}
+                .initialSet=${set ?? null}
                 .initialSetSlug=${set?.slug ?? ''}
                 .initialSetId=${set?.id ?? ''}
                 .discovery=${this.discovery}
@@ -1065,9 +1068,11 @@ export class McpConnectionSetup extends LitElement {
       ? tools.filter((tool) => tool.in_tool_sets === true)
       : tools;
     const sets = this.scopedSets(this.serverId, eligible);
-    const set = sets.find((row) => row.slug === this.slug);
+    const set = sets.find(
+      (row) => row.slug === this.slug && row.id === this.selectionId
+    );
     const member =
-      server?.connection_mode === 'per_member'
+      server && personalServer(server)
         ? memberConnection(
             server.member_connection_state,
             server.member_sign_in_error

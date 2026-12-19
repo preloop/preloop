@@ -305,7 +305,6 @@ def _record(
     from preloop.models.crud import (
         crud_expected_device,
         device_evidence,
-        discovery_rule,
     )
 
     crud_expected_device.lock_account(db, account_id=account.id)
@@ -323,23 +322,19 @@ def _record(
             )
         ):
             current = _current_hashes(db, account, policy).get(payload.platform)
-    # Legacy reports retain the existing latest-only behavior until opt-in.
-    rule = discovery_rule.get(db, account.id)
-    history = bool(payload.event_id or revision is not None or (rule and rule.enabled))
     try:
         _, advanced = receipts.append(
             db,
             account_id=account.id,
-            source_ref=source if history else None,
-            runner=runner,
+            agent_kind=agent_kind,
+            workstation_fingerprint=fp,
+            source="runner" if runner else "manual",
+            runner_id=source if runner else None,
+            reported_by_user_id=None if runner else source,
             event_id=payload.event_id,
             observed_at=payload.observed_at,
-            current=current,
-            revision=revision,
-            agent_kind=agent_kind,
-            workstation_fingerprint=payload.workstation_fingerprint,
             platform=payload.platform,
-            state=payload.state,
+            result=payload.state,
             policy_revision_hash=payload.policy_revision_hash,
             reason=payload.reason,
             target_path=payload.target_path,

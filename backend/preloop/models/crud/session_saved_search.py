@@ -65,9 +65,23 @@ class SessionSavedSearchNameConflictError(ValueError):
 class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
     """CRUD operations for :class:`SessionSavedSearch`."""
 
-    def commit(self, db: Session) -> None:
-        """Commit a flushed definition after the caller snapshots its response."""
+    @staticmethod
+    def commit(db: Session) -> None:
+        """Release the write only after the caller has captured its response."""
         db.commit()
+
+    @staticmethod
+    @contextmanager
+    def run_reader(db: Session) -> Iterator[Session]:
+        """Keep the saved definition locked across search-side commits.
+
+        Search auditing and embedding usage can commit independently. Contain
+        those commits in savepoints on the connection holding the row lock.
+        """
+        with Session(
+            bind=db.connection(), join_transaction_mode="create_savepoint"
+        ) as reader:
+            yield reader
 
     def create_for_user(
         self,
@@ -192,6 +206,7 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         account_id: Any,
         user_id: Any,
         saved_search_id: Any,
+        versions: tuple[int, ...] = (FILTER_SCHEMA_VERSION,),
         for_update: bool = False,
     ) -> Optional[SessionSavedSearch]:
         """Return a saved search this caller may see, or ``None``.
@@ -202,15 +217,20 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
             SessionSavedSearch.account_id == account_id,
-            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
-            or_(
-                SessionSavedSearch.owner_user_id == user_id,
-                SessionSavedSearch.visibility == VISIBILITY_ACCOUNT,
+            SessionSavedSearch.filters_version.in_(versions),
+            self.visible_to(
+                owner_user_id=SessionSavedSearch.owner_user_id,
+                visibility=SessionSavedSearch.visibility,
+                user_id=user_id,
             ),
         )
         if for_update:
             statement = statement.with_for_update()
-        return db.scalar(statement.execution_options(populate_existing=True))
+        return (
+            db.execute(statement.execution_options(populate_existing=True))
+            .scalars()
+            .one_or_none()
+        )
 
     def get_owned(
         self,
@@ -225,7 +245,6 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         statement = select(SessionSavedSearch).where(
             SessionSavedSearch.id == saved_search_id,
             SessionSavedSearch.account_id == account_id,
-            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
             SessionSavedSearch.owner_user_id == user_id,
             SessionSavedSearch.filters_version.in_(versions),
         )
@@ -237,9 +256,6 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
             )
             .scalars()
             .one_or_none()
-        )
-        return db.scalar(
-            statement.with_for_update().execution_options(populate_existing=True)
         )
 
     def list_visible(
@@ -260,10 +276,11 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
         """
         visible = (
             SessionSavedSearch.account_id == account_id,
-            SessionSavedSearch.filters_version == FILTER_SCHEMA_VERSION,
-            or_(
-                SessionSavedSearch.owner_user_id == user_id,
-                SessionSavedSearch.visibility == VISIBILITY_ACCOUNT,
+            SessionSavedSearch.filters_version.in_(versions),
+            self.visible_to(
+                owner_user_id=SessionSavedSearch.owner_user_id,
+                visibility=SessionSavedSearch.visibility,
+                user_id=user_id,
             ),
         )
         total = int(
@@ -276,7 +293,6 @@ class CRUDSessionSavedSearch(CRUDBase[SessionSavedSearch]):
                 select(SessionSavedSearch)
                 .execution_options(populate_existing=True)
                 .where(*visible)
-                .execution_options(populate_existing=True)
                 .order_by(
                     SessionSavedSearch.last_run_at.desc().nullslast(),
                     SessionSavedSearch.created_at.desc(),

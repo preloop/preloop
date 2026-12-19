@@ -435,9 +435,11 @@ export class InboxNotice extends LitElement {
     if (e.failed) {
       const old = isOld(e.started_at);
       facts.push(
-        html`${e.failed} of ${e.total} requests failed in
-        ${old ? 'its last session, started' : 'the session started'}
-        ${when(e.started_at)}.`
+        old
+          ? html`${e.failed} of ${e.total} requests failed. Last session started
+            ${when(e.started_at)}.`
+          : html`${e.failed} of ${e.total} requests failed in the session
+            started ${when(e.started_at)}.`
       );
     }
     const session =
@@ -519,24 +521,37 @@ export class InboxNotice extends LitElement {
     const e = this.evidence;
     return html`<p>
         ${
-          e.stopped
-            ? 'Requests in this scope are stopped until the period ends or the limit changes.'
-            : 'Requests still run. They stop at the limit.'
+          e.test
+            ? 'Test only. No spend changed.'
+            : e.refused
+              ? 'The projected call was refused.'
+              : e.stopped
+                ? 'Requests in this scope are stopped until the period ends or the limit changes.'
+                : e.hard_limit_usd == null
+                  ? 'This budget only warns.'
+                  : 'New priced calls above the limit are refused.'
         }
       </p>
       ${this.facts([
         ['Scope', String(e.scope ?? '')],
         ['Spent this period (est.)', usd(e.spent_usd)],
+        ['Projected spend', usd(e.projected)],
+        ['Reset', when(e.reset)],
         ['Warning at', usd(e.soft_limit_usd)],
         ['Stop at', usd(e.hard_limit_usd)],
         ['Period', String(e.period ?? '')],
       ])}
       <div class="actions">
-        <a href="/console/cost">Open Spend</a>
+        <a href="/console/spend">Open Spend</a>
         ${
-          e.can_edit
-            ? html`<a href="/console/settings/budgets">Edit limit</a>`
-            : nothing
+          e.policy_id
+            ? html`<a
+                href=${'/console/spend/budgets?policy=' + encodeURIComponent(String(e.policy_id))}
+                >${e.can_edit ? 'Edit budget' : 'Open budget'}</a
+              >`
+            : e.can_edit
+              ? html`<a href="/console/settings/budgets">Edit limit</a>`
+              : nothing
         }
         ${this.renderDismiss()}
       </div>`;
@@ -596,6 +611,10 @@ export class InboxNotice extends LitElement {
     const last = Date.parse(String(e.last_at ?? ''));
     return (
       HISTORICAL_CAUSES.has(String(e.cause)) &&
+      // Only the account's own model, named by id in the requests: shared
+      // models take no account price, and an alias match is not certain.
+      e.past_price_target === true &&
+      e.can_edit_model === true &&
       typeof e.ai_model_id === 'string' &&
       providers.length === 1 &&
       Number.isFinite(first) &&
@@ -615,6 +634,10 @@ export class InboxNotice extends LitElement {
       return 'Past requests without a model you can open cannot be re-estimated here. Dismiss this notice once you have checked it.';
     if (cause === 'ambiguous')
       return 'Give each model its own alias on Models. Past requests stay as they are.';
+    if (cause === 'built_in')
+      return 'Built-in model prices are set for the whole instance, not per account. Past estimates stay as they are; dismiss this notice once you have checked it.';
+    if (HISTORICAL_CAUSES.has(cause) && e.past_price_target !== true)
+      return 'These requests do not name their model record, so no price is matched to them with certainty. Dismiss this notice once you have checked it.';
     const first = Date.parse(String(e.first_at ?? ''));
     const last = Date.parse(String(e.last_at ?? ''));
     if (
@@ -740,7 +763,9 @@ export class InboxNotice extends LitElement {
   private priceActions(): unknown {
     const editor = this.priceEditor();
     const e = this.evidence;
-    const past = !editor && this.mayPricePast;
+    // Both can apply: the model's own price for later requests, and a price
+    // for exactly the past period.
+    const past = this.mayPricePast;
     return html`${
       editor
         ? html`<a href=${editor}
@@ -1235,6 +1260,24 @@ export class InboxNotice extends LitElement {
         return html`<p>${this.row.detail}</p>
           <div class="actions">
             <a href=${`/console/plan#${encodeURIComponent(step)}`}>Open step</a>
+          </div>`;
+      }
+      case 'governor': {
+        const { flow_id, execution_id, held_since } = this.evidence;
+        return html`${this.facts([['Waiting since', when(held_since)]])}
+          <div class="actions">
+            <a
+              href=${'/console/flows/settings?flow_id=' + encodeURIComponent(String(flow_id))}
+              >Flow settings</a
+            >
+            <a href=${'/console/flows/' + encodeURIComponent(String(flow_id))}
+              >Open flow</a
+            >
+            <a
+              href=${'/console/runs/' + encodeURIComponent(String(execution_id))}
+              >Open case</a
+            >
+            ${this.renderDismiss()}
           </div>`;
       }
       case 'agent':

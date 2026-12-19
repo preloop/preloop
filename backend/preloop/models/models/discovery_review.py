@@ -67,12 +67,6 @@ class DiscoveryReceipt(Base):
             "event_id",
             name="uq_discovery_receipt_event",
         ),
-        Index(
-            "ix_discovery_receipt_device",
-            "account_id",
-            "workstation_fingerprint",
-            "received_at",
-        ),
     )
     account_id: Mapped[UUID] = mapped_column(
         ForeignKey("account.id", ondelete="CASCADE")
@@ -80,9 +74,4 @@ class DiscoveryReceipt(Base):
     workstation_fingerprint: Mapped[str] = mapped_column(String(128))
     source_ref: Mapped[UUID]
     event_id: Mapped[UUID]
-    runner: Mapped[bool]
-    platform: Mapped[str] = mapped_column(String(16))
-    state: Mapped[str] = mapped_column(String(16))
-    policy_hash: Mapped[str | None] = mapped_column(String(64))
-    observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    digest: Mapped[str] = mapped_column(String(64))

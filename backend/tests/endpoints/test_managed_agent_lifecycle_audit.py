@@ -1,7 +1,7 @@
 """Durable operator history survives removal of a managed-agent registry row."""
 
 import inspect
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -13,7 +13,10 @@ from starlette.requests import Request
 
 from preloop.api.endpoints import account as endpoints
 from preloop.models import models
-from preloop.schemas.gateway_usage import ManagedAgentUpdateRequest
+from preloop.schemas.gateway_usage import (
+    ManagedAgentSummary,
+    ManagedAgentUpdateRequest,
+)
 
 
 @pytest.mark.asyncio
@@ -183,8 +186,14 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
     action: str,
     previous: str,
     next_state: str,
+    may_view_cost: bool,
 ) -> None:
-    """The audit record distinguishes offboarding, suspension and reenrollment."""
+    """The audit record distinguishes offboarding, suspension and reenrollment.
+
+    The detail summary is a real ``ManagedAgentSummary`` so the response is
+    rebuilt and validated as in production. The account event never carries
+    spend, and the response withholds it from a reader without ``view_cost``.
+    """
     agent = SimpleNamespace(
         id=uuid4(),
         display_name="Example Agent",
@@ -225,22 +234,41 @@ async def test_lifecycle_change_persists_actor_and_previous_state(
     monkeypatch.setattr(
         endpoints.crud_runtime_session, "reopen_for_managed_agent", MagicMock()
     )
+    seen_at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+
+    def summary(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return ManagedAgentSummary(
+            id=str(agent.id),
+            display_name=agent.display_name,
+            session_source_type=agent.session_source_type,
+            session_source_id=agent.session_source_id,
+            enrolled_via="runtime_session",
+            lifecycle_state=agent.lifecycle_state,
+            lifecycle_reason=agent.lifecycle_reason,
+            last_seen_at=seen_at,
+            total_requests=4,
+            successful_requests=3,
+            failed_requests=1,
+            estimated_cost=1.25,
+            cost_unpriced_requests=0,
+        ).model_dump()
+
     monkeypatch.setattr(
-        endpoints.crud_managed_agent,
-        "get_summary_for_account",
-        lambda *a, **k: {
-            "id": str(agent.id),
-            "display_name": agent.display_name,
-            "session_source_type": agent.session_source_type,
-            "session_source_id": agent.session_source_id,
-            "last_seen_at": datetime.now(UTC),
-            "enrolled_via": "custom",
-        },
+        endpoints.crud_managed_agent, "get_summary_for_account", summary
     )
     monkeypatch.setattr(
         endpoints, "_enrich_managed_agent_summary", lambda *a, summary, **k: summary
     )
-    monkeypatch.setattr(endpoints, "emit_account_event", lambda *a: None)
+    from preloop.services import agent_visibility
+
+    monkeypatch.setattr(
+        agent_visibility,
+        "agent_fact_allowed",
+        lambda db, user, permission: permission != "view_cost" or may_view_cost,
+    )
+    monkeypatch.setattr(agent_visibility, "own_work_user_id", lambda *a, **k: None)
+    events: list[Any] = []
+    monkeypatch.setattr(endpoints, "emit_account_event", events.append)
     audit = MagicMock()
     monkeypatch.setattr(endpoints.crud_audit_log, "log_action", audit)
     response = await inspect.unwrap(endpoints.update_account_managed_agent)(

@@ -71,6 +71,20 @@ export class EditorSession {
     this.unbind = this.cache?.onDispose(close);
   }
 
+  /** Step-up stores the replacement locally without an auth-change event.
+   * The caller still has to recheck the profile and target before retrying. */
+  acceptStepUp(): boolean {
+    const next = localStorage.getItem('accessToken');
+    if (
+      this.closed ||
+      !sameTokenMembership(this.token, next) ||
+      this.reader !== getConsoleReaderIdentity()
+    )
+      return false;
+    this.token = next;
+    return true;
+  }
+
   get current(): boolean {
     return (
       !this.closed &&

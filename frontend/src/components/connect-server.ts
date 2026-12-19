@@ -1,4 +1,5 @@
 import './capability-extension';
+import './upstream-connections';
 import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { scanMCPServer } from '../api';
@@ -21,6 +22,7 @@ import { formatLocalDateTime } from '../utils/date';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
   toolsStyles,
+  withMemberStates,
   request,
   inventory,
   focusTitle,
@@ -47,7 +49,15 @@ interface Receipt {
   tool_prefix?: string | null;
   status: string;
   last_scan_at?: string;
-  connection_state?: string;
+  connection_state?: ConnectionState;
+  member_connection_state?: ConnectionState | null;
+  member_sign_in_error?: string | null;
+  connection_mode?: 'per_member' | 'shared';
+  is_shared?: boolean;
+  read_only?: boolean;
+  auth_type?: string;
+  agent_key_header?: string;
+  grant_revision?: string;
 }
 
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
@@ -55,6 +65,7 @@ const value = (e: Event): string => (e.target as HTMLInputElement).value;
 /** The classic and guided forms share catalog selection, write-only fields and OAuth. */
 @customElement('connect-server')
 export class ConnectServer extends MCPServerForm {
+  @property({ type: Boolean }) canList = false;
   @property({ type: Boolean }) canScan = false;
   @property({ type: Boolean }) canWrite = false;
   @property({ type: Boolean }) reviewing = false;
@@ -67,6 +78,7 @@ export class ConnectServer extends MCPServerForm {
   @state() private step = 0;
   @state() private impact?: Impact;
   @state() private saved?: Receipt;
+  @state() private refreshed?: Receipt;
   @state() private verification?: {
     count: Totals;
     tools: ToolRoute[];
@@ -75,6 +87,72 @@ export class ConnectServer extends MCPServerForm {
   private switching = false;
   private checkedUrl = '';
   private readonly lifetime = new AbortController();
+
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      (this.saved ?? this.refreshed ?? this.server)?.member_connection_state ===
+        'connecting' ||
+      (this._choosing &&
+        this.existingServers.some(
+          (s) => s.member_connection_state === 'connecting'
+        )),
+    async (signal) => {
+      const row = this.saved ?? this.refreshed ?? this.server;
+      const step = this.step;
+      const current = () =>
+        !signal.aborted &&
+        this.signInCurrent() &&
+        !this.isLoading &&
+        !this.oauthConnecting &&
+        this.step === step &&
+        row === (this.saved ?? this.refreshed ?? this.server);
+      if (!current()) return;
+      try {
+        await verifySignInViewer(signal);
+        if (!current()) return;
+        if (!row) {
+          const servers = await request<typeof this.existingServers>(
+            '/mcp-servers',
+            { signal, cache: 'no-store' }
+          );
+          if (!current()) return;
+          const resolved = await withMemberStates(servers, signal);
+          if (current()) this.existingServers = resolved;
+          return;
+        }
+        const data = await request<Receipt>(
+          '/mcp-servers/' + encodeURIComponent(row.id),
+          { signal, cache: 'no-store' }
+        );
+        if (!current()) return;
+        const [fresh] = await withMemberStates([data], signal);
+        if (!current()) return;
+        if (
+          fresh.id !== row.id ||
+          fresh.is_shared ||
+          fresh.read_only ||
+          fresh.status === 'disabled' ||
+          fresh.connection_mode !== 'per_member' ||
+          fresh.name !== row.name ||
+          fresh.auth_type !== row.auth_type
+        )
+          throw new Error('Connection changed.');
+        if (this.saved) this.saved = fresh;
+        else this.refreshed = fresh;
+      } catch (error) {
+        if (!current() || temporarySignInFailure(error)) return;
+        this.existingServers = [];
+        this.connectionsNotice = 'Could not check existing connections.';
+        if (row) this.closeModal();
+      }
+    },
+    () => {
+      this.existingServers = [];
+      this.lifetime.abort();
+      this.closeModal();
+    }
+  );
 
   static styles = [
     ...MCPServerForm.styles,
@@ -87,6 +165,9 @@ export class ConnectServer extends MCPServerForm {
       p {
         margin: 0;
         line-height: 1.55;
+      }
+      upstream-connections {
+        display: inline-block;
       }
       [slot='label'] small {
         display: block;
@@ -104,12 +185,36 @@ export class ConnectServer extends MCPServerForm {
   connectedCallback(): void {
     super.connectedCallback();
     this.bearerToken = '';
+    if (!this.resume && !this.server) void this.loadConnections();
     if (this.resume) {
       this.step = 3;
       this.saved = { id: this.resume, name: 'Server', status: 'unknown' };
       void this.verify(false);
     }
     void focusTitle(this);
+  }
+  private async loadConnections(): Promise<void> {
+    // The filtered inventory page cannot establish whether a server is connected.
+    if (!this.canList) {
+      this.connectionsNotice = 'You cannot view existing connections here.';
+      return;
+    }
+    const { signal } = this.lifetime;
+    this.connectionsNotice = 'Checking connections…';
+    try {
+      const rows = await request<typeof this.existingServers>('/mcp-servers', {
+        signal,
+        cache: 'no-store',
+      });
+      if (signal.aborted) return;
+      const resolved = await withMemberStates(rows, signal);
+      if (signal.aborted) return;
+      this.existingServers = resolved;
+      this.connectionsNotice = '';
+    } catch {
+      if (!signal.aborted)
+        this.connectionsNotice = 'Could not check existing connections.';
+    }
   }
   disconnectedCallback(): void {
     this.lifetime.abort();
@@ -161,11 +266,14 @@ export class ConnectServer extends MCPServerForm {
           signal: this.lifetime.signal,
         }
       );
+      if (this.server?.connection_mode === 'per_member' && !result.can_manage)
+        throw new Error('An account admin can edit this discovery connection.');
       this.impact = result;
       if (
         (!this.server || this.server.url !== this.serverUrl) &&
         this.checkedUrl !== this.serverUrl
       ) {
+        this.agentKeyHeader = this.server?.agent_key_header || 'Authorization';
         this.bearerToken = this.oauthClientSecret = '';
         this.authType = result.oauth
           ? 'oauth'
@@ -289,9 +397,18 @@ export class ConnectServer extends MCPServerForm {
   }
 
   protected saveReviewed = async (
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
+    current: () => boolean,
+    matches: (saved: Receipt) => boolean,
+    startOAuth: boolean
   ): Promise<void> => {
-    if (this.saved || this.step !== 2 || !this.isConnected) return;
+    if (this.saved || this.step !== 2 || !current()) return;
+    if (
+      (this.server?.connection_mode === 'per_member' ||
+        this.connectionMode === 'per_member') &&
+      this.impact?.can_manage !== true
+    )
+      return;
     this.switching =
       this.server?.connection_mode === 'per_member' &&
       this.connectionMode === 'shared' &&
@@ -321,6 +438,7 @@ export class ConnectServer extends MCPServerForm {
     this.dispatchEvent(new CustomEvent('inventory-change'));
     if (
       this.authType === 'oauth' &&
+      startOAuth &&
       result.status !== 'disabled' &&
       (this.switching || result.connection_state !== 'connected')
     ) {
@@ -338,12 +456,15 @@ export class ConnectServer extends MCPServerForm {
     if (!this.saved || !this.isConnected) return;
     rememberRuleSuggestions(this.saved.id);
     await this._startOAuthFlow(this.saved.id, this.switching);
-    if (this.errorMessage)
+    if (this.errorMessage) {
+      clearRuleSuggestions();
       this.errorMessage =
         'Could not open provider sign-in. Use Sign in to try again.';
+    }
   }
   private async verify(rescan: boolean): Promise<void> {
-    if (!this.saved || (rescan && !this.canScan)) return;
+    if (!this.saved || (rescan && !this.scanAllowed)) return;
+    this.verification = undefined;
     this.isLoading = true;
     this.errorMessage = '';
     try {
@@ -367,7 +488,13 @@ export class ConnectServer extends MCPServerForm {
         return;
       }
       this.saved = server;
-      if (server.status !== 'active' || !server.last_scan_at) return;
+      if (
+        server.status !== 'active' ||
+        !server.last_scan_at ||
+        (server.auth_type === 'oauth' &&
+          server.connection_state !== 'connected')
+      )
+        return;
       const path =
         inventory + '?tools=true&server_id=' + encodeURIComponent(id);
       const [count, first] = await Promise.all([
@@ -627,6 +754,7 @@ export class ConnectServer extends MCPServerForm {
       }
       <p>${this.consequence()}</p>
       ${this.connectionMode === 'per_member' ? html`<small>The discovery connection lists tools. Members connect separately to make calls. Assign service credentials to individual agents or keys in Connections.</small>` : nothing}
+      ${this.impact?.can_manage ? this.agentKeyHeaderField() : nothing}
       ${this._renderCredential()}
       ${this.server && this.server.url === this.serverUrl && this.server.auth_type === this.authType && this.authType !== 'none' ? html`<small>Leave secret fields blank to keep saved credentials.</small>` : nothing}
       ${this.authType === 'oauth' ? html`<sl-details summary="More options">${this._oauthFields()}</sl-details>` : nothing}`;
@@ -674,14 +802,16 @@ export class ConnectServer extends MCPServerForm {
                 without a rule
               </p>
               <small
-                >${formatLocalDateTime(r.time)} · Discovery verified. No
+                >${formatLocalDateTime(r.time)} · Last verified scan. No
                 business call has run.</small
               >
               ${r.tools.map((t) => html`<div class="line">${t.name}<small>${t.read_hint ? 'Read hint' : 'No read hint'}</small></div>`)}
               ${this.presetAction()}`
           : html`
-              <p role="status">Server saved, discovery unverified.</p>
-              ${!this.canScan ? html`<p>Ask an account admin to scan this server.</p>` : nothing}
+              <p role="status">
+                ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : 'Server saved, discovery unverified.'}
+              </p>
+              ${!this.scanAllowed && this.saved?.status !== 'unknown' ? html`<p>Ask an account admin to check discovery.</p>` : nothing}
             `
       }
       <div class="links">
@@ -707,7 +837,7 @@ export class ConnectServer extends MCPServerForm {
         ? 'Done'
         : consent
           ? 'Sign in'
-          : this.canScan
+          : this.scanAllowed
             ? 'Scan tools'
             : 'Done',
     ][this.step];
@@ -734,9 +864,11 @@ export class ConnectServer extends MCPServerForm {
       >
       <div
         class="fields"
+        @member-connections-changed=${this.refreshConnection}
         ?inert=${this.isLoading}
         @sl-input=${() => (this.errorMessage = '')}
       >
+        ${this.savedConnection(this.step === 3 ? this.saved : (this.refreshed ?? this.server))}
         ${choosing ? this._renderCatalog() : this.step === 0 ? this.serverFields() : this.step === 1 ? this.signin() : this.step === 2 ? this.impactReview() : this.receipt()}
       </div>
       ${this.errorMessage ? html`<p role="alert">${this.errorMessage}</p>` : nothing}

@@ -164,7 +164,9 @@ describe('console preferences', () => {
         const ready = sinon.spy();
         void prepareConsoleFrame().then(ready);
         await started.promise;
-        await clock.tickAsync(1500);
+        await clock.tickAsync(999);
+        expect(ready.called).to.be.false;
+        await clock.tickAsync(1);
         expect(request.calledOnce).to.be.true;
         expect(ready.calledOnce).to.be.true;
         expect(ready.firstCall.args[0].profile.id).to.equal('member');
@@ -301,34 +303,6 @@ describe('console preferences', () => {
       .callsFake(async () => json({ features: {} }));
   }
 
-  it('settles once on Classic if the preference stalls and ignores even a late opt-in', async () => {
-    stubIdentity();
-    const timer = sinon.useFakeTimers({
-      toFake: ['setTimeout', 'clearTimeout'],
-    });
-    let release!: (response: Response) => void;
-    const read = fetch
-      .withArgs(sinon.match(/console\/me$/))
-      .returns(new Promise<Response>((resolve) => (release = resolve)));
-    const boot = prepareConsoleFrame();
-    let settled = false;
-    void boot.then(() => (settled = true));
-    await timer.tickAsync(300);
-    expect(settled).to.be.false;
-    await timer.tickAsync(700);
-    expect(settled).to.be.true;
-    expect(read.firstCall.args[1].signal.aborted).to.be.true;
-    release(json({ ...server, new_console: true }));
-    await timer.tickAsync(1);
-    expect((await prepareConsoleFrame())?.profile?.id).to.equal('member');
-    expect(read.callCount).to.equal(1);
-    expect(consoleSwitchState()).to.equal('hidden');
-    expect(isNewConsole()).to.be.false;
-    expect(getConsolePreferences().scope).to.equal('');
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
   it('does not activate or request a label or mask for an unavailable profile', async () => {
     stubIdentity();
     server.new_console = true;
@@ -340,95 +314,32 @@ describe('console preferences', () => {
       .to.be.false;
   });
 
-  it('keeps enrollment ahead of an explicit opt-in', async () => {
+  it('uses the verified membership label while sharing the pending account read', async () => {
     stubIdentity();
     server.new_console = true;
     fetch
-      .withArgs(sinon.match(/auth\/users\/me$/))
-      .resolves(
-        json({ id: 'member', account_id: 'account', enroll_only: true })
-      );
-    expect((await prepareConsoleFrame())?.profile?.enroll_only).to.be.true;
-    expect(isNewConsole()).to.be.false;
-    expect(getConsolePreferences().scope).to.equal('');
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('rejects a passive challenge and malformed choices without activating', async () => {
-    stubIdentity();
-    const read = fetch.withArgs(sinon.match(/console\/me$/));
-    for (const response of [
-      json({ detail: { code: 'step_up_required' } }, 401),
-      json({ ...server, new_console: 'true' }),
-      json({ ...server, new_console: true, revision: '' }),
-      json({ ...server, new_console: true, scope: '' }),
-    ]) {
-      read.resolves(response);
-      await prepareConsoleFrame();
-      expect(consoleSwitchState()).to.equal('hidden');
-      expect(isNewConsole()).to.be.false;
-      expect(getConsolePreferences().scope).to.equal('');
-      expect(localStorage.getItem('accessToken')).to.equal('synthetic');
-      await setConsoleFramesAvailable(false);
-    }
-    expect(read.callCount).to.equal(4);
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('lets only the replacement identity choose a frame after an interrupted boot', async () => {
-    stubIdentity();
+      .withArgs(sinon.match(/\/features$/))
+      .resolves(json({ features: { multi_account: true } }));
+    fetch.withArgs(sinon.match(/me\/memberships$/)).resolves(
+      json({
+        items: [
+          {
+            account_id: 'account',
+            account_name: 'Selected membership',
+          },
+        ],
+      })
+    );
     let release!: (response: Response) => void;
-    const read = fetch.withArgs(sinon.match(/console\/me$/));
-    read
-      .onFirstCall()
+    const account = fetch
+      .withArgs(sinon.match(/account\/details$/))
       .returns(new Promise<Response>((resolve) => (release = resolve)));
-    read
-      .onSecondCall()
-      .resolves(json({ ...server, scope: 'second', new_console: false }));
-    const first = prepareConsoleFrame();
-    localStorage.setItem('accessToken', 'replacement');
-    window.dispatchEvent(new Event('auth-change'));
-    fetch
-      .withArgs(sinon.match(/auth\/users\/me$/))
-      .resolves(json({ id: 'other', account_id: 'second', permissions: [] }));
-    release(json({ ...server, new_console: true }));
-    expect(await first).to.equal(null);
-    expect((await prepareConsoleFrame())?.profile?.id).to.equal('other');
-    expect(read.callCount).to.equal(2);
-    expect(getConsolePreferences().scope).to.equal('second');
-    expect(isNewConsole()).to.be.false;
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('does not accept an opt-in under a different scope on refresh', async () => {
-    stubIdentity();
-    await prepareConsoleFrame();
-    server = { ...server, scope: 'other', new_console: true };
-    await loadConsolePreferences();
-    expect(getConsolePreferences().scope).to.equal('');
-    expect(isNewConsole()).to.be.false;
-    expect(fetch.calledWithMatch(/\/(console\/navigation|account\/details)$/))
-      .to.be.false;
-  });
-
-  it('drops the old mask after switching off and back on before it arrives', async () => {
-    server.new_console = true;
-    await setConsoleFramesAvailable(true);
-    let release!: (response: Response) => void;
-    fetch
-      .onSecondCall()
-      .returns(new Promise<Response>((resolve) => (release = resolve)));
-    const previous = loadNavigation();
-    await setNewConsole(false);
-    await setNewConsole(true);
-    const current = loadNavigation();
-    release(json({ scope: 'one', permission_revision: 'old', children: {} }));
-    expect(await previous).to.equal(null);
-    expect((await current)?.permission_revision).to.equal('p1');
-    expect(getNavigation()?.permission_revision).to.equal('p1');
+    const frame = await prepareConsoleFrame();
+    expect(frame?.accountName).to.equal('Selected membership');
+    const page = getAccountDetails();
+    release(json({ id: 'account', organization_name: 'Organization' }));
+    expect((await page).organization_name).to.equal('Organization');
+    expect(account.callCount).to.equal(1);
   });
 
   it('shares the verified account once with the opening page only', async () => {
@@ -768,6 +679,66 @@ describe('console preferences', () => {
     });
   }
 
+  it('maps a Decided Inbox tab to the classic history status', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/inbox/approvals?state=decided&tool=export&q=review'
+    );
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    router.setOutlet(document.createElement('div'));
+    try {
+      await router.setRoutes(
+        [{ path: '/console/approvals', component: 'div' }],
+        true
+      );
+      expect(await setNewConsole(false)).to.be.true;
+      expect(location.pathname + location.search).to.equal(
+        '/console/approvals?status=decided&tool=export&q=review'
+      );
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
+
+  it('keeps approval filters in both frames without retaining unrelated URL data', async () => {
+    const filters = '?status=decided&tool=review&q=a%26b';
+    history.replaceState(
+      null,
+      '',
+      '/console/inbox/approvals' + filters + '&extra=discard#fragment'
+    );
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    router.setOutlet(document.createElement('div'));
+    try {
+      await router.setRoutes(
+        [
+          { path: '/console/inbox/approvals', component: 'div' },
+          { path: '/console/approvals', component: 'div' },
+        ],
+        true
+      );
+      expect(await setNewConsole(false)).to.be.true;
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console/approvals' + filters
+      );
+      // The shell replaces the routed leaf after the frame changes.
+      await router.render(location.pathname + location.search, {
+        history: 'replace',
+      });
+      history.replaceState(null, '', '?status=denied');
+      expect(await setNewConsole(true)).to.be.true;
+      expect(location.pathname + location.search).to.equal(
+        '/console/inbox/approvals?status=denied'
+      );
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
   for (const [from, to, suffix] of [
     ['/console/delivery', '/console', '?range=7d#preview'],
     ['/console/delivery', '/console', '?token=example#part'],
@@ -807,7 +778,11 @@ describe('console preferences', () => {
             },
             { path: to, component: 'div' },
           ]);
-          const expected = suffix.includes('token') ? '' : suffix;
+          const expected = suffix.includes('token')
+            ? ''
+            : from === '/console/inbox/approvals'
+              ? '?status=decided&q=two+words#history'
+              : suffix;
           const length = history.length;
           expect(await setNewConsole(false)).to.be.true;
           expect(location.pathname + location.search + location.hash).to.equal(

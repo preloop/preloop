@@ -1,10 +1,12 @@
-import { hasPermission, type UserPermissions } from '../permissions';
+import {
+  canWriteToolRules,
+  hasPermission,
+  type UserPermissions,
+} from '../permissions';
 
-/** Direct updates to a tool or its ordered rules. */
+/** Direct updates to a tool or its ordered rules need both grants. */
 export function canConfigureTool(permissions: UserPermissions): boolean {
-  return ['manage_tools', 'manage_policies'].every((name) =>
-    hasPermission(permissions, name)
-  );
+  return canWriteToolRules(permissions);
 }
 
 /** The reviewed editor and native preset also resolve the approval route. */

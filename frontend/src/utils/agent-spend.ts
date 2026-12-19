@@ -37,6 +37,8 @@ interface SpendSource {
   token_usage?: Partial<GatewayTokenUsage> | null;
   estimated_cost?: unknown;
   cost_withheld?: boolean;
+  is_shared?: boolean;
+  usage_computed?: boolean;
   cost_unpriced_requests?: number | null;
 }
 
@@ -81,6 +83,8 @@ export function agentSpendOf(
     return { kind: 'amount', value: 0, unpriced: null };
   const value = source?.estimated_cost;
   const unpriced = source?.cost_unpriced_requests;
+  if (value === 0 && (unpriced === null || (unpriced ?? 0) > 0))
+    return { kind: 'unpriced', count: unpriced ?? null };
   if (typeof value === 'number' && Number.isFinite(value))
     return { kind: 'amount', value, unpriced };
   if (typeof unpriced === 'number' && unpriced > 0)
@@ -131,14 +135,15 @@ export function withholdAgentCost<T extends object>(agent: T): T {
 }
 
 /**
- * Copy a flow summary without spend in its run stats, marked withheld.
+ * Copy a flow summary without spend or tokens in its run stats, marked withheld.
  *
  * Returns the same object when there is nothing to remove.
  */
 export function withholdFlowCost<T extends object>(flow: T): T {
   const record = flow as Record<string, unknown>;
   const stats = record.execution_stats as Record<string, unknown> | undefined;
-  const statsCarry = !!stats && carriesCost(stats);
+  const statsCarry =
+    !!stats && (carriesCost(stats) || stats.token_usage != null);
   if (record.cost_withheld === true && !statsCarry && !carriesCost(record))
     return flow;
   const copy: Record<string, unknown> = {};
@@ -147,7 +152,7 @@ export function withholdFlowCost<T extends object>(flow: T): T {
   if (stats) {
     const kept: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(stats))
-      if (!COST_KEY.test(key)) kept[key] = value;
+      if (key !== 'token_usage' && !COST_KEY.test(key)) kept[key] = value;
     copy.execution_stats = kept;
   }
   copy.cost_withheld = true;
@@ -166,16 +171,18 @@ interface AggregateSource {
  * free, and a figure with some is a lower bound.
  */
 export function aggregateSpend(aggregate: AggregateSource): AgentSpend {
-  const cost = Number(aggregate.estimated_cost ?? 0);
+  const cost = aggregate.estimated_cost;
   const unpriced = aggregate.unpriced_requests;
-  if (cost === 0 && typeof unpriced === 'number' && unpriced > 0)
-    return { kind: 'unpriced', count: unpriced };
   if (
-    cost === 0 &&
-    unpriced === null &&
-    Number(aggregate.token_usage?.total_tokens ?? 0) > 0
+    (cost == null || cost === 0) &&
+    typeof unpriced === 'number' &&
+    unpriced > 0
   )
+    return { kind: 'unpriced', count: unpriced };
+  if ((cost == null || cost === 0) && unpriced === null)
     return { kind: 'unpriced', count: null };
+  if (typeof cost !== 'number' || !Number.isFinite(cost))
+    return { kind: 'unknown' };
   return { kind: 'amount', value: cost, unpriced };
 }
 
@@ -204,7 +211,7 @@ export function spendWords(
       };
     if (spend.unpriced === null)
       return {
-        text: format(spend.value),
+        text: `≥ ${format(spend.value)}`,
         title: `${exact(spend.value)}; price coverage not checked yet`,
       };
     return { text: format(spend.value), title: exact(spend.value) };
@@ -268,18 +275,27 @@ export function modelSpendOf(
   if (!usage) return loaded ? { kind: 'none' } : { kind: 'unknown' };
   const raw = usage.estimated_cost;
   const value = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
-  const checked = typeof usage.subscription_request_count === 'number';
+  const checked =
+    usage.subscription_request_count !== null &&
+    usage.unpriced_request_count != null;
   if (!checked)
     return value !== null && value > 0
       ? { kind: 'amount', value, unpriced: null, subscription: 0 }
       : { kind: 'unknown' };
   const unpriced = Math.max(0, Number(usage.unpriced_request_count ?? 0));
-  const subscription = Number(usage.subscription_request_count);
+  const subscription = Number(usage.subscription_request_count ?? 0);
   const zero = Math.max(0, Number(usage.zero_priced_request_count ?? 0));
   const requests = Math.max(0, Number(usage.request_count ?? 0));
   if ((value ?? 0) === 0 && unpriced > 0)
     return { kind: 'unpriced', count: unpriced, requests };
-  if ((value ?? 0) === 0 && subscription > 0 && zero === 0)
+  // A cancellation can still contribute a recorded $0 without raising a
+  // price question. Only claim coverage for the whole group when it is known.
+  if (
+    (value ?? 0) === 0 &&
+    subscription > 0 &&
+    subscription === requests &&
+    zero === 0
+  )
     return { kind: 'subscription', count: subscription };
   if (value === null) return { kind: 'unknown' };
   return { kind: 'amount', value, unpriced, subscription };
@@ -329,7 +345,7 @@ export function modelSpendWords(
     case 'amount': {
       if (spend.unpriced === null)
         return {
-          text: format(spend.value),
+          text: `≥ ${format(spend.value)}`,
           note: 'price coverage not checked',
           title: `${exact(spend.value)}; price coverage not checked`,
         };

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal, Optional, cast
@@ -31,8 +32,14 @@ from preloop.services.delivery_report_actions import (
     ActionContext,
     ReportActionError,
 )
-from preloop.services.execution_event_cost import without_result_cost
-from preloop.services.execution_visibility import can_view_execution_cost
+from preloop.services.delivery_schedule import ScheduleDraft, permitted, review_schedule
+from preloop.services.execution_visibility import (
+    without_report_usage,
+    without_result_usage,
+)
+from preloop.services.flow_pr_binding import normalize_pr_url
+from preloop.services.member_scope import ensure_execution_visible, own_work_user_id
+from preloop.utils.email import email_is_configured
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 
 router = APIRouter(prefix="/delivery-reports", tags=["Delivery Reports"])
@@ -55,7 +62,7 @@ def list_delivery_reports(
         db, account_id=str(account.id), skip=offset, limit=limit, since=since
     )
     items = [delivery_report_views.report_row(row) for row in rows]
-    if not can_view_execution_cost(db, current_user):
+    if not permitted(db, current_user, "view_cost"):
         for item in items:
             item.cost_usd = None
             item.cost_withheld = True
@@ -196,6 +203,7 @@ def week_page(
         row["delivered"] = run.id in delivered or (
             isinstance(distribution, dict) and distribution.get("status") == "sent"
         )
+        row["cost_withheld"] = not cost
         if not cost:
             row.pop("cost_usd", None)
         else:
@@ -203,7 +211,10 @@ def week_page(
             prices = [
                 float(c["cost_usd"])
                 for c in shipped
-                if isinstance(c, dict) and isinstance(c.get("cost_usd"), (float, int))
+                if isinstance(c, dict)
+                and isinstance(c.get("cost_usd"), (float, int))
+                and not isinstance(c["cost_usd"], bool)
+                and math.isfinite(c["cost_usd"])
             ]
             if prices and len(prices) == len(shipped):
                 row["cost_per_pr"] = sum(prices) / len(prices)
@@ -211,6 +222,7 @@ def week_page(
             row["projects"] = [run.result["project"]]
         items.append(row)
     return {
+        "cost_withheld": not cost,
         "items": items,
         "nextCursor": str(rows[limit - 1].id) if len(rows) > limit else None,
     }
@@ -311,8 +323,9 @@ def work_page(
     report = delivery_report_views.report_document(_execution(db, user, execution_id))
     result = page(_work(report, body), cursor, limit)
     items = result["items"]
-    if not permitted(db, user, "view_cost"):
-        result["items"] = [without_cost(item) for item in items]
+    result["cost_withheld"] = not permitted(db, user, "view_cost")
+    if result["cost_withheld"]:
+        result["items"] = without_report_usage(items)
     elif body.section == "shipped":
         window = report.get("window") or {}
         start = delivery_report_views._parse_time(window.get("from"))
@@ -330,30 +343,6 @@ def work_page(
                     prices = [r["cost_usd"] for r in runs if r["cost_usd"] is not None]
                     item["cost_usd"] = sum(prices) if prices else None
     return result
-
-
-def without_cost(value: Any) -> Any:
-    """Remove spend, price and attribution metadata from a report recursively."""
-    if isinstance(value, dict):
-        return {
-            key: without_cost(item)
-            for key, item in value.items()
-            if key
-            not in {
-                "spend",
-                "cost",
-                "reviewer_week",
-                "total_tokens",
-                "runs",
-                "unpriced",
-            }
-            and "usd" not in key
-            and "price" not in key
-            and "cost" not in key
-        }
-    if isinstance(value, list):
-        return [without_cost(v) for v in value]
-    return value
 
 
 @router.get("/{execution_id}/summary")
@@ -407,7 +396,10 @@ def week_summary(
             account_id=user.account_id,
             report={"shipped": [{"project": detail.report["project"]}]},
         )
-    return data if permitted(db, user, "view_cost") else without_cost(data)
+    if not permitted(db, user, "view_cost"):
+        data = without_report_usage(data)
+        data["cost_withheld"] = True
+    return data
 
 
 @router.get("/{execution_id}", response_model=DeliveryReportDetail)
@@ -430,10 +422,10 @@ def get_delivery_report(
     detail = delivery_report_views.report_detail(
         db, account_id=account.id, execution=execution
     )
-    if not can_view_execution_cost(db, current_user):
+    if not permitted(db, current_user, "view_cost"):
         detail.cost_usd = None
         detail.cost_withheld = True
-        detail.report = without_result_cost(detail.report, delivery_report=True)
+        detail.report = without_result_usage(detail.report, delivery_report=True)
     return detail
 
 

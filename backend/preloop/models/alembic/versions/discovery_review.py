@@ -30,12 +30,7 @@ def upgrade() -> None:
         sa.Column("workstation_fingerprint", sa.String(128), nullable=False),
         sa.Column("source_ref", sa.Uuid, nullable=False),
         sa.Column("event_id", sa.Uuid, nullable=False),
-        sa.Column("runner", sa.Boolean, nullable=False),
-        sa.Column("platform", sa.String(16), nullable=False),
-        sa.Column("state", sa.String(16), nullable=False),
-        sa.Column("policy_hash", sa.String(64)),
-        sa.Column("observed_at", sa.DateTime(timezone=True)),
-        sa.Column("received_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("digest", sa.String(64), nullable=False),
         sa.UniqueConstraint(
             "account_id",
             "workstation_fingerprint",
@@ -43,11 +38,6 @@ def upgrade() -> None:
             "event_id",
             name="uq_discovery_receipt_event",
         ),
-    )
-    op.create_index(
-        "ix_discovery_receipt_device",
-        "discovery_receipt",
-        ["account_id", "workstation_fingerprint", "received_at"],
     )
     op.create_table(
         "discovery_review",

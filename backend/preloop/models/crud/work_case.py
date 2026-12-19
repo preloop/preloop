@@ -34,6 +34,7 @@ from ..models.audit_log import AuditLog
 from ..models.flow import Flow
 from ..models.flow_execution import FlowExecution
 from ..models.tool_configuration import ApprovalWorkflow
+from .flow_execution import CRUDFlowExecution
 
 #: Version of the ``decision_evidence`` document written by this module.
 DECISION_EVIDENCE_VERSION = 1
@@ -306,6 +307,7 @@ class CRUDWorkCase:
             db.query(FlowExecution, Flow)
             .join(Flow, Flow.id == FlowExecution.flow_id)
             .options(
+                *CRUDFlowExecution.retry_projection(),
                 load_only(
                     FlowExecution.id,
                     FlowExecution.flow_id,
@@ -326,7 +328,7 @@ class CRUDWorkCase:
                     FlowExecution.evidence_receipt,
                     FlowExecution.stop_requested_at,
                     FlowExecution.created_at,
-                )
+                ),
             )
             .filter(FlowExecution.id == execution_uuid, Flow.account_id == account_id)
             .first()
@@ -599,6 +601,7 @@ class CRUDWorkCase:
         db: Session,
         *,
         account_id: Any,
+        viewer_id: uuid.UUID | None,
         runtime_session_id: Any = None,
         execution_id: Any = None,
         limit: int = SESSION_RULE_LIMIT,
@@ -611,6 +614,7 @@ class CRUDWorkCase:
         Args:
             db: Database session.
             account_id: The caller's account.
+            viewer_id: Human owner allowed to see private consent requests.
             runtime_session_id: The runtime session, when there is one.
             execution_id: The hosted run, when there is one.
             limit: Most rows to return.
@@ -626,7 +630,13 @@ class CRUDWorkCase:
             names.append(ApprovalRequest.execution_id == str(execution_id))
         if not names:
             return SessionApprovalRows(rows=[], counts={})
-        scope = (ApprovalRequest.account_id == account_id, or_(*names))
+        from preloop.models.crud.owner_consent import visible_approval
+
+        scope = (
+            ApprovalRequest.account_id == account_id,
+            visible_approval(viewer_id),
+            or_(*names),
+        )
         counts = {
             str(status): int(count)
             for status, count in db.query(

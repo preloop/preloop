@@ -436,7 +436,7 @@ class TestBroadcastLoggingVolume:
 
         with (
             patch("preloop.services.websocket_manager.logger") as mock_logger,
-            patch.object(wsm, "event_visible", return_value=True),
+            patch.object(wsm, "delivery_scope", return_value=MagicMock()),
         ):
             mock_logger.isEnabledFor.return_value = False
             await manager.broadcast_json(
@@ -457,7 +457,7 @@ class TestBroadcastLoggingVolume:
 
         with (
             patch("preloop.services.websocket_manager.logger") as mock_logger,
-            patch.object(wsm, "event_visible", return_value=True),
+            patch.object(wsm, "delivery_scope", return_value=MagicMock()),
         ):
             mock_logger.isEnabledFor.return_value = True
             await manager.broadcast_json(
@@ -603,10 +603,14 @@ class TestWebSocketManager:
     async def test_broadcast_json_with_complex_data(self, manager, mock_websocket):
         """Test broadcasting complex JSON data."""
         account, flow, execution = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-        await manager.connect_with_account(mock_websocket, str(account))
+        key = await manager.connect_with_account(mock_websocket, str(account))
+        manager.execution_recipients[key] = MagicMock(
+            account_id=account, delivery=AsyncMock(return_value=wsm.Delivery.FULL)
+        )
         data = {
-            "type": "update",
-            "request_id": "request_123",
+            "type": "execution_update",
+            "execution_id": str(execution),
+            "account_id": str(account),
             "status": "running",
             "logs": [{"message": "Step 1 complete"}, {"message": "Step 2 started"}],
         }
@@ -831,7 +835,8 @@ class TestNatsConsumer:
 
         # Message without execution_id
         test_message = {"message": "No execution ID", "level": "INFO"}
-        mock_msg = MagicMock(subject="flow-updates.example")
+        mock_msg = MagicMock()
+        mock_msg.subject = "flow-updates.example"
         mock_msg.data.decode.return_value = json.dumps(test_message)
 
         with patch(
@@ -841,7 +846,7 @@ class TestNatsConsumer:
 
             # persist should not be called (no execution_id)
             assert not mock_persist.called
-            # An unscoped execution frame has no global audience.
+            # A missing route must never become a global broadcast.
             mock_ws.send_text.assert_not_awaited()
 
         # Clean up
@@ -918,7 +923,8 @@ class TestAdminAlertSupervision:
         mock_nc.subscribe = mock_subscribe
         consumer_task = asyncio.create_task(nats_consumer(manager))
         await asyncio.sleep(0.1)
-        mock_msg = MagicMock(subject="flow-updates.example")
+        mock_msg = MagicMock()
+        mock_msg.subject = "flow-updates.example"
         mock_msg.data.decode.return_value = json.dumps(
             {"account_id": "acct-1", "execution_id": "example"}
         )

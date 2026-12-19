@@ -108,7 +108,7 @@ def action_for_operation(
         from preloop.services.platform_review import MODE_OFF, platform_review_mode
 
         if platform_review_mode(effect.get("git_clone_config")) != MODE_OFF:
-            return matches.get("review.setup")
+            return catalogue.find("review.setup")
         return matches["flow.create"]
     if "credential.issue" in matches:
         # A key issuance alone never proves a personal sign-in or a connection.
@@ -130,13 +130,20 @@ def action_for_operation(
         "rule.enable": ("is_enabled", True),
         "flow.pause": ("is_enabled", False),
         "flow.resume": ("is_enabled", True),
-        "flow.retire": ("is_retired", True),
-        "flow.restore": ("is_retired", False),
         "runner.pause": ("paused", True),
         "runner.resume": ("paused", False),
         "model.default": ("is_default", True),
         "run.stop": ("command", "stop"),
     }
+    if (
+        "flow.update" in matches
+        and effect
+        and not ({"is_enabled", "is_retired"} & effect.keys())
+    ):
+        from preloop.models.schemas.flow import FlowUpdate
+
+        if effect.keys() <= FlowUpdate.model_fields.keys():
+            return matches["flow.update"]
     if matches.keys() & selectors.keys():
         for name, (field, value) in selectors.items():
             if (

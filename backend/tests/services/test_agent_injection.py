@@ -1322,3 +1322,52 @@ def test_no_policy_edit_is_unprotected(rig: Fixture) -> None:
         grant = broker.admission(rig.db, caller)
         assert grant is not None
         assert grant.operations <= allowed, grant.operations - allowed
+
+
+def test_private_gateway_records_usage_without_ordinary_indexing(rig: Fixture) -> None:
+    """A measured private request settles its hold and omits the public copies."""
+    from unittest.mock import patch
+
+    from preloop.services import openai_gateway as gateway
+
+    row = rig.start()
+    caller = rig.caller(row)
+    key = crud_api_key.get(rig.db, id=caller.api_key_id, account_id=str(row.account_id))
+    assert key and key.context_data and key.context_data["builtin_agent"]
+    auth = ModelGatewayAuthContext(token="", api_key=key, user=rig.user)
+    service = gateway.OpenAIGatewayService(rig.db, auth)
+    reservation = reserve_agent_request(rig.db, auth, rig.model, {})
+    assert reservation
+    service._agent_reservation = reservation
+    measured = {"usage": {"prompt_tokens": 10, "completion_tokens": 3}}
+    with (
+        patch.object(gateway, "log_model_gateway_request") as audit,
+        patch.object(gateway, "index_gateway_interaction") as sessions,
+        patch.object(gateway, "get_gateway_usage_index_queue") as documents,
+        patch.object(gateway, "emit_account_event"),
+        patch.object(gateway.ModelGatewayEventEmitter, "emit_for_usage") as live,
+        patch.object(service, "_record_credential_health"),
+        patch.object(service, "_maybe_refresh_runtime_session_summary") as summary,
+        patch.object(service, "_resolve_managed_agent_id", return_value=None),
+        patch("preloop.services.execution_metrics.sync_finished_execution_cost_rollup"),
+    ):
+        service._record_gateway_request_inner(
+            endpoint="/v1/chat/completions",
+            method="POST",
+            status_code=200,
+            duration=0,
+            ai_model=rig.model,
+            requested_model="example",
+            response_payload=measured,
+            upstream_response=measured,
+            endpoint_kind="chat",
+        )
+    sessions.assert_not_called()
+    documents.assert_not_called()
+    summary.assert_not_called()
+    assert live.call_args.kwargs["suppress_previews"] is True
+    usage = live.call_args.kwargs["usage"]
+    assert usage.total_tokens == 13 and usage.meta_data["tools_meta"] is None
+    assert usage.meta_data["route_snapshot"]["strict"] is True
+    assert audit.call_args.kwargs["api_usage_id"] == str(usage.id)
+    assert ledger.charged(rig.db, row.account_id, rig.user.id) == Decimal("0.00016")

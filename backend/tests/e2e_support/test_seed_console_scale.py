@@ -1,7 +1,7 @@
 """Contract tests for the disposable console performance fixture."""
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import uuid4
 
@@ -43,7 +43,23 @@ def isolated_seed_session(db_session: Session) -> Session:
         models.RolePermission,
         models.BudgetPolicy,
         models.AuditChainState,
+        models.RuntimeSessionArtifact,
+        models.ConsoleOutcome,
+        models.ConsolePlanStep,
+        models.UserGuidePreference,
+        # Home derives team plan evidence from independent account queries.
+        models.DiscoveryDevice,
+        models.ExpectedDevice,
+        models.ManagedAgent,
+        models.ToolAccessRule,
+        models.ExtensionEnforcementPolicy,
+        models.AgentApproval,
+        models.ExtensionApproval,
+        models.ClaudeOrgConnection,
+        models.ReviewPublicationReceipt,
         # The scoped runtime session read also checks these sources.
+        models.FlowConversation,
+        models.SessionBinding,
         models.ApiUsage,
         models.RuntimeSessionActivity,
         models.AgentControlCommand,
@@ -70,6 +86,11 @@ def test_replace_and_verify(db_session: Session) -> None:
     db = db_session
     assert Profile() == Profile(500, 50000, 20000, 300, 5000, 200000)
     assert seed(db, SMALL, batch_size=7) == SMALL
+    for i, state in enumerate(("expired", "available")):
+        files = seed_console_scale.runtime_session_artifact.list_for_session(
+            db, account_id=ACCOUNT, runtime_session_id=fixture_id("sessions", i)
+        )
+        assert len(files) == 1 and files[0].availability == state
     roles = crud.crud_user_role.get_user_roles(db, user_id=seed_console_scale.OWNER)
     assert [role.name for role in roles] == ["owner"]
     assert inventory(db, OTHER) == dict.fromkeys(SMALL.counts(), 0)

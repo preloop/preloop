@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import console_map
+from preloop.api.endpoints.console_inbox import inbox_access
 from preloop.api.endpoints.console_navigation import operator_id, permitted_children
 from preloop.api.endpoints.console_views import PinnedView, canonical, read_pins
 from preloop.models import models
@@ -113,6 +114,8 @@ def _partition(
             from preloop.plugins.base import get_plugin_manager
 
             flags = get_plugin_manager().get_enabled_features()["features"]
+            if value == "abac_rules":
+                return flags.get(value) is True
             if value == "roles":
                 return flags.get("rbac") is True
             from preloop.models.crud import crud_account
@@ -180,9 +183,19 @@ def _partition(
 
 
 def _pin_children(
-    db: Session, user: models.User, children: dict[str, list[str]]
+    db: Session,
+    user: models.User,
+    children: dict[str, list[str]],
+    access: console_inbox.InboxAccess,
 ) -> dict[str, list[str]]:
-    """The Tools navigation group can also be shown to policy-only readers."""
+    """Apply the actual list permissions independently of navigation groups."""
+    children = dict(children)
+    if "inbox" in children:
+        children["access"] = [
+            state
+            for state in (console_inbox.WAITING, console_inbox.DECIDED)
+            if console_inbox.can_read_access_requests(db, user, access, state)
+        ]
     if "tools" in children and not (
         user_holds_permission(db, user, "view_tools")
         and authorize(
@@ -190,7 +203,7 @@ def _pin_children(
             "view_tools",
         ).allowed
     ):
-        return {key: value for key, value in children.items() if key != "tools"}
+        children.pop("tools")
     return children
 
 
@@ -243,7 +256,7 @@ def read_preferences(
     row = state.account
     allowed = (
         permitted_children(db, user)
-        if row and (row.revealed or row.home_tab == "map")
+        if row and (row.revealed or row.views or row.home_tab == "map")
         else {}
     )
     return _response(db, user, state, operator is not None, allowed)

@@ -1,3 +1,6 @@
+import '../../../components/person-access';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { keyed } from 'lit/directives/keyed.js';
 import { SessionCostAccess } from '../../../controllers/session-cost-access';
 import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';

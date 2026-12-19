@@ -101,7 +101,7 @@ def describe_event(
     user: models.User,
 ) -> dict[str, Any]:
     """Show an approval alongside the caller, even when the decider is unknown."""
-    entry, log, actor, approval, decider, undone = item
+    entry, log, actor, approval, decider, consent, undone = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
         # Numeric metering counts are safe even though credential redaction

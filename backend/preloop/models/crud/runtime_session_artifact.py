@@ -17,7 +17,6 @@ from preloop.services.artifact_access import audited_read, read_conditions
 
 from preloop.config import settings
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_session_id, ordinary_flow
 from preloop.services.artifact_media import ARTIFACT_KINDS, check_content
 from preloop.utils.encryption import _get_fernet
 
@@ -371,9 +370,6 @@ def get(
             models.RuntimeSessionArtifact.id == artifact_id,
             models.RuntimeSessionArtifact.account_id == account_id,
             *read_conditions(db, account_id),
-            ordinary_session_id(
-                models.RuntimeSessionArtifact.runtime_session_id, account_id
-            ),
         )
         .one_or_none()
     )
@@ -406,9 +402,6 @@ def list_for_session(
     query = db.query(models.RuntimeSessionArtifact).filter(
         models.RuntimeSessionArtifact.account_id == account_id,
         *read_conditions(db, account_id),
-        ordinary_session_id(
-            models.RuntimeSessionArtifact.runtime_session_id, account_id
-        ),
         models.RuntimeSessionArtifact.runtime_session_id == runtime_session_id,
     )
     if kind is not None:
@@ -458,9 +451,6 @@ def list_page_for_session(
     query = db.query(table).filter(
         table.account_id == account_id,
         *read_conditions(db, account_id),
-        ordinary_session_id(
-            models.RuntimeSessionArtifact.runtime_session_id, account_id
-        ),
         table.runtime_session_id == runtime_session_id,
     )
     if kind is not None:
@@ -504,9 +494,6 @@ def available_counts_by_session(
         .filter(
             table.account_id == account_id,
             *read_conditions(db, account_id),
-            ordinary_session_id(
-                models.RuntimeSessionArtifact.runtime_session_id, account_id
-            ),
             table.runtime_session_id.in_(runtime_session_ids),
             table.availability == "available",
         )
@@ -539,9 +526,6 @@ def sessions_with_available_artifacts(
     query = db.query(table.runtime_session_id).filter(
         table.account_id == account_id,
         *read_conditions(db, account_id),
-        ordinary_session_id(
-            models.RuntimeSessionArtifact.runtime_session_id, account_id
-        ),
         table.availability == literal_column("'available'"),
     )
     if kind is not None:
@@ -570,7 +554,6 @@ def shared_by_parent(
         .join(models.Flow, models.Flow.id == execution.flow_id)
         .where(
             execution.id == execution_id,
-            ordinary_flow(),
             models.Flow.account_id == account_id,
             execution.trigger_event_details["source"].astext == "flow_delegation",
             execution.trigger_event_details["delegation"][
@@ -581,11 +564,7 @@ def shared_by_parent(
     producers = (
         select(execution.id, execution.flow_id)
         .join(models.Flow, models.Flow.id == execution.flow_id)
-        .where(
-            ordinary_flow(),
-            models.Flow.account_id == account_id,
-            execution.id.in_(direct_parent),
-        )
+        .where(models.Flow.account_id == account_id, execution.id.in_(direct_parent))
         .cte("granting_executions", recursive=True)
     )
     producers = producers.union(
@@ -599,9 +578,6 @@ def shared_by_parent(
         .filter(
             session.id == artifact.runtime_session_id,
             session.account_id == account_id,
-            ordinary_session_id(
-                session.id, account_id, target_id=artifact.runtime_session_id
-            ),
             session.runtime_principal_type == "flow_execution",
             session.runtime_principal_id.in_(select(func.cast(producers.c.id, String))),
         )
@@ -626,7 +602,6 @@ def own_session_ids(
             .join(models.Flow, models.Flow.id == models.FlowExecution.flow_id)
             .where(
                 models.FlowExecution.flow_id == flow_id,
-                ordinary_flow(),
                 models.Flow.account_id == account_id,
             )
         )
@@ -634,11 +609,7 @@ def own_session_ids(
             (session.runtime_principal_type == "flow_execution")
             & session.runtime_principal_id.in_(runs)
         )
-    return select(session.id).where(
-        session.account_id == account_id,
-        ordinary_session_id(session.id, account_id),
-        match,
-    )
+    return select(session.id).where(session.account_id == account_id, match)
 
 
 @audited_read
@@ -695,9 +666,6 @@ def search_page(
     q = db.query(table).filter(
         table.account_id == account_id,
         *read_conditions(db, account_id),
-        ordinary_session_id(
-            models.RuntimeSessionArtifact.runtime_session_id, account_id
-        ),
         table.availability == "available",
     )
     if runtime_principal_id is not None:
@@ -1125,9 +1093,6 @@ def search_account(
         .where(
             *_account_search_conditions(account_id=account_id, **filters),
             *read_conditions(db, account_id),
-            ordinary_session_id(
-                models.RuntimeSessionArtifact.runtime_session_id, account_id
-            ),
         )
     )
     if before is not None:
@@ -1164,9 +1129,6 @@ def search_account_facets(
         .where(
             *_account_search_conditions(account_id=account_id, **filters),
             *read_conditions(db, account_id),
-            ordinary_session_id(
-                models.RuntimeSessionArtifact.runtime_session_id, account_id
-            ),
         )
         .order_by(table.created_at.desc(), table.id.desc())
     )
@@ -1208,9 +1170,6 @@ def export_rows(
             table.created_at >= start,
             table.created_at < end,
             *read_conditions(db, account_id),
-            ordinary_session_id(
-                models.RuntimeSessionArtifact.runtime_session_id, account_id
-            ),
         )
         .order_by(table.created_at, table.id)
     )

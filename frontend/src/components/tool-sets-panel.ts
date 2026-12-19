@@ -1,5 +1,10 @@
 import { Router } from '../router';
 import { isNewConsole } from '../utils/console-preferences';
+import {
+  isApprovalPoller,
+  scopeDecisions,
+  type GrantTool,
+} from '../services/grant-access';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -18,8 +23,10 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 import { confirmDialog } from './confirm-dialog';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
 import './grant-access-wizard';
+import './console-windowed-list';
 import './tool-set-directory';
 import type { ConsoleSession } from '../console-session';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -58,6 +65,8 @@ export function selectedSetBlocker(set: ToolSet | null): string {
 export class ToolSetsPanel extends LitElement {
   @property({ attribute: false }) session?: ConsoleSession;
   @property() address = '';
+  /** Embed only the new-set dialog when another form owns the selection. */
+  @property({ type: Boolean, attribute: 'create-only' }) createOnly = false;
   @property({ attribute: false }) tools: CatalogueTool[] = [];
   @property({ attribute: false }) servers: { id: string; name: string }[] = [];
   @property({ type: Boolean }) setupBlocked = false;
@@ -108,6 +117,7 @@ export class ToolSetsPanel extends LitElement {
       header:has(.set-picker) {
         flex-wrap: wrap;
       }
+      .endpoint,
       header,
       footer,
       .actions,
@@ -257,6 +267,11 @@ export class ToolSetsPanel extends LitElement {
   ];
   connectedCallback() {
     super.connectedCallback();
+    if (this.createOnly) {
+      this.edit();
+      this.creating = true;
+      return;
+    }
     if (this.session?.enabled) return;
     // `/console/tools?setup=access` lands here with the wizard already open.
     this.granting =
@@ -283,8 +298,13 @@ export class ToolSetsPanel extends LitElement {
     const saved = sets.find((set) => set.id === this.selected?.id);
     if (!saved || saved.slug !== this.selected.slug) {
       this.forgetSelection();
-    } else if (saved.enabled !== this.selected.enabled) {
-      this.selectToolSet(saved);
+    } else if (JSON.stringify(saved) !== JSON.stringify(this.selected)) {
+      if (this.dirty) {
+        this.selected = saved;
+        this.dispatchEvent(
+          new CustomEvent('tool-set-changed', { detail: saved })
+        );
+      } else this.selectToolSet(saved);
     }
   }
 
@@ -894,6 +914,7 @@ export class ToolSetsPanel extends LitElement {
       .replace(/^-|-$/g, '');
   }
   render() {
+    if (this.createOnly) return this.editor();
     if (this.session?.enabled)
       return html`<tool-set-directory
         .session=${this.session}
@@ -901,7 +922,7 @@ export class ToolSetsPanel extends LitElement {
       ></tool-set-directory>`;
     const selected = this.selected;
     const url =
-      selected && !selectedSetBlocker(selected)
+      selected && !this.setupBlocked && !selectedSetBlocker(selected)
         ? mcpEndpoint(selected.slug, this.discovery)
         : '';
     return html`<header>
@@ -1027,9 +1048,8 @@ export class ToolSetsPanel extends LitElement {
                 ${selected.enabled ? 'Enabled' : 'Disabled'}
               </p>
               ${
-                !selected.enabled || this.setupBlocked
-                  ? nothing
-                  : html`<div class="endpoint">
+                url
+                  ? html`<div class="endpoint">
                       <strong>MCP URL</strong>
                       <code>${url}</code>
                       <sl-copy-button
@@ -1038,6 +1058,9 @@ export class ToolSetsPanel extends LitElement {
                       ></sl-copy-button>
                       ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
                     </div>`
+                  : selectedSetBlocker(selected)
+                    ? html`<p>${selectedSetBlocker(selected)}</p>`
+                    : nothing
               }`
           : nothing
       }

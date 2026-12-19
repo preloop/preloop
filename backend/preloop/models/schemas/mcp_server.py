@@ -1,7 +1,7 @@
 """Pydantic schemas for MCP server configuration."""
 
 from datetime import datetime
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, cast
 from uuid import UUID
 
 from pydantic import (
@@ -432,4 +432,4 @@ class MCPServerResponse(MCPServerBase):
         self, value: Optional[Dict[str, Any]]
     ) -> Optional[Dict[str, Any]]:
         """Never return stored secrets; mask them on every read."""
-        return redact_auth_config(value)
+        return cast(dict[str, Any] | None, redact_auth_config(value))

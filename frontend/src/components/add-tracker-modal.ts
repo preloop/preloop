@@ -1404,6 +1404,8 @@ export class AddTrackerModal extends LitElement {
       );
     } else if (!this.focusTitle) {
       setTimeout(() => {
+        // A guarded route can mount the dialog before Find hands over focus.
+        if (this.focusTitle || !this.isConnected) return;
         const input = this.shadowRoot?.querySelector<SlInput>('sl-input');
         input?.focus();
       }, 100);

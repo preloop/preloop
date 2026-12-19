@@ -674,7 +674,7 @@ export class GovernancePolicyPanel extends LitElement {
         <div class="fact">
           <strong>Review schedule</strong
           ><span
-            >${settings?.next_review_at ? formatLocalDateTime(settings.next_review_at) : 'Monday · 07:00 UTC'}</span
+            >${settings?.next_review_at && Number.isFinite(Date.parse(settings.next_review_at)) ? formatLocalDateTime(settings.next_review_at) : 'Schedule unavailable'}</span
           >
         </div>
         <div class="fact">

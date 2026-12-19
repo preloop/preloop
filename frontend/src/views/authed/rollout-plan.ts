@@ -12,7 +12,6 @@ import {
 } from '../../console-plan-api';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
-import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import { pageTitle } from '../../utils/page-title';
@@ -172,6 +171,8 @@ export class RolloutPlan extends LitElement {
   }
 
   protected firstUpdated(): void {
+    // The plan has its own header rather than view-header, so it names the
+    // tab itself; otherwise the tab keeps the marketing default.
     document.title = pageTitle('Rollout plan');
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));

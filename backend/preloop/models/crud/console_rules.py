@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import access_request, console_inbox, tool_inventory
+from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 
 
@@ -205,7 +206,7 @@ def case_links(
             a.account_id == user.account_id,
             key.in_(ids),
             a.item_kind.is_(None),
-            a.tool_name != "owner_consent",
+            visible_approval(None),
             console_inbox._routed(db, user),
         )
         .distinct(key)
@@ -350,7 +351,8 @@ def routed_case(
             a.id == case_id,
             a.account_id == user.account_id,
             a.item_kind.is_(None),
-            a.tool_name.not_in(("ask_user", "owner_consent")),
+            a.tool_name != "ask_user",
+            visible_approval(None),
             true() if reviewer else console_inbox._routed(db, user),
         )
     )

@@ -91,6 +91,10 @@ class PriceGap:
     model_name: str | None = None
     current_alias: str | None = None
     editable: bool = False
+    #: The model record is this account's own, not a shared deployment row.
+    account_owned: bool = False
+    #: The requests themselves carry the model id; not matched by alias.
+    attributed: bool = False
     fingerprint: str = ""
     facts: dict[str, Any] = field(default_factory=dict)
 
@@ -427,11 +431,19 @@ def historical_pricing(
             "ambiguous": "ambiguous",
         }.get(gap.cause, "use_editor")
         return {**base, "reason": reason}
+    # Account price overrides bind to the account's own model records only;
+    # a shared deployment row cannot carry one.
+    if not gap.account_owned:
+        return {**base, "reason": "shared_model"}
+    # Matched by alias alone, the requests' model is not certain enough to
+    # price them.
+    if not gap.attributed:
+        return {**base, "reason": "attribution_uncertain"}
     if gap.provider is None:
         return {**base, "reason": "provider_unknown"}
     if not overrides:
         return {**base, "reason": "overrides_unavailable"}
-    if not (can_edit_prices and can_reprice):
+    if not (can_edit_prices and can_reprice and gap.editable):
         return {**base, "reason": "no_access"}
     if end - start > timedelta(days=MAX_REPRICE_DAYS):
         return {**base, "reason": "window_too_long"}

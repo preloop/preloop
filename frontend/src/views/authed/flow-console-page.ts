@@ -178,7 +178,7 @@ export const CASE_FILTERS = [
 
 export type CaseFilter = (typeof CASE_FILTERS)[number]['id'];
 
-export const CASES_PAGE_SIZE = 25;
+export const CASES_PAGE_SIZE = 50;
 
 /** "1–25 of 1,412", "No cases", never a guessed total. */
 export function casesRangeText(

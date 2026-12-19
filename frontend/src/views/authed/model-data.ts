@@ -1,9 +1,11 @@
-import { ApiError, fetchWithAuth } from '../../api';
+import { ApiError, fetchWithAuth, getAIModelsFailureCounts } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import type { ConsoleCount, CursorSource } from '../../console-paging';
 import { ceilToMinute, resolveTimeRange } from '../../utils/time-range';
 import { readPagedList } from '../../utils/console-snapshot';
-import type { AIModelPricingResponse } from '../../types';
+import type { AIModelAliasFailure, AIModelPricingResponse } from '../../types';
+import type { ModelAttentionState } from '../../utils/model-attention';
+import { modelSpendRefused } from '../../utils/model-spend';
 import {
   readStatus,
   SectionRefused,
@@ -39,11 +41,60 @@ export type ModelRow = {
   cost_withheld?: boolean;
   last_request: string | null;
   last_failure: string | null;
+  alias_failures?: AIModelAliasFailure[];
   verified: string | null;
   sessions: number | null;
   reusable: boolean;
   rotatable: boolean;
 };
+
+export interface ModelPeriod {
+  period_start: string;
+  period_end: string;
+}
+
+/** Counts belong to one acknowledgement in the current console session. */
+export function failureMarker(
+  id: string,
+  range: string,
+  state: ModelAttentionState
+): { key: string; pair: string } | null {
+  if (state.status !== 'failing' || !state.markerFailureAt) return null;
+  return {
+    key: JSON.stringify([id, range, state.itemId, state.markerFailureAt]),
+    pair: `${id}:${state.markerFailureAt}`,
+  };
+}
+
+/** Ask only for splits, using the period the server actually allowed. */
+export async function readFailureCounts(
+  period: ModelPeriod,
+  pairs: string[],
+  signal: AbortSignal,
+  withhold: () => void
+): Promise<Record<string, number>> {
+  // Never let an incomplete reply widen a scoped window to the API default.
+  if (!period.period_start || !period.period_end) return {};
+  try {
+    return await getAIModelsFailureCounts(
+      {
+        startDate: period.period_start,
+        endDate: period.period_end,
+        failedSinceByModel: pairs,
+      },
+      (overview) => {
+        if (!signal.aborted && modelSpendRefused(overview, overview.models))
+          withhold();
+      },
+      signal
+    );
+  } catch (error) {
+    if (!signal.aborted && [401, 403].includes(readStatus(error) ?? 0))
+      withhold();
+    // The failure is still visible, but its split could not be confirmed.
+    return {};
+  }
+}
 
 export interface ModelCount extends ConsoleCount {
   unpriced: number;
@@ -129,7 +180,7 @@ export function returnToCase(): string | null {
   if (url.origin !== location.origin) return null;
   const path = legacyConsolePath(url.pathname);
   if (
-    !/^\/console\/(?:flows\/executions\/[^/]+|runtime-sessions(?:\/[^/]+)?|cost\/gateway|inbox)$/.test(
+    !/^\/console\/(?:flows\/executions\/[^/]+|runtime-sessions(?:\/[^/]+)?|cost\/gateway|governance\/findings\/[^/]+|inbox)$/.test(
       path
     )
   )
@@ -188,11 +239,13 @@ export function modelSource(
   }
   return {
     async page(cursor, limit, signal) {
-      const response = await read<{
-        items: ModelRow[];
-        next_cursor: string | null;
-        cost_withheld?: boolean;
-      }>(
+      const response = await read<
+        ModelPeriod & {
+          items: ModelRow[];
+          next_cursor: string | null;
+          cost_withheld?: boolean;
+        }
+      >(
         '&limit=' +
           limit +
           (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
@@ -209,6 +262,8 @@ export function modelSource(
       return {
         items: response.items,
         nextCursor: response.next_cursor,
+        period_start: response.period_start,
+        period_end: response.period_end,
         cost_withheld: withheld,
       };
     },

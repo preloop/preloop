@@ -1,3 +1,4 @@
+import type { WorkSelectionDialog } from '../../components/work-selection';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -73,6 +74,7 @@ describe('Grouped Flows and retirement on the new console', () => {
   let posts: Array<{ url: URL; body: any }>;
   let summaries: () => unknown[];
   let members: unknown[];
+  let unavailable = false;
   let flowTotal = 431;
 
   const mount = (permissions: string[] | null = ALL): Promise<FlowsView> =>
@@ -115,6 +117,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     reads = [];
     posts = [];
     flowTotal = 431;
+    unavailable = false;
     summaries = () => [summary(1)];
     members = [
       member(1),
@@ -161,7 +164,14 @@ describe('Grouped Flows and retirement on the new console', () => {
       if (path.endsWith('/flows/groups'))
         return json({
           items: [
-            group('reviews', 'Reviews', 124, 17),
+            unavailable
+              ? {
+                  ...group('reviews', 'Reviews', 2),
+                  latest_status: null,
+                  latest_run_at: null,
+                  has_unavailable_runs: true,
+                }
+              : group('reviews', 'Reviews', 124, 17),
             group('scheduled', 'Scheduled', 64, 0),
           ],
           next_cursor: null,
@@ -196,6 +206,32 @@ describe('Grouped Flows and retirement on the new console', () => {
     cache.dispose();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('invalidates the frozen review when selection changes and retries only failed ids', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    const view = await mount();
+    await waitUntil(() =>
+      groups(view)?.shadowRoot?.querySelector('button.toggle')
+    );
+    const root = groupRoot(view);
+    button(root, 'Select 124').click();
+    await groups(view)!.updateComplete;
+    const dialog = root.querySelector<WorkSelectionDialog>(
+      'work-selection-dialog'
+    )!;
+    const open = sinon.stub(dialog, 'open');
+    button(root, 'Pause')!.click();
+    const [review] = open.firstCall.args;
+    expect(review.isCurrent?.()).to.equal(true);
+    expect(review.retry(['failed-id'])).to.deep.equal({
+      kind: 'flow',
+      action: 'pause',
+      scope: { type: 'ids', ids: ['failed-id'] },
+      exclude_ids: [],
+    });
+    button(root, 'Clear')!.click();
+    expect(review.isCurrent?.()).to.equal(false);
   });
 
   it('groups closed with server counts, remembers the choice, and returns to the full table', async () => {
@@ -246,12 +282,19 @@ describe('Grouped Flows and retirement on the new console', () => {
     await setViewport({ width: 1440, height: 900 });
     const view = await mount();
     await waitUntil(() => view.shadowRoot!.querySelector('flow-windowed-list'));
+    history.replaceState(
+      null,
+      '',
+      location.pathname + '?source=home#flow-list'
+    );
     const start = history.length;
     await chooseGrouping(view, 'preset');
     expect(new URLSearchParams(location.search).get('group')).to.equal(
       'preset'
     );
     expect(history.length).to.equal(start + 1);
+    expect(location.hash).to.equal('#flow-list');
+    expect(new URLSearchParams(location.search).get('source')).to.equal('home');
     await waitUntil(() => groups(view));
     expect(
       view.shadowRoot!.querySelector('.group-note')!.textContent
@@ -260,8 +303,39 @@ describe('Grouped Flows and retirement on the new console', () => {
     history.back();
     await waitUntil(() => !groups(view), 'Back undoes the grouping');
     expect(new URLSearchParams(location.search).get('group')).to.equal('none');
+    expect(location.hash).to.equal('#flow-list');
+    expect(new URLSearchParams(location.search).get('source')).to.equal('home');
     history.forward();
     await waitUntil(() => groups(view), 'Forward groups again');
+    expect(location.hash).to.equal('#flow-list');
+  });
+
+  it('restores the filters belonging to each grouping history entry', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/flows?range=7d&status=paused#saved'
+    );
+    const view = await mount();
+    await waitUntil(() => view.shadowRoot!.querySelector('flow-windowed-list'));
+    await chooseGrouping(view, 'preset');
+    await waitUntil(() => groups(view));
+    const state = view as unknown as {
+      filters: { statuses: string[] };
+      range: string;
+    };
+    state.filters = { ...state.filters, statuses: ['enabled'] };
+    state.range = 'month';
+    await view.updateComplete;
+    history.back();
+    await waitUntil(() => !groups(view));
+    expect(state.filters.statuses).to.eql(['paused']);
+    expect(state.range).to.equal('week');
+    history.forward();
+    await waitUntil(() => groups(view));
+    expect(state.filters.statuses).to.eql(['enabled']);
+    expect(state.range).to.equal('month');
+    expect(location.hash).to.equal('#saved');
   });
 
   it('opens a shared grouped link over the saved choice', async () => {
@@ -344,6 +418,7 @@ describe('Grouped Flows and retirement on the new console', () => {
 
   it('opens a large account grouped by preset only when no view was chosen', async () => {
     localStorage.removeItem('preloop.console.flows.group');
+    flowTotal = 300;
     const view = await mount();
     await waitUntil(() => groups(view), 'a large account opens grouped');
     expect(groups(view)!.by).to.equal('preset');
@@ -357,10 +432,13 @@ describe('Grouped Flows and retirement on the new console', () => {
 
   it('keeps a small account flat when no view was chosen', async () => {
     localStorage.removeItem('preloop.console.flows.group');
-    flowTotal = 38;
+    flowTotal = 299;
     const view = await mount();
     await waitUntil(() => view.shadowRoot!.querySelector('flow-windowed-list'));
-    await waitUntil(() => view['paged']?.pager.count?.total === 38, 'counted');
+    await waitUntil(
+      () => view['paged']?.pager.count?.total === flowTotal,
+      'counted'
+    );
     await view.updateComplete;
     expect(groups(view)).to.equal(null);
     expect(view.shadowRoot!.querySelector('.group-note')).to.equal(null);
@@ -834,11 +912,50 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(next[next.length - 1].searchParams.get('cursor')).to.equal('50');
   });
 
+  it('keeps local actions and distinguishes unavailable history from zero', async () => {
+    localStorage.setItem('preloop.console.flows.group', 'preset');
+    unavailable = true;
+    members = [
+      member(1, {
+        last_run: null,
+        total_runs: null,
+        trigger_event_source: null,
+      }),
+      member(2, { last_run: null, total_runs: 0, trigger_event_source: null }),
+    ];
+    const view = await mount();
+    const root = groupRoot(view);
+    await waitUntil(() => root.querySelector('button.toggle'));
+    const toggle = root.querySelector<HTMLButtonElement>('button.toggle')!;
+    toggle.click();
+    await waitUntil(() => root.querySelectorAll('.member').length === 2);
+    const [privateRow, idle] = root.querySelectorAll('.member');
+    expect(toggle.textContent).to.contain('Last run unavailable');
+    expect(privateRow.textContent).to.contain('Last run unavailable');
+    expect(privateRow.textContent).not.to.match(
+      /Never run|0 runs|Shared|Draft/
+    );
+    expect(privateRow.querySelector('.last-run')).to.equal(null);
+    expect(idle.textContent).to.contain('Never run');
+    expect(idle.textContent).to.contain('0 runs');
+    expect(idle.textContent).to.contain('Draft');
+    privateRow.querySelector<HTMLButtonElement>('.menu > button')!.click();
+    await groups(view)!.updateComplete;
+    expect(privateRow.textContent).to.contain('Run now');
+    expect(privateRow.textContent).to.contain('Pause');
+    expect(posts).to.be.empty;
+  });
+
   it('identifies drafts, read-only shares and preset actions in a mixed group', async () => {
     localStorage.setItem('preloop.console.flows.group', 'preset');
     members = [
       member(1, { is_preset: true }),
-      member(2, { is_shared: true, last_run: null, total_runs: 0 }),
+      member(2, {
+        is_shared: true,
+        trigger_event_source: null,
+        last_run: null,
+        total_runs: 0,
+      }),
       member(3, { trigger_event_source: null, last_run: null, total_runs: 0 }),
       member(4, { trigger_event_source: null, total_runs: 0 }),
     ];
@@ -851,6 +968,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     expect(draft.textContent).to.contain('Draft');
     expect(prior.textContent).to.contain('Enabled');
     expect(shared.textContent).to.contain('Last run unavailable');
+    expect(shared.textContent).not.to.contain('Draft');
     expect(preset.textContent).to.contain('Saved preset');
     for (const row of [preset, shared]) {
       row.querySelector<HTMLButtonElement>('.menu > button')!.click();
@@ -890,6 +1008,9 @@ describe('Grouped Flows and retirement on the new console', () => {
     // which only open the review; nothing is written by selecting it.
     view.selection.toggle('flow-1');
     await view.updateComplete;
+    expect(
+      view.shadowRoot!.querySelector<HTMLElement>('.page-links')!.hidden
+    ).to.equal(true);
     expect(view['bulkActions'].map((action) => action.id)).to.deep.equal([
       'pause',
       'resume',
@@ -1013,6 +1134,9 @@ describe('Grouped Flows and retirement on the new console', () => {
     const root = groupRoot(view);
     button(root, 'Select 124').click();
     await groups(view)!.updateComplete;
+    const pageLinks =
+      view.shadowRoot!.querySelector<HTMLElement>('.page-links')!;
+    expect(getComputedStyle(pageLinks).display).to.equal('none');
     expect(button(root, 'Selected').getAttribute('aria-pressed')).to.equal(
       'true'
     );
@@ -1036,6 +1160,7 @@ describe('Grouped Flows and retirement on the new console', () => {
     await view.updateComplete;
     await groups(view)!.updateComplete;
     expect(root.textContent).to.contain('Filters changed. Select again.');
+    expect(getComputedStyle(pageLinks).display).not.to.equal('none');
     expect(selectedText(root)).to.contain('0 selected');
     await waitUntil(() =>
       reads.some((url) => url.searchParams.get('search') === 'deploy')
@@ -1123,39 +1248,46 @@ describe('Grouped Flows and retirement on the new console', () => {
     ).to.be.false;
   });
 
-  it('restores a filtered group with its original cutoff on Back', async () => {
-    localStorage.setItem('preloop.console.flows.group', 'preset');
-    const view = await mount();
-    (view as unknown as { filters: object }).filters = {
-      query: 'review',
-      presets: ['custom'],
-      statuses: ['failing'],
-    };
-    await view.updateComplete;
-    await waitUntil(() => groupRoot(view).querySelector('button.toggle'));
-    groupRoot(view).querySelector<HTMLButtonElement>('button.toggle')!.click();
-    await waitUntil(() => groupRoot(view).querySelector('.member'));
-    const since = groups(view)!.filters.stats_since;
-    const link =
-      groupRoot(view).querySelector<HTMLAnchorElement>('.member a.name')!;
-    link.addEventListener('click', (event) => event.preventDefault());
-    link.click();
-    view.remove();
-    const back = await fixture<FlowsView>(
-      html`<flows-view
-        .consoleSession=${{ enabled: true, cache, permissions: ALL, transitioned: true, back: true }}
-      ></flows-view>`
-    );
-    await waitUntil(() => groups(back)?.shadowRoot?.querySelector('.member'));
-    expect(groups(back)!.filters).to.include({
-      search: 'review',
-      stats_since: since,
+  for (const choice of ['saved', 'automatic']) {
+    it(`restores a filtered ${choice} group with its original cutoff on Back`, async () => {
+      if (choice === 'saved')
+        localStorage.setItem('preloop.console.flows.group', 'preset');
+      else localStorage.removeItem('preloop.console.flows.group');
+      const view = await mount();
+      await waitUntil(() => groups(view));
+      (view as unknown as { filters: object }).filters = {
+        query: 'review',
+        presets: ['custom'],
+        statuses: ['failing'],
+      };
+      await view.updateComplete;
+      await waitUntil(() => groupRoot(view).querySelector('button.toggle'));
+      groupRoot(view)
+        .querySelector<HTMLButtonElement>('button.toggle')!
+        .click();
+      await waitUntil(() => groupRoot(view).querySelector('.member'));
+      const since = groups(view)!.filters.stats_since;
+      const link =
+        groupRoot(view).querySelector<HTMLAnchorElement>('.member a.name')!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      view.remove();
+      const back = await fixture<FlowsView>(
+        html`<flows-view
+          .consoleSession=${{ enabled: true, cache, permissions: ALL, transitioned: true, back: true }}
+        ></flows-view>`
+      );
+      await waitUntil(() => groups(back)?.shadowRoot?.querySelector('.member'));
+      expect(groups(back)!.filters).to.include({
+        search: 'review',
+        stats_since: since,
+      });
+      expect(groups(back)!.filters.status).to.eql(['failing']);
+      await waitUntil(
+        () => groupRoot(back).activeElement?.textContent === link.textContent
+      );
     });
-    expect(groups(back)!.filters.status).to.eql(['failing']);
-    await waitUntil(
-      () => groupRoot(back).activeElement?.textContent === link.textContent
-    );
-  });
+  }
 
   it('leaves selection and changes out for a reader', async () => {
     await setViewport({ width: 1440, height: 900 });

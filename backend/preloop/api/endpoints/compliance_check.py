@@ -288,6 +288,23 @@ def count_findings(
     return checks.finding_counts(*scope.args, body.model_dump())
 
 
+@router.get("/weekly-findings/owners")
+def finding_owners(
+    cursor: UUID | None = None,
+    limit: int = Query(50, ge=1, le=50),
+    scope: ReviewScope = Depends(),
+) -> dict[str, Any]:
+    """Offer only owners of findings the caller can see, independent of list paging."""
+    ids = checks.finding_owners(*scope.args, cursor, limit + 1)
+    names = crud_governance_finding.member_names(
+        scope.db, account_id=scope.user.account_id, user_ids=ids[:limit]
+    )
+    return {
+        "items": [{"id": uid, "name": names.get(uid, "Member")} for uid in ids[:limit]],
+        "nextCursor": str(ids[limit - 1]) if len(ids) > limit else None,
+    }
+
+
 @router.get("/weekly-findings/{finding_id}")
 def finding_detail(finding_id: UUID, scope: ReviewScope = Depends()) -> dict[str, Any]:
     """Never include restricted excerpts, ids, amounts or session links."""
@@ -296,6 +313,13 @@ def finding_detail(finding_id: UUID, scope: ReviewScope = Depends()) -> dict[str
     audit = permitted(db, user, "view_audit_logs")
     sessions = permitted(db, user, "view_runtime_sessions") and scope.own is None
     evidence: list[dict[str, Any]] = []
+    targets = (
+        checks.price_targets(db, user.account_id, row.evidence, scope.own)
+        if scope.cost
+        and permitted(db, user, "view_ai_models")
+        and permitted(db, user, "edit_ai_models")
+        else {}
+    )
     for item in row.evidence:
         source = str(item.get("source", "")).lower()
         if (
@@ -322,6 +346,10 @@ def finding_detail(finding_id: UUID, scope: ReviewScope = Depends()) -> dict[str
             for key in ("excerpt", "source", "audit_event_id", "api_usage_id")
             if key in item
         }
+        if model_id := targets.get(
+            str(item.get("ai_model_id") or item.get("api_usage_id"))
+        ):
+            safe["ai_model_id"] = model_id
         if scope.cost:
             for field in ("spend", "tool"):
                 if isinstance(item.get(field), dict):

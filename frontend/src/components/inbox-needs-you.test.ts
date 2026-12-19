@@ -236,20 +236,21 @@ describe('Needs you and the Inbox badge', () => {
     expect(el.shadowRoot!.querySelectorAll('article')).to.have.length(1);
   });
 
-  it('says "last failed" for a failure in a session older than a week', async () => {
+  it('dates the last failure from the failed request, independently of later activity', async () => {
     const old = new Date(Date.now() - 200 * 24 * 3600 * 1000).toISOString();
     const agent = {
       ...row(1),
       id: 'agent:two',
       title: 'Builder',
-      requested_at: old,
+      requested_at: new Date().toISOString(),
       evidence: {
         source: 'agent',
         agent_id: 'two',
         agent_kind: 'codex',
         failed: 2,
         total: 9,
-        started_at: old,
+        started_at: new Date(Date.parse(old) - 3600000).toISOString(),
+        last_failed_at: old,
         session_id: 's1',
       },
     };

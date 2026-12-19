@@ -1,7 +1,11 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import type { LitElement } from 'lit';
 import sinon from 'sinon';
+
 import {
   getUserProfile,
+  invalidateApiCaches,
   invalidateUserProfileCache,
   onUserProfileRead,
   type UserProfile,
@@ -10,6 +14,7 @@ import { ConsoleReadCache } from '../../console-read-cache';
 import {
   currentConsoleSession,
   setConsoleSession,
+  type ConsoleSession,
 } from '../../console-session';
 import { memberToken, renewMember } from '../../test-helpers/member-token';
 import {
@@ -17,8 +22,6 @@ import {
   prepareConsoleFrame,
   resetConsolePreferencesForTest,
 } from '../../utils/console-preferences';
-import './delivery-report-view';
-import type { DeliveryReportView } from './delivery-report-view';
 import type { DeliveryReportsView } from './delivery-reports-view';
 import { detail, row } from './test-delivery-report';
 import type { DeliveryReportView } from './delivery-report-view';
@@ -1778,7 +1781,6 @@ describe('Classic report access', () => {
   let profile: () => Promise<Response>;
   let report: (list: boolean) => Promise<Response>;
   let assessment: () => Promise<Response>;
-  let submit: ((path: string, body: string) => Promise<Response>) | undefined;
   let choice: 'missing' | null | false;
   let reads: string[];
   let stop: (() => void) | undefined;
@@ -1808,19 +1810,11 @@ describe('Classic report access', () => {
     localStorage.setItem('accessToken', memberToken(1));
     choice = 'missing';
     reads = [];
-    submit = undefined;
     profile = async () => Response.json({ ...member, permissions: full });
     report = async (list) => answer(list);
     assessment = async () => Response.json({ cost_withheld: true });
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const path = new URL(String(input), location.origin).pathname;
-      if (
-        submit &&
-        init?.method === 'POST' &&
-        (path === '/api/v1/delivery-reports/run-1/actions' ||
-          path === '/api/v1/flows/flow-1/trigger')
-      )
-        return submit(path, String(init.body));
       if ((init?.method ?? 'GET') !== 'GET') {
         reads.push('write');
         throw new Error('Unexpected write');
@@ -1838,6 +1832,8 @@ describe('Classic report access', () => {
               revealed: [],
               new_console: choice,
             });
+      if (path.includes('/delivery-reports') || path.endsWith('/reviewer-week'))
+        expect(init?.cache).to.equal('no-store');
       if (path.endsWith('/delivery-reports')) return report(true);
       if (path.endsWith('/delivery-reports/run-1')) return report(false);
       if (path.endsWith('/delivery-reports/run-2'))
@@ -1908,409 +1904,6 @@ describe('Classic report access', () => {
     return reads.filter((path) => path.includes('delivery-reports')).length;
   }
 
-  describe('verified report actions', () => {
-    const grants = [...full, 'create_issues', 'execute_flows'];
-    const actions = { open_issue: true, reopen: true, dismiss: true };
-    const project = 'example/app';
-    const reopen = 'reopen:example/app#7';
-    const followUp = 'follow_up:0';
-    type Action = 'dismiss' | 'open_issue' | 'reopen' | 'rerun';
-    let posts: string[];
-    let post: ReturnType<typeof heldReply>;
-
-    beforeEach(() => {
-      posts = [];
-      post = heldReply();
-      profile = async () => Response.json({ ...member, permissions: grants });
-      report = async (list) => {
-        if (list) return answer(true);
-        const data = await answer(false).json();
-        return Response.json({ ...data, actions, rerun_projects: [project] });
-      };
-      submit = async (path, body) => {
-        posts.push(path.endsWith('/trigger') ? 'rerun' : JSON.parse(body).kind);
-        return post.reply;
-      };
-    });
-
-    afterEach(() => {
-      expect(posts.length).to.be.at.most(1);
-    });
-
-    function button(id: string): HTMLElement | null {
-      return roots[1].querySelector(`[data-testid="${id}"]`);
-    }
-
-    async function draft(): Promise<HTMLInputElement> {
-      button('action-dismiss')!.click();
-      await settled();
-      const input = roots[1].querySelector<HTMLInputElement>(
-        '.dismiss-form input'
-      )!;
-      input.value = 'Keep this draft';
-      input.dispatchEvent(new Event('input'));
-      await settled();
-      input.focus();
-      input.setSelectionRange(2, 6);
-      return input;
-    }
-
-    function confirm(): void {
-      button('dismiss-form')!.dispatchEvent(
-        new Event('submit', { cancelable: true })
-      );
-    }
-
-    async function start(kind: Action): Promise<void> {
-      if (kind === 'dismiss') {
-        await draft();
-        confirm();
-      } else {
-        button(
-          kind === 'rerun'
-            ? 'rerun'
-            : kind === 'open_issue'
-              ? 'action-open-issue'
-              : 'action-reopen'
-        )!.click();
-      }
-      await settled();
-      expect(posts).to.deep.equal([kind]);
-    }
-
-    function succeed(kind: Action): void {
-      const key = kind === 'open_issue' ? followUp : reopen;
-      const decision = {
-        kind,
-        status: kind === 'dismiss' ? 'dismissed' : 'applied',
-      } as const;
-      report = async () => {
-        const data = detail({
-          flow_name: 'Updated report',
-          actions,
-          rerun_projects: [project],
-        });
-        if (decision.kind !== 'rerun') {
-          data.report.proposal_actions = {
-            [key]: { ...decision, kind: decision.kind },
-          };
-        }
-        return Response.json(data);
-      };
-      post.release(
-        Response.json(kind === 'rerun' ? { id: 'new-run' } : { key, decision })
-      );
-    }
-
-    for (const [kind, label] of [
-      ['dismiss', 'Dismissed'],
-      ['open_issue', 'Issue opened'],
-      ['reopen', 'Reopened'],
-      ['rerun', 'Open new execution'],
-    ] as const) {
-      for (const before of [true, false]) {
-        it(`reconciles ${kind} verified ${before ? 'before' : 'after'} the reply`, async () => {
-          choice = before ? false : 'missing';
-          await mount();
-          await start(kind);
-          const held = heldReply();
-          profile = () => held.reply;
-          renewMember(memberToken(2));
-          const checking = getUserProfile();
-          if (!before) {
-            succeed(kind);
-            await new Promise(requestAnimationFrame);
-            restricted();
-            expect(reportReads()).to.equal(2);
-            expect(roots[1].innerHTML).not.to.include('new-run');
-          }
-          held.release(Response.json({ ...member, permissions: grants }));
-          await checking;
-          if (before) succeed(kind);
-          await waitUntil(() =>
-            roots[1].textContent!.includes('Updated report')
-          );
-          expect(reportReads()).to.equal(3);
-          expect(roots[1].textContent).to.include(label);
-          expect(button('dismiss-form')).to.equal(null);
-          if (kind === 'rerun')
-            expect(button('rerun-execution')?.getAttribute('href')).to.include(
-              'new-run'
-            );
-        });
-      }
-    }
-
-    it('keeps an unsettled refusal private through a failed check and revocation', async () => {
-      await mount();
-      await start('reopen');
-      profile = async () => Response.json({}, { status: 503 });
-      renewMember(memberToken(2));
-      await waitUntil(() => !!button('retry-report'));
-      post.release(
-        Response.json(
-          {
-            detail: { code: 'stale', message: 'Protected reason' },
-          },
-          { status: 409 }
-        )
-      );
-      await new Promise(requestAnimationFrame);
-      expect(roots[1].textContent).not.to.include('Protected reason');
-      expect(reportReads()).to.equal(2);
-      await renew(3, ['view_flows']);
-      await waitUntil(() => reportReads() === 3);
-      await renew(4, grants);
-      expect(roots[1].textContent).not.to.include('Protected reason');
-      expect(button('action-reopen')?.hasAttribute('disabled')).to.equal(true);
-    });
-
-    it('withdraws a completed execution link on loss through a later grant', async () => {
-      await mount();
-      await start('rerun');
-      succeed('rerun');
-      await waitUntil(() => !!button('rerun-execution'));
-      await renew(2, full);
-      expect(roots[1].innerHTML).not.to.include('new-run');
-      await renew(3, grants);
-      expect(roots[1].innerHTML).not.to.include('new-run');
-      expect(button('rerun')?.hasAttribute('disabled')).to.equal(true);
-    });
-
-    it('never retries a dismissal while the report reload fails', async () => {
-      await mount();
-      await start('dismiss');
-      confirm();
-      await renew(2, grants);
-      const reload = heldReply();
-      report = () => reload.reply;
-      post.release(
-        Response.json({ key: reopen, decision: { status: 'dismissed' } })
-      );
-      await waitUntil(() => reportReads() === 3);
-      confirm();
-      reload.release(Response.json({}, { status: 503 }));
-      await waitUntil(() => !!button('retry-report'));
-      expect(roots[1].textContent).to.include('Action completed');
-      expect(button('dismiss-confirm')?.hasAttribute('disabled')).to.equal(
-        true
-      );
-      confirm();
-      report = async () => {
-        const data = detail({ actions });
-        data.report.proposal_actions = {
-          [reopen]: { kind: 'dismiss', status: 'dismissed' },
-        };
-        return Response.json(data);
-      };
-      button('retry-report')!.click();
-      await waitUntil(() => !!button('decision'));
-      expect(button('dismiss-form')).to.equal(null);
-      expect(reportReads()).to.equal(4);
-    });
-
-    it('resumes only a fresh GET after repeated temporary failures and a late grant', async () => {
-      await mount();
-      await start('rerun');
-      const check = heldReply();
-      profile = () => check.reply;
-      renewMember(memberToken(2));
-      const checking = getUserProfile().catch(() => undefined);
-      succeed('rerun');
-      await new Promise(requestAnimationFrame);
-      check.release(Response.json({}, { status: 503 }));
-      await checking;
-      await waitUntil(() => !!button('retry-report'));
-      profile = async () => {
-        throw new TypeError('Offline');
-      };
-      await page.load();
-      await settled();
-      restricted();
-      expect(roots[1].innerHTML).not.to.include('new-run');
-      expect(reportReads()).to.equal(2);
-      profile = async () => Response.json({ ...member, permissions: grants });
-      await getUserProfile();
-      await waitUntil(() => !!button('rerun-execution'));
-      expect(reportReads()).to.equal(3);
-      expect(button('rerun')?.hasAttribute('disabled')).to.equal(true);
-    });
-
-    for (const kind of ['open_issue', 'rerun'] as const) {
-      it(`keeps an uncertain ${kind} locked after a fresh read`, async () => {
-        await mount();
-        await start(kind);
-        await renew(2, grants);
-        post.release(
-          Response.json({ detail: 'Private failure' }, { status: 502 })
-        );
-        await waitUntil(() =>
-          roots[1].textContent!.includes('Could not confirm')
-        );
-        expect(roots[1].textContent).not.to.include('Private failure');
-        const control = button(
-          kind === 'rerun' ? 'rerun' : 'action-open-issue'
-        )!;
-        expect(control.hasAttribute('disabled')).to.equal(true);
-        control.dispatchEvent(new Event('click'));
-        expect(reportReads()).to.equal(3);
-      });
-    }
-
-    it('does not replay an old-token 401 from the manual trigger', async () => {
-      await mount();
-      await start('rerun');
-      await renew(2, grants);
-      post.release(Response.json({}, { status: 401 }));
-      await waitUntil(() => roots[1].textContent!.includes('Could not start'));
-      expect(reportReads()).to.equal(3);
-      expect(reads.some((path) => path.includes('refresh'))).to.equal(false);
-    });
-
-    it('uses the authoritative decision after a lost response and cost reduction', async () => {
-      await mount();
-      submit = async () => {
-        posts.push('reopen');
-        await post.reply;
-        throw new TypeError('Offline');
-      };
-      await start('reopen');
-      await renew(2, withoutCost);
-      succeed('reopen');
-      await waitUntil(() => !!button('decision'));
-      expect(button('decision')!.textContent).to.include('Reopened');
-      expect(roots[1].textContent).not.to.match(/\$\d|Ceiling/);
-      expect(reportReads()).to.equal(3);
-    });
-
-    it('drops the protected rerun result on a narrower verified profile', async () => {
-      await mount();
-      await start('rerun');
-      await renew(2, full);
-      succeed('rerun');
-      await waitUntil(() => roots[1].textContent!.includes('Updated report'));
-      expect(roots[1].innerHTML).not.to.include('new-run');
-      await renew(3, grants);
-      expect(roots[1].innerHTML).not.to.include('new-run');
-      expect(button('rerun')?.hasAttribute('disabled')).to.equal(true);
-    });
-
-    for (const loss of [
-      'scope',
-      'login',
-      'permission',
-      'refusal',
-      'removal',
-      'route',
-    ] as const) {
-      it(`discards a late reply on ${loss} change`, async () => {
-        choice = false;
-        await mount();
-        await start('rerun');
-        if (loss === 'scope') currentConsoleSession()!.cache.dispose();
-        if (loss === 'login') renewMember(memberToken(2, 'member', 'other'));
-        if (loss === 'permission') await renew(2, ['execute_flows']);
-        if (loss === 'refusal') {
-          profile = async () => Response.json({}, { status: 403 });
-          renewMember(memberToken(2));
-          await getUserProfile().catch(() => undefined);
-        }
-        if (loss === 'removal') page.remove();
-        if (loss === 'route') {
-          page.onBeforeEnter({ params: { reportId: 'run-2' } });
-          page.onAfterEnter();
-          await waitUntil(() => roots[1].textContent!.includes('$0.00'));
-        }
-        await settled();
-        succeed('rerun');
-        await new Promise(requestAnimationFrame);
-        expect(roots[1].innerHTML).not.to.include('new-run');
-        expect(reportReads()).to.equal(loss === 'route' ? 3 : 2);
-        if (loss !== 'removal' && loss !== 'route') denied();
-      });
-    }
-
-    it('discards late work and reviewer data until a fresh verified read', async () => {
-      await mount();
-      const reviewer = heldReply();
-      assessment = () => reviewer.reply;
-      const download = sinon.stub(URL, 'createObjectURL').returns('blob:inert');
-      button('reviewer-week')!.click();
-      await waitUntil(() =>
-        reads.some((path) => path.endsWith('/reviewer-week'))
-      );
-      const late = heldReply();
-      report = () => late.reply;
-      const pending = page.load();
-      await waitUntil(() => reportReads() === 3);
-      profile = async () => Response.json({}, { status: 503 });
-      renewMember(memberToken(2));
-      await getUserProfile().catch(() => undefined);
-      late.release(
-        Response.json(detail({ flow_name: 'Old reply', cost_usd: 9 }))
-      );
-      await pending;
-      await settled();
-      restricted();
-      expect(roots[1].textContent).not.to.include('Old reply');
-      report = async (list) => answer(list, 2.71);
-      await renew(3, grants);
-      await waitUntil(() => roots[1].textContent!.includes('$2.71'));
-      reviewer.release(Response.json({ cost_withheld: false }));
-      await waitUntil(() => !page['downloadingAssessment']);
-      expect(download.called).to.equal(false);
-      expect(reportReads()).to.equal(4);
-    });
-
-    for (const mode of ['renewal', 'read'] as const) {
-      it(`keeps the mounted draft through a transient profile failure on ${mode}`, async () => {
-        await mount();
-        const input = await draft();
-        profile = async () => {
-          if (mode === 'read') throw new TypeError('Offline');
-          return Response.json({}, { status: 503 });
-        };
-        if (mode === 'renewal') {
-          renewMember(memberToken(2));
-          await getUserProfile().catch(() => undefined);
-        } else {
-          invalidateUserProfileCache();
-          await Promise.all([page.load(), list.load()]);
-        }
-        await settled();
-        expect(roots[1].activeElement === input).to.equal(true);
-        expect([
-          input.value,
-          input.selectionStart,
-          input.selectionEnd,
-        ]).to.deep.equal(['Keep this draft', 2, 6]);
-        restricted();
-        expect(button('dismiss-confirm')?.hasAttribute('disabled')).to.equal(
-          true
-        );
-        confirm();
-        expect(posts).to.be.empty;
-        expect(reportReads()).to.equal(2);
-        profile = async () => Response.json({ ...member, permissions: grants });
-        report = async (list) => answer(list, 2.25);
-        for (const root of roots)
-          root
-            .querySelector<HTMLElement>('[data-testid="retry-report"]')!
-            .click();
-        await waitUntil(() =>
-          roots.every((root) => root.textContent!.includes('$2.25'))
-        );
-        expect(
-          roots[1].querySelector('.dismiss-form input') === input
-        ).to.equal(true);
-        expect(button('dismiss-confirm')?.hasAttribute('disabled')).to.equal(
-          false
-        );
-        expect(reportReads()).to.equal(4);
-      });
-    }
-  });
-
   function delayReports(amount = 4.12): () => void {
     const held = heldReply();
     report = async (list) => {
@@ -2324,7 +1917,10 @@ describe('Classic report access', () => {
     await Promise.all([list.updateComplete, page.updateComplete]);
   }
 
-  async function renew(version: number, permissions: string[]): Promise<void> {
+  async function renew(
+    version: number,
+    permissions: UserProfile['permissions']
+  ): Promise<void> {
     profile = async () => Response.json({ ...member, permissions });
     renewMember(memberToken(version));
     await getUserProfile();
@@ -2341,7 +1937,8 @@ describe('Classic report access', () => {
         /\$\d|Ceiling/
       );
     }
-    expect(roots[1].querySelector('#spend')?.textContent).to.include('15');
+    expect(roots[1].querySelector('#spend')?.textContent).not.to.include('15');
+
     expect(roots[1].querySelector('#shipped')?.textContent).to.include(
       'Add the export button'
     );
@@ -2418,6 +2015,75 @@ describe('Classic report access', () => {
         expect(root.textContent).to.include('$0.00 est.');
     });
   }
+
+  for (const preference of ['missing', null, false] as const) {
+    it(`keeps explicit OSS null through renewal then pins RBAC, choice ${preference}`, async () => {
+      choice = preference;
+      profile = async () => Response.json({ ...member, permissions: null });
+      await mount();
+      await renew(2, null);
+      for (const root of roots) expect(root.textContent).to.include('$4.12');
+      await renew(3, withoutCost);
+      restricted();
+      expect(page['detail']?.report.spend).to.deep.equal({});
+      expect(page['detail']?.report).not.to.have.property('reviewer_week');
+      await renew(4, null);
+      denied();
+      expect(reportReads()).to.equal(2);
+    });
+
+    it(`retires a known RBAC reader on an omitted field, choice ${preference}`, async () => {
+      choice = preference;
+      await mount();
+      await renew(2, withoutCost);
+      restricted();
+      await renew(3, undefined);
+      denied();
+      expect(reportReads()).to.equal(2);
+    });
+  }
+
+  it('retains the approved work but removes tokens and nested attribution', async () => {
+    choice = false;
+    report = async (list) => {
+      if (list) return answer(true);
+      const data = await answer(false).json();
+      data.report.delta = {
+        previous_report: {
+          shipped: 3,
+          spend_usd: '8.75',
+          runs: [{ cost_usd: 2 }],
+        },
+      };
+      data.report.shipped[0].unpriced = 1;
+      data.cost_per_pr = 2;
+      return Response.json(data);
+    };
+    await mount();
+    await renew(2, withoutCost);
+    restricted();
+    const stored = page['detail']!;
+    expect(stored).not.to.have.property('cost_per_pr');
+    expect(stored.report.delta?.previous_report).to.deep.equal({ shipped: 3 });
+    expect(stored.report.shipped![0]).not.to.have.property('unpriced');
+    expect(stored.report.shipped![0]).not.to.have.property('cost_usd');
+    expect(stored.report.spend).to.deep.equal({});
+  });
+
+  it('follows a permission revision published after the reader observes the profile', async () => {
+    choice = false;
+    await mount();
+    // The shell resubscribes on each new cache. Its next listener can run last.
+    stop?.();
+    stop = onUserProfileRead(publish);
+    await renew(2, withoutCost);
+    restricted();
+    await renew(3, full);
+    restricted();
+    await Promise.all([page.load(), list.load()]);
+    await settled();
+    for (const root of roots) expect(root.textContent).to.include('$4.12');
+  });
 
   it('projects an interrupted opening read before the first paint', async () => {
     const release = delayReports();

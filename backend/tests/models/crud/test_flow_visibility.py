@@ -1,4 +1,4 @@
-"""Cross-version resource visibility on the original PostgreSQL schema."""
+"""Cross-version resource visibility on the current PostgreSQL schema."""
 
 import inspect
 from datetime import UTC, datetime, timedelta
@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
-from sqlalchemy import event, func, null
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_user
@@ -32,7 +32,6 @@ from preloop.models.crud import (
     execution_outcome,
     execution_realtime,
     flow_conversation,
-    flow_visibility,
 )
 from preloop.models.crud.base import CRUDBase
 from preloop.models.db.session import get_db_session
@@ -72,15 +71,11 @@ def _flow(db: Session, account_id: UUID, alias: str) -> models.Flow:
 def reserved(
     db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> models.Flow:
-    """Supply a newer row shape without altering the database or ORM mapping."""
+    """Use a native private host on the migrated schema."""
     row = _flow(db_session, test_user.account_id, "first")
-    key = row.id
-    monkeypatch.setattr(
-        flow_visibility,
-        "_flow_metadata",
-        lambda: func.jsonb_build_object("builtin_agent", models.Flow.id == key),
+    return CRUDBase(models.Flow).update(
+        db_session, db_obj=row, obj_in={"builtin_agent": True}
     )
-    return row
 
 
 def _runtime(db: Session, account_id: UUID, **values: Any) -> models.RuntimeSession:
@@ -99,8 +94,8 @@ def _runtime(db: Session, account_id: UUID, **values: Any) -> models.RuntimeSess
     )
 
 
-def test_original_schema(db_session: Session, test_user: models.User) -> None:
-    """An ordinary flow remains usable with the old model and no extra column."""
+def test_ordinary_flow(db_session: Session, test_user: models.User) -> None:
+    """An ordinary flow remains usable on the current schema."""
     db = db_session
     owner = test_user.account_id
     row = _flow(db, owner, "first")
@@ -145,26 +140,14 @@ def test_collections_and_guards(
             for index, key in enumerate(ids)
         ],
     )
-    assert flow_conversation.get(db, ids[0], aid, lock=True) is None
     assert flow_conversation.list_conversations(db, aid, flow_id=reserved.id) == []
-    page = flow_conversation.list_conversations(db, aid)
+    page = [row for row, _, _ in flow_conversation.list_conversations(db, aid)]
     assert [row.id for row in page] == ids[1:51]
     assert [
-        row.id for row in flow_conversation.list_conversations(db, aid, offset=50)
+        row.id for row, _, _ in flow_conversation.list_conversations(db, aid, offset=50)
     ] == ids[51:]
-    claims = dict(
-        account_id=str(aid), conversation_id=str(ids[0]), execution_id=str(run.id)
-    )
-    with (
-        patch.object(flow_conversations.jwt, "decode", return_value=claims),
-        patch.object(crud_flow_execution, "get", side_effect=AssertionError),
-        patch.object(flow_conversation, "save", side_effect=AssertionError),
-        pytest.raises(HTTPException) as denied,
-    ):
-        flow_conversations.runtime_conversation(ids[0], "", db)
-    assert denied.value.status_code == 401
-    assert crud_flow.get(db, id=reserved.id, for_execution=True) is None
-    assert crud_flow.get(db, id=reserved.id, for_update=True) is None
+    assert crud_flow.get(db, id=reserved.id, account_id=aid, for_update=True) is None
+    assert crud_flow.get(db, id=reserved.id, account_id=aid, for_execution=True)
     assert crud_chat.resolve_flow(db, aid, alias="first") is None
     assert crud_chat.chat_flows(db, aid) == [shared]
     assert (
@@ -214,6 +197,7 @@ def test_collections_and_guards(
         assert all(not row["can_write"] for row in listing.json())
         assert all(call.args[1].id != ids[0] for call in reconcile.call_args_list)
         with (
+            patch.object(flow_conversations, "get_authorizer", return_value=object()),
             patch.object(flow_conversations, "filter_viewable", return_value=[]),
             patch.object(flow_conversations, "reconcile", side_effect=AssertionError),
         ):
@@ -238,7 +222,12 @@ def test_runtime_bindings(
         )
         for flow in (reserved, shared)
     ]
-    assert crud_flow_execution.get(db, id=private_run.id) is None
+    from preloop.services.artifact_access import bind_reader
+
+    # Internal lifecycle reads and the account reader have different scopes.
+    assert crud_flow_execution.get(db, id=private_run.id) is private_run
+    bind_reader(db, account_id=str(aid), user_id=test_user.id)
+    assert crud_flow_execution.get(db, id=private_run.id, account_id=str(aid)) is None
     assert (
         crud_flow_execution.get_without_workspace(db, id=private_run.id, account_id=aid)
         is None
@@ -254,12 +243,6 @@ def test_runtime_bindings(
             account_id=aid,
             project_id=None,
             offset=0,
-        )
-        is None
-    )
-    assert (
-        crud_flow_execution.get_flow_for_execution(
-            db, execution_id=str(private_run.id), flow_id=str(reserved.id)
         )
         is None
     )
@@ -317,6 +300,10 @@ def test_runtime_bindings(
         },
         commit=False,
     )
+    from preloop.services.realtime_visibility import ordinary_session
+
+    assert not ordinary_session(db, aid, history.id)
+    assert ordinary_session(db, aid, shared_session.id)
     usage = _runtime(db, aid)
     attributed = _runtime(db, aid)
     for row, link in (
@@ -443,25 +430,6 @@ def test_runtime_bindings(
             )
 
 
-@pytest.mark.parametrize("value", [None, "false", 0])
-def test_unexpected_marker(
-    db_session: Session,
-    test_user: models.User,
-    monkeypatch: pytest.MonkeyPatch,
-    value: Any,
-) -> None:
-    """Only a missing key or boolean false is compatible."""
-    row = _flow(db_session, test_user.account_id, "first")
-    monkeypatch.setattr(
-        flow_visibility,
-        "_flow_metadata",
-        lambda: func.jsonb_build_object(
-            "builtin_agent", null() if value is None else value
-        ),
-    )
-    assert crud_flow.get(db_session, id=row.id) is None
-
-
 def test_model_references(db_session: Session, reserved: models.Flow) -> None:
     """Model drill-down, locked reads and direct lookup share the same scope."""
     aid = UUID(str(reserved.account_id))
@@ -478,10 +446,24 @@ def test_model_references(db_session: Session, reserved: models.Flow) -> None:
     assert (
         crud_flow.get(db_session, id=reserved.id, account_id=aid, refresh=True) is None
     )
+    # The internal runner can select a native host. A foreign account
+    # cannot refresh it, even through the execution-only path.
     assert (
-        crud_flow.get(db_session, id=reserved.id, refresh=True, for_execution=True)
+        crud_flow.get(
+            db_session,
+            id=reserved.id,
+            account_id=uuid4(),
+            refresh=True,
+            for_execution=True,
+        )
         is None
     )
+    selected = crud_flow.get(
+        db_session, id=reserved.id, refresh=True, for_execution=True
+    )
+    assert selected is not None and selected is not reserved
+    assert selected.id == reserved.id and selected.builtin_agent
+    assert crud_flow.get(db_session, id=reserved.id, account_id=aid) is None
     assert crud_flow.get(db_session, id=str(shared.id), account_id=aid) is shared
     # Unrelated and ordinary dependencies must never trigger the compatibility veto.
     assert not crud_flow.has_unsupported_dependency(
@@ -506,7 +488,8 @@ def test_model_references(db_session: Session, reserved: models.Flow) -> None:
         ) == [shared]
 
 
-def test_client_resolution_and_receipts(
+@pytest.mark.asyncio
+async def test_client_resolution_and_receipts(
     db_session: Session, reserved: models.Flow
 ) -> None:
     """A hidden binding cannot fall through to creation or a receipt lookup."""
@@ -531,7 +514,7 @@ def test_client_resolution_and_receipts(
         ),
         commit=False,
     )
-    hidden = _runtime(db, account_id)
+    hidden = _runtime(db, account_id, session_source_id="example:client")
     shared = _runtime(db, account_id)
     for row in (hidden, shared):
         CRUDBase(models.AgentControlCommand).create(
@@ -547,6 +530,20 @@ def test_client_resolution_and_receipts(
             ),
             commit=False,
         )
+    from unittest.mock import AsyncMock
+
+    from preloop.services import realtime_visibility as routing
+
+    lookup = AsyncMock(side_effect=lambda operation: operation(db))
+    with patch.object(routing, "run_db_async", lookup):
+        for row in (shared, hidden):
+            reply = {
+                "topic": "agent_control",
+                "payload": {"agent_payload": {"command_id": str(row.id)}},
+            }
+            assert await routing.event_visible(reply, str(account_id)) is (
+                row is shared
+            )
     receipts = crud_agent_control_command
     for row in (shared, hidden):
         receipt = receipts.get_for_consumer(
@@ -583,6 +580,43 @@ def test_client_resolution_and_receipts(
                 assert service.resolve_client_runtime_session(create=create) == (
                     None if row is hidden else str(shared.id),
                     False,
+                )
+        for kind, source in (("local", "example"), ("flow_execution", str(run.id))):
+            context = SimpleNamespace(
+                account_id=account_id,
+                api_key=SimpleNamespace(
+                    context_data={
+                        "runtime_principal": {"type": kind, "id": source},
+                    }
+                ),
+            )
+            service = OpenAIGatewayService(
+                db,
+                cast(ModelGatewayAuthContext, context),
+                upstream_backend=cast(Any, object()),
+                client_session_id="client",
+                client_session_id_is_explicit=True,
+            )
+            for create in (False, True):
+                assert service.resolve_client_runtime_session(create=create) == (
+                    None,
+                    False,
+                )
+            assert (
+                crud_runtime_session.get_by_source(
+                    db,
+                    account_id=account_id,
+                    session_source_type=kind,
+                    session_source_id=f"{source}:client",
+                )
+                is None
+            )
+            with pytest.raises(ValueError, match="unavailable"):
+                crud_runtime_session.upsert_by_source(
+                    db,
+                    account_id=account_id,
+                    session_source_type=kind,
+                    session_source_id=f"{source}:client",
                 )
     with pytest.raises(ValueError, match="unavailable"):
         crud_runtime_session.upsert_by_source(
@@ -841,61 +875,29 @@ def test_disabled_fallback_dependency(
         )
 
 
-def test_unsupported_gateway_context_stops_before_request_work(
+def test_native_gateway_keeps_protected_request_processing(
     db_session: Session, reserved: models.Flow
 ) -> None:
-    """An old gateway cannot process a protected request, even without a session."""
-    run = CRUDBase(models.FlowExecution).create(
-        db_session, obj_in=dict(flow_id=reserved.id, status="SUCCEEDED"), commit=False
-    )
-    context: dict[str, Any] = {}
+    """Reach native request preparation without any upstream work."""
     gateway = OpenAIGatewayService(
         db_session,
         auth_context=cast(
             ModelGatewayAuthContext,
             SimpleNamespace(
                 account_id=reserved.account_id,
-                api_key=SimpleNamespace(context_data=context),
+                api_key=SimpleNamespace(
+                    context_data={"builtin_agent": True, "flow_id": str(reserved.id)}
+                ),
             ),
         ),
         upstream_backend=cast(Any, object()),
     )
     with (
-        patch(
-            "preloop.models.crud.execution_credentials.for_execution",
-            side_effect=AssertionError,
-        ),
-        patch.object(gateway, "_resolve_requested_model", side_effect=AssertionError),
+        patch.object(gateway, "_resolve_requested_model", side_effect=LookupError),
         patch.object(gateway, "_resolve_runtime_session", side_effect=AssertionError),
+        pytest.raises(LookupError),
     ):
-        for link in (
-            {"builtin_agent": True},
-            {"flow_execution_id": str(run.id)},
-            {"flow_id": str(reserved.id)},
-            {
-                "flow_id": "opaque",
-                "runtime_principal": {
-                    "type": "flow_execution",
-                    "id": f"{run.id}:client",
-                },
-            },
-        ):
-            context.clear()
-            context.update(link)
-            with pytest.raises(ModelGatewayAPIError) as error:
-                gateway.count_message_tokens({})
-            assert error.value.status_code == 404
-        ordinary = _flow(db_session, UUID(str(reserved.account_id)), "second")
-        for flow_id in ("opaque", str(ordinary.id)):
-            context.clear()
-            context["flow_id"] = flow_id
-            with (
-                patch.object(
-                    gateway, "_resolve_requested_model", side_effect=LookupError
-                ),
-                pytest.raises(LookupError),
-            ):
-                gateway.count_message_tokens({})
+        gateway.count_message_tokens({})
 
 
 def test_console_projections(

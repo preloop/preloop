@@ -116,26 +116,20 @@ def test_private_queue_and_stats(
     assert hidden.resolved_at is None
 
 
-def test_name_becomes_reserved_only_after_upgrade(
+def test_unbound_name_is_reserved(
     client: TestClient,
     db_session: Session,
     test_user: models.User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Recheck the catalog in one session, without changing the test schema."""
+    """An unbound reserved name never grants access or marks the request viewed."""
     row = _ordinary(db_session, test_user, name="owner_consent")
     path = f"{QUEUE}/{row.id}"
     with patch.object(routes, "_record_viewed_event") as viewed:
-        monkeypatch.setattr(owner_consent, "_CONSOLE_TABLE", "absent_example_table")
-        assert client.get(path).status_code == 200
-        assert client.get(f"{QUEUE}/stats").json()["tools"] == ["owner_consent"]
-        viewed.assert_called_once()
-
-        monkeypatch.setattr(owner_consent, "_CONSOLE_TABLE", "approval_request")
         assert client.get(path).status_code == 404
         assert client.get(QUEUE).json() == []
         assert client.get(f"{QUEUE}/stats").json()["total"] == 0
-        viewed.assert_called_once()
+        viewed.assert_not_called()
         assert not crud.crud_approval_request.visible_ids(
             db_session,
             account_id=test_user.account_id,
@@ -282,7 +276,6 @@ def test_decisions_filter_private_requests_before_processing(
     if bound:
         row = _private(db_session, peer, test_user)
     else:
-        monkeypatch.setattr(owner_consent, "_CONSOLE_TABLE", "approval_request")
         row = _ordinary(db_session, test_user, name="owner_consent")
     test_user.__dict__["_auth_session_digest"] = "example"
     crud.crud_approval_request.update(
@@ -343,24 +336,21 @@ async def test_unbound_name_follows_reader_scope_on_the_relay(
     peer: models.User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An unbound legacy workflow remains ordinary until the name is reserved."""
-    from preloop.services import db_executor
-    from preloop.services.realtime_visibility import can_share_event
+    """Neither a reserved label nor a renamed binding can bypass the relay."""
+    from preloop.services import realtime_visibility
 
     lookup = AsyncMock(side_effect=lambda fn: fn(db_session))
-    monkeypatch.setattr(db_executor, "run_db_async", lookup)
-    ordinary = _ordinary(db_session, test_user, name="owner_consent")
+    monkeypatch.setattr(realtime_visibility, "run_db_async", lookup)
+    ordinary = _ordinary(db_session, test_user)
     bound = _private(db_session, peer, test_user)
     account = str(test_user.account_id)
     notice = {"type": "approval_created", "tool_name": "owner_consent"}
-    for table, allowed in (("absent_example_table", True), ("approval_request", False)):
-        monkeypatch.setattr(owner_consent, "_CONSOLE_TABLE", table)
-        for row in (ordinary, bound):
-            event = {**notice, "approval_request_id": str(row.id)}
-            assert await can_share_event(event, account) is (
-                allowed and row is ordinary
-            )
-        assert not await can_share_event(notice, account)
+    assert not await realtime_visibility.event_visible(notice, account)
+    for row in (ordinary, bound):
+        event = {"type": "approval_created", "approval_request_id": str(row.id)}
+        assert await realtime_visibility.event_visible(event, account) is (
+            row is ordinary
+        )
 
 
 def test_inbox_consent_scope(

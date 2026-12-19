@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import extension_policy_delivery as deliveries
+from preloop.models.crud.expected_device import crud_expected_device
 
 #: Upper bound on one page of receipts.
 MAX_PAGE = 200
@@ -75,6 +76,7 @@ def append(
     observed_at: datetime | None,
     runner_id: UUID | None = None,
     reported_by_user_id: UUID | None = None,
+    event_id: UUID | None = None,
 ) -> tuple[models.ExtensionReceipt, bool]:
     """Keep one report and move the latest snapshot only forward in time.
 
@@ -98,20 +100,82 @@ def append(
         observed_at: When the device applied the overlay, when it said so.
         runner_id: Authenticated runner, for ``runner`` receipts.
         reported_by_user_id: Administrator, for ``manual`` receipts.
+        event_id: Optional stable id for a reporter's retry.
 
     Returns:
-        The stored receipt and whether it became the latest snapshot.
+        The stored receipt and whether it advanced the snapshot in this call.
+
+    Raises:
+        ValueError: A retry changed the report or lacks a dated source.
     """
+    # Serialize with the discovery writers, including the first report for
+    # a device where there is no snapshot row to lock yet.
+    crud_expected_device.lock_account(db, account_id=account_id)
     received = datetime.now(UTC)
     observed = min(observed_at or received, received)
     model = models.ExtensionReceipt
-    newest = db.scalar(
-        select(func.max(model.observed_at)).where(
-            model.account_id == account_id,
-            model.agent_kind == agent_kind,
-            model.workstation_fingerprint == workstation_fingerprint,
+    # Keep one append-only history. The event key points to the same receipt
+    # and binds the complete report without retaining a second copy of it.
+    if event_id is not None:
+        reporter = runner_id if source == "runner" else reported_by_user_id
+        if reporter is None or observed_at is None:
+            raise ValueError("Event ID requires a reporter and observation time.")
+        key = models.DiscoveryReceipt
+        identity = dict(
+            account_id=account_id,
+            workstation_fingerprint=workstation_fingerprint,
+            source_ref=reporter,
+            event_id=event_id,
         )
+        digest = hashlib.sha256(
+            json.dumps(
+                [
+                    source,
+                    agent_kind,
+                    platform,
+                    result,
+                    policy_revision_hash,
+                    reason,
+                    target_path,
+                    observed_at.astimezone(UTC).isoformat(),
+                ]
+            ).encode()
+        ).hexdigest()
+        prior = db.scalar(select(key).filter_by(**identity))
+        if prior is not None:
+            original = db.scalar(
+                select(model).where(
+                    model.id == prior.id,
+                    model.account_id == account_id,
+                    model.agent_kind == agent_kind,
+                    model.workstation_fingerprint == workstation_fingerprint,
+                )
+            )
+            if prior.digest != digest or original is None:
+                raise ValueError("This event already has a different receipt.")
+            return original, False
+    snapshot = deliveries.latest(
+        db,
+        account_id=account_id,
+        agent_kind=agent_kind,
+        workstation_fingerprint=workstation_fingerprint,
     )
+    newest = None
+    if snapshot is not None:
+        # A writer from before receipt history has only the server timestamp.
+        # Keep that snapshot until a newer observation arrives.
+        newest = (
+            db.scalar(
+                select(model.observed_at).where(
+                    model.id == snapshot.receipt_id,
+                    model.account_id == account_id,
+                    model.agent_kind == agent_kind,
+                    model.workstation_fingerprint == workstation_fingerprint,
+                    model.received_at == snapshot.reported_at,
+                )
+            )
+            or snapshot.reported_at
+        )
     row = model(
         account_id=account_id,
         agent_kind=agent_kind,
@@ -127,7 +191,13 @@ def append(
         received_at=received,
     )
     db.add(row)
-    latest = newest is None or observed >= newest
+    db.flush()
+    if event_id is not None:
+        db.add(key(id=row.id, digest=digest, **identity))
+        db.flush()
+    latest = (
+        newest is None or observed > newest or (event_id is None and observed == newest)
+    )
     if latest:
         deliveries.record(
             db,
@@ -139,8 +209,9 @@ def append(
             policy_revision_hash=policy_revision_hash,
             reason=reason,
             target_path=target_path,
+            reported_at=received,
+            receipt_id=row.id,
         )
-    db.flush()
     return row, latest
 
 

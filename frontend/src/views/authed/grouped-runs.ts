@@ -1,3 +1,4 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import { pinControl } from '../../components/pin-view';
 /**
  * Runs, grouped by flow, outcome or cause, for people on the new console.
@@ -19,7 +20,6 @@ import {
   getRunners,
   getTrackers,
   getFlowSummaries,
-  retryFlowExecution,
 } from '../../api';
 import { currentConsoleSession } from '../../console-session';
 import { readRunCase } from '../../work-case-api';
@@ -47,7 +47,8 @@ import {
   parkedRowTitle,
 } from '../../utils/execution-presentation';
 import {
-  confirmRetryExecution,
+  isManualRepair,
+  canRetryExecution,
   confirmStopExecution,
 } from '../../actions/flow-execution-actions';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
@@ -56,7 +57,11 @@ import {
   type WorkDialogOptions,
 } from '../../components/work-selection';
 import '../../components/work-selection';
-import { enterConsolePage, pressConsoleLink } from '../../console-transition';
+import {
+  enterConsolePage,
+  focusConsoleHeading,
+  pressConsoleLink,
+} from '../../console-transition';
 import { hasPermission } from '../../permissions';
 import { Router } from '../../router';
 import {
@@ -328,6 +333,8 @@ export class ConsoleRunsPage extends LitElement {
   @state() private trackerChoices: Array<{ id: string; name: string }> = [];
   private readonly memberPages = new Map<string, number>();
   private readonly pending = new Map<string, string>();
+  private confirming?: RunRow;
+  private retryAllowed = () => false;
   private readonly menu = new MenuState(this);
   private groups?: CursorChain<RunGroup>;
   private members?: CursorChain<RunRow>;
@@ -428,7 +435,10 @@ export class ConsoleRunsPage extends LitElement {
         this.scroller = scroller;
         scroller.addEventListener('scroll', this.measure, { passive: true });
       }
-      if (!this.restoring && !this.departing) this.offset = scroller.scrollTop;
+      // A detached or restoring list can report intrinsic placeholder
+      // heights before the scroller returns to the saved window.
+      if (this.restoring || this.departing) return;
+      this.offset = scroller.scrollTop;
       const groups = this.groupWindow.measure(
         root.querySelector('[aria-label="Run groups"]'),
         this.groups?.rows.map((r) => r.key) ?? [],
@@ -586,6 +596,10 @@ export class ConsoleRunsPage extends LitElement {
     this.media.addEventListener('change', narrow);
     this.cleanup.push(() => this.media?.removeEventListener('change', narrow));
     if (!this.allowed || this.cache.disposed) return;
+    const cache = this.cache;
+    const allowed = bindRetryAccess(this.session.permissions);
+    this.retryAllowed = () =>
+      currentConsoleSession()?.cache === cache && allowed();
     this.url = location.pathname + location.search;
     this.paneWidth = this.clientWidth || innerWidth;
     // A cold lazy route can connect after the shell's popstate flag resets.
@@ -718,9 +732,9 @@ export class ConsoleRunsPage extends LitElement {
         this.measure();
         if (!current()) return;
       }
-      this.renderRoot.querySelector<HTMLElement>('h1')?.focus({
-        preventScroll: true,
-      });
+      const heading = this.renderRoot.querySelector('h1');
+      if (heading && !this.shadowRoot?.activeElement)
+        focusConsoleHeading(heading);
     });
   }
 
@@ -967,6 +981,8 @@ export class ConsoleRunsPage extends LitElement {
       'at',
       'status',
       'q',
+      'flow',
+      'flow_id',
       'runner_id',
       'tracker_id',
       'skipped',
@@ -1098,7 +1114,13 @@ export class ConsoleRunsPage extends LitElement {
 
   private async stop(run: RunRow): Promise<void> {
     if (!this.canExecute || this.pending.has(run.id)) return;
-    if (!(await confirmStopExecution({ flow_name: run.flow_name }))) return;
+    if (
+      !(await confirmStopExecution(
+        { flow_name: run.flow_name },
+        this.lifetime.signal
+      ))
+    )
+      return;
     if (
       !this.canExecute ||
       !this.isConnected ||
@@ -1120,42 +1142,58 @@ export class ConsoleRunsPage extends LitElement {
   }
 
   private async again(run: RunRow): Promise<void> {
-    if (!this.canExecute || this.pending.has(run.id)) return;
-    const confirmed = await confirmRetryExecution({
-      status: run.status,
-      flow_name: run.flow_name,
-      failure_category: run.failure_category,
-      agent_type: run.agent_type ?? undefined,
-      model_name: run.model_alias ?? undefined,
-    });
-    if (
-      !confirmed ||
-      this.cache.disposed ||
-      !this.isConnected ||
-      !this.canExecute ||
-      this.pending.has(run.id)
-    )
-      return;
-    this.refusal = undefined;
-    this.pending.set(run.id, 'Starting…');
-    this.requestUpdate();
+    const { signal } = this.lifetime;
+    const { id } = run;
+    const { members, state, open, cache } = this;
+    const allowed = this.retryAllowed;
+    if (this.confirming || this.pending.has(id)) return;
+    this.confirming = run;
+    let started = false;
     try {
-      const result = await retryFlowExecution(run.id);
-      if (this.cache.disposed || !this.isConnected) return;
-      this.cache.invalidate(...RESOURCES);
-      if (result?.id)
-        Router.go('/console/runs/' + encodeURIComponent(result.id));
-      else
-        this.refuse(
-          run,
-          null,
-          'The new run did not report an id. Check this list.'
-        );
-    } catch (error) {
-      this.refuse(run, error, 'Could not run this again.');
+      await retryDisplayedRun(
+        run,
+        {
+          id: run.flow_id,
+          name: run.flow_name,
+          agent_type: run.agent_type,
+          ai_model_name: run.model_alias,
+        },
+        {
+          signal,
+          current: () =>
+            this.isConnected &&
+            !cache.disposed &&
+            this.cache === cache &&
+            allowed() &&
+            this.allowed &&
+            this.canExecute &&
+            !!state.asOf &&
+            this.state === state &&
+            this.open === open &&
+            this.members === members &&
+            !!members?.rows.includes(run) &&
+            run.can_retry &&
+            (started || !this.pending.has(id)),
+          starting: () => {
+            started = true;
+            this.refusal = undefined;
+            this.pending.set(id, 'Starting…');
+            this.requestUpdate();
+          },
+          submitted: () => cache.invalidate(...RESOURCES),
+          open: (child) => Router.go('/console/runs/' + child),
+          fail: (message) => {
+            // Return the menu to the row before refuse restores its focus.
+            if (started) this.pending.delete(id);
+            this.refuse(run, null, message);
+          },
+        }
+      );
     } finally {
-      this.pending.delete(run.id);
-      this.requestUpdate();
+      if (this.confirming === run) this.confirming = undefined;
+      if (started && !signal.aborted && this.pending.delete(id)) {
+        this.requestUpdate();
+      }
     }
   }
 
@@ -1229,13 +1267,18 @@ export class ConsoleRunsPage extends LitElement {
       return items;
     if (run.can_stop)
       items.push({ label: 'Stop', run: () => void this.stop(run) });
-    if (run.can_retry && run.outcome === 'failed')
+    if (!run.can_retry || !this.retryAllowed() || !canRetryExecution(run))
+      return items;
+    const manual = isManualRepair(run);
+    if (!manual && run.outcome === 'failed')
       items.push({
         label: 'Fix and run again',
         href: caseHref(run) + '?step=repair',
       });
-    if (run.can_retry)
-      items.push({ label: 'Run again', run: () => void this.again(run) });
+    items.push({
+      label: manual ? 'Retry run' : 'Run again',
+      run: () => void this.again(run),
+    });
     return items;
   }
 
@@ -2249,8 +2292,6 @@ export class ConsoleRunsPage extends LitElement {
       }
       tr.member {
         display: table-row;
-        contain: none;
-        content-visibility: visible;
       }
       tr[aria-hidden] td {
         border: none;
@@ -2276,7 +2317,6 @@ export class ConsoleRunsPage extends LitElement {
       }
       .member {
         cursor: pointer;
-        content-visibility: visible;
       }
       .member .row-actions {
         display: flex;

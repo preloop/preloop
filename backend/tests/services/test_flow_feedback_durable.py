@@ -2722,13 +2722,13 @@ async def test_manual_retry_reserves_once_and_preserves_automatic_turns(
                 flow.id,
                 retry_of_execution_id=failed.id,
                 manual_repair=True,
-                triggered_by="Jane Doe",
+                triggered_by="Console operator",
                 trigger_event_data={"_feedback_prompt": "stale"},
             )
         start.assert_awaited_once()
         retry = db.get(models.FlowExecution, uuid.UUID(result["id"]))
         assert retry is not None
-        assert retry.trigger_event_details["triggered_by"] == "Jane Doe"
+        assert retry.trigger_event_details["triggered_by"] == "Console operator"
         assert "stale" not in retry.trigger_event_details["_feedback_prompt"]
         assert retry.trigger_event_details["_thread_id"] == str(thread.id)
         assert retry.trigger_event_details["_session_thread_id"] == str(thread.id)

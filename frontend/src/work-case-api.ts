@@ -87,6 +87,7 @@ export interface ApprovalCase {
   own_refusal: boolean;
   access_request_state?: string | null;
   rule_draft: {
+    propose_only?: boolean;
     tool_name: string;
     server_name: string | null;
     fields: string[];
@@ -156,6 +157,8 @@ export interface RunCase {
   }[];
   publication_verified: boolean;
   can_retry: boolean;
+  retry_kind?:
+    import('./actions/flow-execution-actions').ExecutionRetryKind | null;
   can_stop: boolean;
   links: CaseLink[];
   record: CaseRecord;

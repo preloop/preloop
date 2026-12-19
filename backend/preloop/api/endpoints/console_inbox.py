@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -14,7 +14,7 @@ from preloop.api.auth.permissions import get_user_permissions
 from preloop.api.endpoints.console_navigation import operator_id
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
-from preloop.models.crud import console_inbox
+from preloop.models.crud import console_inbox, console_preference
 from preloop.models.db.session import get_db_session
 from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
@@ -53,6 +53,9 @@ class InboxPage(BaseModel):
 class InboxCount(BaseModel):
     """Independent counts; ``waiting`` is what the badge and Home show."""
 
+    scope: str
+    count: int
+    next_expiry: datetime | None
     waiting: int
     partial: bool = False
     decided: int
@@ -214,7 +217,8 @@ def read_inbox_count(
         tool=tool,
         history=state == "decided",
     )
-    return InboxCount(**counts)
+    response.headers["Cache-Control"] = "private, no-store"
+    return InboxCount(scope=console_preference.scope_key(user, _operator), **counts)
 
 
 @router.get("/inbox/dismissed")

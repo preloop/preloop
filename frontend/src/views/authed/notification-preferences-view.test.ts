@@ -86,7 +86,13 @@ describe('NotificationPreferencesView', () => {
         const el = await fixture<NotificationPreferencesView>(
           html`<notification-preferences-view></notification-preferences-view>`
         );
-        await waitUntil(() => !!el.shadowRoot!.querySelector('view-header'));
+        await waitUntil(
+          () => !!el.shadowRoot!.querySelector('view-header sl-button')
+        );
+        if (enabled)
+          await waitUntil(
+            () => !!el.shadowRoot!.querySelector('a.chat-shortcut')
+          );
         await el.updateComplete;
         const link = el.shadowRoot!.querySelector('a.chat-shortcut');
         expect(!!link).to.equal(enabled);

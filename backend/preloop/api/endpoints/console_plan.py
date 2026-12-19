@@ -89,31 +89,7 @@ def _team_rows(
     stored = plan_steps.list_steps(db, user.account_id)
     if not stored:
         return []
-    people = {
-        member.id: member
-        for member in db.scalars(
-            select(models.User).where(
-                models.User.id.in_(
-                    [
-                        ref
-                        for row in stored.values()
-                        for ref in (row.owner_id, row.skipped_by_id)
-                        if ref is not None
-                    ]
-                )
-            )
-        ).all()
-    }
-    invitations = {
-        invite.id: invite
-        for invite in db.scalars(
-            select(models.UserInvitation).where(
-                models.UserInvitation.id.in_(
-                    [row.invitation_id for row in stored.values() if row.invitation_id]
-                )
-            )
-        ).all()
-    }
+    people, invitations = plan_steps.recipients(db, user.account_id, stored)
     rows = []
     review = (
         targets.lookup(db, user, "review", review_refs)
@@ -145,7 +121,9 @@ def _team_rows(
             invitation={
                 "id": str(invite.id),
                 "email": invite.email,
-                "status": invite.status,
+                "status": "expired"
+                if invite.status == "pending" and invite.is_expired
+                else invite.status,
                 "expires_at": invite.expires_at.isoformat(),
             }
             if invite and editor and can("invite_users")
@@ -391,25 +369,13 @@ def change_step(
         elif change.action == "restore":
             plan_steps.restore(db, user, key, revision=change.revision)
         else:
-            owner = db.get(models.User, change.owner_id) if change.owner_id else None
-            invitation = (
-                db.get(models.UserInvitation, change.invitation_id)
-                if change.invitation_id
-                else None
-            )
-            if (change.owner_id and owner is None) or (
-                change.invitation_id and invitation is None
-            ):
-                raise plan_steps.InvalidStepChangeError(
-                    "Choose someone in this account."
-                )
-            plan_steps.hand_off(
+            plan_steps.assign_recipient(
                 db,
                 user,
                 key,
                 revision=change.revision,
-                owner=owner,
-                invitation=invitation,
+                owner_id=change.owner_id,
+                invitation_id=change.invitation_id,
             )
     except plan_steps.StaleStepError as exc:
         db.rollback()

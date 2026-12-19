@@ -17,8 +17,11 @@ from preloop.models.crud.issue import visible_issue
 from preloop.models.crud.tracker import visible_project
 from preloop.models.schemas.flow import TRIAGE_BATCH_MAX, RunPresetTarget
 from preloop.schemas.tracker import classify_token_expiry
-from preloop.services.effective_access import FlowSubject, Outcome, preview_access
-from preloop.services.flow_runtime_token import flow_runtime_owner
+from preloop.services.effective_access import (
+    Outcome,
+    preview_access,
+    resolve_flow_subject,
+)
 from preloop.services.managed_credentials import is_managed_tracker
 from preloop.services.preset_runner import (
     ISSUE_PRESET_SLUGS,
@@ -346,7 +349,6 @@ def _target(
 
 def preset_preview(db: Session, user: models.User, draft: PresetDraft) -> PresetPreview:
     """Resolve the runner's exact clone or future preset and simulate its tools."""
-    from preloop.services.dynamic_fastmcp import flow_tool_names
 
     slug = draft.preset_slug
     if not has_permission(user, "view_trackers", db):
@@ -408,27 +410,10 @@ def preset_preview(db: Session, user: models.User, draft: PresetDraft) -> Preset
     account = crud.crud_account.get(db, id=account_id)
     if not account:
         raise HTTPException(404, "Account unavailable.")
-    owner = flow_runtime_owner(db, account)
-    if not owner or owner.account_id != account_id:
+    subject = resolve_flow_subject(db, account, flow, future_clone=mode == "create")
+    if subject is None:
         raise HTTPException(409, "Execution identity unavailable.")
-    flow_id = None if mode == "create" else flow.id
-    agent_id = None
-    if isinstance((flow.trigger_config or {}).get("employee_events"), dict):
-        agent = crud.crud_managed_agent.get_for_account(
-            db,
-            account_id=str(account_id),
-            agent_id=str((flow.agent_config or {}).get("target_agent_id") or ""),
-        )
-        if not agent or agent.lifecycle_state != "active":
-            raise HTTPException(409, "Execution identity unavailable.")
-        agent_id = agent.id
-    subject = FlowSubject(
-        owner,
-        flow_id,
-        flow.name,
-        flow_tool_names(flow.allowed_mcp_tools or []),
-        agent_id,
-    )
+    flow_id, owner, agent_id = subject.flow_id, subject.owner, subject.agent_id
     calls: list[tuple[str, str, dict[str, Any]]] = [
         ("Read pull request", "get_pull_request", {"pull_request": ref})
         if slug == REVIEWER_SLUG

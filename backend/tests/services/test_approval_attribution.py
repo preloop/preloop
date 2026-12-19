@@ -555,12 +555,7 @@ def test_the_detail_endpoint_returns_a_validated_response_with_attribution(
         },
     )
 
-    with (
-        patch.object(approval_requests, "_record_viewed_event"),
-        patch.object(
-            approval_requests.crud_approval_request, "get_visible", return_value=row
-        ),
-    ):
+    with patch.object(approval_requests, "_record_viewed_event"):
         result = approval_requests.get_approval_request(
             request_id=row.id, current_user=test_user, db=db_session
         )

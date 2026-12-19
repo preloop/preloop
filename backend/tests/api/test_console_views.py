@@ -116,6 +116,13 @@ def test_decided_filters_follow_approval_visibility(
         {"name": "free text"},
         {"list": "other"},
         {"filters": {"q": "search"}},
+        {"filters": {"state": "decided", "status": "unknown"}},
+        {"filters": {"state": "decided", "tool": ""}},
+        {"filters": {"state": "decided", "tool": "a" * 256}},
+        {"filters": {"state": "decided", "tool": "read_report", "q": "query"}},
+        {"filters": {"state": "waiting", "tool": "read_report"}},
+        {"filters": {"state": "decided", "kind": "limits", "status": "approved"}},
+        {"list": "flows", "filters": {"state": "enabled", "tool": "read_report"}},
         {"filters": {"selected": ["rows"]}},
         {"filters": {"cursor": "x"}},
         {"filters": {"kind": "unknown"}},
@@ -202,6 +209,10 @@ def test_live_kind_grants(client: TestClient, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(account_hooks, "_authorizer", grant)
     assert client.get(ME).json()["pins"] == saved["pins"][2:]
     revoked.add("view_policies")
+    assert client.get(ME).json()["pins"] == saved["pins"][2:]
+    revoked.add("manage_agents")
+    assert client.get(ME).json()["pins"] == saved["pins"][2:]
+    revoked.add("manage_own_agents")
     assert client.get(ME).json()["pins"] == saved["pins"][3:]
     assert (
         client.patch(
@@ -685,3 +696,38 @@ def test_map_and_device_filters_follow_source_grants(
     current = client.get(ME)
     assert current.headers["cache-control"] == "private, no-store"
     assert current.json()["pins"] == saved["pins"][2:]
+
+
+def test_directory_pins_follow_current_access() -> None:
+    """Recheck panel features and source permissions even on visible routes."""
+    from preloop.api.endpoints.console_views import PinnedView
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    children = {"agents": ["agents"], "rules": ["rules"]}
+    access = InboxAccess(view_agents=True, view_policies=True)
+    view = PinnedView.model_validate(
+        {
+            "list": "extensions",
+            "filters": {
+                "options": {
+                    "source": "git",
+                    "state": "needs_decision",
+                    "person_id": str(uuid4()),
+                }
+            },
+        }
+    )
+    assert view.filters.options["source_kind"] == "git"
+    assert view.filters.options["state"] == "waiting"
+    assert view.allowed(children, access, lambda *_: True)
+    assert not view.allowed(children, InboxAccess(), lambda *_: True)
+    assert not view.allowed(children, access, lambda k, v: v != "view_users")
+    assert not view.allowed(children, access, lambda k, v: k != "person")
+
+    for tab in ("files", "tools-seen", "sensitive-data", "access-rules"):
+        panel = PinnedView.model_validate({"list": "rules", "tab": tab, "filters": {}})
+        assert panel.allowed(children, access, lambda *_: True)
+        assert not panel.allowed(children, InboxAccess(), lambda *_: True)
+        assert panel.allowed(children, access, lambda k, v: v != "abac_rules") == (
+            tab != "access-rules"
+        )

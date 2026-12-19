@@ -1,3 +1,5 @@
+import '../../components/conversation-activity';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
 import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleHref } from '../../utils/approval-question';
@@ -10,7 +12,10 @@ import { deliveryFailureText } from '../../services/chat-api';
 import { REST_API_PREFIX } from '../../api-path';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
-import { replaceListFilters } from '../../utils/list-filter-url';
+import {
+  approvalStatusParam,
+  replaceListFilters,
+} from '../../utils/list-filter-url';
 import { html, css, nothing, unsafeCSS } from 'lit';
 import {
   unifiedInboxChosen,
@@ -19,6 +24,7 @@ import {
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { LOCATION_CHANGED, Router } from '../../router';
+import { isNewConsole } from '../../utils/console-preferences';
 import {
   AuthedElement,
   fetchWithAuth,
@@ -698,7 +704,14 @@ export class ApprovalsView extends AuthedElement {
       this.choosing = true;
       const unified = await unifiedInboxChosen();
       if (!this.isConnected) return;
-      if (unified) await import('./inbox-view');
+      // A private decision link has its own reader and no Inbox dependency.
+      if (
+        unified &&
+        !new URLSearchParams(location.search).has('conversation_id')
+      ) {
+        await consoleRouteLoaders['inbox-view']();
+        if (!this.isConnected) return;
+      }
       this.choosing = false;
       this.unified = unified;
       if (unified) return;
@@ -1535,11 +1548,8 @@ export class ApprovalsView extends AuthedElement {
   private filterSearchTimer: number | null = null;
   private readFilterLocation(): void {
     const params = new URLSearchParams(window.location.search);
-    const status = params.get('status')?.trim().toLowerCase();
-    const tab = params.get('state') ?? params.get('tab');
-    const history = tab ? tab === 'decided' : status === 'decided';
     this.statusFilter = ApprovalsView.normalizeStatus(
-      status && status !== 'decided' ? status : history ? 'decided' : null
+      approvalStatusParam(params)
     );
     this.toolFilter = params.get('tool') ?? 'all';
     this.searchQuery = params.get('q') ?? '';
@@ -1560,10 +1570,11 @@ export class ApprovalsView extends AuthedElement {
   };
   private syncFilterLocation(): void {
     const params = new URLSearchParams(location.search);
+    const tabs = ['decided', 'waiting'];
     replaceListFilters({
-      // A chosen status supersedes an incoming unified tab on reload.
-      ...(params.get('state') === 'decided' && { state: '' }),
-      ...(params.get('tab') === 'decided' && { tab: '' }),
+      // A new choice on the classic page supersedes the original Inbox tab.
+      ...(tabs.includes(params.get('state') ?? '') && { state: null }),
+      ...(tabs.includes(params.get('tab') ?? '') && { tab: null }),
       // The default is left out of the URL; "all" has to be spelled out.
       status:
         this.statusFilter === ApprovalsView.DEFAULT_STATUS
@@ -2013,7 +2024,11 @@ export class ApprovalsView extends AuthedElement {
             >
               <sl-option value="all">All statuses</sl-option>
               <sl-option value="pending">Pending</sl-option>
-              ${this.statusFilter === 'decided' ? html`<sl-option value="decided">Decided</sl-option>` : nothing}
+              ${
+                isNewConsole() || this.statusFilter === 'decided'
+                  ? html`<sl-option value="decided">Decided</sl-option>`
+                  : nothing
+              }
               <sl-option value="approved">Approved</sl-option>
               <sl-option value="declined">Denied</sl-option>
               <sl-option value="expired">Timed out</sl-option>

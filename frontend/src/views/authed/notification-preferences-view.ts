@@ -1258,19 +1258,20 @@ export class NotificationPreferencesView extends AuthedElement {
         isNewConsole()
           ? html`<view-header headerText="Notifications">
               <p slot="description">
-                Manage how you receive approval request notifications.
-                ${
-                  // Today's page links here; keep the shortcut.
-                  this.chatAvailable
-                    ? html`<a
-                        class="chat-shortcut"
-                        href=${consoleHref('/console/settings/chat')}
-                        >Chat connections</a
-                      >`
-                    : nothing
-                }
+                Choose where to receive approval requests. Chat changes take
+                effect separately.
+                ${this.chatAvailable ? html`<a class="chat-shortcut" href=${consoleHref('/console/settings/chat')}>Chat connections</a>` : nothing}
               </p>
-            </view-header>`
+              <sl-button
+                slot="main-column"
+                size="small"
+                variant="primary"
+                ?loading=${this.isSaving}
+                ?disabled=${!this.preferences || !Object.keys(this.pending).length}
+                @click=${this.saveNotifications}
+                >Save notifications</sl-button
+              ></view-header
+            >`
           : html`<div class="header">
               <h1>Notifications</h1>
               <p>Manage how you receive approval request notifications</p>

@@ -12,12 +12,16 @@
  */
 import { LitElement, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { statusBadge, type StatusTone } from '../utils/status-badge';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 
 import type { AgentActivity } from '../agent-page-api';
 import { readAgentSessions } from '../agent-page-api';
-import type { SessionPage, SessionRow } from '../session-reader-api';
+import {
+  SessionReadError,
+  type SessionPage,
+  type SessionRow,
+} from '../session-reader-api';
 import {
   AGENT_SESSION_FILTERS,
   agentRangeWindow,
@@ -25,6 +29,7 @@ import {
   caseApprover,
   caseDecision,
   caseSentence,
+  type CaseTone,
   type AgentRangeChoice,
   type AgentSessionFilter,
 } from '../utils/agent-page';
@@ -38,7 +43,7 @@ import {
 } from '../utils/session-window';
 import { stateLabels } from '../views/authed/session-criteria';
 
-const CHIP: Record<string, string> = {
+const CHIP: Record<CaseTone, StatusTone> = {
   ok: 'success',
   warn: 'warning',
   bad: 'danger',
@@ -83,6 +88,8 @@ export class AgentPageActivity extends LitElement {
   @property({ attribute: false }) retryActivity?: () => void;
   /** Whether this person may open Sessions at all. */
   @property({ type: Boolean }) canSeeSessions = true;
+  @property({ type: Boolean }) canSeeCost = false;
+  @property({ type: Boolean }) canSeeCases = false;
   @property() status: AgentSessionFilter = '';
 
   @state() private page: SessionPage | null = null;
@@ -105,7 +112,9 @@ export class AgentPageActivity extends LitElement {
       changed.has('canSeeSessions') ||
       changed.has('canSeeCost')
     ) {
-      if (changed.has('agentId')) this.page = null;
+      this.page = null;
+      this.controller?.abort();
+      ++this.generation;
       void this.loadSessions();
     }
   }
@@ -136,14 +145,30 @@ export class AgentPageActivity extends LitElement {
       const page = await read.refresh;
       if (generation !== this.generation) return;
       this.page = page;
-    } catch {
+    } catch (error) {
       if (generation !== this.generation || controller.signal.aborted) return;
+      if (
+        error instanceof SessionReadError &&
+        [401, 403, 404].includes(error.status)
+      )
+        this.page = null;
       this.sessionsError = this.page
         ? 'Could not refresh these sessions. Showing the last result.'
         : 'Could not load this agent’s sessions.';
     } finally {
       if (generation === this.generation) this.sessionsLoading = false;
     }
+  }
+
+  private rememberLink(event: MouseEvent, key: string): void {
+    if (
+      !event.button &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.altKey
+    )
+      rememberAgentPageReturn(this.agentId, key);
   }
 
   private changeStatus(value: AgentSessionFilter): void {
@@ -188,7 +213,7 @@ export class AgentPageActivity extends LitElement {
             </div>
           </li>`
       )}`;
-    } else if (activity && !activity.cases_visible) {
+    } else if (!this.canSeeCases || (activity && !activity.cases_visible)) {
       body = html`<li class="ap-empty" data-testid="agent-cases-no-access">
         You cannot open this agent’s cases. An account admin can review your
         access.
@@ -220,15 +245,12 @@ export class AgentPageActivity extends LitElement {
             </div>
           </div>
           <div class="ap-row-side">
-            <sl-badge class="chip" variant=${CHIP[decision.tone]} pill
-              >${decision.label}</sl-badge
-            >
+            ${statusBadge(decision.label, CHIP[decision.tone])}
             <a
               class="ap-open"
               href=${row.href}
               data-return-key=${'case:' + row.id}
-              @click=${() =>
-                rememberAgentPageReturn(this.agentId, 'case:' + row.id)}
+              @click=${(event: MouseEvent) => this.rememberLink(event, 'case:' + row.id)}
               >Open case</a
             >
           </div>
@@ -269,8 +291,7 @@ export class AgentPageActivity extends LitElement {
           class="ap-row-title ap-title-link"
           href=${sessionCaseHref(row.id, { mode: 'live' })}
           data-return-key=${'session:' + row.id}
-          @click=${() =>
-            rememberAgentPageReturn(this.agentId, 'session:' + row.id)}
+          @click=${(event: MouseEvent) => this.rememberLink(event, 'session:' + row.id)}
           >${title}</a
         >
         <div class="ap-row-meta">
@@ -290,12 +311,7 @@ export class AgentPageActivity extends LitElement {
         </div>
       </div>
       <div class="ap-row-side">
-        <sl-badge
-          class="chip"
-          variant=${live ? 'success' : row.state === 'idle' ? 'warning' : 'neutral'}
-          pill
-          >${live ? 'Active' : stateLabels[row.state]}</sl-badge
-        >
+        ${statusBadge(live ? 'Active' : stateLabels[row.state], live ? 'success' : row.state === 'idle' ? 'warning' : 'neutral')}
         <a
           class="ap-window"
           href=${sessionCaseHref(row.id, { mode: 'live', popup: true })}
@@ -382,8 +398,7 @@ export class AgentPageActivity extends LitElement {
             data-testid="agent-all-sessions"
             href=${href}
             data-return-key="all-sessions"
-            @click=${() =>
-              rememberAgentPageReturn(this.agentId, 'all-sessions')}
+            @click=${(event: MouseEvent) => this.rememberLink(event, 'all-sessions')}
             >All sessions</a
           >
         </div>

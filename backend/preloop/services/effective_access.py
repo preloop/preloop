@@ -18,8 +18,8 @@ same ownership and inventory checks as saving the set, and nothing is written.
 The result never contains argument values, credentials or connection ids.
 """
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -55,11 +55,11 @@ class PreviewNotFoundError(LookupError):
 
 
 @dataclass(frozen=True)
-class FlowScope:
-    """Server-resolved flow identity and built-in ceiling for a draft call."""
+class IssuedKey:
+    """Verified binding without any authentication material."""
 
-    flow_id: str | None
-    tools: tuple[str, ...] | None
+    id: UUID
+    tool_set_id: UUID | None
 
 
 @dataclass(frozen=True)
@@ -86,6 +86,8 @@ class ProposedSet:
     members: set[tool_sets.Member]
     rules: dict[tool_sets.Member, str]
     key_binding: bool = False
+    approve_changes: bool = False
+    presets: dict[tool_sets.Member, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -132,26 +134,69 @@ class Preview:
 
 
 @dataclass(frozen=True)
-class FlowScope:
-    """A flow run as the caller: its id and the tool names it may call.
+class FlowSubject:
+    """Server-resolved execution scope, before a runtime key or run exists."""
 
-    ``tools`` holds the names of the flow's allow-list (saved or draft);
-    ``proposed`` marks a draft so the preview reads Proposed.
+    owner: models.User
+    flow_id: UUID | None
+    name: str
+    tools: list[str]
+    agent_id: UUID | None = None
+
+
+def resolve_flow_subject(
+    db: Session,
+    account: models.Account,
+    flow: models.Flow,
+    *,
+    changes: dict[str, Any] | None = None,
+    future_clone: bool = False,
+) -> FlowSubject | None:
+    """Resolve the execution identity without issuing a credential or cloning.
+
+    Args:
+        db: Read session.
+        account: Account that will run the flow.
+        flow: Saved flow or the selected source preset.
+        changes: Validated draft fields, with omitted values left unchanged.
+        future_clone: A preset clone has no identity for flow-specific rules yet.
+
+    Returns:
+        The runtime caller and its tools, or None for an unavailable binding.
     """
+    from preloop.models.crud import crud_managed_agent
+    from preloop.services.dynamic_fastmcp import flow_tool_names
+    from preloop.services.flow_runtime_token import flow_runtime_owner
+    from preloop.services.read_only_review import read_only_review
 
-    flow_id: str
-    tools: frozenset[str]
-    proposed: bool = False
-
-
-def _flow_tools_stage(flow: FlowScope, exposed: str, upstream: str) -> Stage:
-    """Apply a run's allow-list the way the gateway does, aliases included."""
-    from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
-
-    allowed = flow_allowed_tool_names(sorted(flow.tools))
-    if exposed in allowed or upstream in allowed:
-        return Stage("flow_tools", "Flow tools", "pass", "In this flow's tools")
-    return Stage("flow_tools", "Flow tools", "block", "Not in this flow's tools")
+    if flow.builtin_agent or (not future_clone and flow.account_id != account.id):
+        return None
+    owner = flow_runtime_owner(db, account)
+    if not owner or owner.account_id != account.id:
+        return None
+    sent = changes or {}
+    trigger = sent.get("trigger_config", flow.trigger_config) or {}
+    config = sent.get("agent_config", flow.agent_config) or {}
+    agent_id = None
+    if isinstance(trigger.get("employee_events"), dict):
+        agent = crud_managed_agent.get_for_account(
+            db,
+            account_id=str(account.id),
+            agent_id=str(config.get("target_agent_id") or ""),
+        )
+        if not agent or agent.lifecycle_state != "active":
+            return None
+        agent_id = agent.id
+    tools = sent.get("allowed_mcp_tools", flow.allowed_mcp_tools)
+    if read_only_review(sent.get("git_clone_config", flow.git_clone_config)):
+        tools = []
+    return FlowSubject(
+        owner,
+        None if future_clone else flow.id,
+        str(sent.get("name") or flow.name),
+        flow_tool_names(tools or []),
+        agent_id,
+    )
 
 
 @dataclass
@@ -326,6 +371,9 @@ def _surface(
                     enabled=proposal.enabled,
                     include_builtins=proposal.include_builtins,
                     read_only=proposal.read_only,
+                    account_id=account_id,
+                    approve_changes=proposal.approve_changes,
+                    presets=proposal.presets,
                     members=proposal.members,
                     rules=proposal.rules,
                 )
@@ -336,15 +384,7 @@ def _surface(
             raise LookupError("Tool set unavailable")
         surfaces.append(tool_sets.snapshot(db, row))
     first, *others = surfaces
-    return tool_sets.ToolSurface(
-        first.enabled,
-        first.include_builtins,
-        first.members,
-        first.name,
-        first.read_only_tools,
-        first.rules,
-        tuple(others),
-    )
+    return replace(first, inherited=tuple(others))
 
 
 def _workflow_route(
@@ -357,33 +397,15 @@ def _workflow_route(
 
 
 def _credential_stage(
-    db: Session, server: models.MCPServer, caller: _Caller
+    db: Session,
+    server: models.MCPServer,
+    caller: _Caller,
+    *,
+    subject_kind: SubjectKind | Literal["flow"],
+    proposed_owner: UUID | None = None,
 ) -> tuple[Stage, dict[str, Any]]:
-    """Resolve which upstream credential a call would use, without decrypting it."""
+    """Resolve the live grant without reading secrets or borrowing an owner."""
     auth_type = server.auth_type or "none"
-    if caller.user_id is None and caller.managed_agent_id is None:
-        if server.connection_mode != "per_member":
-            mode = "shared" if auth_type != "none" else "none"
-            return (
-                Stage(
-                    "credential",
-                    "Upstream credential",
-                    "pass",
-                    "Shared server credential"
-                    if mode == "shared"
-                    else "Server needs no credential",
-                ),
-                {"mode": mode, "auth_type": auth_type},
-            )
-        return (
-            Stage(
-                "credential",
-                "Sign-in",
-                "unknown",
-                f"Signs in to {server.name} with their own account after joining",
-            ),
-            {"mode": "pending_signin", "auth_type": auth_type},
-        )
     if server.connection_mode != "per_member":
         mode = "shared" if auth_type != "none" else "none"
         return (
@@ -397,28 +419,65 @@ def _credential_stage(
             ),
             {"mode": mode, "auth_type": auth_type},
         )
-    try:
-        row = connections.resolve(db, server, caller)
-    except connections.UnassignedKeyError:
+    if subject_kind == "invitee":
+        return (
+            Stage(
+                "credential",
+                "Sign-in",
+                "unknown",
+                f"Signs in to {server.name} with their own account after joining",
+            ),
+            {"mode": "pending_signin", "auth_type": auth_type},
+        )
+    # A flow draft has no execution key yet. Its owner supplies limits, never
+    # a personal grant. A targeted flow can resolve its actual agent assignment.
+    if subject_kind == "flow" and not caller.managed_agent_id:
         return (
             Stage(
                 "credential",
                 "Upstream credential",
                 "block",
-                "No upstream connection assigned",
+                "The run needs an explicit connection assignment",
             ),
-            {"mode": "none", "auth_type": auth_type},
+            {"mode": "none", "auth_type": auth_type, "missing": "assignment_required"},
         )
+    try:
+        row, assignment = connections.resolve(db, server, caller)
     except connections.ConnectionUnavailableError as exc:
         upstream = {"mode": "none", "auth_type": auth_type}
-        if not caller.managed_agent_id and exc.reason in {
-            "sign_in_required",
-            "authorization_incomplete",
-            "reconnect_required",
-        }:
-            upstream["missing"] = "own_sign_in"
+        personal = exc.personal or not (caller.managed_agent_id or caller.api_key_id)
+        if personal:
+            if exc.reason in {
+                "sign_in_required",
+                "authorization_incomplete",
+                "reconnect_required",
+            }:
+                upstream["missing"] = "own_sign_in"
+            detail = {
+                "authorization_incomplete": "Finish the personal sign-in",
+                "reconnect_required": "Reconnect the personal account",
+            }.get(exc.reason, str(exc))
+        else:
+            upstream["missing"] = exc.reason
+            detail = {
+                "assignment_required": "Ask an admin to assign a connection",
+                "consent_required": "Waiting for the assigned member’s consent",
+                "member_unavailable": "Ask an admin to replace the inactive member",
+                "authorization_incomplete": "The assigned sign-in is incomplete",
+                "reconnect_required": "The assigned connection needs to be renewed",
+            }.get(exc.reason, str(exc))
+        return Stage("credential", "Upstream credential", "block", detail), upstream
+
+    mode = assignment.mode if assignment else "member"
+    upstream = {"mode": mode, "auth_type": auth_type}
+    if mode == "owner" and proposed_owner is not None and row.user_id != proposed_owner:
         return (
-            Stage("credential", "Upstream credential", "block", str(exc)),
+            Stage(
+                "credential",
+                "Owner sign-in",
+                "block",
+                "Reassign the new owner's connection",
+            ),
             upstream,
         )
     if mode == "service":
@@ -435,7 +494,7 @@ def _credential_stage(
             if row.is_service_key
             else f"{label if assignment else 'Personal'} {auth_type} connection",
         ),
-        {"mode": mode, "auth_type": auth_type},
+        upstream,
     )
 
 
@@ -467,20 +526,18 @@ def preview_access(
         preview_rules: Validated ordered rules on this exact route.
         db: Database session. Nothing is added, flushed or committed.
         account_id: The operator's account; every reference must belong to it.
-        subject_kind: A saved caller, invitee or proposed flow execution.
+        subject_kind: A saved caller, invitee, verified consent or flow draft.
         flow: Server-resolved execution owner and allowed tools for a flow.
         subject_id: Member id, agent id, or ``<member id>:<client id>``.
         tool_id: ``builtin/<name>`` or ``<server id>/<upstream tool name>``.
         arguments: Sample arguments; used for conditions, never returned.
         proposal: Unsaved settings for one of the account's sets.
         assign_proposal: Treat the proposed set as also assigned to the subject.
-        flow_scope: Internal only. Evaluate as the flow and its owner.
+        draft_scope: Proposed key or staged recovery for the verified caller.
+        issued_key: An existing key verified for the owner and caller.
         private_copy: Evaluate a server-created copy without modifying a shared set.
         invitee: Planned access of a person who is not a member yet; used when
             ``subject_kind`` is ``invitee``. Nothing about them is stored.
-        flow: A run of this flow (saved or draft) makes the call: its tool
-            list is checked as the gateway checks a run's allow-list, and
-            rules that name the flow match.
 
     Returns:
         The combined outcome and every check that contributed to it.
@@ -523,7 +580,8 @@ def preview_access(
             not flow
             or flow.owner.account_id != account_id
             or not flow.owner.is_active
-            or server_id is not None
+            or draft_scope is not None
+            or issued_key is not None
             or proposal is not None
         ):
             raise PreviewNotFoundError("Flow scope unavailable")
@@ -565,22 +623,6 @@ def preview_access(
     ):
         raise PreviewNotFoundError("Tool set not found")
     stages = [membership]
-    if flow_scope is not None:
-        from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
-
-        caller.flow_id = flow_scope.flow_id
-        caller.runtime_principal_type = "flow_execution"
-        if flow_scope.tools is not None:
-            caller.allowed_flow_tools = list(flow_scope.tools)
-            if tool_name not in flow_allowed_tool_names(caller.allowed_flow_tools):
-                stages.append(
-                    Stage(
-                        "flow",
-                        "Flow tools",
-                        "block",
-                        "Outside the flow’s allowed tools",
-                    )
-                )
     unknowns: list[str] = []
 
     server: models.MCPServer | None = None
@@ -612,8 +654,6 @@ def preview_access(
             )
         else:
             stages.append(Stage("tool", "Tool", "pass", f"Discovered on {server.name}"))
-    if flow is not None:
-        stages.append(_flow_tools_stage(flow, exposed, tool_name))
 
     sources = (
         invitee_sources
@@ -645,10 +685,16 @@ def preview_access(
             )
             break
     surface = _surface(db, account_id, sources, proposal)
-    if agent_id and subject_kind == "agent":
-        limit = tool_sets.agent_limit(db, account_id, agent_id, owner_id=user_id)
+    if agent_id:
+        limit = tool_sets.agent_limit(
+            db,
+            account_id,
+            agent_id,
+            owner_id=agent_overlay.owner_id if agent_overlay else None,
+        )
         if limit:
-            caller.user_id = None
+            if subject_kind == "agent":
+                caller.user_id = None
             if surface:
                 limit = replace(limit, inherited=(*limit.inherited, surface))
             surface = limit
@@ -687,7 +733,9 @@ def preview_access(
             Stage("tool_set", "Tool set", "pass", "No tool set assigned; no ceiling")
         )
     else:
-        set_action, set_name, set_rule = surface.decision(server_id, tool_name)
+        set_action, set_name, set_rule = surface.decision(
+            server_id, tool_name, arguments
+        )
         source = "direct assignment" if has_direct else "inherited assignment"
         if issued_key or proposal and proposal.key_binding:
             source = "key and caller limits"
@@ -716,11 +764,33 @@ def preview_access(
         flow_id=caller.flow_id,
         allowed_flow_tools=caller.allowed_flow_tools,
     )
-    if server is None and flow is not None and not scoped:
-        # The gateway exempts a flow run's explicit allow-list from the
-        # account's built-in enable switches (no tool set applies); the
-        # Flow tools stage above already decides whether it is listed.
-        enabled = True
+    if subject_kind == "flow":
+        from preloop.services.dynamic_fastmcp import flow_allowed_tool_names
+
+        allowed = flow_allowed_tool_names(caller.allowed_flow_tools, user_context)
+        stages.append(
+            Stage("flow_tools", "Flow tools", "pass", "In this flow’s tools")
+            if exposed in allowed
+            else Stage("flow_tools", "Flow tools", "block", "Outside this flow’s tools")
+        )
+    if subject_kind == "flow" and server is None and not scoped:
+        # Unscoped flow executions opt into their explicit built-ins. The
+        # gateway still intersects subject overrides with the flow list.
+        from preloop.models.crud import crud_account
+        from preloop.services.subject_governance import is_tool_enabled_for_subject
+
+        account = crud_account.get(db, id=account_id)
+        enabled = bool(
+            account
+            and is_tool_enabled_for_subject(
+                account.meta_data,
+                tool_name=tool_name,
+                subject_context={
+                    "flow_id": caller.flow_id,
+                    "managed_agent_id": caller.managed_agent_id,
+                },
+            )
+        )
     elif server is None:
         enabled = builtin_enabled_for_replay(
             db, caller.account_id, tool_name, user_context, scoped=scoped
@@ -745,15 +815,13 @@ def preview_access(
         "preloop": {
             "member": "Member sign-in or personal key",
             "agent": "Agent credential",
-            "flow": "Flow execution",
+            "flow": "The run’s own key for this flow",
             "client": "Client sign-in (OAuth)",
             "consent": "Your sign-in through the requesting app",
             "invitee": "Their own sign-in after joining",
         }[subject_kind]
-        if flow is None
-        else "The run's own key for this flow"
     }
-    draft = draft_scope is not None or subject_kind == "consent"
+    draft = draft_scope is not None or subject_kind in {"consent", "flow"}
     if draft_scope == "key" or issued_key:
         credential["preloop"] = (
             "Issued tool-call key" if issued_key else "Proposed tool-call key"
@@ -781,25 +849,13 @@ def preview_access(
                 "pending": True,
             }
         else:
-            stage, upstream = _credential_stage(db, server, caller)
-            if agent_id and upstream["mode"] in {"member", "owner"}:
-                assignment = next(
-                    (
-                        item
-                        for item in agent_access.bindings(db, account_id, agent_id)
-                        if item["server_id"] == server.id
-                    ),
-                    None,
-                )
-                if assignment and assignment["mode"] == "owner":
-                    upstream["mode"] = "owner"
-                    if assignment["user_id"] != user_id:
-                        stage = Stage(
-                            "credential",
-                            "Owner sign-in",
-                            "block",
-                            "Reassign the new owner's connection",
-                        )
+            stage, upstream = _credential_stage(
+                db,
+                server,
+                caller,
+                subject_kind=subject_kind,
+                proposed_owner=agent_overlay.owner_id if agent_overlay else None,
+            )
         if (draft or issued_key) and upstream.get("missing") == "own_sign_in":
             stage = Stage("credential", "Sign-in", "unknown", "Provider sign-in needed")
         elif (draft or issued_key) and upstream["mode"] == "shared":
@@ -825,7 +881,7 @@ def preview_access(
         credential["upstream"] = {"mode": "none", "auth_type": "none"}
 
     subject_context = {
-        "api_key_id": None,
+        "api_key_id": caller.api_key_id,
         "flow_id": caller.flow_id,
         "managed_agent_id": caller.managed_agent_id,
         "runtime_session_id": None,
@@ -1054,7 +1110,7 @@ class Sample:
 
 def choose_samples(
     recent: list[Any],
-    rules: list[tuple[UUID | None, str]],
+    rules: Sequence[tuple[UUID | None, str]],
     inventory: list[Any],
     selected: Callable[[Any], bool],
     limit: int = MAX_SAMPLES,
@@ -1118,6 +1174,14 @@ def choose_samples(
             add(tool, "recent")
     for tool in rule_tools:
         add(tool, "rule")
+    # A rule may name a tool in the recent prefix. Give unused slots back
+    # to recent calls before falling back to inventory examples.
+    for call in recent:
+        if len(chosen) >= limit:
+            break
+        tool = by_exposed.get((call.server_name, call.exposed_name))
+        if tool is not None:
+            add(tool, "recent")
     servers: dict[UUID, list[Any]] = {}
     for tool in inventory:
         if selected(tool):

@@ -580,6 +580,89 @@ describe('Settings in the new console', () => {
     await waitUntil(() => !el.shadowRoot!.querySelector('what-this-allows'));
   });
 
+  for (const [label, scopes, admin, status, samples] of [
+    ['personal', [], true, 'Check tool rules', true],
+    ['wildcard', ['*'], true, 'Check tool rules', true],
+    [
+      'wildcard with discovery',
+      ['*', 'mcp:read'],
+      true,
+      'Check tool rules',
+      true,
+    ],
+    ['write only', ['mcp:write'], true, 'Check tool rules', true],
+    ['discovery', ['mcp:read'], true, 'Discovery only', false],
+    ['unrelated scope', ['flow:trigger'], true, 'Blocked', false],
+    [
+      'legacy metadata',
+      [{ device_token: 'private' }],
+      true,
+      'Check tool rules',
+      true,
+    ],
+    ['non-admin', [], false, 'Check tool rules', false],
+    ['expired', ['*'], true, 'Blocked', false],
+    ['revoked', [], true, 'Blocked', false],
+  ] as const) {
+    it(`explains tool calls and gates examples for a ${label} key`, async () => {
+      setConsoleSession({
+        enabled: true,
+        permissions: admin ? ['manage_account'] : [],
+        cache,
+      });
+      const calls: unknown[] = [];
+      sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+        const path = String(input);
+        if (path.endsWith('/api-keys/example'))
+          return response({
+            id: 'example',
+            name: 'Example key',
+            created_at: '2026-01-02T03:04:05Z',
+            activity_status: label === 'revoked' ? 'revoked' : 'active_now',
+            expires_at: label === 'expired' ? '2026-02-01T00:00:00Z' : null,
+            scopes,
+          });
+        if (path.endsWith('/example/governance'))
+          return response({ config: {} });
+        if (path.includes('/budget/'))
+          return response({
+            items: [],
+            matched: 0,
+            total: 0,
+            next_cursor: null,
+          });
+        if (path.includes('/gateway-usage/summary')) return response(null);
+        if (path.endsWith('/effective-access/samples')) {
+          calls.push(JSON.parse(String(init?.body)));
+          return response({ samples: [] });
+        }
+        if (path.endsWith('/features')) return response({ features: {} });
+        return response([]);
+      });
+      const el = await fixture(
+        html`<api-key-view
+          .location=${{ params: { keyId: 'example' } }}
+        ></api-key-view>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(
+        () => calls.length || !!root.querySelector('[data-no-examples]')
+      );
+      const facts = [...root.querySelectorAll('.settings-row')].find(
+        (row) => row.querySelector('strong')?.textContent === 'Tool calls'
+      );
+      expect(facts?.querySelector('span')?.textContent?.trim()).to.equal(
+        status
+      );
+      expect(calls).to.deep.equal(
+        samples ? [{ subject: { kind: 'key', id: 'example' } }] : []
+      );
+      expect(!!root.querySelector('what-this-allows')).to.equal(samples);
+      if (!admin) expect(root.textContent).to.contain('account admins');
+      if (samples) expect(root.textContent).not.to.contain('no tool access');
+    });
+  }
+
   it('explains missing examples, an unused observer and an unset budget on a key', async () => {
     const reads: string[] = [];
     sinon.stub(window, 'fetch').callsFake(async (input) => {

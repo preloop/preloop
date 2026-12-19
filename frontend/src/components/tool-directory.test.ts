@@ -40,6 +40,7 @@ const tools = Array.from({ length: 296 }, (_, i) => ({
   coverage: 'no_rules',
   is_enabled: true,
   read_hint: i === 0,
+  code_executor: i === 1,
 }));
 const summary = {
   matched: 7,
@@ -181,6 +182,29 @@ describe('Console server inventory', () => {
           input_schema: { type: 'object' },
           access_rules: [],
         });
+      if (path === '/mcp-servers' && init?.method !== 'POST')
+        return response([
+          {
+            id: 'outside',
+            name: 'Outside filter',
+            status: 'active',
+            auth_type: 'oauth',
+            connection_state: 'connected',
+          },
+          {
+            id: 'expired',
+            name: 'Expired login',
+            status: 'active',
+            auth_type: 'oauth',
+            connection_state: 'reconnect_required',
+          },
+          {
+            id: 'shared',
+            name: 'Shared server',
+            status: 'active',
+            is_shared: true,
+          },
+        ]);
       if (path === '/mcp-servers/check')
         return response({
           can_manage: true,
@@ -237,6 +261,19 @@ describe('Console server inventory', () => {
           nextCursor: null,
         });
       }
+      if (path === '/tool-sets/mine')
+        return response({
+          can_manage: !deny,
+          assignments: [
+            { name: 'Reports', source: 'member', enabled: true },
+            {
+              name: 'Read only',
+              source: 'team',
+              label: 'Review',
+              enabled: true,
+            },
+          ],
+        });
       if (path === '/tool-sets/projection')
         return failProjection
           ? response({}, 500)
@@ -485,6 +522,25 @@ describe('Console server inventory', () => {
     expect(location.href).to.contain('keep=yes');
     expect(location.hash).to.equal('#anchor');
     expect(view.shadowRoot!.querySelector('server-inventory')).to.equal(null);
+  });
+
+  it('reads connected servers independently of filters and mounts one launcher', async () => {
+    await start('?dialog=connect&mcp_q=other');
+    const launch = new AbortController();
+    await view.openConsoleForm({ id: 'server.connect', signal: launch.signal });
+    const panel = () =>
+      host()
+        .querySelector('connect-server')
+        ?.shadowRoot?.querySelector('sl-tab-panel[name=connected]');
+    await waitUntil(() => panel()?.textContent?.includes('Outside filter'));
+    expect(panel()!.querySelectorAll('a')).to.have.length(1);
+    expect(host().querySelectorAll('connect-server')).to.have.length(1);
+    expect(
+      reads.filter((url) => url.pathname.endsWith('/mcp-servers'))
+    ).to.have.length(1);
+    expect(writes).to.deep.equal([]);
+    launch.abort();
+    await waitUntil(() => !host().querySelector('connect-server'));
   });
 
   it('opens the actual dialog on direct entry, returns focus on Escape and respects launch cancellation', async () => {
@@ -740,6 +796,48 @@ describe('Console server inventory', () => {
     expect(writes).to.deep.equal(['/tool-sets/review', '/tool-sets']);
   });
 
+  it('reviews a conditional tool decision and the approval default together', async () => {
+    await start('/tool-sets?dialog=create');
+    const root = view
+      .shadowRoot!.querySelector('tool-sets-panel')!
+      .shadowRoot!.querySelector('tool-set-directory')!.shadowRoot!;
+    const choices = () =>
+      list(root)?.shadowRoot?.querySelectorAll<HTMLInputElement>(
+        '.choice input'
+      );
+    await waitUntil(() => choices()?.[1]);
+    value(root, 'name', 'Changes');
+    choices()![1].click();
+    const select = () =>
+      list(root)?.shadowRoot?.querySelector<HTMLSelectElement>(
+        '.choice select'
+      );
+    await waitUntil(select);
+    select()!.value = 'code_no_delete';
+    select()!.dispatchEvent(new Event('change'));
+    const next = (): void => click(root, 'footer [variant=primary]');
+    next();
+    await waitUntil(() => root.querySelector('input[name=mode]'));
+    [...root.querySelectorAll<HTMLInputElement>('input[name=mode]')]
+      .find((r) => r.value === 'approval')!
+      .click();
+    next();
+    await waitUntil(() => !!reviewBody);
+    expect(reviewBody).to.deep.include({
+      read_only: false,
+      approve_changes: true,
+    });
+    expect(reviewBody?.rules).to.deep.equal([
+      {
+        mcp_server_id: 's0',
+        tool_name: 'read_1',
+        decision: 'require_approval',
+        preset: 'code_no_delete',
+      },
+    ]);
+    expect(writes).to.deep.equal(['/tool-sets/review']);
+  });
+
   it('does not turn a missing selection into a blank creation form', async () => {
     await start('/tool-sets?set=gone');
     const root = view
@@ -762,6 +860,10 @@ describe('Console server inventory', () => {
       root.textContent!.includes('cannot manage tool sets')
     );
     expect(root.querySelector('sl-dialog')).to.equal(null);
+    const mine = root.querySelector('[aria-label="Your tool sets"]');
+    expect(mine?.textContent).to.include('Direct assignment');
+    expect(mine?.textContent).to.include('Team Review');
+    expect(root.querySelector('[data-create]')).to.equal(null);
     expect(session.cache.disposed).to.equal(false);
   });
 

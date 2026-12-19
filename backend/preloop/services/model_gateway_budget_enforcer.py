@@ -580,10 +580,14 @@ class ModelGatewayBudgetEnforcer:
                 kinds.append("warning")
             if blocked and policy.notify_on_hard:
                 kinds.append("refusal")
-            if kinds and (
-                policy.notification_user_ids
-                or policy.notification_team_ids
-                or policy.notification_emails
+            if (
+                kinds
+                and getattr(policy, "reviewed_delivery", False)
+                and (
+                    policy.notification_user_ids
+                    or policy.notification_team_ids
+                    or policy.notification_emails
+                )
             ):
                 events.append(
                     dict(
@@ -595,13 +599,17 @@ class ModelGatewayBudgetEnforcer:
                     )
                 )
             elif kinds:
-                # Preserve extension routing on legacy policies without named recipients.
+                # Preserve the existing extension sender and strict warning boundary.
                 for kind in kinds:
                     threshold = (
                         policy.soft_limit_usd
                         if kind == "warning"
                         else policy.hard_limit_usd
                     )
+                    if kind == "warning" and (
+                        not threshold or projected_spend <= threshold
+                    ):
+                        continue
                     if current_spend <= threshold:
                         self._notify_budget_limit(
                             policy_id=policy.id,

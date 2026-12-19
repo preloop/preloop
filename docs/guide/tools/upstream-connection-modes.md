@@ -10,8 +10,13 @@ existing servers.
 
 Choose **Each member signs in** for a server using provider OAuth, a bearer
 token, or an API key. The administrator's configured credential becomes the
-**Discovery connection**. It lists tools for the account. Members sign in
-under **Agents → Connections → My provider sign-ins** in New or **Tools →
+**Discovery connection**. It lists tools for the account. Saving that
+connection and completing a tool scan are separate steps. Check the last scan
+and any error on the server. An administrator with edit permission can
+reconnect discovery from the editor. Scanning also requires permission to
+manage servers. Disconnecting discovery leaves personal sign-ins separate.
+
+Members sign in under **Agents → Connections → My provider sign-ins** in New or **Tools →
 Your connections** in Classic. A member without a connection gets a
 [personal sign-in link](member-connections.md) before rule evaluation.
 
@@ -22,17 +27,25 @@ Choose **Revoke** to remove a member's provider credential and assignments.
 
 ## Agents and API keys
 
-In New, open **Agents → Connections** and expand **Provider sign-ins** for
-the agent or key. In Classic, open the agent's **Credentials** tab or the
-API key's detail page. Select
-**Assign connection** for the relevant server.
+An account administrator can review provider assignments for each server.
+In New, open **Agents → Connections** and expand the provider assignments
+for an eligible key. In Classic, open an agent’s **Credentials** tab or
+select a key under **Settings → API keys**. Each server lists the current
+choice, connection state and last use. **Tools → Connection** lists both
+members and machines for that server.
 
-| Selection | Authority used by the provider |
-| --- | --- |
-| Unassigned | Calls are refused. |
-| Owner | The current owner's connected provider account. |
-| Named member | The chosen member's grant after they choose **Allow connection**. |
-| Dedicated service connection | A separate credential supplied for this machine and server. |
+- **Use own connection** lets a caller use a restricted credential. On an
+  OAuth server, choose **Sign in with a dedicated account** or **Use an API
+  key**. For a sign-in, check the provider-reported identity and confirm the
+  account before use. **Identity unverified** means the provider supplied no
+  username. For a key, paste only the key or scoped token issued for this
+  caller. The row shows which method is active.
+- **Assign member** to act on a member’s behalf. That member must sign in and
+  allow the request under **Tools → Your connections**. Reassigning requires
+  fresh consent. A legacy owner assignment works only for the same active owner.
+- **Replace** changes the selection. **Disconnect** removes the assignment and
+  any dedicated credential from Preloop. Revoke reusable credentials at the
+  provider too. A member’s own sign-in remains available to that member.
 
 Starting a replacement sign-in immediately removes the old assignment, even
 if you cancel at the provider. To finish an interrupted sign-in for the same
@@ -54,8 +67,13 @@ header** as their authentication method still use the raw key in
 
 Anyone who can run the caller can exercise the selected provider permissions.
 An unassigned agent or ordinary key cannot use its creator’s sign-in or the
-discovery credential. A bound agent uses the agent’s selection. Interactive
+discovery credential. A key bound to a managed agent uses the agent’s selection. Interactive
 client keys and personal OAuth clients use the signed-in member’s connection.
+
+An ordinary integration key without an interactive member binding needs an
+explicit assignment. A refused call can link directly to the assignment
+without exposing key activity or governance. A flow execution key also needs
+an assignment unless it has an authenticated managed-agent binding.
 
 Tool-call audit events show the upstream identity separately from the caller.
 Policy exports carry the mode and agent key header. Provider credentials and

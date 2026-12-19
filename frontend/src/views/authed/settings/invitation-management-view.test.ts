@@ -254,7 +254,7 @@ describe('InvitationManagementView', () => {
       html`<invitation-management-view></invitation-management-view>`
     );
     await waitUntil(() => (element as any).invitations?.length === 1);
-    await element.handleResendInvitation(sampleInvitation as any);
+    await element.handleResendInvitation(element['invitations'][0]!);
     await waitUntil(() =>
       [...document.querySelectorAll('sl-alert')].some((alert) =>
         alert.textContent?.includes('invitee@example.com')

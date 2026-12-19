@@ -445,7 +445,19 @@ def test_clear_machine_authority(fixture: SimpleNamespace, operation: str) -> No
     assert error.reason == "reconnect_required"
     assert "connect_url" not in error.details
     if operation == "bulk":
-        assert crud.crud_api_key.deactivate_ids(f.db, key_ids=[f.scoped.id]) == 1
+        assert (
+            crud.crud_api_key.deactivate_ids(
+                f.db, account_id=uuid4(), key_ids=[f.scoped.id]
+            )
+            == 0
+        )
+        assert connections.owned(f.db, f.server, {"api_key_id": f.scoped.id})
+        assert (
+            crud.crud_api_key.deactivate_ids(
+                f.db, account_id=f.server.account_id, key_ids=[f.scoped.id]
+            )
+            == 1
+        )
     elif operation == "deactivate":
         crud.crud_api_key.update(f.db, db_obj=f.scoped, obj_in={"is_active": False})
     elif operation == "revoke":

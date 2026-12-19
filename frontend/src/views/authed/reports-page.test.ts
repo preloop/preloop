@@ -239,6 +239,112 @@ describe('Reports in the new frame', () => {
     expect(root.textContent).to.contain('Stop my weekly emails');
     expect(api.callsTo(/weekly-findings/)).to.have.length(0);
   });
+  it('offers later owners independently of loaded findings', async () => {
+    const path = '/api/v1/weekly-findings';
+    setup([
+      {
+        path: path + '/owners',
+        body: (call: RecordedCall) =>
+          call.search.includes('cursor=next')
+            ? {
+                items: [{ id: 'later', name: 'Later member' }],
+                nextCursor: null,
+              }
+            : {
+                items: [{ id: 'first', name: 'First member' }],
+                nextCursor: 'next',
+              },
+      },
+      {
+        path: path + '/page',
+        method: 'POST',
+        body: {
+          items: [
+            {
+              id: 'example',
+              title: 'Review coverage',
+              week: '2026-12-07',
+              kind: 'anomaly',
+              category: 'price_gap',
+              severity: 'low',
+              state: 'Open',
+              user_id: 'first',
+              user_name: 'First member',
+            },
+          ],
+          nextCursor: 'more',
+        },
+      },
+      {
+        path: path + '/count',
+        method: 'POST',
+        body: { matched: 51, total: 51 },
+      },
+    ]);
+    const el = await fixture(html`<governance-view></governance-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.textContent?.includes('More owners'));
+    button(root, 'More owners').click();
+    await waitUntil(() =>
+      root.querySelector('[aria-label=Owner] option[value=later]')
+    );
+    const owner = root.querySelector<HTMLSelectElement>('[aria-label=Owner]')!;
+    owner.value = 'later';
+    owner.dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      api
+        .callsTo(path + '/page')
+        .some((c) => (c.body as Record<string, unknown>).user_id === 'later')
+    );
+    expect(root.querySelector('[aria-label=Owner]')!.textContent).to.include(
+      'First member'
+    );
+  });
+  it('links a price gap to the exact editor and back to the finding', async () => {
+    setup([
+      {
+        path: '/api/v1/features',
+        body: {
+          features: { governance_review: true, model_price_overrides: true },
+        },
+      },
+      {
+        path: '/api/v1/weekly-findings/finding-1',
+        body: {
+          id: 'finding-1',
+          title: 'Missing rate',
+          kind: 'anomaly',
+          category: 'price_gap',
+          severity: 'low',
+          created_at: '2026-12-14',
+          session_ids: [],
+          history: [],
+          evidence: [
+            { source: 'usage', excerpt: 'No price', ai_model_id: 'model-1' },
+          ],
+        },
+      },
+    ]);
+    const el = document.createElement('governance-view') as GovernanceView;
+    el.onBeforeEnter({ params: { findingId: 'finding-1' } });
+    document.body.append(el);
+    try {
+      await waitUntil(() =>
+        el.shadowRoot?.querySelector('a[href*="pricing=edit"]')
+      );
+      const link = new URL(
+        el.shadowRoot!.querySelector<HTMLAnchorElement>(
+          'a[href*="pricing=edit"]'
+        )!.href
+      );
+      expect(link.pathname).to.equal('/console/models/model-1');
+      expect(link.searchParams.get('back')).to.equal(
+        '/console/reports/weekly-review/findings/finding-1'
+      );
+    } finally {
+      el.remove();
+    }
+  });
   it('retains the reason across a stale decision and checks the new receipt', async () => {
     const path = '/api/v1/weekly-findings/finding-1';
     const row = {

@@ -21,6 +21,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
     spend_groups,
 )
+from preloop.models.crud.base import CRUDBase
 from preloop.plugins import account_hooks
 from tests.endpoints import test_conversation_visibility as visibility
 from tests.endpoints.test_conversation_visibility import (
@@ -259,14 +260,17 @@ def test_authoritative_associations(
     _request(db, test_viewer_user, amount=100, flow_execution_id=str(foreign.id))
 
     def runtime(**values: Any) -> models.RuntimeSession:
-        """Create an independent alias unless a source was supplied."""
-        return crud_runtime_session.upsert_by_source(
+        """Seed historical aliases, including parents no new write may attach."""
+        return CRUDBase(models.RuntimeSession).create(
             db,
-            account_id=test_user.account_id,
-            started_at=datetime.now(UTC),
-            session_source_type=values.pop("kind", "custom"),
-            session_source_id=values.pop("source", str(uuid4())),
-            **values,
+            obj_in=dict(
+                account_id=test_user.account_id,
+                started_at=datetime.now(UTC),
+                session_source_type=values.pop("kind", "custom"),
+                session_source_id=values.pop("source", str(uuid4())),
+                **values,
+            ),
+            commit=False,
         )
 
     source = runtime(kind="flow_execution", source=str(private.id))

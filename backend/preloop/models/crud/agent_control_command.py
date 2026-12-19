@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Union
 
-from sqlalchemy import ColumnElement, and_, func, or_, select, update
+from sqlalchemy import ColumnElement, String, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -155,16 +155,14 @@ class CRUDAgentControlCommand(CRUDBase[AgentControlCommand]):
         for_update: bool = False,
     ) -> Optional[AgentControlCommand]:
         """Read the consumer's in-flight receipt, including after share revocation."""
-        return db.scalar(
-            select(self.model).where(
-                _ordinary_target(account_id, managed_agent_id),
-                or_(
-                    self.model.account_id == account_id,
-                    self.model.consuming_account_id == account_id,
-                ),
-                self.model.command_id == command_id,
-                self.model.managed_agent_id == managed_agent_id,
-            )
+        query = select(self.model).where(
+            _ordinary_target(account_id, managed_agent_id),
+            or_(
+                self.model.account_id == account_id,
+                self.model.consuming_account_id == account_id,
+            ),
+            self.model.command_id == command_id,
+            self.model.managed_agent_id == managed_agent_id,
         )
         if for_update:
             query = query.with_for_update().execution_options(populate_existing=True)

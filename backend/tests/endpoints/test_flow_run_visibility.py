@@ -1,14 +1,14 @@
 """A visible flow definition does not by itself grant access to its runs."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import cast
 from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import flows
 from preloop.models import crud, models, schemas
@@ -280,7 +280,8 @@ def test_private_peer_selection(
         page = client.get(f"{path}?{query}&limit=0&stats_since=2026-01-01T00:00:00Z")
         counts[query] = page.headers["X-Total-Count"]
     assert first == dict.fromkeys(keys, "First")
-    assert counts == {"status=failing": "0", "status=draft": "2", "search=draft": "2"}
+    # An unreadable history cannot establish that the Flow has never run.
+    assert counts == {"status=failing": "0", "status=draft": "1", "search=draft": "1"}
 
 
 def test_hidden_history_reads_nothing(
@@ -345,15 +346,21 @@ def test_summary_authorizes_before_ranking(
         return account_hooks.Decision("allow")
 
     monkeypatch.setattr(account_hooks, "_authorizer", authorize)
-    apply = flows.FlowListQuery.apply
+    matching_ids = flows.FlowListQuery.matching_ids
 
-    def observe(self: flows.FlowListQuery, query: Query, **kwargs: Any) -> Query:
+    def observe(
+        query: flows.FlowListQuery,
+        db: Session,
+        *,
+        visible: list[UUID],
+        ordered: bool = False,
+    ) -> list[UUID]:
         """Check the inputs to the real SQL selection."""
         assert checked == {mine, theirs}
-        assert kwargs["visible_ids"] == [mine]
-        return apply(self, query, **kwargs)
+        assert visible == [mine] and ordered
+        return matching_ids(query, db, visible=visible, ordered=ordered)
 
-    monkeypatch.setattr(flows.FlowListQuery, "apply", observe)
+    monkeypatch.setattr(flows.FlowListQuery, "matching_ids", observe)
     result = client.get(
         "/flows/summary",
         params={

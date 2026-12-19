@@ -43,7 +43,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.loop_safety import run_db_off_loop
-from preloop.models.crud import crud_managed_agent, crud_runtime_session
+from preloop.models.crud import crud_runtime_session
 from preloop.models.crud.session_search_document import (
     MAX_SIMILAR_MATCHES_PER_SESSION,
     MAX_SIMILAR_SESSIONS,
@@ -51,6 +51,8 @@ from preloop.models.crud.session_search_document import (
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
+from preloop.schemas.session_reader import SessionQuery, SessionPage, SessionRow
+from preloop.services import session_reader
 from preloop.schemas.session_search import (
     SessionSearchRequest,
     SessionSearchResponse,
@@ -66,6 +68,7 @@ from preloop.schemas.session_find import SessionFindRequest
 from preloop.services.session_find import find_sessions
 from preloop.services.runtime_session_visibility import (
     can_search_session_content,
+    private_session_response,
     project_session_list,
     require_session_reader,
 )
@@ -265,18 +268,14 @@ def find_runtime_sessions(
 
     A plain handler so FastAPI runs it, and its session, on the threadpool.
     """
-    if (
-        current_user.account_id != account.id
-        or not current_user.is_active
-        or not crud_managed_agent.active_reader(db, user=current_user)
-    ):
+    if getattr(current_user, "account_id", None) != account.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Active membership required")
+    session_reader.require_active_member(db, current_user)
     actor = session_search_audit.user_actor(
         current_user,
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
-    session_reader.require_active_member(db, current_user)
     can_view_cost = require_session_reader(db, current_user, response)
     if payload.sort == "cost" and not can_view_cost:
         payload = payload.model_copy(update={"sort": "last_activity"})

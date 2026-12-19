@@ -1,3 +1,4 @@
+import { statusBadge } from '../../utils/status-badge';
 import { pinControl } from '../../components/pin-view';
 import {
   LitElement,
@@ -221,7 +222,8 @@ const styles = [
       max-width: 100%;
       justify-self: start;
     }
-    .hook::part(base) {
+    .hook::part(base),
+    .hook.summary sl-badge::part(base) {
       white-space: normal;
       text-align: left;
       line-height: 1.4;
@@ -451,7 +453,8 @@ const styles = [
     .tracker.caption button.end {
       justify-content: end;
     }
-    .row sl-badge {
+    .row sl-badge,
+    .row .hook.summary {
       flex-shrink: 0;
     }
     .expanded,
@@ -707,15 +710,13 @@ function hookSummary(row: WorkItem): TemplateResult {
         : projects && row.verified === 0
           ? 'warning'
           : 'neutral';
-  return html`<sl-badge
-    class="chip hook summary"
-    pill
-    variant=${variant}
-    data-state=${row.state}
-    title=${label}
-    ><span class="long">${label}</span
-    ><span class="short" aria-hidden="true">${short}</span></sl-badge
-  >`;
+  return html`<span class="hook summary" data-state=${row.state} title=${label}>
+    ${statusBadge(
+      html`<span class="long">${label}</span
+        ><span class="short" aria-hidden="true">${short}</span>`,
+      variant
+    )}
+  </span>`;
 }
 
 /** "Open projects" leads to the tracker's repositories, unconfirmed first. */
@@ -871,7 +872,6 @@ export class TrackerWork extends LitElement {
   private get windowed(): ConsoleWindowedList<WorkItem> | null {
     return this.renderRoot.querySelector('section console-windowed-list');
   }
-  private headingAnnounced = false;
   protected updated(): void {
     if (!this.isConnected) return;
     if (!this.headingAnnounced && this.renderRoot.querySelector('header h1')) {
@@ -892,16 +892,6 @@ export class TrackerWork extends LitElement {
             ? 'Tracker unavailable'
             : this.detail?.name || 'Tracker'
       );
-      // A full load renders the title after the frame looked for it.
-      if (!this.headingAnnounced && this.detail) {
-        this.headingAnnounced = true;
-        this.dispatchEvent(
-          new CustomEvent('console-view-heading-ready', {
-            bubbles: true,
-            composed: true,
-          })
-        );
-      }
       if (this.cache && this.active && tabDestinations.has(this.cache)) {
         const destination = tabDestinations.get(this.cache);
         tabDestinations.delete(this.cache);
@@ -2665,7 +2655,7 @@ export class TrackerWork extends LitElement {
           >
         </div>
         ${hookSummary(row)}<span class="wide"
-          >${row.projects}${this.cards ? ' projects' : ''}</span
+          >${row.projects}${this.cards ? (Number(row.projects) === 1 ? ' project' : ' projects') : ''}</span
         ><span class="wide end">${time(row.synced)}</span>
         <button
           class="plain"
@@ -3151,15 +3141,15 @@ export class TrackerWork extends LitElement {
                 </p>
                 <p>
                   ${plural(row.projects || 0, 'project')} ·
-                  ${connectionStatus(row)} ·
-                  ${time(row.last_validation)}
+                  ${connectionStatus(row)} · ${time(row.last_validation)}
                 </p>
                 <p>
                   ${row.delivered_at ? html`Last event ${time(row.delivered_at)}` : 'No hook receipt yet. A successful read does not prove delivery or posting rights.'}
                 </p>
                 <h2>Scope</h2>
                 <p>
-                  ${plural(row.scope?.organization_include || 0, 'organization')} ·
+                  ${plural(row.scope?.organization_include || 0, 'organization')}
+                  ·
                   ${row.scope?.project_include ? plural(row.scope.project_include, 'selected project') : row.scope?.organization_include ? 'Includes future projects' : 'No repositories selected'}
                   · ${row.scope?.project_exclude || 0} excluded
                 </p>

@@ -663,11 +663,16 @@ def test_agent_session_and_validation_changes_restore_problem(
         account_id=test_user.account_id,
         session_source_type="custom",
         session_source_id="monitor",
-        started_at=utcnow(),
+        started_at=utcnow() - timedelta(days=14),
     )
     db_session.add(session)
     db_session.flush()
-    for code in (200, 400):
+    failed_at = utcnow() - timedelta(minutes=10)
+    for code, stamp in (
+        (200, utcnow()),
+        (400, failed_at),
+        (500, failed_at - timedelta(minutes=1)),
+    ):
         db_session.add(
             models.ApiUsage(
                 account_id=test_user.account_id,
@@ -675,6 +680,7 @@ def test_agent_session_and_validation_changes_restore_problem(
                 endpoint="/v1/runtime",
                 method="POST",
                 status_code=code,
+                timestamp=stamp,
                 duration=1,
             )
         )
@@ -682,7 +688,8 @@ def test_agent_session_and_validation_changes_restore_problem(
     updated = client.get(INBOX, params=params).json()
     evidence = updated["items"][0]["evidence"]
     assert evidence["session_id"] == str(session.id)
-    assert (evidence["failed"], evidence["total"]) == (1, 2)
+    assert (evidence["failed"], evidence["total"]) == (2, 3)
+    assert evidence["last_failed_at"] == failed_at.replace(tzinfo=UTC).isoformat()
     assert client.get(COUNT).json()["waiting"] == 1
     assert client.get(INBOX + "/dismissed").json()["items"] == []
     monkeypatch.setattr(

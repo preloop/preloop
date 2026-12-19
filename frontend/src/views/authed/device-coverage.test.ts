@@ -299,6 +299,50 @@ describe('Devices coverage (new console)', () => {
     expect(strip.querySelectorAll('a')).to.have.length(1);
   });
 
+  it('hides a strip read before once the summary is refused', async () => {
+    api = mockApi({ routes: routes() });
+    let root = await mount();
+    await waitUntil(() => root.querySelector('[data-testid=devices-strip]'));
+    api.restore();
+    api = mockApi({
+      routes: [
+        {
+          path: '/api/v1/agents/discovery-summary',
+          status: 403,
+          body: { detail: 'Not permitted' },
+        },
+        ...routes(),
+      ],
+    });
+    root = await mount();
+    const el = root.host as DeviceCoverage;
+    await waitUntil(() =>
+      api!.calls.some((c) => c.path.endsWith('/discovery-summary'))
+    );
+    await waitUntil(
+      () => !root.querySelector('[data-testid=devices-strip]'),
+      'the earlier strip is not shown'
+    );
+    await el.updateComplete;
+    expect(session.cache.disposed).to.equal(false);
+    expect(root.querySelector('console-windowed-list')).to.exist;
+  });
+
+  it('still ends the scope when the summary read is not authenticated', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: '/api/v1/agents/discovery-summary',
+          status: 401,
+          body: { detail: 'Sign in' },
+        },
+        ...routes(),
+      ],
+    });
+    await fixture<DeviceCoverage>(html`<device-coverage></device-coverage>`);
+    await waitUntil(() => session.cache.disposed, 'scope ends on 401');
+  });
+
   it('says the total is unknown without a roster instead of inventing one', async () => {
     api = mockApi({
       routes: routes({

@@ -1406,3 +1406,14 @@ export class BuiltinAgentSettings extends LitElement {
     </main>`;
   }
 }
+
+/** The private collection has its own route, separate from the Sessions readers. */
+@customElement('agent-conversations-view')
+export class AgentConversationsView extends BuiltinAgentSettings {
+  override page = 'conversations' as const;
+
+  override render(): unknown {
+    if (!isNewConsole()) return html`<a href="/console/sessions">Sessions</a>`;
+    return super.render();
+  }
+}

@@ -10,7 +10,7 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import literal
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -496,17 +496,23 @@ def test_scope_names_the_range_fault_and_the_size_limit(
     reversed_range = cost_client.post(url, json={"first": 4, "through": 2})
     assert reversed_range.status_code == 422
     assert reversed_range.json()["detail"] == "From must not be after Through."
-    size = db_session.execute(
-        select(crud_runtime_session_activity.metadata_size_expression()).limit(1)
-    ).scalar_one()
+    # Give each request a fixed weight, independent of other sessions or
+    # metadata backfills, while exercising the actual running sum in SQL.
     crud_module = sys.modules[type(crud_runtime_session_activity).__module__]
-    with patch.object(crud_module, "MAX_ANALYSIS_BYTES", size * 2 + size // 2):
-        large = cost_client.post(url, json={"first": 2}).json()
-        assert large["too_large"] is True
-        assert large["fits_through"] == 3
-    with patch.object(crud_module, "MAX_ANALYSIS_BYTES", size // 2):
-        alone = cost_client.post(url, json={"first": 2}).json()
-        assert alone["too_large"] is True and alone["fits_through"] == 1
+    with patch.object(
+        crud_runtime_session_activity,
+        "metadata_size_expression",
+        return_value=literal(100),
+    ):
+        with patch.object(crud_module, "MAX_ANALYSIS_BYTES", 200):
+            large = cost_client.post(url, json={"first": 2}).json()
+            assert large["too_large"] is True
+            assert large["fits_through"] == 3
+            fits = cost_client.post(url, json={"first": 2, "through": 3}).json()
+            assert fits["too_large"] is False
+        with patch.object(crud_module, "MAX_ANALYSIS_BYTES", 50):
+            alone = cost_client.post(url, json={"first": 2}).json()
+            assert alone["too_large"] is True and alone["fits_through"] == 1
     no_dispatch.assert_not_called()
 
 
@@ -769,6 +775,7 @@ def test_confirm_reauthorizes_tools(
     ):
         preview = cost_client.post(base + "/preview", json=body)
     assert preview.status_code == 200, preview.text
+    assert preview.headers["cache-control"] == "private, no-store"
     assert preview.json()["changes"] == [
         dict(name="lookup", before="Shown", after="Hidden")
     ]
@@ -778,11 +785,19 @@ def test_confirm_reauthorizes_tools(
     assert write["preview"]["scope"] == "proposed"
     body["revision"] = preview.json()["revision"]
     with patch(
-        "preloop.services.session_optimization_review.has_permission",
+        "preloop.services.work_selection.has_permission",
         side_effect=lambda user, permission, db: permission != "manage_tools",
     ):
         assert cost_client.post(base + "/confirm", json=body).status_code == 403
     assert cost_client.post(base + "/history", json={}).json()["total"] == 0
+    # The reviewed sample is no longer visible. No setting may change until
+    # the caller has reviewed the new access outcomes.
+    assert cost_client.post(base + "/confirm", json=body).status_code == 409
+    assert cost_client.post(base + "/history", json={}).json()["total"] == 0
+    fresh = cost_client.post(base + "/preview", json=body)
+    assert fresh.status_code == 200
+    assert fresh.json()["revision"] != body["revision"]
+    body["revision"] = fresh.json()["revision"]
     applied = cost_client.post(base + "/confirm", json=body)
     assert applied.status_code == 200, applied.text
     assert applied.json()["effective"][0]["before"] == "Hidden"

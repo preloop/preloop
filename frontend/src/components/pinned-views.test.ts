@@ -124,6 +124,20 @@ describe('Personal pinned views', () => {
         expect(listPin(page, { [key]: 'private' })).to.equal(null);
       }
     }
+    expect(listPin('extensions', { fingerprint: 'private' })).to.equal(null);
+    expect(
+      listPin('connections', {})?.descriptor.filters.options?.state
+    ).to.equal('active');
+    for (const state of ['all', 'inactive']) {
+      expect(listPin('connections', { state })?.href).to.include(
+        'state=' + state
+      );
+    }
+    const flow = listPin('flows', { sort: '-runs,flow' })!;
+    expect(flow.href).to.include('group=none');
+    expect(
+      parsePin(flow.descriptor)?.descriptor.filters.options?.sort
+    ).to.equal('-runs,flow');
     expect(listPin('sessions', { state: 'live' })).to.deep.equal(
       listPin('sessions', { state: 'live', sort: 'live' })
     );

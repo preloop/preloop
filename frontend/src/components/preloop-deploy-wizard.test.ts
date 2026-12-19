@@ -19,7 +19,11 @@ import { Router } from '../router';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import type { PreloopDeployWizard } from './preloop-deploy-wizard';
 
-const memberProfile = { id: 'member-a', account_id: 'workspace' };
+const memberProfile = {
+  id: 'member-a',
+  account_id: 'workspace',
+  permissions: null,
+};
 
 function enter(root: ShadowRoot, selector: string, value: string): void {
   const field = root.querySelector<HTMLInputElement>(selector)!;
@@ -238,6 +242,7 @@ describe('PreloopDeployWizard custom agent path', () => {
           headers: { 'Content-Type': 'application/json' },
         })
     );
+    invalidateUserProfileCache();
     stubProfile();
     confirmStub = sinon.stub(window, 'confirm');
   });
@@ -280,6 +285,9 @@ describe('PreloopDeployWizard custom agent path', () => {
     onMint?: () => void;
     failBindings?: boolean;
     failTags?: boolean;
+    selection?: { id: string };
+    // Active members returned by the owner recheck before registration.
+    owners?: string[];
     check?: () => Promise<Response>;
   }) {
     const agentId = opts?.agentId || 'agent-123';
@@ -300,6 +308,8 @@ describe('PreloopDeployWizard custom agent path', () => {
           return Response.json(
             (opts?.owners ?? []).map((id) => ({ kind: 'users', id, name: id }))
           );
+        if (url.endsWith('/credentials/cred-1/first-use'))
+          return opts?.check?.() ?? Response.json(pending);
 
         // Model bindings replace.
         if (
@@ -422,9 +432,13 @@ describe('PreloopDeployWizard custom agent path', () => {
     };
   }
 
-  async function createWizard(): Promise<PreloopDeployWizard> {
+  async function createWizard(
+    modelsFromHost = false
+  ): Promise<PreloopDeployWizard> {
     const el = (await fixture(
-      html`<preloop-deploy-wizard></preloop-deploy-wizard>`
+      html`<preloop-deploy-wizard
+        .modelsFromHost=${modelsFromHost}
+      ></preloop-deploy-wizard>`
     )) as PreloopDeployWizard;
     await getUserProfile();
     await el.updateComplete;
@@ -659,27 +673,25 @@ describe('PreloopDeployWizard custom agent path', () => {
   });
 
   it('happy path: registers, mints credential, and keeps the key separate from the example', async () => {
-    stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN' });
+    const selection = {
+      id: 'set-1',
+      name: 'Support',
+      slug: 'support',
+      enabled: true,
+      include_builtins: true,
+      members: [],
+    };
+    stubApi({ agentId: 'agent-xyz', token: 'pl_gw_TESTTOKEN', selection });
     stubChoices().callsFake(async (url: string) => {
       if (url.endsWith('/tool-sets/callers'))
         return Response.json([
           { kind: 'users', id: 'member-1', name: 'Review operator' },
         ]);
-      if (url.endsWith('/tool-sets'))
-        return Response.json([
-          {
-            id: 'set-1',
-            name: 'Support',
-            slug: 'support',
-            enabled: true,
-            include_builtins: true,
-            members: [],
-          },
-        ]);
+      if (url.endsWith('/tool-sets')) return Response.json([selection]);
       return Response.json([{ name: 'list_projects', source: 'builtin' }]);
     });
     const el = await createWizard();
-    (await findCustomCard(el))!.click();
+    await enterCustom(el);
     const root = el.shadowRoot!;
     await waitUntil(() => !!root.querySelector('[value="member-1"]'));
     enter(root, '[label="Owner"]', 'member-1');
@@ -941,7 +953,7 @@ describe('PreloopDeployWizard custom agent path', () => {
   async function goToModelStep(
     models: Record<string, unknown>[]
   ): Promise<PreloopDeployWizard> {
-    const el = await createWizard();
+    const el = await createWizard(true);
     await enterCustom(el);
     (el as any).aiModels = models;
     enter(el.shadowRoot!, '[name="display_name"]', 'Support agent');
@@ -1051,6 +1063,7 @@ describe('PreloopDeployWizard custom agent path', () => {
       ack.dispatchEvent(new Event('sl-change'));
       await el.updateComplete;
       expect(button.disabled).to.be.false;
+      stubApi({ selection: el['assignedSet'] });
       button.click();
       await waitUntil(() => !!root.querySelector('[data-key]'));
       expect(root.textContent).to.include('/mcp/v1/sets/projects');
@@ -1175,6 +1188,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     ack.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
     expect(register.disabled).to.be.false;
+    stubApi({ selection: el['assignedSet'], owners: ['member'] });
     register.click();
     await waitUntil(() => !!root.querySelector('[data-key]'));
     expect(root.textContent).to.include('/mcp/v1/sets/new-projects');
@@ -1666,6 +1680,30 @@ describe('PreloopDeployWizard custom agent path', () => {
     });
   }
 
+  for (const enabled of [false, true]) {
+    it(`discards a late first-use result on scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled, 'member-a', 'workspace');
+      try {
+        let finish!: (response: Response) => void;
+        const el = await registerForCheck(
+          'both',
+          () => new Promise((resolve) => (finish = resolve))
+        );
+        await checkWithClock(el, async (clock) => {
+          cache.dispose();
+          finish(Response.json({ ...pending, model_succeeded: true }));
+          await clock.tickAsync(0);
+          await el.updateComplete;
+          expect(el['customCredentialToken']).to.be.null;
+          expect(el['confirmedCall']).to.be.undefined;
+          expect(el.shadowRoot!.querySelector('[data-key]')).to.be.null;
+        });
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
   it('does not copy a previous key before the storage event arrives', async () => {
     const el = await registerForCheck('both', async () =>
       Response.json(pending)
@@ -1682,6 +1720,26 @@ describe('PreloopDeployWizard custom agent path', () => {
     }
   });
 
+  it('never presents a late mint or revokes it as another member', async () => {
+    const el = await createWizard();
+    stubApi({ onMint: () => localStorage.setItem('accessToken', 'changed') });
+    await enterCustom(el);
+    el['customDisplayName'] = 'Application';
+    await el['handleCustomRegister']();
+    expect(
+      fetchStub
+        .getCalls()
+        .filter(
+          (c) =>
+            c.args[1]?.method === 'POST' &&
+            String(c.args[0]).endsWith('/credentials')
+        )
+    ).to.have.length(1);
+    expect(el['customCredentialToken'] === null).to.be.true;
+    expect(el['customPolling']).to.be.false;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'DELETE')).to
+      .be.false;
+  });
   for (const outcome of ['success', 'dismissal', 'failure']) {
     it(`never presents or cleans up a late mint as another member after ${outcome}`, async () => {
       const el = await createWizard();
@@ -2013,6 +2071,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
 
   beforeEach(async () => {
     await loadShoelaceTokens();
+    invalidateUserProfileCache();
     localStorage.setItem('accessToken', 'test-access-token');
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(
@@ -2040,7 +2099,8 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
 
   /** Mount the wizard in a phone-width column, the way a 390px viewport does. */
   async function mountNarrow(
-    initialPath?: string
+    initialPath?: string,
+    waitForProfile = true
   ): Promise<PreloopDeployWizard> {
     const host = (await fixture(html`
       <div style="width: ${PHONE_WIDTH}px;">
@@ -2052,7 +2112,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     const el = host.querySelector(
       'preloop-deploy-wizard'
     ) as PreloopDeployWizard;
-    await getUserProfile();
+    if (waitForProfile) await getUserProfile();
     await el.updateComplete;
     return el;
   }
@@ -2169,7 +2229,7 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
     profileRead.returns(
       new Promise<Response>((resolve) => (release = resolve))
     );
-    const el = await mountNarrow('govern');
+    const el = await mountNarrow('govern', false);
     cardByText(el, 'In my own application')!.click();
     await el.updateComplete;
     enter(el.shadowRoot!, '[name="display_name"]', 'Support triage agent');
@@ -2193,12 +2253,19 @@ describe('PreloopDeployWizard step progress and phone layout', () => {
   });
 
   it('keeps Continue disabled when the membership check fails', async () => {
-    profileRead.callsFake(async () => new Response(null, { status: 403 }));
-    const el = await mountNarrow('custom');
+    let refuse!: (response: Response) => void;
+    profileRead.returns(new Promise<Response>((resolve) => (refuse = resolve)));
+    const el = await mountNarrow('custom', false);
     const root = el.shadowRoot!;
     enter(root, '[name="display_name"]', 'Support triage agent');
-    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    await el.updateComplete;
     expect(primary(el).disabled).to.be.true;
+    refuse(new Response(null, { status: 403 }));
+    await waitUntil(() => !!root.querySelector('[role="alert"]'));
+    expect(root.querySelector('[role="alert"]')!.textContent).to.include(
+      'cannot register'
+    );
+    expect(primary(el)).to.be.null;
     expect(root.querySelector('.wizard-summary')).to.be.null;
     expectNoWrites(fetchStub);
   });

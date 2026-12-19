@@ -275,13 +275,21 @@ describe('agent-talk-view', () => {
     await waitUntil(() => !(el as any).loadingEvents);
     (el as any).events = Array.from({ length: 100 }, (_, i) => ({
       id: `old-${i}`,
+      type: 'model_gateway_call',
       timestamp: '2026-01-01T00:00:00Z',
       payload: {},
     }));
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       if (String(input).includes('/gateway-events'))
         return jsonResponse({
-          logs: [{ id: 'new', timestamp: '2026-02-01T00:00:00Z', payload: {} }],
+          logs: [
+            {
+              id: 'new',
+              type: 'model_gateway_call',
+              timestamp: '2026-02-01T00:00:00Z',
+              payload: {},
+            },
+          ],
           pagination: { has_more: true, next_offset: 20, next_cursor: 'new' },
         });
       if (String(input).includes('/activity'))
@@ -311,7 +319,14 @@ describe('agent-talk-view', () => {
       const url = String(input);
       if (url.includes('/gateway-events'))
         return jsonResponse({
-          logs: [{ id: 'e1', timestamp: '2026-02-01T00:00:00Z', payload: {} }],
+          logs: [
+            {
+              id: 'e1',
+              type: 'model_gateway_call',
+              timestamp: '2026-02-01T00:00:00Z',
+              payload: {},
+            },
+          ],
           pagination: { has_more: true, next_offset: 20 },
         });
       if (url.includes('/activity')) return jsonResponse({ items: [] });

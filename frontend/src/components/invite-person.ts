@@ -27,7 +27,7 @@ import {
 import type { MemberAccess, ToolSet } from '../services/tool-sets';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
-import type { Role, Team } from '../types';
+import type { Role, Team, InvitationCreate } from '../types';
 import { readPreviewChoices } from './effective-access-preview';
 import {
   dependsOnSignIn,
@@ -108,8 +108,8 @@ export function invitationBody(input: {
   toolSet: string;
   workflowId: string;
   teamIds: string[];
-}): Record<string, unknown> {
-  const body: Record<string, unknown> = {
+}): InvitationCreate {
+  const body: InvitationCreate = {
     email: input.email.trim(),
     team_ids: input.teamIds,
   };
@@ -146,6 +146,19 @@ export class InvitePerson extends LitElement {
    * stops here (`invite-person-uncertain`) and is never retried.
    */
   @property({ type: Boolean }) queued = false;
+  @property({ attribute: false }) resumed?: ReviewedDraft;
+  @property({ attribute: false }) remaining?: string[];
+  @state() private teamRequired = false;
+  private generation = 0;
+  private reader = new AbortController();
+  private readonly renewal = new InvitationSession(
+    this,
+    () => (this.open ? sessionOwner(this.session) : undefined),
+    () => {
+      if (this.open) this.close();
+    }
+  );
+  private session = currentConsoleSession();
   @state() private uncertain = false;
   @state() private roleChosen = false;
   @state() private step = 0;
@@ -176,7 +189,6 @@ export class InvitePerson extends LitElement {
    */
   @state() private delegated = false;
   @query('sl-dialog') private dialog?: SlDialog;
-  private loaded = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -242,6 +254,16 @@ export class InvitePerson extends LitElement {
       .error {
         color: var(--sl-color-danger-600);
         font-size: var(--console-text-meta);
+      }
+      .error[tabindex] {
+        margin: var(--sl-spacing-2x-small);
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-x-small);
+        color: var(--sl-color-danger-700);
+        overflow-wrap: anywhere;
       }
       .set-tools {
         margin: 0 0 0 1.75rem;
@@ -416,7 +438,10 @@ export class InvitePerson extends LitElement {
   }
 
   async load(): Promise<void> {
-    this.loaded = true;
+    const generation = ++this.generation;
+    this.reader.abort();
+    this.reader = new AbortController();
+    const current = (): boolean => this.current(generation);
     this.loadError = '';
     this.roleChosen = false;
     this.step = 0;
@@ -582,9 +607,9 @@ export class InvitePerson extends LitElement {
       (this.rolesEnforced && !this.roleChosen)
     ) {
       this.fieldError =
-        this.sets === null
-          ? 'Wait for access choices to load.'
-          : 'Choose a role.';
+        this.rolesEnforced && !this.roleChosen
+          ? 'Choose a role.'
+          : 'Wait for access choices to load.';
       return false;
     }
     if (this.roleChoice === 'approver' && this.delegated) {
@@ -631,6 +656,8 @@ export class InvitePerson extends LitElement {
     }
     this.fieldError = '';
     this.preview = null;
+    this.teamRequired = false;
+    this.sendError = '';
     this.step += 1;
   }
 
@@ -652,8 +679,55 @@ export class InvitePerson extends LitElement {
     return this.sets?.find((s) => s.id === this.toolSet)?.name ?? '';
   }
 
+  private get body(): InvitationCreate {
+    return invitationBody({
+      email: this.email,
+      role: this.roleChoice,
+      roles: this.roles,
+      rolesEnforced: this.rolesEnforced,
+      toolSet: this.toolSet,
+      workflowId: this.workflowId,
+      teamIds: this.teamIds,
+    });
+  }
+
+  private async checkout(): Promise<void> {
+    const generation = this.generation;
+    const current = (): boolean => this.current(generation);
+    if (!current() || !this.teamRequired || this.sending || this.step !== 2)
+      return;
+    this.sending = true;
+    try {
+      const body = this.body;
+      const message = await startTeamTrial(
+        {
+          emails: body.email,
+          roleIds: body.role_ids ?? [],
+          teamIds: this.teamIds,
+          person: {
+            role: this.roleChoice,
+            toolSet: this.toolSet,
+            workflowId: body.workflow_id ?? '',
+            remaining: this.remaining,
+          },
+        },
+        undefined,
+        current,
+        this.renewal.verified
+      );
+      if (current() && message) this.sendError = message;
+    } catch {
+      if (current()) this.sendError = 'Could not open checkout. Try again.';
+    } finally {
+      if (generation === this.generation) this.sending = false;
+    }
+  }
+
   async send(): Promise<void> {
+    const generation = this.generation;
+    const current = (): boolean => this.current(generation);
     if (
+      !current() ||
       this.step !== 2 ||
       this.sending ||
       this.sent ||
@@ -664,6 +738,7 @@ export class InvitePerson extends LitElement {
       return;
     this.sending = true;
     this.sendError = '';
+    this.teamRequired = false;
     try {
       if (
         !(await this.verifyChoices(current)) ||
@@ -677,39 +752,42 @@ export class InvitePerson extends LitElement {
         isCurrent: current,
         verifySession: () => this.verifyChoices(current),
       });
-      const body = await response.json().catch(() => ({}));
+      if (!(await this.renewal.verified()) || !current()) return;
       if (
-        (this.handoffStep || this.queued) &&
-        (response.status >= 500 ||
-          (response.ok &&
-            (!body.id || !body.email || body.status !== 'pending')))
+        !body?.id ||
+        typeof body.email !== 'string' ||
+        body.email.toLowerCase() !== this.email.trim().toLowerCase() ||
+        body.status !== 'pending'
       ) {
         this.markUncertain();
         return;
       }
-      if (!response.ok) {
-        this.sendError =
-          typeof body.detail === 'string'
-            ? body.detail
-            : 'Could not send the invitation. Nothing was saved.';
-        return;
-      }
-      this.sent = body as Sent;
+      this.sent = body;
       this.step = 3;
       this.dispatchEvent(
         new CustomEvent('invite-person-sent', {
-          detail: body,
+          detail: {
+            id: body.id,
+            email: body.email,
+            email_sent: body.email_sent,
+          },
           bubbles: true,
           composed: true,
         })
       );
-    } catch {
-      if (this.handoffStep || this.queued) this.markUncertain();
-      else
-        this.sendError =
-          'Could not confirm the invitation. Check People before sending another.';
+    } catch (error) {
+      if (!(await this.renewal.verified()) || !current()) return;
+      if (error instanceof ApiError && error.status < 500) {
+        this.teamRequired = error.detail?.required_plan === 'team';
+        this.sendError = error.message;
+        await this.updateComplete;
+        if (current())
+          this.renderRoot
+            .querySelector<HTMLElement>('.error[role=alert]')
+            ?.focus();
+      } else this.markUncertain();
     } finally {
-      this.sending = false;
+      if (this.generation === generation) this.sending = false;
     }
   }
 
@@ -727,7 +805,11 @@ export class InvitePerson extends LitElement {
   }
 
   private async resend(): Promise<void> {
-    if (!this.sent) return;
+    const generation = this.generation;
+    const current = (): boolean => this.current(generation);
+    const sent = this.sent;
+    if (!current() || !sent || this.sending || sent.email_sent !== false)
+      return;
     this.sending = true;
     this.sendError = '';
     try {
@@ -736,16 +818,21 @@ export class InvitePerson extends LitElement {
         sent.id,
         () => !this.renewal.checking && current()
       );
-      const body = await response.json().catch(() => ({}));
-      this.sent = response.ok
-        ? { ...this.sent, ...body }
-        : {
-            ...this.sent,
-            email_sent: false,
-            email_error: body.detail ?? 'Delivery failed.',
-          };
+      if (!(await this.renewal.verified())) return;
+      if (current()) {
+        this.sent = {
+          ...sent,
+          email_sent: delivery.email_sent === true,
+          email_error: delivery.email_error,
+        };
+        if (this.queued && delivery.email_sent === true)
+          this.dispatchEvent(new CustomEvent('invite-email-sent'));
+      }
+    } catch {
+      if (current())
+        this.sent = { ...sent, email_error: 'Could not confirm delivery.' };
     } finally {
-      this.sending = false;
+      if (generation === this.generation) this.sending = false;
     }
   }
 
@@ -1018,7 +1105,14 @@ export class InvitePerson extends LitElement {
               @what-this-allows-state=${(e: CustomEvent<AllowsState>) => (this.preview = e.detail)}
             ></what-this-allows>`
       }
-      ${this.sendError ? html`<span class="error" role="alert">${this.sendError}</span>` : nothing}
+      ${
+        this.sendError
+          ? html`<div class="error" role="alert" tabindex="-1">
+              ${this.sendError}
+              ${this.teamRequired ? html`<sl-button ?loading=${this.sending} @click=${this.checkout}>Start Team trial</sl-button>` : nothing}
+            </div>`
+          : nothing
+      }
     </div>`;
   }
 
@@ -1073,7 +1167,7 @@ export class InvitePerson extends LitElement {
       primary = html`<sl-button
         variant="primary"
         ?loading=${this.sending}
-        ?disabled=${this.uncertain || !(this.delegated || this.preview?.fresh)}
+        ?disabled=${this.uncertain || !(this.plain || this.preview?.fresh)}
         @click=${this.send}
         >Send invite</sl-button
       >`;
@@ -1111,7 +1205,8 @@ export class InvitePerson extends LitElement {
         if (this.sending) e.preventDefault();
       }}
       @sl-after-hide=${(e: Event) => {
-        if (e.target === this.dialog) this.close();
+        if (e.target === this.dialog && !this.dialog?.open && this.open)
+          this.close();
       }}
     >
       <span slot="label"

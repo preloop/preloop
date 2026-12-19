@@ -304,21 +304,14 @@ def list_conversations(
         any(builtin for _, _, builtin in rows)
         and agent.eligibility(db, current_user)["available"]
     )
-    parents = crud.page_flows(
-        db, current_user.account_id, {row.flow_id for row in rows}
-    )
-    names = {
-        flow.id: str(flow.name)
-        for flow in filter_viewable(db, current_user, VISIBLE_FLOW, parents)
-    }
     result = []
-    for row in rows:
-        if row.flow_id not in names:
-            continue
-        reconcile(db, row)
+    for row, name, builtin in rows:
         item = ConversationResponse.model_validate(row)
-        item.can_write = row.owner_user_id == current_user.id
-        item.flow_name = names[row.flow_id]
+        item.can_write = row.owner_user_id == current_user.id and (
+            not builtin or (writable and not row.end_requested)
+        )
+        item.flow_name = name
+        item.builtin_agent = builtin
         result.append(item)
     return result
 

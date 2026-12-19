@@ -7,10 +7,11 @@ import json
 from typing import Any
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.schemas.ai_model import AIModelAliasFailure
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.services.ai_model_pricing import provider_label
@@ -47,6 +48,7 @@ class DirectoryRow(BaseModel):
     cost_withheld: bool = False
     last_request: datetime | None = None
     last_failure: datetime | None = None
+    alias_failures: list[AIModelAliasFailure] = Field(default_factory=list)
     verified: datetime | None = None
     sessions: int | None = None
     rotatable: bool = False
@@ -57,6 +59,8 @@ class DirectoryPage(BaseModel):
     """One stable page, without count work on the client."""
 
     items: list[DirectoryRow]
+    period_start: datetime
+    period_end: datetime
     next_cursor: str | None
     usage_available: bool
     cost_withheld: bool
@@ -85,7 +89,8 @@ def can_view_directory_cost(db: Session, user: models.User) -> bool:
 
     context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
     return (
-        user_holds_permission(db, user, "view_cost")
+        user.is_active
+        and user_holds_permission(db, user, "view_cost")
         and authorize(context, "view_cost").allowed
         and own_work_user_id(db, user) is None
     )
@@ -260,6 +265,8 @@ def directory(
     cursor: str | None,
     count_only: bool,
     limit: int,
+    period_start: datetime,
+    period_end: datetime,
     usage_available: bool,
     prior_cost: float | None,
     can_view_cost: bool,
@@ -365,6 +372,8 @@ def directory(
     items = visible[start : start + limit]
     return DirectoryPage(
         items=items,
+        period_start=period_start,
+        period_end=period_end,
         usage_available=usage_available,
         cost_withheld=not can_view_cost,
         next_cursor=_digest(predicate, items[-1].id)

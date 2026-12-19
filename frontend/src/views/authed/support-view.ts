@@ -1,5 +1,6 @@
 import { LitElement, css, html, unsafeCSS } from 'lit';
-import { customElement } from 'lit/decorators.js';
+import type { SupportAssistant } from '../../components/support-assistant';
+import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/view-header';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -24,8 +25,15 @@ export class SupportView extends LitElement {
     `,
   ];
 
-  protected firstUpdated(): void {
-    this.open();
+  @state() private available?: boolean;
+
+  protected async firstUpdated(): Promise<void> {
+    const assistant =
+      document.querySelector<SupportAssistant>('support-assistant');
+    await assistant?.ready;
+    if (!this.isConnected) return;
+    this.available = assistant?.available === true;
+    if (this.available) this.open();
   }
 
   private open(): void {
@@ -35,11 +43,12 @@ export class SupportView extends LitElement {
   render() {
     return html`<view-header
       headerText="Support"
-      description="Ask Preloop support about this account. Replies stay in your conversation."
+      description=${this.available !== false ? 'Ask Preloop support about this account. Replies stay in your conversation.' : 'Support is unavailable. Try again later.'}
     >
       <sl-button
         slot="main-column"
         variant="primary"
+        ?disabled=${!this.available}
         size="small"
         @click=${() => this.open()}
         >Ask Preloop support</sl-button

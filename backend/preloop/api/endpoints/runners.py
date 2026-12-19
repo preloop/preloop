@@ -762,7 +762,7 @@ def update_runner_consent(
 ) -> schemas.RunnerResponse:
     """Let the runner owner decide when flows may execute on their machine."""
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if row is None:
@@ -808,7 +808,7 @@ def update_runner_scheduling(
 ) -> schemas.RunnerResponse:
     """Pause new leases or opt into jobs without tags."""
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if not row:
@@ -835,7 +835,7 @@ def update_runner_concurrency(
     not make someone's laptop run more than that process agreed to.
     """
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if not row:
@@ -971,19 +971,9 @@ async def _publish_flow_update(execution_id: str, payload: Dict[str, Any]) -> No
         from preloop.sync.services.event_bus import get_nats_client
 
         from preloop.services.execution_realtime import stamp_execution_event_async
-        from preloop.services.realtime_visibility import execution_scope
 
-        scope = await execution_scope(execution_id)
-        if scope is None:
-            return
-        account_id, flow_id = scope
         payload = await stamp_execution_event_async(
-            {
-                **payload,
-                "execution_id": execution_id,
-                "flow_id": flow_id,
-                "account_id": account_id,
-            }
+            {**payload, "execution_id": execution_id}
         )
         nats_client = await get_nats_client()
         await nats_client.publish(

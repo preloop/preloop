@@ -242,6 +242,67 @@ def finding_query(
     return query
 
 
+def finding_owners(
+    db: Session,
+    account_id: UUID,
+    kinds: list[str],
+    own: UUID | None,
+    after: UUID | None,
+    limit: int,
+) -> list[UUID]:
+    """Page distinct owners across all findings visible to this reader."""
+    query = finding_query(db, account_id, kinds, own, {}).filter(
+        Finding.user_id.isnot(None)
+    )
+    if after:
+        query = query.filter(Finding.user_id > after)
+    return [
+        row[0]
+        for row in query.with_entities(Finding.user_id)
+        .distinct()
+        .order_by(Finding.user_id)
+        .limit(limit)
+    ]
+
+
+def price_targets(
+    db: Session, account_id: UUID, evidence: list[dict[str, Any]], own: UUID | None
+) -> dict[str, UUID]:
+    """Resolve visible usage and explicit price targets only to account models."""
+    candidates: dict[str, UUID] = {}
+    usage_ids: list[UUID] = []
+    for item in evidence:
+        try:
+            if item.get("ai_model_id"):
+                key = str(item["ai_model_id"])
+                candidates[key] = UUID(key)
+            elif item.get("api_usage_id"):
+                usage_ids.append(UUID(str(item["api_usage_id"])))
+        except ValueError:
+            continue
+    if usage_ids:
+        usage = models.ApiUsage
+        query = select(usage.id, usage.ai_model_id).where(
+            usage.id.in_(usage_ids), usage.account_id == account_id
+        )
+        if own is not None:
+            query = query.where(usage.user_id == own)
+        for usage_id, model_id in db.execute(query):
+            if model_id:
+                candidates[str(usage_id)] = model_id
+    if not candidates:
+        return {}
+    model = models.AIModel
+    visible = set(
+        db.scalars(
+            select(model.id).where(
+                model.account_id == account_id, model.id.in_(candidates.values())
+            )
+        )
+    )
+    return {key: value for key, value in candidates.items() if value in visible}
+
+
 def finding_page(
     db: Session,
     account_id: UUID,

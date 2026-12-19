@@ -63,6 +63,7 @@ function stubApi(
   options: {
     rbac?: boolean;
     sendStatus?: number;
+    delayed?: Promise<Response>;
     emailSent?: boolean;
     setsStatus?: number;
     canManage?: boolean;
@@ -110,7 +111,7 @@ function stubApi(
     }
     if (url.includes('/resend')) {
       writes.push({ url, body: null });
-      return json({ email_sent: true });
+      return options.delayed ?? json({ email_sent: true });
     }
     if (url.includes('/effective-access/samples')) return json({ samples: [] });
     if (url.includes('/effective-access/choices'))
@@ -671,6 +672,45 @@ describe('invite-person', () => {
       team_ids: [],
       role_ids: ['r-exec'],
     });
+  });
+
+  it('re-checks tool-set authority on reopen and never keeps plain mode', async () => {
+    localStorage.setItem('accessToken', 'test');
+    stubApi({ setsStatus: 403 });
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('No tool set is planned');
+    // The role gains tool-set authority while the dialog is closed.
+    el.open = false;
+    await el.updateComplete;
+    (window.fetch as sinon.SinonStub).restore();
+    stubApi();
+    el.open = true;
+    await el.updateComplete;
+    await waitUntil(() => root(el).textContent!.includes('More options'));
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    await waitUntil(() => root(el).querySelector('input[name="set"]'));
+    expect(root(el).textContent).not.to.contain('No tool set is planned');
+    // Without a choice the step still refuses to continue.
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Choose a tool set or No tools.');
+  });
+
+  it('does not let a later handoff inherit plain mode', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const writes = stubApi({ setsStatus: 403 });
+    const el = await openDialog();
+    el.handoffStep = 'agents';
+    await el.updateComplete;
+    await waitUntil(() =>
+      root(el).textContent!.includes('You cannot send an invitation here')
+    );
+    expect(writes).to.have.length(0);
   });
 
   it('asks an admin to invite approvers when tools cannot be planned', async () => {

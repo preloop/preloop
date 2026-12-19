@@ -7,6 +7,7 @@ provider is called.
 """
 
 import uuid
+from typing import Any
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
@@ -426,6 +427,22 @@ def test_a_running_original_cannot_be_repaired(client, db_session, flow, starter
     assert _apply(client, execution, plan).status_code == 400
 
 
+def test_retirement_after_preview_blocks_both_retry_paths(
+    client: Any, db_session: Any, flow: models.Flow, starter: Any
+) -> None:
+    """Retirement wins over a previously confirmed repair and a plain retry."""
+    execution = _execution(db_session, flow)
+    changes = {"prompt_template": "Revised"}
+    plan = _preview(client, execution, changes)
+    crud_flow.set_lifecycle(db_session, flow=flow, retired=True)
+    assert not _preview(client, execution, changes)["can_retry"]
+    assert _apply(client, execution, plan, changes).status_code == 409
+    retry = client.post(f"/api/v1/flows/executions/{execution.id}/retry")
+    assert retry.status_code == 409
+    assert flow.prompt_template != changes["prompt_template"]
+    assert not starter.calls
+
+
 def test_a_changed_target_needs_a_fresh_event(client, db_session, flow, starter):
     project = str(uuid.uuid4())
     execution = _execution(
@@ -451,6 +468,50 @@ def test_the_simple_retry_keeps_its_guards(client, db_session, flow, starter):
     response = client.post(f"/api/v1/flows/executions/{execution.id}/retry")
     assert response.status_code == 409
     assert starter.calls == []
+
+
+@pytest.mark.asyncio
+async def test_repair_dispatch_returns_to_application_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep synchronous repair work off the loop that owns the message bus."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from starlette.concurrency import run_in_threadpool
+
+    from preloop.services import flow_execution_dispatcher as dispatcher
+    from preloop.services.flow_trigger_service import FlowTriggerService
+    from preloop.tools.utils import run_async
+
+    loop = asyncio.get_running_loop()
+    execution = SimpleNamespace(id=uuid.uuid4())
+    flow = MagicMock(spec=models.Flow)
+    sent: list[uuid.UUID] = []
+
+    async def publish(execution_id: uuid.UUID) -> None:
+        assert asyncio.get_running_loop() is loop
+        sent.append(execution_id)
+
+    def start() -> None:
+        service = FlowTriggerService(MagicMock(spec=Session), dispatch_from_worker=True)
+        run_async(
+            service._start_flow_execution(
+                flow, {}, None, precreated_execution=execution
+            )
+        )
+
+    def check_halt(self: FlowTriggerService, account_id: uuid.UUID) -> bool:
+        assert asyncio.get_running_loop() is not loop
+        return False
+
+    monkeypatch.setattr(FlowTriggerService, "_authorize_flow_run", AsyncMock())
+    monkeypatch.setattr(FlowTriggerService, "_flows_halted", check_halt)
+    monkeypatch.setattr(dispatcher, "flow_execution_worker_enabled", lambda: True)
+    monkeypatch.setattr(dispatcher, "dispatch_execute", publish)
+    await run_in_threadpool(start)
+    assert sent == [execution.id]
 
 
 @pytest.mark.parametrize(

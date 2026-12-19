@@ -544,6 +544,13 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
 
   connectedCallback(): void {
     super.connectedCallback();
+    if (this.selection) {
+      const { kind, filter, agent_id } = this.selection;
+      this.kind = kind ?? '';
+      this.agent = agent_id ?? '';
+      this.filter = filter === 'errors' || filter === 'work' ? filter : 'all';
+      if (this.agent) this.agents.set(this.agent, 'Selected agent');
+    }
     this.visit = briefingVisit();
     const saved = this.visit?.activity;
     if (saved?.range === this.range) {

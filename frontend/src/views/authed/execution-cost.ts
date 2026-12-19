@@ -1,29 +1,7 @@
-import { getUserProfile } from '../../api';
-import { currentConsoleSession } from '../../console-session';
 import type {
   DeliveryReportDocument,
   DeliveryReportRow,
 } from '../../delivery-reports-api';
-import { hasPermission, type UserPermissions } from '../../permissions';
-
-/** Classic can also mount without a preference cache. Only a resolved
- * membership can establish that RBAC is off. */
-export async function executionPermissions(): Promise<UserPermissions> {
-  const session = currentConsoleSession();
-  if (session) return session.permissions;
-  const profile = await getUserProfile().catch(() => null);
-  if (!profile || profile.enroll_only) return undefined;
-  // Older OSS profiles omitted the allow-list entirely.
-  if (profile.permissions === undefined && profile.id && profile.account_id)
-    return null;
-  return profile.permissions === null || Array.isArray(profile.permissions)
-    ? profile.permissions
-    : undefined;
-}
-
-export function canReadCost(permissions: UserPermissions): boolean {
-  return permissions !== undefined && hasPermission(permissions, 'view_cost');
-}
 
 interface PricedRun {
   cost_withheld?: boolean;
@@ -44,19 +22,19 @@ export function visibleExecution<T extends PricedRun>(
   const table = details?._children_prompt;
   const projected = {
     ...row,
-    ...(row.result != null && { result: withoutResultCost(row.result) }),
     cost_withheld: true,
     estimated_cost: null,
     cost_priced_at: null,
-    resume_totals: row.resume_totals && {
-      ...row.resume_totals,
-      estimated_cost: null,
-    },
+    cost_is_partial: false,
+    total_tokens: null,
+    token_usage: null,
+    resume_totals: null,
   };
+  if (row.result != null) projected.result = withoutResultCost(row.result);
   if (details && (details._stop_coverage || details._children)) {
     const clean = { ...details };
     if (details._stop_coverage)
-      clean._stop_coverage = withoutCharges(details._stop_coverage);
+      clean._stop_coverage = withoutUsage(details._stop_coverage);
     if (details._children) {
       delete clean._children_prompt;
       if (typeof table === 'string' && table && row.resolved_input_prompt) {
@@ -73,7 +51,7 @@ export function visibleExecution<T extends PricedRun>(
             Object.entries(payload.children).map(([id, child]) => [
               id,
               child?.metadata
-                ? { ...child, metadata: withoutCharges(child.metadata) }
+                ? { ...child, metadata: withoutUsage(child.metadata) }
                 : child,
             ])
           ),
@@ -85,45 +63,43 @@ export function visibleExecution<T extends PricedRun>(
   return projected;
 }
 
-const chargeKeys = new Set([
+const usageKeys = new Set([
   'estimated_cost',
-  'total_estimated_cost',
-  'estimated_cost_usd',
-  'total_estimated_cost_usd',
-  'total_cost_usd',
   'cost',
-  'cost_usd',
   'cost_details',
   'api_equivalent_cost',
-  'api_equivalent_cost_usd',
+  'premium_requests',
+  'token_metadata',
+  'lifetime_cost',
+  'lifetime_estimated_cost',
   'budget',
   'budget_used',
   'budget_limit',
   'budget_remaining',
+  'total_estimated_cost',
   'unpriced_requests',
-  'unpriced_tokens',
   'cost_priced_at',
   'cost_is_partial',
   'pricing_available',
   'has_pricing',
   'preloop.ai/cost',
-  'tree_cost_usd',
-  'own_cost_usd',
-]);
-const usageFields = new Set([
+  'preloop.ai/tokens',
   'usage',
   'token_usage',
   'usage_metadata',
   'usage_details',
   'usageMetadata',
+  'usage_warnings',
   'resume_totals',
-  'execution_limits',
 ]);
 const envelopes = new Set([
-  ...usageFields,
   'stream_events',
   'response',
   'choices',
+  'execution_limits',
+  'limits',
+  'limit_sources',
+  'limit_status',
   'result',
   'message',
   'delta',
@@ -131,26 +107,68 @@ const envelopes = new Set([
   'children',
   '_stop_coverage',
 ]);
-const tokenDetails = new Set([
+
+// Keep the artifact projection in sync with execution_visibility. An
+// application's invoice and budget are not provider usage.
+const tokenFields = new Set([
+  'tokens',
+  'input_tokens',
+  'output_tokens',
+  'completion_tokens',
+  'prompt_tokens',
+  'total_tokens',
+  'unpriced_tokens',
+  'cache_read_tokens',
+  'cache_creation_tokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+  'cache_miss_input_tokens_reported',
+  'cache_write_tokens',
+  'cache_miss_tokens',
+  'cache_miss_input_tokens',
+  'cached_input_tokens',
+  'cached_prompt_tokens',
+  'uncached_input_tokens',
+  'uncached_prompt_tokens',
+  'prompt_cache_hit_tokens',
+  'prompt_cache_miss_tokens',
+  'audio_tokens',
+  'image_tokens',
+  'vision_tokens',
+  'cached_tokens',
+  'reasoning_tokens',
   'prompt_tokens_details',
   'completion_tokens_details',
   'input_tokens_details',
   'output_tokens_details',
-]);
-const tokenFields = new Set([
-  ...tokenDetails,
-  'input_tokens',
-  'output_tokens',
-  'prompt_tokens',
-  'completion_tokens',
-  'total_tokens',
   'promptTokenCount',
   'candidatesTokenCount',
   'totalTokenCount',
+  'cachedContentTokenCount',
+  'thoughtsTokenCount',
 ]);
-
-// Match the server's artifact projection on older detail and status responses.
-// A budget can also be part of the application document.
+const resultMetering = new Set([
+  ...usageKeys,
+  ...tokenFields,
+  'cost_usd',
+  'total_cost_usd',
+  'estimated_cost_usd',
+  'total_estimated_cost_usd',
+  'api_equivalent_cost_usd',
+  'own_cost_usd',
+  'tree_cost_usd',
+  'lifetime_cost_usd',
+  'lifetime_estimated_cost_usd',
+]);
+resultMetering.delete('budget');
+resultMetering.delete('usage');
+const limitFields = new Set([
+  'budget',
+  'execution_limits',
+  'limits',
+  'limit_sources',
+  'limit_status',
+]);
 const budgetAmounts = new Set([
   'max_usd',
   'limit_usd',
@@ -174,6 +192,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
+function meteredUsage(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(meteredUsage);
+  return (
+    isRecord(value) && Object.keys(value).some((key) => resultMetering.has(key))
+  );
+}
+
 // Match the feedback controller's snapshot only at the result root.
 function removeFeedbackCost(result: Record<string, unknown>): void {
   const { continuation } = result;
@@ -195,37 +220,42 @@ function removeFeedbackCost(result: Record<string, unknown>): void {
   }
 }
 
-function withoutResultCost(value: unknown, field = ''): unknown {
+function withoutResultCost(
+  value: unknown,
+  field?: string,
+  deliveryReport = false
+): unknown {
+  // An array element can be a report, but only a root object can carry feedback.
   if (Array.isArray(value))
-    return value.map((item) => withoutResultCost(item, field));
+    return value.map((item) => withoutResultCost(item, field ?? ''));
   if (!isRecord(value)) return value;
-  const metered =
-    usageFields.has(field) &&
-    Object.keys(value).some((key) => tokenFields.has(key));
   const result = { ...value };
   for (const [key, item] of Object.entries(value)) {
-    if (!field && key === 'cost' && typeof item === 'string') continue;
-    if (key === 'budget' && !metered) {
-      result[key] = withoutResultCost(item, key);
-    } else if (
-      chargeKeys.has(key) ||
-      (metered && key.endsWith('_usd')) ||
-      ((field === 'budget' || field === 'execution_limits') &&
-        budgetAmounts.has(key))
+    if (
+      !field &&
+      key === 'cost' &&
+      typeof item === 'string' &&
+      Number.isNaN(Number(item))
+    )
+      continue;
+    if (
+      resultMetering.has(key) ||
+      (limitFields.has(field ?? '') && budgetAmounts.has(key))
     ) {
       delete result[key];
-    } else if (metered && tokenDetails.has(key)) {
-      result[key] = withoutCharges(item);
-    } else if (envelopes.has(key)) {
+    } else if (key === 'usage' && meteredUsage(item)) {
+      delete result[key];
+    } else if (envelopes.has(key) || key === 'budget') {
       result[key] = withoutResultCost(item, key);
     }
   }
-  if (!field) removeFeedbackCost(result);
+  if (field === undefined) removeFeedbackCost(result);
   if (
-    !field &&
-    result.schema === 'preloop.delivery_report/v1' &&
-    isRecord(result.spend) &&
-    result.spend.source === 'gateway'
+    deliveryReport ||
+    (!field &&
+      result.schema === 'preloop.delivery_report/v1' &&
+      isRecord(result.spend) &&
+      result.spend.source === 'gateway')
   ) {
     removeReportCost(result);
   } else if (!field && result.schema === 'preloop.review.portfolio/v1') {
@@ -234,52 +264,97 @@ function withoutResultCost(value: unknown, field = ''): unknown {
   return result;
 }
 
+/** A server grant can cover an unknown price. Only a measured value
+ * disambiguates an older response without a permission marker. */
+export function reportPriceReadable(
+  row: Pick<DeliveryReportRow, 'cost_withheld' | 'cost_usd'>
+): boolean {
+  return (
+    row.cost_withheld === false ||
+    (row.cost_withheld === undefined && Number.isFinite(row.cost_usd))
+  );
+}
+
 /** Dedicated report reads also cover documents without finalizer markers.
  * A legacy null is ambiguous, so never recover prices from nested fields. */
 export function visibleDeliveryReport<
   T extends DeliveryReportRow & { report?: DeliveryReportDocument },
->(row: T): T {
-  const withheld =
-    row.cost_withheld ||
-    !hasPermission(currentConsoleSession()?.permissions, 'view_cost');
-  if (
-    !withheld &&
-    (row.cost_withheld === false || Number.isFinite(row.cost_usd))
-  )
-    return row;
+>(row: T, allowed: boolean): T {
+  const withheld = row.cost_withheld || !allowed;
+  if (allowed && reportPriceReadable(row)) return row;
 
   const copy = { ...row, cost_usd: null };
+  delete copy.cost_per_pr;
   if (withheld) copy.cost_withheld = true;
   if (row.report) {
-    const report = { ...row.report };
-    removeFeedbackCost(report);
-    removeReportCost(report);
-    copy.report = report;
+    copy.report = withoutResultCost(
+      row.report,
+      undefined,
+      true
+    ) as DeliveryReportDocument;
+  }
+  return copy;
+}
+
+const reportFields = [
+  'spend_usd',
+  'cost_per_pr',
+  'per_run_usd',
+  'monthly_usd',
+  'spent_this_month_usd',
+  'credit_available_usd',
+  'price_usd',
+  'priced_usd',
+  'provider_reported_usd',
+  'priced_requests',
+  'executions_with_prices',
+  'attributed_executions',
+  'unattributed_executions',
+  'unpriced',
+  'runs',
+  'reviewer_week',
+  'report_markdown',
+];
+const reportMetering = new Set([
+  ...resultMetering,
+  ...budgetAmounts,
+  ...reportFields,
+  'spend',
+]);
+
+function withoutReportUsage(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutReportUsage);
+  if (!isRecord(value)) return value;
+  const copy = { ...value };
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      key === 'cost' &&
+      typeof item === 'string' &&
+      Number.isNaN(Number(item))
+    )
+      continue;
+    if (reportMetering.has(key) || (key === 'usage' && meteredUsage(item)))
+      delete copy[key];
+    else copy[key] = withoutReportUsage(item);
   }
   return copy;
 }
 
 function removeReportCost(result: Record<string, unknown>): void {
-  const { spend, delta, shipped } = result;
-  if (isRecord(spend)) {
-    const counters = { ...spend };
-    delete counters.cost_usd;
-    delete counters.limit_usd;
-    result.spend = counters;
-  }
-  delete result.report_markdown;
-  if (isRecord(delta) && isRecord(delta.previous_report)) {
-    const previous = { ...delta.previous_report };
-    delete previous.spend_usd;
-    result.delta = { ...delta, previous_report: previous };
-  }
-  if (Array.isArray(shipped)) {
-    result.shipped = shipped.map((change) => {
-      if (!isRecord(change)) return change;
-      const copy = { ...change };
-      delete copy.cost_usd;
-      return copy;
-    });
+  for (const key of reportFields) delete result[key];
+  for (const key of [
+    'spend',
+    'delta',
+    'summary',
+    'shipped',
+    'closed_issues',
+    'open_past_window',
+    'open_questions',
+    'follow_ups',
+    'reopen_requests',
+    'proposal_actions',
+  ]) {
+    if (key in result) result[key] = withoutReportUsage(result[key]);
   }
 }
 
@@ -313,28 +388,25 @@ function removePortfolioCost(result: Record<string, unknown>): void {
   });
 }
 
-function withoutCharges(
-  value: unknown,
-  context?: 'status',
-  hideTokens = false
-): unknown {
+function withoutUsage(value: unknown, source?: 'status' | 'gateway'): unknown {
   if (Array.isArray(value))
-    return value.map((item) => withoutCharges(item, undefined, hideTokens));
-  if (!value || typeof value !== 'object') return value;
+    return value.map((item) => withoutUsage(item, source));
+  if (!isRecord(value)) return value;
   return Object.fromEntries(
     Object.entries(value)
       .filter(
         ([key]) =>
-          !chargeKeys.has(key) &&
+          !usageKeys.has(key) &&
+          !tokenFields.has(key) &&
           !key.endsWith('_usd') &&
-          !(hideTokens && tokenFields.has(key))
+          (key.startsWith('max_') || !/_tokens(_details|_reported)?$/.test(key))
       )
       .map(([key, item]) => [
         key,
-        context === 'status' && key === 'result'
+        source === 'status' && key === 'result'
           ? withoutResultCost(item)
-          : envelopes.has(key)
-            ? withoutCharges(item, undefined, hideTokens)
+          : envelopes.has(key) || (source === 'gateway' && key === 'meta_data')
+            ? withoutUsage(item, source === 'gateway' ? source : undefined)
             : item,
       ])
   );
@@ -343,19 +415,39 @@ function withoutCharges(
 /** A live event or older server can still carry spend in the expanded payload. */
 export function visibleEvent<T extends { type: string; payload: unknown }>(
   event: T,
-  allowed: boolean,
-  hideTokens = false
+  allowed: boolean
 ): T {
   if (allowed) return event;
+  const usageOnly = [
+    'token_usage_update',
+    'budget_update',
+    'budget_health_updated',
+  ].includes(event.type);
+  if (
+    !usageOnly &&
+    ![
+      'model_gateway_call',
+      'model_gateway_request_started',
+      'status_update',
+      'milestone',
+    ].includes(event.type)
+  )
+    return event;
+
+  // Older frames can carry metering beside the payload as well as inside it.
+  const gateway =
+    event.type.startsWith('model_gateway_') ||
+    event.type === 'budget_health_updated'
+      ? 'gateway'
+      : undefined;
+  const projected = withoutUsage(event, gateway) as T;
+  if (usageOnly) return { ...projected, payload: {} };
   const payload = event.payload as Record<string, unknown> | undefined;
-  if (event.type === 'status_update') {
-    return { ...event, payload: withoutCharges(payload, 'status', hideTokens) };
-  }
   if (event.type === 'milestone' && payload?.milestone === 'tree_stopped') {
     const message = payload.message;
     return {
-      ...event,
-      payload: withoutCharges({
+      ...projected,
+      payload: withoutUsage({
         ...payload,
         message:
           typeof message === 'string'
@@ -364,17 +456,11 @@ export function visibleEvent<T extends { type: string; payload: unknown }>(
       }),
     };
   }
-  if (
-    ![
-      'model_gateway_call',
-      'token_usage_update',
-      'budget_update',
-      'budget_health_updated',
-    ].includes(event.type)
-  )
-    return event;
   return {
-    ...event,
-    payload: withoutCharges(event.payload, undefined, hideTokens),
+    ...projected,
+    payload: withoutUsage(
+      event.payload,
+      event.type === 'status_update' ? 'status' : gateway
+    ),
   };
 }

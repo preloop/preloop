@@ -332,6 +332,9 @@ export class BriefingSections extends LitElement {
         }
       }
       /* A reserved row: same height as a closed row, no spinner. */
+      ul.rows:not(:has(.head, .manage, .row-error)) {
+        display: var(--briefing-placeholder-display, block);
+      }
       .reserved {
         display: grid;
         grid-template-columns: 1.25rem 8rem 8rem 6.5rem minmax(0, 1fr);
@@ -461,6 +464,15 @@ export class BriefingSections extends LitElement {
     this.openLocal = { ...this.visit?.open };
     this.refused = this.visit?.refused;
     this.notice = '';
+    const requested = this.pinned?.tab;
+    if (
+      requested === 'activity' ||
+      requested === 'delivery' ||
+      requested === 'inventory'
+    ) {
+      if (!this.visit?.back) this.focusSection = requested;
+      this.openLocal = { [requested]: true, ...this.openLocal };
+    }
     this.unit = initialUnit(getConsolePreferences().usage_unit);
     const cache = currentConsoleSession()?.cache;
     if (cache)

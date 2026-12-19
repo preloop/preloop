@@ -1,3 +1,4 @@
+import { sameMembership, sameInvitationAccess } from './invitation-session';
 import type { LitElement, ReactiveController } from 'lit';
 import {
   getFeatures,
@@ -8,19 +9,15 @@ import {
   type UserProfile,
 } from '../api';
 import {
+  activeInviteHost,
   canInvite,
   discardInviteDraft,
-  sameMembership,
   type InvitePage,
 } from '../components/invitation-checkout';
 
 /** A routed page can remain connected while the shell withholds its slot. */
 export function visibleHost(host: HTMLElement): boolean {
-  return (
-    host.isConnected &&
-    !host.closest('[hidden]') &&
-    host.checkVisibility({ visibilityProperty: true })
-  );
+  return activeInviteHost(host);
 }
 
 /** Keep directory requests and edit controls on the same verified profile. */
@@ -37,6 +34,7 @@ export class InvitationAccess implements ReactiveController {
     }
   });
   generation = 0;
+  private request = 0;
 
   constructor(
     private readonly host: LitElement,
@@ -117,6 +115,11 @@ export class InvitationAccess implements ReactiveController {
     this.reset();
   }
 
+  reload(): void {
+    this.reset();
+    void this.load();
+  }
+
   private reset(renewing = false): void {
     ++this.generation;
     this.previous = renewing ? (this.profile ?? this.previous) : undefined;
@@ -128,24 +131,31 @@ export class InvitationAccess implements ReactiveController {
   private async load(): Promise<void> {
     this.visible = visibleHost(this.host);
     const generation = this.generation;
+    const request = ++this.request;
     const [profile, features] = await Promise.all([
       getUserProfile().catch(() => undefined),
       getFeatures().catch(() => undefined),
     ]);
-    if (generation !== this.generation) return;
-    const previous = this.previous;
+    if (!this.current(generation) || request !== this.request) return;
+    const previous = this.previous ?? this.profile;
     this.previous = undefined;
     if (
       previous &&
-      (!profile || !sameMembership(profile, previous) || !features?.features)
+      (!profile ||
+        !sameMembership(previous, profile) ||
+        !features?.features ||
+        (canInvite(previous, previous, this.page) &&
+          !sameInvitationAccess(previous, profile)))
     ) {
-      if (profile && !sameMembership(profile, previous))
+      if (profile && !sameInvitationAccess(previous, profile))
         discardInviteDraft(this.page);
+      this.profile = undefined;
       this.clear(false);
       this.ready();
       this.host.requestUpdate();
       return;
     }
+    if (!this.visible) return;
     if (
       profile &&
       (!canInvite(profile, profile, this.page) ||
@@ -154,7 +164,6 @@ export class InvitationAccess implements ReactiveController {
       discardInviteDraft(this.page);
       if (previous) this.clear(false);
     }
-    if (!this.visible || !this.current(generation)) return;
     this.profile = profile?.enroll_only ? undefined : profile;
     this.ready(features);
     this.host.requestUpdate();

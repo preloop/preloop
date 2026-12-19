@@ -33,6 +33,7 @@ from preloop.schemas.invitation import (
     InvitationCreate,
     InvitationCreated,
     InvitationEmailDelivery,
+    InvitationJoin,
     InvitationListResponse,
     InvitationPublicInfo,
     InvitationResendResult,
@@ -1105,6 +1106,28 @@ def _redeem(
     return user, receipt
 
 
+@router.post("/invitations/accept/existing", status_code=status.HTTP_201_CREATED)
+def join_with_existing_account(
+    invitation: InvitationJoin,
+    current_user: Annotated[User, Depends(get_current_active_user)],
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Join as the signed-in person without creating another login.
+
+    Args:
+        invitation: Token received by the invited address.
+        current_user: Authenticated membership in the original workspace.
+        db: Request database session.
+
+    Returns:
+        The new membership and the workspace to switch to.
+
+    Raises:
+        HTTPException: The invitation is invalid or belongs to another person.
+    """
+    return _accept_invitation(db, invitation.token, None, current_user=current_user)
+
+
 def _accept_invitation(
     db: Session,
     token: str,
@@ -1174,7 +1197,12 @@ def _accept_invitation(
     )
 
     if current_user is not None and (
-        person is None or person.id != current_user.person_id
+        person is None
+        or person.id != current_user.person_id
+        or person.email_verified_at is None
+        or person.identity_status != "active"
+        or not person.email
+        or person.email.casefold() != invitation.email.casefold()
     ):
         raise HTTPException(
             status_code=403, detail="Sign in with the invited email address."

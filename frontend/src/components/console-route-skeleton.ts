@@ -1,6 +1,7 @@
 import {
   focusConsoleHeading,
   navigateConsoleOutlet,
+  pressConsoleLink,
 } from '../console-transition';
 import {
   adoptStyles,
@@ -114,6 +115,16 @@ export class ConsoleRouteSkeleton extends LitElement {
           <div class="state">${state ?? skeletonStroke()}</div>
         </div>
         <div class="actions">
+          ${
+            more?.length
+              ? html`<details class="more">
+                  <summary class="tool">More</summary>
+                  <div class="menu">
+                    ${more.map((link) => html`<a href=${link.href}>${link.label}</a>`)}
+                  </div>
+                </details>`
+              : nothing
+          }
           <slot name="actions"></slot>
           ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
         </div>
@@ -266,11 +277,6 @@ export class ConsoleRouteSkeleton extends LitElement {
         margin: 0;
         font-size: var(--console-text-h1);
         line-height: 1.25;
-      }
-      /* Focus lands here only on navigation (never a tab stop), so screen
-         readers start at the title without a ring drawn over it. */
-      h1[tabindex='-1']:focus {
-        outline: none;
       }
       .state,
       .count {

@@ -1,4 +1,10 @@
-import { expect, fixture, fixtureCleanup, html } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  fixtureCleanup,
+  html,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon, { SinonSandbox } from 'sinon';
 import './execution-platform-review';
 import type { ExecutionPlatformReview } from './execution-platform-review';
@@ -171,6 +177,37 @@ describe('execution-platform-review', () => {
     expect(updated.status).to.equal('posted');
     expect(q(element, '[data-state]').textContent.trim()).to.equal('Posted');
   });
+
+  for (const changed of [
+    'wrong reply',
+    'different run',
+    'lost permission',
+    'detached',
+  ]) {
+    it('does not apply a late review after ' + changed, async () => {
+      const failed = record({ status: 'failed' });
+      let finish!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => (finish = resolve));
+      (window.fetch as sinon.SinonStub).returns(pending);
+      const element = await mount(failed);
+      const updated = sinon.spy();
+      element.addEventListener('platform-review-updated', updated);
+      q(element, '[data-action="publish"]').click();
+      await waitUntil(() => (window.fetch as sinon.SinonStub).called);
+      if (changed === 'different run') element.executionId = 'e2';
+      if (changed === 'lost permission') element.canPublish = false;
+      if (changed === 'detached') element.remove();
+      finish(
+        Response.json({
+          execution_id: changed === 'wrong reply' ? 'e2' : 'e1',
+          platform_review: record(),
+        })
+      );
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(updated.called).to.be.false;
+      expect(element.record).to.equal(failed);
+    });
+  }
 
   it('shows the refusal reason when publishing is refused', async () => {
     respond = () =>

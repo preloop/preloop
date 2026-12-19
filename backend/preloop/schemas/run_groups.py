@@ -14,8 +14,10 @@ from pydantic import BaseModel, Field
 
 from preloop.models.schemas.flow_execution import (
     ExecutionModelProjection,
+    ExecutionRetryKind,
     ExecutionRunnerSummary,
 )
+from preloop.models.schemas.flow_runner import RunnerResponse
 
 
 def encode_cursor(value: Dict[str, Any]) -> str:
@@ -137,6 +139,8 @@ class RunGroupMember(ExecutionModelProjection):
     has_session: bool = False
     can_stop: bool = False
     can_retry: bool = False
+    retry_kind: ExecutionRetryKind | None = None
+    repair_stop_reason: str | None = None
 
 
 class RunGroupMemberPage(BaseModel):
@@ -162,6 +166,7 @@ class FlowGroup(BaseModel):
     paused: int
     retired: int
     has_shared: bool
+    has_unavailable_runs: bool = False
     latest_status: Optional[str] = None
     latest_run_at: Optional[datetime] = None
 
@@ -202,7 +207,7 @@ class FlowGroupMember(BaseModel):
     trigger_event_types: Optional[List[str]] = None
     schedule_state: Optional[Dict[str, Any]] = None
     last_run: Optional[FlowLastRun] = None
-    total_runs: int = 0
+    total_runs: int | None = None
 
 
 class FlowGroupMemberPage(BaseModel):

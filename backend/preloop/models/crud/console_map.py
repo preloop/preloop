@@ -21,6 +21,7 @@ from sqlalchemy import false, func, or_, select
 from sqlalchemy.orm import Session, lazyload
 
 from preloop.models import models
+from preloop.models.crud.owner_consent import visible_approval
 from preloop.plugins import account_hooks
 
 Kind = Literal[
@@ -62,6 +63,7 @@ class MapScope:
         person_id: Optional explicit person filter chosen on the page.
         since: Start of the observed window.
         include_idle: Keep configured nodes without activity in the window.
+        consent_viewer: Human membership allowed to see its own private consents.
         can_read_requests: Whether held request facts may be shown.
     """
 
@@ -72,6 +74,7 @@ class MapScope:
     since: datetime = field(default_factory=lambda: datetime.now(UTC) - timedelta(30))
     include_idle: bool = True
     can_read_requests: bool = False
+    consent_viewer: UUID | None = None
 
     @property
     def account_id(self) -> Any:
@@ -81,7 +84,7 @@ class MapScope:
     @property
     def subject(self) -> UUID | None:
         """The person every person-scoped read narrows to."""
-        return self.person_id or self.owner_id
+        return self.owner_id or self.person_id
 
 
 @dataclass(frozen=True)
@@ -365,7 +368,7 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def _held_by_rule(db: Session, account_id: Any, ids: list[str]) -> dict[str, int]:
+def _held_by_rule(db: Session, scope: MapScope, ids: list[str]) -> dict[str, int]:
     if not ids:
         return {}
     a = models.ApprovalRequest
@@ -374,7 +377,12 @@ def _held_by_rule(db: Session, account_id: Any, ids: list[str]) -> dict[str, int
         str(k): int(v)
         for k, v in db.execute(
             select(rule, func.count())
-            .where(a.account_id == account_id, a.status == "pending", rule.in_(ids))
+            .where(
+                a.account_id == scope.account_id,
+                visible_approval(scope.consent_viewer),
+                a.status == "pending",
+                rule.in_(ids),
+            )
             .group_by(rule)
         ).all()
     }
@@ -476,7 +484,7 @@ def project(db: Session, scope: MapScope, kind: Kind, rows: list[Any]) -> list[M
                 )
             )
     elif kind == "rule":
-        held = _held_by_rule(db, scope.account_id, [str(r.id) for r in rows])
+        held = _held_by_rule(db, scope, [str(r.id) for r in rows])
         for r in rows:
             n = held.get(str(r.id), 0)
             state = "Disabled" if not r.is_enabled else ("Held" if n else "Active")
@@ -703,6 +711,7 @@ def edges_for(
             .outerjoin(c, c.id == ar.tool_configuration_id)
             .where(
                 ar.account_id == account,
+                visible_approval(scope.consent_viewer),
                 ar.managed_agent_id.in_(agents),
                 ar.requested_at >= _naive(scope.since),
             )
@@ -731,10 +740,19 @@ def edges_for(
                     )
                 )
     seen: set[tuple[str, str, str, str]] = set()
+    # A caller can supply arbitrary ids on a later page. Check both ends of
+    # each edge, including neighbours absent from the requested page.
+    visible = {
+        node_id(kind, row.id)
+        for kind, rows in _rows_by_ids(
+            db, scope, {end for edge in edges for end in (edge.source, edge.target)}
+        )
+        for row in rows
+    }
     unique: list[MapEdge] = []
     for edge in edges:
         key = (edge.source, edge.target, edge.relationship, edge.evidence)
-        if key not in seen:
+        if key not in seen and edge.source in visible and edge.target in visible:
             seen.add(key)
             unique.append(edge)
     return unique
@@ -825,7 +843,12 @@ def held_requests(
     )
     stmt = (
         select(a)
-        .where(a.account_id == scope.account_id, a.status == "pending", match)
+        .where(
+            a.account_id == scope.account_id,
+            visible_approval(scope.consent_viewer),
+            a.status == "pending",
+            match,
+        )
         .order_by(a.requested_at.desc(), a.id)
         .limit(limit)
     )
@@ -839,7 +862,9 @@ def recent_cases(
     if not scope.can_read_requests:
         return []
     a, c = models.ApprovalRequest, models.ToolConfiguration
-    stmt = select(a).where(a.account_id == scope.account_id)
+    stmt = select(a).where(
+        a.account_id == scope.account_id, visible_approval(scope.consent_viewer)
+    )
     if kind == "agent":
         stmt = stmt.where(a.managed_agent_id == ident)
     elif kind == "rule":
@@ -854,8 +879,10 @@ def recent_cases(
     return list(db.scalars(stmt).all())
 
 
-def nodes_by_ids(db: Session, scope: MapScope, ids: Iterable[str]) -> list[MapNode]:
-    """Project neighbour ids the caller may see, in stable slot order."""
+def _rows_by_ids(
+    db: Session, scope: MapScope, ids: Iterable[str]
+) -> Iterable[tuple[Kind, list[Any]]]:
+    """Authorize graph endpoints in batches before publishing ids or labels."""
     grouped: dict[Kind, list[UUID]] = {}
     for value in ids:
         try:
@@ -864,7 +891,6 @@ def nodes_by_ids(db: Session, scope: MapScope, ids: Iterable[str]) -> list[MapNo
             continue
         if kind in scope.kinds:
             grouped.setdefault(kind, []).append(ident)
-    out: list[MapNode] = []
     for kind, idents in grouped.items():
         model = _model(kind)
         rows = db.scalars(
@@ -873,5 +899,13 @@ def nodes_by_ids(db: Session, scope: MapScope, ids: Iterable[str]) -> list[MapNo
             .where(model.id.in_(idents))
             .order_by(model.created_at, model.id)
         ).all()
-        out.extend(project(db, scope, kind, _visible(db, scope, kind, rows)))
-    return out
+        yield kind, _visible(db, scope, kind, rows)
+
+
+def nodes_by_ids(db: Session, scope: MapScope, ids: Iterable[str]) -> list[MapNode]:
+    """Project neighbour ids the caller may see, in stable slot order."""
+    return [
+        node
+        for kind, rows in _rows_by_ids(db, scope, ids)
+        for node in project(db, scope, kind, rows)
+    ]

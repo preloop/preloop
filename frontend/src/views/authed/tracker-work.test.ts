@@ -283,7 +283,11 @@ describe('Tracker work in the new console', () => {
 
   it('counts the connection scope in the singular for one and plural otherwise', async () => {
     history.replaceState({}, '', root + '/example?tab=connection');
-    let scope = { organization_include: 1, project_include: 1, project_exclude: 1 };
+    let scope = {
+      organization_include: 1,
+      project_include: 1,
+      project_exclude: 1,
+    };
     let projects = 1;
     request.callsFake(async (url: string) =>
       String(url).includes('count=true')
@@ -294,15 +298,15 @@ describe('Tracker work in the new console', () => {
       const page = await fixture<TrackerWork>(
         html`<tracker-work tracker="example" page="tracker"></tracker-work>`
       );
-      await waitUntil(() =>
-        page.shadowRoot!.textContent!.includes('excluded')
-      );
+      await waitUntil(() => page.shadowRoot!.textContent!.includes('excluded'));
       return page.shadowRoot!.textContent!.replace(/\s+/g, ' ');
     };
     const one = await text();
     expect(one).to.contain('1 organization · 1 selected project · 1 excluded');
     expect(one).to.contain('1 project ·');
-    expect(one).not.to.match(/\b1 (organizations|projects|selected projects)\b/);
+    expect(one).not.to.match(
+      /\b1 (organizations|projects|selected projects)\b/
+    );
     scope = { organization_include: 0, project_include: 0, project_exclude: 0 };
     projects = 0;
     cache.dispose();
@@ -315,7 +319,9 @@ describe('Tracker work in the new console', () => {
     });
     enable();
     const none = await text();
-    expect(none).to.contain('0 organizations · No repositories selected · 0 excluded');
+    expect(none).to.contain(
+      '0 organizations · No repositories selected · 0 excluded'
+    );
     expect(none).to.contain('0 projects ·');
     scope = { organization_include: 3, project_include: 2, project_exclude: 4 };
     projects = 12;
@@ -329,7 +335,9 @@ describe('Tracker work in the new console', () => {
     });
     enable();
     const many = await text();
-    expect(many).to.contain('3 organizations · 2 selected projects · 4 excluded');
+    expect(many).to.contain(
+      '3 organizations · 2 selected projects · 4 excluded'
+    );
     expect(many).to.contain('12 projects ·');
   });
 
@@ -575,6 +583,7 @@ describe('Tracker work in the new console', () => {
       .find(Boolean)!;
     expect(card.textContent!.replace(/\s+/g, ' ')).to.contain('1 project');
     expect(card.textContent).not.to.contain('1 projects');
+    expect(card.textContent).to.contain('Hooks: count unavailable');
     page.remove();
     const again = await mount();
     await waitUntil(() => shows(again, '.row.tracker-card'));
@@ -652,7 +661,7 @@ describe('Tracker work in the new console', () => {
     expect(second.querySelector('.name')!.textContent).to.equal(
       'GitHub · Example'
     );
-    const badge = (ui: ShadowRoot) => ui.querySelector('sl-badge.summary')!;
+    const badge = (ui: ShadowRoot) => ui.querySelector('.summary sl-badge')!;
     expect(badge(first).getAttribute('variant')).to.equal('warning');
     expect(badge(first).querySelector('.short')!.textContent).to.equal(
       '0 of 44'
@@ -1140,6 +1149,32 @@ describe('Tracker work in the new console', () => {
     await waitUntil(() => !page.shadowRoot!.querySelector('add-tracker-modal'));
     expect(connect.matches(':focus')).to.equal(true);
     expect(location.search).to.equal('');
+  });
+
+  it('returns to guided setup without requiring a project, including on cancellation', async () => {
+    const target = '/console/flows/new?setup=reviews';
+    const go = sinon.stub(Router, 'go');
+    for (const success of [true, false]) {
+      history.replaceState(
+        {},
+        '',
+        root + '?dialog=connect&returnTo=' + encodeURIComponent(target)
+      );
+      const page = await fixture<HTMLElement>(
+        html`<trackers-view></trackers-view>`
+      );
+      const modal = () => page.shadowRoot!.querySelector('add-tracker-modal');
+      await waitUntil(() => !!modal());
+      modal()!.dispatchEvent(
+        new CustomEvent('close-modal', {
+          detail: { success, trackerId: 'chosen' },
+        })
+      );
+      expect(go.lastCall.args[0]).to.equal(
+        target + (success ? '&trackerId=chosen' : '')
+      );
+      page.remove();
+    }
   });
 
   it('returns to scoped review setup after consent without saving credentials', async () => {

@@ -411,18 +411,6 @@ def _installations(
         link.observed_at >= datetime.now(UTC) - timedelta(days=90),
     )
     receipt = models.ExtensionReceipt
-    # The source of the newest kept receipt: the device's own runner or an
-    # administrator's assertion. Neither says that an extension was used.
-    receipt_source = (
-        select(receipt.source)
-        .where(
-            receipt.account_id == account,
-            receipt.agent_kind == d.agent_kind,
-            receipt.workstation_fingerprint == d.workstation_fingerprint,
-        )
-        .order_by(receipt.observed_at.desc(), receipt.id.desc())
-        .limit(1)
-    )
     if q.agent_id:
         visible = visible.where(link.agent_id == q.agent_id)
     else:
@@ -475,7 +463,9 @@ def _installations(
                 else literal(None)
             ).label("owner"),
             delivery.state.label("delivery"),
-            delivery.reported_at.label("delivery_at"),
+            func.coalesce(receipt.observed_at, delivery.reported_at).label(
+                "delivery_at"
+            ),
             delivery.policy_revision_hash,
             case(
                 (runner_match(), "runner"), (receipt.source == "manual", "manual")
@@ -522,9 +512,21 @@ def _installations(
             source = source.where(column == value)
     sub = source.subquery()
     page = _page(db, sub, [], sub.c.last_seen_at, "-seen", q.count, q.cursor, q.limit)
-    # Without any authenticated load in this account there is no producer to
-    # ask, so an empty ``direct`` means unavailable, not "not loaded".
-    producer = db.scalar(select(link.id).where(link.account_id == account).limit(1))
+    if not page.get("items"):
+        return page
+    # A hidden agent's activity must not change the evidence a reader sees.
+    producer = db.scalar(
+        select(link.id)
+        .where(
+            link.account_id == account,
+            link.agent_id == q.agent_id
+            if q.agent_id
+            else link.agent_id.in_(
+                select(models.ManagedAgent.id).where(_agent_scope(db, actor))
+            ),
+        )
+        .limit(1)
+    )
     for row in page.get("items", []):
         row["load_evidence"] = (
             "linked"

@@ -178,9 +178,70 @@ describe('Member Home', () => {
     expect(root.textContent).to.contain('Your own sign-in');
   });
 
+  it('settles an expired attempt with a single targeted passive Home read', async () => {
+    localStorage.setItem('accessToken', 'inert');
+    const pending = step('sign_in:b', 'todo', 'Support');
+    Object.assign(pending.facts, {
+      server_id: 'b',
+      auth_type: 'oauth',
+      member_connection_state: 'connecting',
+    });
+    const fetch = window.fetch as sinon.SinonStub;
+    const target = fetch
+      .withArgs('/api/v1/upstream-connections?server_id=b')
+      .callsFake(async () =>
+        Response.json([
+          {
+            server_id: 'b',
+            name: 'Support',
+            auth_type: 'oauth',
+            can_administer: true,
+            state: 'reconnect_required',
+            sign_in_error: 'expired',
+          },
+        ])
+      );
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    try {
+      const view = await fixture<MemberHome>(
+        html`<member-home .plan=${plan([pending])}></member-home>`
+      );
+      const rail = view.shadowRoot!.querySelector('outcome-rail')!;
+      await rail.updateComplete;
+      rail
+        .shadowRoot!.querySelector<HTMLButtonElement>('.step button')!
+        .click();
+      await clock.tickAsync(100);
+      expect(target.callCount).to.equal(0);
+      await clock.tickAsync(30000);
+      const root = view.shadowRoot!.querySelector(
+        'upstream-connections'
+      )!.shadowRoot!;
+      expect(root.textContent).to.include('Request expired');
+      expect(root.textContent).to.include('Retry');
+      await clock.tickAsync(60000);
+      expect(target.callCount).to.equal(1);
+      expect(target.firstCall.args[1].cache).to.equal('no-store');
+      expect(
+        fetch
+          .getCalls()
+          .filter((c) => String(c.args[0]).includes('upstream-connections'))
+      ).to.have.length(1);
+    } finally {
+      clock.restore();
+      localStorage.clear();
+    }
+  });
+
   it('opens only the missing provider without the administrative connection list', async () => {
     const missing = step('sign_in:b', 'todo', 'Support');
-    Object.assign(missing.facts, { server_id: 'b', auth_type: 'bearer' });
+    Object.assign(missing.facts, {
+      server_id: 'b',
+      auth_type: 'bearer',
+      member_connection_state: 'reconnect_required',
+    });
     const body = plan([step('sign_in:a', 'done', 'Billing'), missing]);
     const view = await fixture<MemberHome>(
       html`<member-home .plan=${body}></member-home>`
@@ -192,6 +253,7 @@ describe('Member Home', () => {
     const provider = view.shadowRoot!.querySelector('upstream-connections')!;
     expect(provider.personal?.server_id).to.equal('b');
     expect(provider.personal?.name).to.equal('Support');
+    expect(provider.shadowRoot?.textContent).to.contain('Needs sign-in');
     expect(
       (window.fetch as sinon.SinonStub)
         .getCalls()

@@ -216,6 +216,7 @@ export class RunRepair extends LitElement {
   @property() failureCategory = '';
   @property({ type: Boolean }) open = false;
   @property({ type: Boolean }) canEditFlows = false;
+  @property({ type: Boolean }) canViewCost = false;
   /** Reconnect link that returns here with ?step=repair. */
   @property() signinHref = '';
   @property() trackerReturn = '';
@@ -782,13 +783,17 @@ export class RunRepair extends LitElement {
                 <dd><code>${plan.target.head}</code></dd>`
             : nothing
         }
-        <dt>Cost</dt>
-        <dd>
-          ${cost}
-          <span class="meta"
-            >${plan.cost_basis.replace(/^Estimate unavailable: (.)/, (_, letter: string) => letter.toUpperCase())}</span
-          >
-        </dd>
+        ${
+          this.canViewCost
+            ? html`<dt>Cost</dt>
+                <dd>
+                  ${cost}
+                  <span class="meta"
+                    >${plan.cost_basis.replace(/^Estimate unavailable: (.)/, (_, letter: string) => letter.toUpperCase())}</span
+                  >
+                </dd>`
+            : nothing
+        }
       </dl>
       ${plan.samples?.length ? html`<what-this-allows review .samples=${plan.samples} .allowCustom=${false} subjectName="PR reviewer"></what-this-allows>` : nothing}
       ${plan.effects.map((effect) => html`<p class="meta">${effect}</p>`)}

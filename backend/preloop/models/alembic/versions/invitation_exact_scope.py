@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270219_invitation_exact_scope"
-down_revision = "20270218_console_merge"
+down_revision = "20270219_reader_revisions"
 branch_labels = None
 depends_on = None
 

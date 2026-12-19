@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "extension_receipt"
-down_revision = "extension_decision_revision"
+down_revision = "action_plan"
 branch_labels = None
 depends_on = None
 
@@ -55,6 +55,11 @@ def upgrade() -> None:
     )
     op.create_index("ix_extension_receipt_id", "extension_receipt", ["id"])
     op.create_index(
+        "ix_extension_receipt_history",
+        "extension_receipt",
+        ["account_id", "agent_kind", "observed_at", "id"],
+    )
+    op.create_index(
         "ix_extension_receipt_device",
         "extension_receipt",
         [
@@ -65,8 +70,18 @@ def upgrade() -> None:
             "id",
         ],
     )
+    op.add_column(
+        "extension_policy_delivery",
+        sa.Column(
+            "receipt_id",
+            sa.Uuid(),
+            sa.ForeignKey("extension_receipt.id", ondelete="SET NULL"),
+            nullable=True,
+        ),
+    )
 
 
 def downgrade() -> None:
     """Drop the receipts. The latest-delivery snapshot remains."""
+    op.drop_column("extension_policy_delivery", "receipt_id")
     op.drop_table("extension_receipt")

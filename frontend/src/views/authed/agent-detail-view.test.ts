@@ -135,6 +135,7 @@ describe('AgentDetailView', () => {
                   total_tokens: 420,
                 },
                 estimated_cost: 0.57,
+                unpriced_request_count: 0,
               },
             ],
             activity_by_server: [
@@ -860,13 +861,23 @@ describe('AgentDetailView', () => {
             );
             await element.updateComplete;
             const root = element.shadowRoot!;
-            const selected = root.querySelector(`sl-tab[panel="${tab}"]`);
-            expect(selected?.hasAttribute('active')).to.equal(true);
+            if (frame) {
+              const active = root.querySelector(
+                '[role="tab"][aria-selected="true"]'
+              );
+              expect(active?.getAttribute('data-tab')).to.equal(
+                tab === 'tools' ? 'rules' : 'access'
+              );
+            } else {
+              const selected = root.querySelector(`sl-tab[panel="${tab}"]`);
+              expect(selected?.hasAttribute('active')).to.equal(true);
+            }
             const connections = root.querySelectorAll<UpstreamConnections>(
               'upstream-connections'
             );
             expect(connections.length).to.equal(1);
             expect(connections[0].principalId).to.equal('agent-1');
+            expect(connections[0].focusServer).to.equal('records');
             expect(!!connections[0].closest('[data-credentials-tab]')).to.equal(
               tab === 'credentials'
             );
@@ -1314,10 +1325,15 @@ describe('AgentDetailView', () => {
     const el = await fixture<any>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
     );
-    await waitUntil(() => el.agent, 'agent loaded');
+    await waitUntil(
+      () =>
+        el.aggregate && !el.spendLoading && el.classicPermission('view_cost'),
+      'authorized spend loaded'
+    );
     el.aggregate = {
       ...el.aggregate,
       estimated_cost: 0.16,
+      unpriced_requests: 0,
       subscription_usage: {
         request_count: 3,
         prompt_tokens: 3000,
@@ -1340,6 +1356,15 @@ describe('AgentDetailView', () => {
       'Without subscriptions: $1.91 (estimate)'
     );
     expect(line.getAttribute('title')).to.contain('Estimate, not a bill');
+    for (const unpriced_requests of [1, null]) {
+      el.aggregate = { ...el.aggregate, unpriced_requests };
+      await el.updateComplete;
+      expect(
+        el.shadowRoot.querySelector(
+          '[data-testid="agent-without-subscriptions"]'
+        )
+      ).to.be.null;
+    }
   });
 
   it('says unpriced or a lower bound instead of a false zero', async () => {
@@ -2254,7 +2279,7 @@ describe('AgentDetailView', () => {
       await element['loadUsageByModel'](true);
       gatewayCall(element, 7);
       await element.updateComplete;
-      expect(element.shadowRoot!.textContent).to.contain('Withheld');
+      expect(element['spendWithheld']).to.equal(true);
       expect(element['aggregate']).to.equal(null);
       expect(element['usageByModel']).to.be.empty;
       expect(element['agent']?.estimated_cost).to.equal(null);
@@ -2304,8 +2329,8 @@ describe('AgentDetailView', () => {
 
       for (const [amount, coverage, price, expected, estimate] of [
         [null, 1, 1, 'Unpriced', null],
-        [null, null, 0, 'Unchecked', null],
-        [0, null, 0, 'Unchecked', null],
+        [null, null, 0, 'Unpriced', null],
+        [0, null, 0, 'Unpriced', null],
         [0.25, null, 1, '≥ $1.25', null],
         [0.25, 1, 1, '≥ $1.25', null],
         [0, 0, 0, '$0.00', '$2.00'],
@@ -2350,13 +2375,47 @@ describe('AgentDetailView', () => {
       const text = () =>
         element.shadowRoot!.querySelector('.stat-card')!.textContent!;
       for (const [properties, expected] of [
-        [{ estimated_cost: null, unpriced_request_count: 0 }, '—'],
+        [
+          {
+            estimated_cost: 0,
+            unpriced_request_count: 0,
+            subscription_request_count: 0,
+          },
+          '$0.00',
+        ],
+        [
+          {
+            estimated_cost: 0,
+            unpriced_request_count: 1,
+            subscription_request_count: 0,
+          },
+          'Unpriced',
+        ],
+        [
+          { estimated_cost: 0, subscription_request_count: null },
+          'Spend unknown',
+        ],
+        [
+          {
+            estimated_cost: 0.25,
+            unpriced_request_count: 1,
+            subscription_request_count: 0,
+          },
+          '≥ $0.25',
+        ],
+        [{ estimated_cost: null, unpriced_request_count: 0 }, 'Spend unknown'],
         [{ estimated_cost: null, unpriced_request_count: 1 }, 'Unpriced'],
-        [{ estimated_cost: 0 }, '$0.00'],
+        [
+          { estimated_cost: 0, unpriced_request_count: undefined },
+          'Spend unknown',
+        ],
         [{ estimated_cost: 0, unpriced_request_count: 0 }, '$0.00'],
         [{ estimated_cost: 0, unpriced_request_count: 1 }, 'Unpriced'],
-        [{ estimated_cost: 0, unpriced_request_count: null }, 'Unchecked'],
-        [{ estimated_cost: 0, subscription_request_count: null }, 'Unchecked'],
+        [{ estimated_cost: 0, unpriced_request_count: null }, 'Spend unknown'],
+        [
+          { estimated_cost: 0, subscription_request_count: null },
+          'Spend unknown',
+        ],
         [{ estimated_cost: 0.25, unpriced_request_count: null }, '≥ $0.25'],
         [{ estimated_cost: 0.25, unpriced_request_count: 1 }, '≥ $0.25'],
       ] as const) {
@@ -2421,8 +2480,8 @@ describe('AgentDetailView', () => {
         [0, 0, false, '$0.00'],
         [0.25, 1, false, '≥ $0.25'],
         [0, 2, false, 'Unpriced'],
-        [0, null, false, 'Unchecked'],
-        [7, 0, true, 'Withheld'],
+        [0, null, false, 'Unpriced'],
+        [7, 0, true, '—'],
       ];
       for (const [cost, count, denied, expected] of cases) {
         amount = cost;
@@ -2839,7 +2898,7 @@ describe('AgentDetailView', () => {
         expect(element['usageByModel']).to.be.empty;
         expect(
           element.shadowRoot!.querySelector('.strip-value')!.textContent
-        ).to.contain('Withheld');
+        ).to.contain('—');
       });
     }
 
@@ -3139,7 +3198,11 @@ describe('AgentDetailView', () => {
           // The classic page reads spend for a profile with view_cost.
           if (url === '/api/v1/auth/users/me')
             return new Response(
-              JSON.stringify({ id: 'user-1', permissions: ['view_cost'] })
+              JSON.stringify({
+                id: 'user-1',
+                account_id: 'one',
+                permissions: ['view_agents', 'view_cost'],
+              })
             );
           if (url.includes('include=usage_by_model')) await gate;
           return defaultFetch(input, init);
@@ -4587,7 +4650,10 @@ describe('AgentDetailView', () => {
         });
         const route = (tab: string) => ({
           params: { agentId: 'agent-1' },
-          search: '?tab=' + tab,
+          search:
+            '?tab=' +
+            tab +
+            (['tools', 'credentials'].includes(tab) ? '&assign=reports' : ''),
         });
         try {
           const el = document.createElement(
@@ -4607,6 +4673,10 @@ describe('AgentDetailView', () => {
             await el.updateComplete;
             await waitUntil(() => panels().length === 1);
             expect(panels()[0]).to.have.property('principalId', 'agent-1');
+            expect(panels()[0]).to.have.property(
+              'focusServer',
+              ['tools', 'credentials'].includes(tab) ? 'reports' : ''
+            );
             expect(root.querySelector('agent-credentials-card')).to.equal(card);
           }
           if (enabled) {
@@ -4720,7 +4790,8 @@ describe('AgentDetailView', () => {
             if (profile === 'fail') return new Response('{}', { status: 500 });
             return new Response(
               JSON.stringify({
-                id: 'user-1',
+                id: 'one',
+                account_id: 'one',
                 username: 'reader',
                 email: 'reader@example.com',
                 permissions: profile,

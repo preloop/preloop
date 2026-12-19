@@ -536,6 +536,7 @@ class FlowExecution(Base):
     # Parked execution this run continued after approval or child completion.
     park_resume_of: Mapped[Optional[str]] = query_expression()
     repair_stop_reason: Mapped[Optional[str]] = query_expression()
+    retry_kind: Mapped[Optional[str]] = query_expression()
 
     # Flow pre-check facts for list rows (#2541), projected out of
     # trigger_event_details.payload.precheck so the list never loads the

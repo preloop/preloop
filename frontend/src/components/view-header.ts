@@ -1,3 +1,4 @@
+import { isNewConsole } from '../utils/console-preferences';
 import { pressConsoleLink } from '../console-transition';
 import type { ConsolePage } from './console-page';
 import type { ConsoleShell } from '../views/authed/console-shell';
@@ -34,18 +35,11 @@ export class ViewHeader extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     trackInputModality();
+    this.toggleAttribute('modern', isNewConsole());
     // Only the routed view participates. An embedded view may also use a
     // header, but it does not own the page title or the section links.
-    const root = this.getRootNode();
-    let shell = root instanceof ShadowRoot ? root.host.parentElement : null;
-    // Directory pages delegate their routed surface to a single collection.
-    if (this.hasAttribute('directory') && root instanceof ShadowRoot) {
-      const parent = root.host.getRootNode();
-      shell =
-        root.host.closest('console-shell') ??
-        (parent instanceof ShadowRoot ? parent.host.parentElement : null);
-    }
-    if (shell?.localName === 'console-shell') {
+    const shell = this.routedShell();
+    if (shell) {
       this.shell = shell as ConsoleShell;
       this.shell.addEventListener('console-page-changed', this.readPage);
       this.readPage();
@@ -66,6 +60,13 @@ export class ViewHeader extends LitElement {
       if (isShell(el.parentElement)) return el.parentElement;
     }
     const root = this.getRootNode();
+    if (root instanceof ShadowRoot && this.hasAttribute('directory')) {
+      const parent = root.host.getRootNode();
+      const shell =
+        root.host.closest('console-shell') ??
+        (parent instanceof ShadowRoot ? parent.host.parentElement : null);
+      if (isShell(shell)) return shell;
+    }
     const host = root instanceof ShadowRoot ? root.host.parentElement : null;
     return isShell(host) ? host : null;
   }
@@ -242,36 +243,36 @@ export class ViewHeader extends LitElement {
         }
         /* One reading order on every phone page: title, the sentence, then
            the action row, then the page tabs. */
-        .main-column {
+        :host([modern]) .main-column {
           display: flex;
           flex-direction: column;
         }
-        .main-column .header {
+        :host([modern]) .main-column .header {
           display: contents;
         }
-        .main-column h1 {
+        :host([modern]) .main-column h1 {
           order: 1;
         }
-        .description,
-        ::slotted([slot='description']) {
+        :host([modern]) .description,
+        :host([modern]) ::slotted([slot='description']) {
           order: 2;
         }
-        ::slotted([slot='main-column']) {
+        :host([modern]) ::slotted([slot='main-column']) {
           order: 3;
           margin-top: var(--sl-spacing-small);
         }
         /* A lone action keeps its natural width, like a row of actions. */
-        ::slotted(sl-button[slot='main-column']),
-        ::slotted(button[slot='main-column']),
-        ::slotted(a[slot='main-column']) {
+        :host([modern]) ::slotted(sl-button[slot='main-column']),
+        :host([modern]) ::slotted(button[slot='main-column']),
+        :host([modern]) ::slotted(a[slot='main-column']) {
           width: auto;
           align-self: flex-start;
         }
-        ::slotted([slot='meta']) {
+        :host([modern]) ::slotted([slot='meta']) {
           order: 4;
         }
-        .main-column > nav,
-        .main-column > :not(.header, .description, slot) {
+        :host([modern]) .main-column > nav,
+        :host([modern]) .main-column > :not(.header, .description, slot) {
           order: 5;
         }
       }

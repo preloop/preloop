@@ -240,7 +240,9 @@ def test_invitation_keeps_owner_until_accepted_once(
     assert [h["action"] for h in moved[0].history][-2:] == ["invited", "accepted"]
 
 
+@pytest.mark.parametrize("status", ["pending", "expired", "cancelled"])
 def test_expired_or_cancelled_invitation_is_refused(
+    status: str,
     client: TestClient,
     db_session: Session,
     test_user: models.User,
@@ -252,7 +254,7 @@ def test_expired_or_cancelled_invitation_is_refused(
         email="late@example.com",
         invited_by=test_user.id,
         token=uuid4().hex,
-        status="expired",
+        status=status,
         expires_at=datetime.now(UTC) - timedelta(days=1),
     )
     db_session.add(invite)

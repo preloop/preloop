@@ -297,15 +297,6 @@ export const evidenceStyles = [
       padding-block: var(--sl-spacing-small);
       border-top: 1px solid var(--console-hairline);
     }
-    .row {
-      padding: var(--sl-spacing-small) var(--sl-spacing-medium);
-      overflow-wrap: anywhere;
-    }
-    .row a {
-      min-height: var(--target);
-      display: inline-flex;
-      align-items: center;
-    }
     .alert {
       color: var(--sl-color-danger-700);
     }
@@ -567,7 +558,9 @@ export class ExtensionReports extends LitElement {
           name: r.id,
           href: '',
           facts: [],
-          content: html`<div class="row">${evidenceRow(r, this.session)}</div>`,
+          content: html`<div class="extension-report">
+            ${evidenceRow(r, this.session)}
+          </div>`,
         }),
         () => {},
         'No matching reports.',

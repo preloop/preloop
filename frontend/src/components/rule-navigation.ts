@@ -75,7 +75,7 @@ export function rulesMore(
         >Model rules and server coverage</sl-menu-item
       >
       ${can('manage_tools') ? html`<sl-menu-item value="/console/rules/edit?editor=advanced">Advanced conditions and past calls</sl-menu-item>` : nothing}
-      ${can('manage_agents') ? html`<sl-menu-item value="/console/agents/extensions">New extensions need approval</sl-menu-item>` : nothing}
+      ${can('manage_agents') ? html`<sl-menu-item value="/console/rules?discovery=1">New extensions need approval</sl-menu-item>` : nothing}
       ${builtin ? html`<sl-menu-item value="/console/rules/edit?builtin=preloop_agent">Preloop agent · Built-in rule</sl-menu-item>` : nothing}
     </sl-menu></sl-dropdown
   >`;

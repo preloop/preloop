@@ -168,7 +168,9 @@ const TREE: readonly EntrySpec[] = [
         href: '/console/people/access',
         // The grants list is served to people who may manage users.
         allowed: (a) =>
-          a.capability('account_hierarchy') && a.can(['manage_users']),
+          (a.feature('user_management') &&
+            a.can(['manage_account', 'view_users'])) ||
+          (a.capability('account_hierarchy') && a.can(['manage_users'])),
       },
     ],
   },
@@ -494,7 +496,7 @@ const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
     'agents',
   ],
   [
-    /^\/console\/settings\/(users|roles|teams|invitations|access-grants)(\/|$)/,
+    /^\/console\/settings\/(users|teams|invitations|access-grants|roles)(\/|$)/,
     'people',
   ],
   [/^\/console\/settings\/(device-fleet|compliance\/devices)(\/|$)/, 'devices'],

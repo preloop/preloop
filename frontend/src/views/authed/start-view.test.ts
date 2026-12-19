@@ -148,6 +148,30 @@ describe('Start: What should Preloop do first?', () => {
     );
   });
 
+  for (const [owner, landing] of [
+    [true, 'start'],
+    [false, 'start'],
+    [true, 'briefing'],
+  ] as const) {
+    it(`limits the first-run invitation hint to the owner (${owner}, ${landing})`, async () => {
+      read = outcomes({ landing });
+      fetchStub
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .resolves(
+          json({ is_account_owner: owner, email: 'owner@example.com' })
+        );
+      const view = await mount();
+      if (owner && landing === 'start')
+        await waitUntil(() =>
+          root(view).textContent!.includes('owner@example.com')
+        );
+      else
+        expect(root(view).textContent).not.to.include(
+          'Waiting for an invitation'
+        );
+    });
+  }
+
   it('keeps Continue disabled until a choice and toggles several', async () => {
     const view = await mount();
     expect(continueButton(view)!.disabled).to.be.true;

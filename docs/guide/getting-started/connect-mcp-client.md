@@ -11,17 +11,29 @@ and audit trail.
 In the New UI, open **Tools → More → Connection setup**. In Classic, choose
 **Tools → Set up MCP**. Both open `/console/tools?setup=mcp`.
 
-1. Choose a service. If it uses individual sign-in, choose **Manage my provider sign-in**. A successful discovery sign-in lets the account list tools. You still need your own provider authorization.
+1. Choose a service. If it uses individual sign-in, choose **Sign in** or **Reconnect**. Choose **Manage my provider sign-in** to review an existing connection. A successful discovery sign-in lets the account list tools. You still need your own provider authorization.
 2. Check **Limit tool access**. Administrators can use **Open Tool sets** to create an enabled set of individual tools from this service. In New, choose **Continue connection setup** to return. In Classic, return to the guide on the same page and choose **Refresh setup status**. Select the saved set for this client.
 3. Choose your client app and copy its configuration. All your direct and team limits still apply. Use the URL shown in setup if it differs from the account URL below.
 4. Sign in from the app and list tools. Choose **Check client activity** to see whether Preloop received an authenticated request. Authorization alone does not verify use. Check the client result and audit log for the outcome of a call.
 
 ## Sign in to Preloop
 
+In the New UI, open **Agents → Connections → Connect an agent**. Choose
+**My Preloop sign-in**, the app and an available tool set or your current
+inherited access. Confirm the provider accounts, review the endpoint and
+follow the client instructions. The same dialog is available from Home and
+Find. If you manage your own agents, **Existing agent key** lets you reuse
+an active binding. Supply the key separately in your app.
+
 For client instructions alone, open **Tools → More → Connect an agent** in
-New or **Tools → Connect an agent** in Classic. Choose your client and use
-**MCP tools only, without the Preloop CLI**. Replace `https://preloop.example.com` in the
-examples with the origin of your Preloop instance.
+New or **Tools → Connect an agent** in Classic. Choose your client and follow
+**MCP tools only, without the Preloop CLI**. To register a separate identity,
+see [Connect a custom agent](../tools/framework-agent.md).
+
+Use the full URL shown for your instance in place of
+`https://preloop.example.com/mcp/v1` in the examples. Keep any tool set
+path and optional [discovery suffix](../tools/external-mcp.md#discovery-mode-for-agents).
+Activity confirms a request reached Preloop. Check the result in your client.
 
 Preloop attributes tool calls to the MCP client and the Preloop user who signs
 in. Setup uses no Preloop API key or client secret. Your client manages the OAuth

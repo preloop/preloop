@@ -134,14 +134,9 @@ def test_completion_event_is_durable_while_capture_is_pending() -> None:
         startup_receipt={"_completion": {"capture_state": "pending"}},
         result=None,
     )
-    with (
-        patch(
-            "preloop.services.event_webhooks.emitters.can_emit_completion",
-            return_value=True,
-        ),
-        patch("preloop.services.event_webhooks.emitters.outbox.enqueue_event") as queue,
-    ):
-        flow = SimpleNamespace(id=uuid4(), account_id=uuid4())
+    with patch(
+        "preloop.services.event_webhooks.emitters.outbox.enqueue_event"
+    ) as queue:
         emit_flow_execution_finished(MagicMock(), execution, flow, status="FAILED")
         queue.assert_called_once()
 

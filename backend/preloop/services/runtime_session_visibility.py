@@ -10,9 +10,61 @@ from preloop.models import models
 from preloop.models.crud.gateway_usage_search_document import without_model_charges
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.schemas.gateway_usage import AccountRuntimeSessionListResponse
-from preloop.services.execution_event_cost import without_result_cost
-from preloop.services.execution_visibility import can_view_execution_cost
+from preloop.services.agent_visibility import agent_fact_allowed
+from preloop.services.execution_visibility import (
+    _BUDGET_AMOUNTS,
+    _ENVELOPES,
+    _RESULT_METERING,
+    _TOKEN_FIELDS,
+)
 from preloop.utils.permissions import ensure_permission_in_oss
+
+
+def can_view_session_cost(db: Session, user: models.User) -> bool:
+    """Check price access separately from the grant to read session activity."""
+    return agent_fact_allowed(db, user, "view_cost")
+
+
+# Session readers keep authorized token counts. Execution readers also remove
+# the counters, so their full result projection cannot be applied here.
+_USAGE = {
+    "usage",
+    "usage_details",
+    "usage_metadata",
+    "usageMetadata",
+    "token_usage",
+    "resume_totals",
+    "provider_usage",
+}
+_AMOUNTS = (
+    _RESULT_METERING
+    - _TOKEN_FIELDS
+    - _USAGE
+    - {"preloop.ai/tokens", "token_metadata", "usage_warnings", "premium_requests"}
+) | {"unpriced_tokens"}
+_FIELDS = _ENVELOPES | _USAGE | {"budget", "response_payload"}
+
+
+def _without_charges(value: Any, field: str = "") -> Any:
+    """Traverse known provider envelopes, leaving captured application data intact."""
+    if isinstance(value, list):
+        return [_without_charges(item, field) for item in value]
+    if not isinstance(value, dict):
+        return value
+    metered = field in _USAGE and not _TOKEN_FIELDS.isdisjoint(value)
+    public = {}
+    for key, item in value.items():
+        if key in _AMOUNTS or (metered and key.endswith("_usd")):
+            continue
+        if field in {"budget", "execution_limits"} and key in _BUDGET_AMOUNTS:
+            continue
+        if key in _FIELDS:
+            public[key] = _without_charges(item, key)
+        elif metered and key.endswith("_tokens_details"):
+            public[key] = _without_charges(item, "usage")
+        else:
+            public[key] = item
+    return public
 
 
 def private_session_response(response: Response) -> None:
@@ -29,7 +81,7 @@ def require_session_reader(db: Session, user: models.User, response: Response) -
     """
     ensure_permission_in_oss(db, user, "view_runtime_sessions")
     private_session_response(response)
-    return can_view_execution_cost(db, user)
+    return can_view_session_cost(db, user)
 
 
 def can_search_session_content(db: Session, user: models.User) -> bool:
@@ -54,6 +106,7 @@ def project_session_list(
 ) -> AccountRuntimeSessionListResponse:
     """Project after scope, family hydration and optimization enrichment."""
     projected = page.model_copy()
+    projected.cost_withheld = not can_view_cost
     projected.items = [
         item.with_cost_visibility(can_view_cost=can_view_cost) for item in page.items
     ]
@@ -66,7 +119,7 @@ def project_session_list(
 
 def _visible_metering(metadata: dict[str, Any]) -> dict[str, Any]:
     """Retain operational flags and provenance without rates or prior charges."""
-    public: dict[str, Any] = without_model_charges(without_result_cost(metadata))
+    public: dict[str, Any] = without_model_charges(_without_charges(metadata))
     public.pop("previous_estimated_cost", None)
     lookup = metadata.get("provider_cost_lookup")
     if isinstance(lookup, dict):
@@ -141,6 +194,6 @@ def gateway_metadata(
     ):
         value = metadata.get(field)
         if isinstance(value, dict):
-            visible = without_result_cost({"usage": value})["usage"]
+            visible = _without_charges({"usage": value})["usage"]
             public[field] = without_model_charges(visible)
     return public

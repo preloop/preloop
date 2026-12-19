@@ -7,6 +7,7 @@ import {
   getUserProfile,
   getAccountDetails,
   shareBootAccount,
+  recoverNativeReview,
   signOut,
   isSameOriginPath,
   invalidateApiCaches,
@@ -509,12 +510,18 @@ describe('api', () => {
         method: 'POST',
         isCurrent: () => true,
         retryAuth: false,
+        verifySession: async () => true,
         passive: false,
       });
       expect(result.status).to.equal(401);
       expect(fetchStub.callCount).to.equal(1);
       const init = fetchStub.firstCall.args[1];
-      for (const key of ['passive', 'retryAuth', 'isCurrent']) {
+      for (const key of [
+        'passive',
+        'retryAuth',
+        'isCurrent',
+        'verifySession',
+      ]) {
         expect(init).not.to.have.property(key);
       }
     });
@@ -567,11 +574,47 @@ describe('api', () => {
       'account',
       'principal',
       'opaque',
+      'revoked',
+      'late',
+      'same',
+    ]) {
+      it(`rechecks a concurrent renewal before replay: ${change}`, async () => {
+        localStorage.setItem('accessToken', token('one', 'first', 1));
+        const next =
+          change === 'opaque'
+            ? 'unknown'
+            : token(
+                change === 'principal' ? 'two' : 'one',
+                change === 'account' ? 'second' : 'first',
+                2
+              );
+        fetchStub.onFirstCall().callsFake(async () => {
+          localStorage.setItem('accessToken', next);
+          return Response.json({}, { status: 401 });
+        });
+        fetchStub.onSecondCall().resolves(Response.json({}));
+        const verifySession = sinon.spy(async () => {
+          if (change === 'late') localStorage.clear();
+          return change !== 'revoked';
+        });
+        const response = await fetchWithAuth('/api/v1/test', { verifySession });
+        expect(response.status).to.equal(change === 'same' ? 200 : 401);
+        expect(fetchStub.callCount).to.equal(change === 'same' ? 2 : 1);
+        expect(verifySession.calledOnce).to.equal(
+          ['same', 'revoked', 'late'].includes(change)
+        );
+      });
+    }
+
+    for (const change of [
+      'account',
+      'principal',
+      'opaque',
       'clear',
       'guarded',
       'same',
     ]) {
-      it(`rechecks a concurrent renewal before replay: ${change}`, async () => {
+      it(`checks a write before replay: ${change}`, async () => {
         localStorage.setItem('accessToken', token('one', 'first', 1));
         const next =
           change === 'opaque'
@@ -622,15 +665,17 @@ describe('api', () => {
           refresh_token: 'renewed',
         })
       );
-      fetchStub.onThirdCall().resolves(Response.json({}));
       const reset = sinon.spy();
       const off = onApiCachesInvalidated(reset);
+      const verifySession = sinon.spy(async () => true);
       try {
         const response = await fetchWithAuth('/api/v1/test', {
           method: 'PUT',
+          verifySession,
         });
         expect(response.status).to.equal(401);
         expect(fetchStub.callCount).to.equal(2);
+        expect(verifySession.called).to.be.false;
         expect(reset.callCount).to.equal(1);
         expect(reset.firstCall.args[0]).to.be.undefined;
       } finally {

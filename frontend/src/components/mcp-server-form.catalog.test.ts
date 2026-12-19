@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 
 import './mcp-server-form';
+import './connect-server';
 import { normalizeToolPrefix, type MCPServerForm } from './mcp-server-form';
 import { pendingRuleSuggestions } from '../utils/pending-rule-suggestions';
 
@@ -126,7 +127,7 @@ describe('MCPServerForm catalog', () => {
     it(`warns before switching from ${mode} and supports cancellation and apply`, async () => {
       const el = await fixture<MCPServerForm>(
         html`<mcp-server-form
-          .canManageConnections=${true}
+          .canManageDiscovery=${true}
           .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: mode }}
         ></mcp-server-form>`
       );
@@ -169,13 +170,78 @@ describe('MCPServerForm catalog', () => {
     });
   }
 
+  for (const changed of [true, false]) {
+    it(
+      'checks caller identities again before a guided save, changed=' + changed,
+      async () => {
+        const el = await fixture<MCPServerForm>(
+          html`<connect-server
+            .canManageDiscovery=${true}
+            .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
+          ></connect-server>`
+        );
+        const reviewed = sinon.stub().resolves();
+        Object.assign(el, {
+          connectionMode: 'per_member',
+          bearerToken: 'synthetic',
+          saveReviewed: reviewed,
+        });
+        const roster = fetchStub.withArgs(
+          '/api/v1/upstream-connections/reports/mode-change'
+        );
+        const caller = { kind: 'agent', name: 'Runner', state: 'disconnected' };
+        const impact = {
+          review: 'a'.repeat(64),
+          grants: 0,
+          assignments: 0,
+          pending: 0,
+        };
+        roster.onFirstCall().resolves(
+          Response.json({
+            ...impact,
+            callers: [
+              { ...caller, principal_id: 'one' },
+              { ...caller, principal_id: 'two' },
+            ],
+          })
+        );
+        roster.onSecondCall().resolves(
+          Response.json({
+            ...impact,
+            callers: [
+              { ...caller, principal_id: 'two' },
+              { ...caller, principal_id: changed ? 'other' : 'one' },
+            ],
+          })
+        );
+        const save = el.handleSave();
+        await waitUntil(
+          () =>
+            !!document
+              .querySelector('confirm-dialog')
+              ?.shadowRoot?.querySelector('sl-dialog[open]')
+        );
+        document
+          .querySelector('confirm-dialog')!
+          .shadowRoot!.querySelector<HTMLElement>(
+            '[data-testid=confirm-dialog-confirm]'
+          )!
+          .click();
+        await save;
+        expect(roster.callCount).to.equal(2);
+        expect(reviewed.callCount).to.equal(changed ? 0 : 1);
+        expect(requests.some((r) => r.method === 'PUT')).to.be.false;
+      }
+    );
+  }
+
   it('keeps the existing mode when the caller list cannot load', async () => {
     fetchStub
       .withArgs('/api/v1/upstream-connections/reports/mode-change')
       .resolves(new Response(null, { status: 503 }));
     const el = await fixture<MCPServerForm>(
       html`<mcp-server-form
-        .canManageConnections=${true}
+        .canManageDiscovery=${true}
         .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
       ></mcp-server-form>`
     );
@@ -191,7 +257,7 @@ describe('MCPServerForm catalog', () => {
   it('refuses a confirmed mode switch if management was withdrawn during review', async () => {
     const el = await fixture<MCPServerForm>(
       html`<mcp-server-form
-        .canManageConnections=${true}
+        .canManageDiscovery=${true}
         .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
       ></mcp-server-form>`
     );
@@ -205,7 +271,7 @@ describe('MCPServerForm catalog', () => {
           '[data-testid=confirm-dialog-confirm]'
         );
     await waitUntil(() => !!confirm());
-    el.canManageConnections = false;
+    el.canManageDiscovery = false;
     confirm()!.click();
     await save;
     expect(requests.some((r) => r.method !== 'GET')).to.be.false;
@@ -248,7 +314,7 @@ describe('MCPServerForm catalog', () => {
 
   it('does not offer per-member discovery to a server creator without account management', async () => {
     const el = await form();
-    el.canManageConnections = false;
+    el.canManageDiscovery = false;
     pick(el, 'custom');
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('sl-option[value="per_member"]')).to.be
@@ -258,7 +324,7 @@ describe('MCPServerForm catalog', () => {
 
   it('shows and saves the agent key header only for per-member OAuth', async () => {
     const el = await form();
-    el.canManageConnections = true;
+    el.canManageDiscovery = true;
     pick(el, 'stripe');
     await el.updateComplete;
     const header = () =>
@@ -629,7 +695,7 @@ describe('MCPServerForm catalog', () => {
   async function edit(overrides: object = {}): Promise<MCPServerForm> {
     return fixture<MCPServerForm>(
       html`<mcp-server-form
-        .canManageConnections=${true}
+        .canManageDiscovery=${true}
         .server=${{ ...oauthServer, ...overrides }}
       ></mcp-server-form>`
     );
@@ -674,7 +740,7 @@ describe('MCPServerForm catalog', () => {
       .withArgs('/api/v1/mcp-servers/catalog')
       .resolves(Response.json([STRIPE]));
     const el = await form();
-    el.canManageConnections = true;
+    el.canManageDiscovery = true;
     pick(el, 'stripe');
     el['connectionMode'] = 'per_member';
     el['agentKeyHeader'] = 'X-Example';
@@ -841,7 +907,7 @@ describe('MCPServerForm catalog', () => {
       send_instance_id: false,
     });
     const add = await form();
-    add.canManageConnections = true;
+    add.canManageDiscovery = true;
     pick(add, 'stripe');
     add['agentKeyHeader'] = 'X-Changed';
     add['_showCatalog']();
@@ -852,7 +918,7 @@ describe('MCPServerForm catalog', () => {
 
   it('saves the selected tool layout and member connection mode together', async () => {
     const el = await form();
-    el.canManageConnections = true;
+    el.canManageDiscovery = true;
     (el as any).existingServers = [
       { name: TOKEN_SERVER.name, url: TOKEN_SERVER.url },
     ];

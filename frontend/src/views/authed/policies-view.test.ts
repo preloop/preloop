@@ -1,3 +1,4 @@
+import { sendKeys } from '@web/test-runner-commands';
 import {
   startTestSession,
   endTestSession,
@@ -1868,6 +1869,38 @@ describe('PoliciesView', () => {
         'missing return focus'
       );
       expect(dialog.open).to.be.false;
+    });
+
+    it('returns focus to the advanced Rules trigger on Escape', async () => {
+      const initialUrl = location.href;
+      history.replaceState(null, '', '/console/rules?editor=advanced');
+      startTestSession(true);
+      try {
+        fetchStub = createFetchStub();
+        const view = await fixture<PoliciesView>(
+          html`<policies-view></policies-view>`
+        );
+        await waitUntil(() => !view['_loading']);
+        const trigger = view.shadowRoot!.querySelector<
+          HTMLElementTagNameMap['sl-button']
+        >('.coverage-header .actions sl-button[variant=primary]')!;
+        await trigger.updateComplete;
+        trigger.focus();
+        trigger.click();
+        const dialog = view.shadowRoot!.querySelector(
+          'policy-generate-dialog'
+        )!;
+        await waitUntil(
+          () => dialog.shadowRoot!.activeElement?.localName === 'sl-textarea'
+        );
+        await sendKeys({ press: 'Escape' });
+        await waitUntil(
+          () => !dialog.open && view.shadowRoot!.activeElement === trigger
+        );
+      } finally {
+        history.replaceState(null, '', initialUrl);
+        endTestSession();
+      }
     });
 
     it('keeps the most recent export when two opens finish out of order', async () => {

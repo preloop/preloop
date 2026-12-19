@@ -734,6 +734,8 @@ def test_delivery_events(
     assert client.post(url, json=data).status_code == 200
     assert client.post(url, json=data).status_code == 200
     assert client.post(url, json=dict(data, state="removed")).status_code == 409
+    assert client.post(url, json=dict(data, reason="changed")).status_code == 409
+    assert client.post(url, json=dict(data, observed_at=None)).status_code == 422
     older = dict(
         data,
         state="delivered",
@@ -748,6 +750,12 @@ def test_delivery_events(
         and len(proof["history"]) == 2
         and proof["runtime"] is None
     )
+    page = client.get(ROOT + "/extension-policy/claude_code/receipts").json()
+    assert page["total"] == 2
+    assert [row["source"] for row in page["items"]] == ["manual", "manual"]
+    assert [row["current_report"] for row in proof["history"]] == [False, True]
+    assert proof["history"][1]["received_at"] == page["items"][0]["received_at"]
+    assert proof["history"][1]["observed_at"] == page["items"][0]["observed_at"]
     task = dict(reason="failed", recipient_id=str(test_user.id), token=proof["token"])
     first = client.put(path + "/follow-up", json=task).json()
     assert first == client.put(path + "/follow-up", json=task).json()

@@ -68,6 +68,14 @@ describe('Budget periods and delivery', () => {
           failRead = false;
           return json({ detail: 'Read failed' }, 503);
         }
+        if (url.pathname.endsWith('/ai-models/directory')) {
+          const later = url.searchParams.has('cursor');
+          const id = later ? 'second' : 'first';
+          return json({
+            items: [{ id, name: id, alias: id }],
+            next_cursor: later ? null : 'after',
+          });
+        }
         if (url.pathname.endsWith('/budget/page'))
           return json({
             items: [{ ...budget, gaps: budgetGaps }],
@@ -229,6 +237,47 @@ describe('Budget periods and delivery', () => {
       el.shadowRoot!.textContent!.includes('Budget saved and verified.')
     );
     expect(writes.length).to.equal(2);
+  });
+
+  it('pages model aliases and subjects, and cancels an unconfirmed launch', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const launch = new AbortController();
+    el.launchEditor(launch.signal);
+    const button = (name: string) =>
+      Array.from(root.querySelectorAll<HTMLElement>('sl-button')).find(
+        (n) => n.textContent?.trim() === name
+      );
+    await waitUntil(() => button('More models'));
+    button('More models')!.click();
+    await waitUntil(() =>
+      root.querySelector('[aria-label="Model alias"] option[value="second"]')
+    );
+    const scope = root.querySelector<HTMLSelectElement>(
+      'sl-dialog [aria-label="Scope"]'
+    )!;
+    scope.value = 'ai_model';
+    scope.dispatchEvent(new Event('change'));
+    await waitUntil(() => button('Load more'));
+    button('Load more')!.click();
+    await waitUntil(() =>
+      root.querySelector('[aria-label="Model"] option[value="second"]')
+    );
+    const reads = requests.filter((r) =>
+      r.pathname.endsWith('/ai-models/directory')
+    );
+    expect(reads.map((r) => r.searchParams.get('cursor'))).to.deep.equal([
+      null,
+      'after',
+      null,
+      'after',
+    ]);
+    expect(reads.every((r) => r.searchParams.get('limit') === '50')).to.be.true;
+    expect(requests.some((r) => r.pathname.endsWith('/ai-models'))).to.be.false;
+    launch.abort();
+    await el.updateComplete;
+    expect(root.querySelector('sl-dialog[open]')).not.to.exist;
+    expect(writes).to.be.empty;
   });
 
   it('requires explicit warning opt-out and permits zero only when off', async () => {

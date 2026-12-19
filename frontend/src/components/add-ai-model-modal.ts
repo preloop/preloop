@@ -309,6 +309,8 @@ export class AddAIModelModal extends LitElement {
   protected _reviewedModels?: ModelSelection;
   /** When true, register this model for Preloop gateway routing (requires upstream API key). */
   @state() protected _preloopGatewayEnabled = true;
+  /** Null follows the selected model until the user edits the suggestion. */
+  @state() private _gatewayAlias: string | null = null;
 
   /**
    * The gateway needs upstream credentials, but saying so on a form nobody has
@@ -444,6 +446,7 @@ export class AddAIModelModal extends LitElement {
   // ── form helpers ─────────────────────────────────────
 
   protected _populateForm() {
+    this._gatewayAlias = this.model ? gatewayAliasForModel(this.model) : null;
     if (this.model) {
       this._currentModel = {
         ...this.model,
@@ -619,7 +622,8 @@ export class AddAIModelModal extends LitElement {
    *   each needs its own alias or they would all resolve to the same entry.
    */
   protected _buildMetaDataForSubmit(
-    modelIdOverride?: string
+    modelIdOverride?: string,
+    taken = this.takenGatewayAliases
   ): Record<string, unknown> {
     const existing =
       this._isEditing &&
@@ -2009,19 +2013,7 @@ export class AddAIModelModal extends LitElement {
           ${
             this._currentModel.model_kind !== 'llm'
               ? html`STT/TTS models are used directly for server audio fallback.`
-              : this._currentModel.provider_name &&
-                  this._currentModel.model_identifier
-                ? html`Gateway alias
-                    <code
-                      >${String(
-                        this._currentModel.provider_name
-                      ).toLowerCase()}/${
-                        this._currentModel.model_identifier
-                      }</code
-                    >`
-                : // Nothing to say yet on a fresh form: the alias appears
-                  // as soon as the provider and model id are chosen.
-                  ''
+              : ''
           }
           ${
             this._currentModel.model_kind === 'llm' &&

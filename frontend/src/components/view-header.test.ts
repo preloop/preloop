@@ -1,3 +1,8 @@
+import { setViewport } from '@web/test-runner-commands';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 import { html, fixture, expect } from '@open-wc/testing';
 import sinon from 'sinon';
 
@@ -209,35 +214,40 @@ describe('ViewHeader', () => {
     }
   });
 
-  it('reads title, sentence, then the action row on a phone', async () => {
-    const { element, cleanup } = await renderInPhoneFrame<ViewHeader>({
-      moduleUrl: new URL('./view-header.ts', import.meta.url).href,
-      tagName: 'view-header',
-      markup: `
-        <view-header
-          headerText="Runners"
-          description="See who can accept new work."
-        >
-          <button slot="main-column" id="primary">Add runner</button>
-        </view-header>
-      `,
+  for (const modern of [false, true]) {
+    it(`keeps the phone action order for the selected frame (modern: ${modern})`, async () => {
+      await setViewport({ width: PHONE_WIDTH, height: 844 });
+      setNewConsoleForTest(modern);
+      try {
+        const element = await fixture<ViewHeader>(html`
+          <view-header
+            headerText="Runners"
+            description="See who can accept new work."
+          >
+            <button slot="main-column" id="primary">Add runner</button>
+          </view-header>
+        `);
+        const root = element.shadowRoot!;
+        const title = root.querySelector('h1')!.getBoundingClientRect();
+        const sentence = root
+          .querySelector('.description')!
+          .getBoundingClientRect();
+        const action = element
+          .querySelector('#primary')!
+          .getBoundingClientRect();
+        expect(sentence.top).to.be.at.least(title.bottom - 1);
+        if (modern) {
+          expect(action.top).to.be.at.least(sentence.bottom - 1);
+          expect(action.width).to.be.lessThan(PHONE_WIDTH / 2);
+        } else {
+          expect(action.bottom).to.be.at.most(sentence.top + 1);
+        }
+      } finally {
+        resetConsolePreferencesForTest();
+        await setViewport({ width: 1280, height: 800 });
+      }
     });
-    try {
-      await (element as ViewHeader).updateComplete;
-      const root = element.shadowRoot!;
-      const title = root.querySelector('h1')!.getBoundingClientRect();
-      const sentence = root
-        .querySelector('.description')!
-        .getBoundingClientRect();
-      const action = element.querySelector('#primary')!.getBoundingClientRect();
-      expect(sentence.top).to.be.at.least(title.bottom - 1);
-      expect(action.top).to.be.at.least(sentence.bottom - 1);
-      // A lone action keeps its natural width rather than the full row.
-      expect(action.width).to.be.lessThan(PHONE_WIDTH / 2);
-    } finally {
-      cleanup();
-    }
-  });
+  }
 
   it('keeps the actions beside the title on a desktop viewport', async () => {
     const { element, frameWindow, cleanup } =
@@ -336,6 +346,43 @@ describe('ViewHeader', () => {
     const tabs = await pageTabs();
     expect(tabs[0]!.querySelector('.tab-count')!.textContent).to.equal('12');
     expect(tabs[1]!.querySelector('.tab-count')).to.equal(null);
+  });
+
+  it('spaces short section links like long ones on a desktop', async () => {
+    const shell = (await fixture(
+      html`<console-shell
+        ><light-routed-view
+          ><view-header headerText="Plan"></view-header></light-routed-view
+      ></console-shell>`
+    )) as HTMLElement & { pageNavigation?: unknown };
+    shell.pageNavigation = {
+      tabs: [{ label: 'Account', href: '/console/settings/account' }],
+      current: 'Account',
+      sections: [
+        { label: 'Account', href: '/console/settings/account' },
+        { label: 'Plan', href: '/console/settings/account/plan' },
+        {
+          label: 'Subscriptions',
+          href: '/console/settings/account/subscriptions',
+        },
+      ],
+      section: 'Plan',
+    };
+    const header = shell.querySelector('view-header') as ViewHeader;
+    shell.dispatchEvent(new Event('console-page-changed'));
+    await header.updateComplete;
+    const links = [...header.shadowRoot!.querySelectorAll('nav.sections a')];
+    const box = links.map((a) => a.getBoundingClientRect());
+    const text = links.map((a) => {
+      const range = document.createRange();
+      range.selectNodeContents(a);
+      return range.getBoundingClientRect();
+    });
+    // The visible gap between words is the same after "Plan" as after
+    // "Account": no empty target width trails a short label.
+    const after = (i: number) => text[i + 1].left - text[i].right;
+    expect(after(1)).to.be.closeTo(after(0), 1);
+    expect(box.length).to.equal(3);
   });
 
   it('keeps quick presses on a count or a plain tab through the next frame', async () => {

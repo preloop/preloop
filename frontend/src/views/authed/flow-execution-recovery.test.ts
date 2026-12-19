@@ -13,9 +13,14 @@ import {
   setConsoleSession,
 } from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  isNewConsole,
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { FlowExecutionView } from './flow-execution-view';
 
-describe('Classic review recovery', () => {
+describe('Review recovery', () => {
   const child = { id: 'child', flow_id: 'flow' };
   let view: FlowExecutionView;
   let permissions: string[] | null;
@@ -23,7 +28,10 @@ describe('Classic review recovery', () => {
   let account: string;
   let status: string;
   let settled: () => Promise<void>;
+  let checked: () => Promise<void>;
   let eligible: boolean;
+  let pausedRevision: number | null;
+  let owner: boolean;
   let requests: string[];
   let opened: string[];
   let reply: (response: Response) => void;
@@ -38,6 +46,8 @@ describe('Classic review recovery', () => {
     account = 'account';
     status = 'ERROR';
     eligible = true;
+    pausedRevision = null;
+    owner = false;
     requests = [];
     opened = [];
     profileReads = 0;
@@ -45,9 +55,12 @@ describe('Classic review recovery', () => {
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
-      const path = new URL(String(input), location.origin).pathname;
+      const { pathname: path, search } = new URL(
+        String(input),
+        location.origin
+      );
       if (init?.method === 'POST' && path.endsWith('/recover-native-review')) {
-        requests.push(path);
+        requests.push(path + search);
         return new Promise<Response>((resolve) => (reply = resolve));
       }
       if (init?.method && init.method !== 'GET')
@@ -60,6 +73,7 @@ describe('Classic review recovery', () => {
         return Response.json({
           id: member,
           account_id: account,
+          is_account_owner: owner,
           permissions,
         });
       }
@@ -68,6 +82,27 @@ describe('Classic review recovery', () => {
       }
       if (path.endsWith('/flows/flow')) {
         return Response.json({ id: 'flow', name: 'Example flow' });
+      }
+      if (path.includes('/cases/run/')) {
+        return Response.json({
+          kind: 'run',
+          id: path.split('/').pop(),
+          flow_id: 'flow',
+          flow_name: 'Example flow',
+          status,
+          attempts: [],
+          links: [],
+          cost: null,
+          can_retry: true,
+          can_stop: false,
+          publications: [],
+          record: {
+            retention_days: 30,
+            events: [],
+            can_open: false,
+            missing: true,
+          },
+        });
       }
       if (path.endsWith('/tree')) {
         const id = path.split('/').slice(-2)[0];
@@ -88,6 +123,7 @@ describe('Classic review recovery', () => {
           flow_id: 'flow',
           status,
           native_review_recoverable: eligible,
+          paused_project_revision: pausedRevision,
           start_time: '2026-03-01T10:00:00Z',
           end_time: '2026-03-01T10:02:00Z',
           cost_withheld: true,
@@ -100,9 +136,15 @@ describe('Classic review recovery', () => {
     // when an old response should produce no observable change.
     const actions = view as unknown as {
       recoverAppReview(): Promise<void>;
+      openReviewResult(): Promise<void>;
       openRecoveredRun(id: string): void;
     };
     const handler = sinon.spy(actions, 'recoverAppReview');
+    const check = sinon.spy(actions, 'openReviewResult');
+    checked = async () => {
+      await check.lastCall.returnValue;
+      await view.updateComplete;
+    };
     sinon.stub(actions, 'openRecoveredRun').callsFake((id) => opened.push(id));
     settled = async () => {
       await handler.lastCall.returnValue;
@@ -113,6 +155,7 @@ describe('Classic review recovery', () => {
   afterEach(async () => {
     view.remove();
     setConsoleSession(null);
+    resetConsolePreferencesForTest();
     resetConfirmDialogForTests();
     // Toast opens on the next frame and owns its removal on sl-after-hide.
     // Removing it directly leaves its auto-hide timer running into later cases.
@@ -125,7 +168,11 @@ describe('Classic review recovery', () => {
   });
 
   const recover = () =>
-    view.shadowRoot?.querySelector<HTMLElement>('.header-actions > sl-button');
+    view.shadowRoot?.querySelector<HTMLElement>(
+      isNewConsole()
+        ? '[data-testid=recover-review]'
+        : '.header-actions > sl-button'
+    );
   const question = () =>
     document
       .querySelector('confirm-dialog')
@@ -133,7 +180,7 @@ describe('Classic review recovery', () => {
 
   function publish(scope: string): void {
     setConsoleSession({
-      enabled: false,
+      enabled: isNewConsole(),
       permissions,
       cache: new ConsoleReadCache({
         account: 'account',
@@ -188,7 +235,7 @@ describe('Classic review recovery', () => {
   }
 
   async function holdDetail(): Promise<
-    (changes?: Record<string, unknown>) => Promise<void>
+    (changes?: Record<string, unknown> | Response) => Promise<void>
   > {
     const { pending, resolve } = deferRead();
     nextDetail = pending;
@@ -196,14 +243,18 @@ describe('Classic review recovery', () => {
     await waitUntil(() => !nextDetail, 'detail requested');
     return async (changes = {}) => {
       resolve(
-        Response.json({
-          id: 'run-a',
-          flow_id: 'flow',
-          status,
-          native_review_recoverable: eligible,
-          cost_withheld: true,
-          ...changes,
-        })
+        changes instanceof Response
+          ? changes
+          : Response.json({
+              id: 'run-a',
+              flow_id: 'flow',
+              status,
+              native_review_recoverable: eligible,
+              start_time: '2026-03-01T10:00:00Z',
+              end_time: '2026-03-01T10:02:00Z',
+              cost_withheld: true,
+              ...changes,
+            })
       );
       await read;
       await view.updateComplete;
@@ -521,15 +572,10 @@ describe('Classic review recovery', () => {
   it('reports an unverified outcome if the detail read fails', async () => {
     await enter();
     await submit();
-    const held = deferRead();
-    nextDetail = held.pending;
-    const read = view.fetchExecution();
-    await waitUntil(() => !nextDetail);
+    const release = await holdDetail();
     reply(Response.json({ ...child, id: 'private-child' }));
     await settled();
-    held.resolve(new Response(null, { status: 503 }));
-    await read;
-    await view.updateComplete;
+    await release(new Response(null, { status: 503 }));
     expect(view.shadowRoot!.textContent).to.contain(
       'recovery request was sent'
     );
@@ -988,6 +1034,58 @@ describe('Classic review recovery', () => {
 
   for (const shell of ['Classic', 'New']) {
     const visit = () => (shell === 'New' ? enterCase() : enter());
+
+    it(`${shell} authorizes only the paused revision shown in the question`, async () => {
+      pausedRevision = 42;
+      owner = true;
+      await visit();
+      const confirm = await ask();
+      expect(question()!.textContent).to.contain(
+        'review and publication under flow revision 42'
+      );
+      expect(confirm.textContent).to.contain('Authorize one review');
+      await view.fetchExecution();
+      confirm.click();
+      await waitUntil(() => requests.length === 1);
+      expect(requests[0]).to.equal(
+        '/api/v1/flows/executions/run-a/recover-native-review?paused_project_revision=42'
+      );
+      reply(Response.json(child));
+      await settled();
+      expect(opened).to.eql(['child']);
+    });
+
+    it(`${shell} retires a paused confirmation when the same run changes revision`, async () => {
+      pausedRevision = 42;
+      owner = true;
+      await visit();
+      const old = await ask();
+      pausedRevision = 43;
+      await view.fetchExecution();
+      await waitUntil(() => !question());
+      old.click();
+      await settled();
+      expect(requests).to.be.empty;
+      await ask();
+      expect(question()!.textContent).to.contain('flow revision 43');
+      question()!.querySelector<HTMLElement>('sl-button.cancel')!.click();
+      await settled();
+      expect(requests).to.be.empty;
+    });
+
+    it(`${shell} drops paused confirmation when the primary owner becomes an admin`, async () => {
+      pausedRevision = 42;
+      owner = true;
+      permissions!.push('manage_account');
+      await visit();
+      const confirm = await ask();
+      owner = false;
+      await refresh();
+      await waitUntil(() => !question() && !recover());
+      confirm.click();
+      await settled();
+      expect(requests).to.be.empty;
+    });
 
     it(`${shell} rejects a different login for the same reader before sending`, async () => {
       setLogin('first');

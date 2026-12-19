@@ -1,562 +1,631 @@
-"""Shared realtime notices across a schema upgrade, with in-memory sinks."""
+"""Synthetic account-event publication and recipient boundaries."""
 
-import asyncio
 import json
-import threading
-from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
-from unittest.mock import AsyncMock, Mock
-from uuid import UUID
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import text
-from sqlalchemy.orm import Session
 
+from preloop.api.endpoints import websockets
 from preloop.models import models
-from preloop.services import db_executor, execution_realtime
-from preloop.services import websocket_manager as ws
+from preloop.models.crud import realtime_visibility as crud
+from preloop.services import realtime_visibility as visibility
+from preloop.services.account_realtime import build_account_event, emit_account_event
+from preloop.services.execution_event_cost import Delivery
+from preloop.services.websocket_manager import SessionStreamFilter, WebSocketManager
 from preloop.sync.services.realtime_publisher import RealtimePublisher
 
-ACCOUNT, OTHER, FLOW, RUN, SESSION, ORDINARY, PUBLIC_RUN = (
-    str(UUID(int=n)) for n in range(1, 8)
-)
+ACCOUNT, FLOW, RUN, SESSION = (uuid4() for _ in range(4))
 
 
-def _listeners() -> tuple[ws.WebSocketManager, dict[str, AsyncMock]]:
-    """Include a subscribed peer, an unfiltered owner and another account."""
-    manager = ws.WebSocketManager()
-    sinks = {name: AsyncMock() for name in ("owner", "peer", "other")}
-    for name, sink in sinks.items():
-        manager.active_connections[name] = sink
-        manager.connection_accounts[name] = OTHER if name == "other" else ACCOUNT
-        manager.connection_users[name] = name
-        manager.approval_visibility[name] = True
-    manager.subscribe("peer", "flow_executions")
-    manager.subscribe("peer", "runtime_sessions")
-    manager.subscribe("peer", "audit")
-    return manager, sinks
-
-
-def _counts(sinks: dict[str, AsyncMock]) -> list[int]:
-    """Record counts only, without retaining any output as evidence."""
-    return [s.send_text.await_count for s in sinks.values()]
-
-
-def _schema(db: Session) -> None:
-    """Shadow just the relationships under test for this transaction."""
-    for columns in (
-        "flow (id uuid, account_id uuid)",
-        "flow_execution (id uuid, flow_id uuid, trigger_event_details jsonb)",
-        "agent_control_command (account_id uuid, command_id text, "
-        "runtime_session_id uuid, flow_execution_id uuid, consuming_account_id uuid)",
-        "runtime_session (id uuid, account_id uuid, session_source_type text, "
-        "session_source_id text, runtime_principal_type text, "
-        "runtime_principal_id text, parent_session_id uuid, root_session_id uuid)",
-        "runtime_session_activity (account_id uuid, runtime_session_id uuid, "
-        "flow_execution_id uuid)",
-        "api_usage (id uuid, account_id uuid, runtime_session_id uuid, "
-        "flow_id uuid, flow_execution_id uuid, runtime_principal_type text, "
-        "runtime_principal_id text)",
-        "audit_log (id uuid, account_id uuid, resource_type text, "
-        "resource_id text, details jsonb)",
-        "approval_request (id uuid, account_id uuid, tool_name text, "
-        "execution_id text, runtime_session_id uuid)",
-        "owner_consent (id uuid, approval_request_id uuid)",
-    ):
-        db.execute(text(f"CREATE TEMP TABLE {columns} ON COMMIT DROP"))
-    db.execute(
-        text("INSERT INTO pg_temp.flow VALUES (:flow, :account)"),
-        [{"flow": f, "account": ACCOUNT} for f in (FLOW, ORDINARY)],
-    )
-    db.execute(
-        text("INSERT INTO pg_temp.flow_execution VALUES (:run, :flow)"),
-        [{"run": RUN, "flow": FLOW}, {"run": PUBLIC_RUN, "flow": ORDINARY}],
-    )
-    db.execute(
-        text(
-            "INSERT INTO pg_temp.runtime_session VALUES "
-            "(:id, :account, 'flow_execution', :source, NULL, NULL, NULL)"
-        ),
-        {"id": SESSION, "account": ACCOUNT, "source": f"{RUN}:client"},
-    )
-
-
-def _upgrade(db: Session) -> None:
-    """Simulate adding the marker without restarting the reader."""
-    db.execute(text("ALTER TABLE pg_temp.flow ADD builtin_agent boolean DEFAULT false"))
-    db.execute(
-        text("UPDATE pg_temp.flow SET builtin_agent = true WHERE id = :id"),
-        {"id": FLOW},
+def _bind(
+    manager: WebSocketManager, key: str, decision: Delivery = Delivery.FULL
+) -> None:
+    """Isolate routing queries from the independent permission reads."""
+    manager.execution_recipients[key] = MagicMock(
+        account_id=ACCOUNT, delivery=AsyncMock(return_value=decision)
     )
 
 
 @pytest.fixture
-def schema(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> Session:
-    """Run the CRUD lookup on this test's isolated transaction."""
-    _schema(db_session)
-
-    async def lookup(operation: Any) -> Any:
-        return operation(db_session)
-
-    monkeypatch.setattr(db_executor, "run_db_async", lookup)
-    return db_session
-
-
-@pytest.mark.asyncio
-async def test_live_upgrade_closes_every_account_copy(schema: Session) -> None:
-    """Ordinary notices pass unchanged, including before a live upgrade."""
-    manager, sinks = _listeners()
-    status = {
-        "type": "status_update",
-        "account_id": ACCOUNT,
-        "execution_id": RUN,
-        "flow_id": FLOW,
-        "payload": {"prompt": 1, "fleet_context": {"thread_id": 2}},
+def database(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Replace the session boundary and leave actual event classification intact."""
+    db = MagicMock()
+    monkeypatch.setattr(
+        "preloop.services.db_executor.get_db_session", lambda: iter([db])
+    )
+    db.execute.return_value.one_or_none.return_value = None
+    db.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "session_source_type": "flow_execution",
+        "session_source_id": f"{RUN}:generation",
     }
-    runtime = {"topic": "runtime_sessions", "runtime_session_id": SESSION}
-    audit = {"topic": "audit", "payload": {"flow_execution_id": RUN}}
-    for event in (status, runtime, audit):
-        await manager.broadcast_json(event, ACCOUNT)
-    assert _counts(sinks) == [3, 3, 0]
-    _upgrade(schema)
-    for event in (status, runtime, audit):
-        await manager.broadcast_json(event, ACCOUNT)
-    assert _counts(sinks) == [3, 3, 0]
-    public = {**status, "execution_id": PUBLIC_RUN, "flow_id": ORDINARY}
-    await manager.broadcast_json(public, ACCOUNT)
-    assert _counts(sinks) == [4, 4, 0]
-    assert json.loads(sinks["peer"].send_text.await_args.args[0]) == public
+    return db
 
 
 @pytest.mark.asyncio
-async def test_linked_notices_and_conflicting_aliases(schema: Session) -> None:
-    """Source, principal, lineage, usage, activity and compact audit pointers."""
-    _upgrade(schema)
-    usage, audit, child, recorded, metered, principal, controlled, history = (
-        str(UUID(int=n)) for n in range(20, 28)
-    )
-    schema.execute(
-        text(
-            "INSERT INTO pg_temp.runtime_session (id, account_id, parent_session_id, "
-            "runtime_principal_type, runtime_principal_id) "
-            "VALUES (:id, :a, :parent, :kind, :principal)"
-        ),
-        [
-            {
-                "id": session,
-                "a": ACCOUNT,
-                "parent": SESSION if session == child else None,
-                "kind": "flow_execution" if session == principal else None,
-                "principal": f"{RUN}:idle:1" if session == principal else None,
-            }
-            for session in (child, recorded, metered, principal, controlled, history)
-        ],
-    )
-    schema.execute(
-        text("INSERT INTO pg_temp.runtime_session_activity VALUES (:a, :s, :run)"),
-        {"a": ACCOUNT, "s": recorded, "run": RUN},
-    )
-    schema.execute(
-        text(
-            "INSERT INTO pg_temp.api_usage (id, account_id, runtime_session_id, flow_id) "
-            "VALUES (:id, :a, :s, :f)"
-        ),
-        {"id": usage, "a": ACCOUNT, "s": metered, "f": FLOW},
-    )
-    schema.execute(
-        text(
-            "INSERT INTO pg_temp.audit_log (id, account_id, details) "
-            "VALUES (:id, :a, cast(:details AS jsonb))"
-        ),
-        {
-            "id": audit,
-            "a": ACCOUNT,
-            "details": json.dumps({"runtime_session_id": SESSION}),
-        },
-    )
-    schema.execute(
-        text("INSERT INTO pg_temp.agent_control_command VALUES (:a, '1', :s, :run)"),
-        {"a": ACCOUNT, "s": controlled, "run": RUN},
-    )
-    schema.execute(
-        text(
-            "UPDATE pg_temp.flow_execution SET trigger_event_details = "
-            "cast(:details AS jsonb) WHERE id = :run"
-        ),
-        {
-            "details": json.dumps({"_agent_control": {"history_session_id": history}}),
-            "run": RUN,
-        },
-    )
-    manager, sinks = _listeners()
-    variants = (
-        ("audit", {"audit_log_id": audit}),
-        ("audit", {"details": {"flow_execution_id": RUN}}),
-        (
-            "gateway_activity",
-            {"runtime_principal": {"type": "flow_execution", "id": RUN}},
-        ),
-        ("budget_health", {"api_usage_id": usage}),
-        (
-            "managed_agents",
-            {
-                "session_source_type": "flow_execution",
-                "session_source_id": f"{RUN}:client",
-            },
-        ),
-        ("code_activity", {"flow_ids": [ORDINARY, FLOW]}),
-        ("flow_executions", {"fleet_context": {"parent_execution_id": RUN}}),
-        ("agent_control", {"runtime_session_id": recorded}),
-        ("agent_control", {"agent_payload": {"command_id": "1"}}),
-        ("session_progress", {"runtime_session_id": controlled}),
-        ("session_progress", {"runtime_session_id": history}),
-        ("session_progress", {"runtime_session_id": child}),
-        ("runtime_sessions", {"id": principal}),
-        ("runtime_sessions", {"runtime_session_id": metered}),
+@pytest.mark.parametrize(
+    "topic,kind,fields",
+    [
         (
             "runtime_sessions",
-            {"runtime_session_id": metered, "parent_session_id": child},
+            "runtime_session_created",
+            {"runtime_session_id": str(SESSION)},
         ),
-    )
-    for topic, payload in variants:
-        await manager.broadcast_json(
-            {"topic": topic, "execution_id": PUBLIC_RUN, "payload": payload}, ACCOUNT
-        )
-    assert _counts(sinks) == [0, 0, 0]
-    await manager.broadcast_json(
-        {"topic": "audit", "payload": {"flow_id": ORDINARY}}, ACCOUNT
-    )
-    assert _counts(sinks) == [1, 1, 0]
-    await manager.broadcast_json(
-        {
-            "topic": "audit",
-            "payload": {
-                "session_source_type": "flow_execution",
-                "session_source_id": f"{PUBLIC_RUN}-1",
+        ("runtime_sessions", "runtime_session_updated", {"execution_id": str(RUN)}),
+        ("runtime_sessions", "runtime_session_ended", {"flow_id": str(FLOW)}),
+        (
+            "audit",
+            "audit_event",
+            {
+                "payload": {
+                    "action": "runtime_session_created",
+                    "flow_execution_id": str(RUN),
+                }
             },
-        },
-        ACCOUNT,
-    )
-    assert _counts(sinks) == [2, 2, 0]
-
-    # Reuse the identical references as ordinary controls. A broken query
-    # that merely denies every event must fail the test.
-    schema.execute(text("UPDATE pg_temp.flow SET builtin_agent = false"))
-    for topic, payload in variants:
-        sinks["owner"].send_text.reset_mock()
-        await manager.broadcast_json(
-            {"topic": topic, "execution_id": PUBLIC_RUN, "payload": payload}, ACCOUNT
-        )
-        sinks["owner"].send_text.assert_awaited_once()
-    sinks["other"].send_text.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_approval_scope_is_independent_of_existing_permissions(
-    schema: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Neither an owner binding nor a reserved name can use the general relay."""
-    from preloop.models.crud import owner_consent
-    from preloop.services import approval_service
-
-    _upgrade(schema)
-    monkeypatch.setattr(owner_consent, "_CONSOLE_TABLE", "pg_temp.approval_request")
-    public, bound, reserved, linked = (str(UUID(int=n)) for n in range(30, 34))
-    schema.execute(
-        text(
-            "INSERT INTO pg_temp.approval_request VALUES (:id, :a, :tool, :run, NULL)"
         ),
-        [
+        (
+            "audit",
+            "audit_event",
             {
-                "id": request,
-                "a": ACCOUNT,
-                "tool": "owner_consent" if request == reserved else "example",
-                "run": RUN if request == linked else None,
-            }
-            for request in (public, bound, reserved, linked)
-        ],
-    )
-    schema.execute(
-        text("INSERT INTO pg_temp.owner_consent VALUES (NULL, :id)"), {"id": bound}
-    )
-    manager, sinks = _listeners()
-    manager.subscribe("peer", "approvals")
-    base = {"type": "approval_created", "account_id": ACCOUNT}
-    for request in (bound, reserved, linked):
-        await manager.broadcast_json({**base, "approval_request_id": request}, ACCOUNT)
-        await manager.broadcast_json(
-            {"topic": "audit", "payload": {"approval_id": request}}, ACCOUNT
-        )
-    for fields in ({"consent_owner_id": "owner"}, {"tool_name": "owner_consent"}):
-        await manager.broadcast_json({**base, **fields}, ACCOUNT)
-        await manager.broadcast_json({**base, "payload": fields}, ACCOUNT)
-    assert _counts(sinks) == [0, 0, 0]
-    manager.approval_visibility["peer"] = False
-    await manager.broadcast_json({**base, "approval_request_id": public}, ACCOUNT)
-    assert _counts(sinks) == [1, 0, 0]
-
-    publish = AsyncMock()
-    monkeypatch.setattr(
-        approval_service,
-        "get_task_publisher",
-        AsyncMock(return_value=SimpleNamespace(nc=SimpleNamespace(publish=publish))),
-    )
-    service = approval_service.ApprovalService(AsyncMock(), "https://example.com")
-    for identity in (bound, reserved, linked, public):
-        row = models.ApprovalRequest(
-            id=UUID(identity),
-            account_id=UUID(ACCOUNT),
-            tool_name="example",
-            tool_args={},
-            status="pending",
-            requested_at=datetime(2026, 1, 1),
-        )
-        await service._broadcast_approval_update(row, "created", webhook=False)
-    publish.assert_awaited_once()
-    assert publish.await_args is not None
-    assert json.loads(publish.await_args.args[1])["approval_request_id"] == public
-
-
-@pytest.mark.asyncio
-async def test_missing_and_failed_lookups_never_widen_delivery(
-    schema: Session, monkeypatch: pytest.MonkeyPatch
+                "payload": {
+                    "action": "runtime_session_ended",
+                    "runtime_session_id": str(SESSION),
+                }
+            },
+        ),
+        (
+            "gateway_activity",
+            "model_gateway_request_started",
+            {"runtime_session_id": str(SESSION)},
+        ),
+        (
+            "gateway_activity",
+            "model_gateway_call",
+            {
+                "payload": {
+                    "runtime_principal": {"type": "flow_execution", "id": str(RUN)}
+                }
+            },
+        ),
+        ("budget_health", "budget_health_updated", {"execution_id": str(RUN)}),
+        (
+            "managed_agents",
+            "managed_agent_updated",
+            {
+                "payload": {
+                    "session_source_type": "flow_execution",
+                    "session_source_id": f"{RUN}:client",
+                }
+            },
+        ),
+        (
+            "session_progress",
+            "managed_agent_session_progress",
+            {"payload": {"runtime_session_id": str(SESSION)}},
+        ),
+        (
+            "code_activity",
+            "code_activity",
+            {"payload": {"flow_ids": [str(FLOW), str(uuid4())]}},
+        ),
+        (
+            "runners",
+            "runner_updated",
+            {"payload": {"running_execution_ids": [str(RUN)]}},
+        ),
+        ("flow_executions", "model_gateway_call", {"execution_id": str(RUN)}),
+        ("activity", "status_update", {"execution_id": str(RUN)}),
+        ("approvals", "approval_created", {"execution_id": str(RUN)}),
+    ],
+)
+async def test_no_private_copies(
+    database: MagicMock, topic: str, kind: str, fields: dict
 ) -> None:
-    """Malformed, missing, foreign, null and unresolvable links fail closed."""
-    _upgrade(schema)
-    manager, sinks = _listeners()
-    schema.execute(
-        text("UPDATE pg_temp.flow SET builtin_agent = NULL WHERE id = :id"),
-        {"id": FLOW},
+    """A queued frame never leaves for old readers or reaches a local socket."""
+    event = build_account_event(
+        account_id=str(ACCOUNT), topic=topic, event_type=kind, **fields
     )
-    event: dict[str, Any]
-    for event in (
-        {"execution_id": RUN},
-        {"runtime_session_id": SESSION},
-        {"execution_id": OTHER},
-        {"flow_id": OTHER},
-        {"flow_id": []},
-        {"topic": "runtime_sessions"},
-        {"type": "status_update", "payload": {"prompt": 1}},
-        {
-            "type": "status_update",
-            "payload": {"fleet_context": {"parent_execution_id": PUBLIC_RUN}},
-        },
-        {"topic": "audit", "payload": {"runtime_principal_type": "flow_execution"}},
-        {"execution_id": PUBLIC_RUN, "account_id": OTHER},
-    ):
-        await manager.broadcast_json(event, ACCOUNT)
-    await manager.broadcast_json({"execution_id": PUBLIC_RUN}, OTHER)
-    await manager.broadcast_json({"execution_id": PUBLIC_RUN})
-    encoded = json.dumps({"execution_id": RUN})
-    await manager.broadcast(encoded, ACCOUNT)
-    await manager.broadcast(encoded[:-1], ACCOUNT)
-    assert _counts(sinks) == [0, 0, 0]
-
-    lookup = AsyncMock(side_effect=RuntimeError())
-    monkeypatch.setattr(db_executor, "run_db_async", lookup)
-    await manager.broadcast_json({"type": "device_registered"}, ACCOUNT)
-    await manager.broadcast_json(
-        {"topic": "audit", "payload": {"action": "login"}}, ACCOUNT
-    )
-    await ws.WebSocketManager().broadcast_json({"flow_id": ORDINARY}, ACCOUNT)
-    lookup.assert_not_awaited()
-    assert _counts(sinks) == [2, 2, 0]
-    await manager.broadcast_json({"execution_id": PUBLIC_RUN}, ACCOUNT)
-    lookup.assert_awaited_once()
-    assert _counts(sinks) == [2, 2, 0]
-
-
-@pytest.mark.asyncio
-async def test_lookup_runs_off_loop_once_per_notice(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The number of sockets does not affect the database work."""
-    manager, sinks = _listeners()
-    threads: list[int] = []
-
-    def check(operation: Any) -> bool:
-        threads.append(threading.get_ident())
-        return True
-
-    monkeypatch.setattr(db_executor, "run_db_sync", check)
-    await manager.broadcast_json({"execution_id": PUBLIC_RUN}, ACCOUNT)
-    assert len(threads) == 1 and threads[0] != threading.get_ident()
-    assert _counts(sinks) == [1, 1, 0]
-
-
-@pytest.mark.asyncio
-async def test_queued_copies_and_independent_relay(
-    schema: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An old recipient independently checks both subjects from another publisher."""
-    _upgrade(schema)
-    manager, sinks = _listeners()
-    handlers: dict[str, Any] = {}
-
-    async def subscribe(subject: str, queue: str, cb: Any) -> None:
-        if not queue:
-            handlers[subject] = cb
-        if subject == "auth.revoked":
-            raise asyncio.CancelledError
-
-    bus = SimpleNamespace(is_connected=True, subscribe=subscribe, publish=AsyncMock())
-    monkeypatch.setattr(
-        ws, "get_task_publisher", AsyncMock(return_value=SimpleNamespace(nc=bus))
-    )
-    with pytest.raises(asyncio.CancelledError):
-        await ws.nats_consumer(manager)
-    for fields in ({"consent_owner_id": "owner"}, {"tool_name": "owner_consent"}):
-        approval = {"account_id": ACCOUNT, "type": "approval_created", **fields}
-        await handlers["approval-updates"](
-            SimpleNamespace(
-                subject="approval-updates", data=json.dumps(approval).encode()
-            )
-        )
-    assert _counts(sinks) == [0, 0, 0]
+    event["payload"].update(builtin_agent=False, owner_user_id="owner", public=True)
+    sink = SimpleNamespace(is_closed=False, publish=AsyncMock())
     publisher = RealtimePublisher()
-    publisher.start(lambda: bus)
+    publisher.start(lambda: sink)
     try:
-        for subject, event in (
-            ("flow-updates", {"type": "status_update", "payload": {"prompt": 1}}),
-            ("flow-updates", {"type": "execution_started", "resync_required": True}),
-            ("flow-updates", {"type": "execution_failed", "payload": {"error": 2}}),
-            ("flow-updates", {"type": "execution_completed", "payload": {"result": 3}}),
-            ("flow-updates", {"type": "agent_log_line", "payload": {"line": 4}}),
-            ("flow-updates", {"type": "model_gateway_call", "persisted": True}),
-            (
-                "account-updates",
-                {"topic": "runtime_sessions", "runtime_session_id": SESSION},
-            ),
-            (
-                "account-updates",
-                {"topic": "audit", "payload": {"flow_execution_id": RUN}},
-            ),
-            ("account-updates", {"topic": "gateway_activity", "execution_id": RUN}),
-            (
-                "account-updates",
-                {
-                    "topic": "flow_executions",
-                    "type": "status_update",
-                    "execution_id": RUN,
-                },
-            ),
-            ("account-updates", {"topic": "budget_health", "flow_id": FLOW}),
+        with patch(
+            "preloop.sync.services.realtime_publisher.realtime_publisher", publisher
         ):
-            if subject == "flow-updates":
-                event.update(execution_id=RUN, flow_id=FLOW)
-            channel = f"{subject}.{RUN if subject == 'flow-updates' else ACCOUNT}"
-            encoded = json.dumps({**event, "account_id": ACCOUNT}).encode()
-            assert publisher.submit(channel, encoded)
-            await handlers[subject + ".*"](
-                SimpleNamespace(subject=channel, data=encoded)
-            )
-        ordinary = json.dumps(
-            {
-                "type": "status_update",
-                "execution_id": PUBLIC_RUN,
-                "account_id": ACCOUNT,
-                "flow_id": ORDINARY,
-                "payload": {"status": "RUNNING"},
-            }
-        ).encode()
-        for subject, target in (
-            ("account-updates", ACCOUNT),
-            ("flow-updates", PUBLIC_RUN),
-        ):
-            channel = f"{subject}.{target}"
-            assert publisher.submit(channel, ordinary)
-            await handlers[subject + ".*"](
-                SimpleNamespace(subject=channel, data=ordinary)
-            )
+            emit_account_event(event)
+            if topic == "flow_executions":
+                publisher.submit(f"flow-updates.{RUN}", json.dumps(event).encode())
     finally:
         await publisher.stop()
-    assert publisher.stats.dropped == {"visibility": 11}
-    assert [call.args[1] for call in bus.publish.await_args_list] == [
-        ordinary,
-        ordinary,
-    ]
-    assert _counts(sinks) == [2, 2, 0]
+    assert publisher.stats.submitted == (2 if topic == "flow_executions" else 1)
+    assert publisher.stats.dropped == {"event_scope": publisher.stats.submitted}
+    sink.publish.assert_not_awaited()
+
+    manager = WebSocketManager()
+    clients = [AsyncMock() for _ in range(4)]
+    for index, socket in enumerate(clients):
+        key = await manager.connect_with_account(
+            socket, str(uuid4() if index == 3 else ACCOUNT)
+        )
+        manager.connection_users[key] = "owner" if index == 0 else "peer"
+        manager.approval_visibility[key] = True
+        _bind(manager, key)
+        if index == 1:
+            manager.subscribe(key, topic)
+        if index == 2:
+            manager.session_streams[key] = SessionStreamFilter(
+                str(SESSION), str(RUN), True
+            )
+    await manager.broadcast_json(event, account_id=str(ACCOUNT))
+    await manager.broadcast(json.dumps(event), account_id=str(ACCOUNT))
+    for socket in clients:
+        socket.send_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_withheld_orchestrator_events_keep_only_uncommitted_log_writes(
-    schema: Session, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Withholding the shared execution stream cannot discard the stored copy."""
-    from preloop.services import flow_orchestrator as flows
-
-    _upgrade(schema)
-    run: Any = flows.FlowExecutionOrchestrator.__new__(flows.FlowExecutionOrchestrator)
-    run.flow_id = UUID(FLOW)
-    run.flow = SimpleNamespace(account_id=ACCOUNT, name="Example")
-    run.execution_log = SimpleNamespace(
-        id=UUID(RUN),
-        trigger_event_details={"_session_thread_id": "1"},
-        trigger_event_id=None,
-        parent_execution_id=None,
-        root_execution_id=None,
-        retry_of_execution_id=None,
-        resume_execution_id=None,
-    )
-    publish = AsyncMock()
-    run.nats_client = SimpleNamespace(is_connected=True, publish=publish)
-    stamp = AsyncMock(side_effect=lambda frame, **kwargs: {**frame, "seq": 1})
-    store = Mock()
-    monkeypatch.setattr(execution_realtime, "stamp_execution_event_async", stamp)
-    monkeypatch.setattr(flows.crud_flow_execution_log, "append_logs", store)
-    await run._publish_update("status_update", {"prompt": 1})
-    await run._publish_update("agent_log_line", {"line": 2})
-    await run._publish_update("agent_log_line", {"line": 3}, stored_log_id="4")
-    await run._publish_update("execution_completed", {"result": 5})
-    publish.assert_not_awaited()
-    assert [call.args[1][0][1]["type"] for call in store.call_args_list] == [
+@pytest.mark.parametrize(
+    "kind",
+    [
         "status_update",
         "agent_log_line",
-        "execution_completed",
-    ]
-    assert all(call.args[1][0][0] == RUN for call in store.call_args_list)
-    run.execution_log.id = UUID(PUBLIC_RUN)
-    run.flow_id = UUID(ORDINARY)
-    await run._publish_update("status_update", {"status": "RUNNING"})
-    publish.assert_awaited_once()
-    assert store.call_count == 3
-    assert stamp.await_count == 5
-
-    monkeypatch.setattr(
-        db_executor, "run_db_async", AsyncMock(side_effect=RuntimeError())
-    )
-    await run._publish_update("agent_log_line", {"line": 6}, stored_log_id="7")
-    publish.assert_awaited_once()
-    assert store.call_count == 3
+        "execution_started",
+        "execution_failed",
+        "execution_warning",
+        "mcp_call",
+        "token_usage_update",
+    ],
+)
+async def test_ordinary_execution_relay(database: MagicMock, kind: str) -> None:
+    """Classify once for all recipients, including legacy implicit topics."""
+    manager = WebSocketManager()
+    full, limited, unrelated, disconnected = [AsyncMock() for _ in range(4)]
+    for socket in (full, limited, unrelated, disconnected):
+        key = await manager.connect_with_account(
+            socket, str(uuid4() if socket is unrelated else ACCOUNT)
+        )
+        _bind(manager, key, Delivery.FULL if socket is full else Delivery.PROJECT)
+        if socket is disconnected:
+            manager.disconnect(key)
+    event = {
+        "account_id": str(ACCOUNT),
+        "flow_id": str(FLOW),
+        "execution_id": str(RUN),
+        "type": kind,
+        "payload": {"total_tokens": 15},
+    }
+    database.execute.return_value.one_or_none.return_value = (ACCOUNT, FLOW)
+    await manager.broadcast_json(event, str(ACCOUNT))
+    assert json.loads(full.send_text.await_args.args[0]) == event
+    limited.send_text.assert_awaited_once()
+    if kind == "token_usage_update":
+        assert json.loads(limited.send_text.await_args.args[0])["payload"] == {}
+    unrelated.send_text.assert_not_awaited()
+    disconnected.send_text.assert_not_awaited()
+    database.execute.assert_called_once()
+    database.execute.return_value.one_or_none.return_value = None
+    await manager.broadcast_json(event, str(ACCOUNT))
+    full.send_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_request_start_keeps_scope_when_session_resolution_is_empty(
-    schema: Session, monkeypatch: pytest.MonkeyPatch
+async def test_conflicting_or_unresolved_identity(
+    database: MagicMock, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """No usage row exists at the start of a gateway request."""
-    from preloop.services import openai_gateway as gateway
+    """Neither conflicting links nor a failed lookup authorize a fallback."""
+    database.execute.return_value.one_or_none.return_value = (ACCOUNT, FLOW)
+    event = {
+        "execution_id": str(RUN),
+        "type": "status_update",
+        "account_id": str(ACCOUNT),
+    }
+    for changes in (
+        {"payload": {"execution_id": str(uuid4())}},
+        {"payload": {"flow_id": str(uuid4())}},
+        {"account_id": str(uuid4())},
+        {"runtime_principal_type": "flow_execution", "runtime_principal_id": "invalid"},
+        {"execution_id": None},
+        {"payload": {"flow_execution_id": ""}},
+    ):
+        assert not await visibility.event_visible({**event, **changes}, str(ACCOUNT))
+    assert not await visibility.event_visible(event, None)
+    database.execute.side_effect = RuntimeError("synthetic private detail")
+    assert not await visibility.event_visible(event, str(ACCOUNT))
+    assert "synthetic private detail" not in caplog.text
+    assert not visibility.matches_subject(f"flow-updates.{uuid4()}", event)
+    assert not visibility.matches_subject(f"account-updates.{uuid4()}", event)
+    assert not visibility.matches_subject(
+        f"flow-updates.{RUN}", {"execution_id": str(RUN)}
+    )
 
-    _upgrade(schema)
-    emit = Mock()
-    monkeypatch.setattr(gateway, "_emit_account_event_nonblocking", emit)
-    service: Any = gateway.OpenAIGatewayService.__new__(gateway.OpenAIGatewayService)
-    service.auth_context = SimpleNamespace(
+
+@pytest.mark.asyncio
+async def test_indirect_references_and_ordinary_delivery(database: MagicMock) -> None:
+    """Receipts and usage can identify a runtime without a direct flow field."""
+    audit_id, approval_id, usage_id = uuid4(), uuid4(), uuid4()
+    with (
+        patch.object(crud, "audit_links", return_value={"approval_id": approval_id}),
+        patch.object(
+            crud, "approval_links", return_value={"runtime_session_id": SESSION}
+        ),
+        patch.object(crud, "usage_links", return_value={"runtime_session_id": SESSION}),
+        patch.object(
+            crud,
+            "runtime_links",
+            return_value={
+                "runtime_principal_type": "flow_execution",
+                "runtime_principal_id": str(RUN),
+            },
+        ),
+    ):
+        for links in ({"audit_log_id": str(audit_id)}, {"api_usage_id": str(usage_id)}):
+            event = {"type": "audit_event", "payload": links}
+            for target in (None, (uuid4(), FLOW), (ACCOUNT, FLOW)):
+                database.execute.return_value.one_or_none.return_value = target
+                assert await visibility.event_visible(event, str(ACCOUNT)) is (
+                    target == (ACCOUNT, FLOW)
+                )
+
+
+@pytest.mark.asyncio
+async def test_unrelated_events_and_consent_keep_their_audience(
+    database: MagicMock,
+) -> None:
+    """Consent, approval read rights and unrelated updates keep existing gates."""
+    manager = WebSocketManager()
+    owner, teammate, without_right = [AsyncMock() for _ in range(3)]
+    for socket in (owner, teammate, without_right):
+        key = await manager.connect_with_account(socket, str(ACCOUNT))
+        manager.approval_visibility[key] = socket is not without_right
+        manager.approval_recipients[key] = "peer" if socket is teammate else "owner"
+    await manager.broadcast_json(
+        {
+            "type": "approval_created",
+            "tool_name": "owner_consent",
+            "consent_owner_id": "owner",
+        },
+        str(ACCOUNT),
+    )
+    owner.send_text.assert_awaited_once()
+    teammate.send_text.assert_not_awaited()
+    without_right.send_text.assert_not_awaited()
+    await manager.broadcast_json({"type": "approval_created"}, str(ACCOUNT))
+    teammate.send_text.assert_awaited_once()
+    without_right.send_text.assert_not_awaited()
+    await manager.broadcast_json({"topic": "activity_metrics"}, str(ACCOUNT))
+    without_right.send_text.assert_awaited_once()
+    database.execute.assert_not_called()
+
+
+def test_session_attach_has_no_private_fallback(database: MagicMock) -> None:
+    """Even unrestricted legacy viewers cannot attach to a reserved alias."""
+    user = models.User(id=uuid4(), account_id=ACCOUNT)
+    with (
+        patch.object(websockets, "_session_read_allowed"),
+        patch(
+            "preloop.models.crud.crud_runtime_session.get_account_session",
+            return_value=models.RuntimeSession(id=SESSION),
+        ),
+    ):
+        result = websockets._authorize_session_attach(
+            database, user=user, runtime_session_id=str(SESSION), execution_id=None
+        )
+    assert result["error"] == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary", [True, False])
+async def test_gateway_copies_and_storage(database: MagicMock, ordinary: bool) -> None:
+    """The pre-usage start, execution, account and budget copies share a boundary."""
+    from preloop.services.model_gateway_events import ModelGatewayEventEmitter
+    from preloop.services.openai_gateway import OpenAIGatewayService
+    from tests.services.test_model_gateway_events import _build_usage
+
+    auth = SimpleNamespace(
         account_id=ACCOUNT,
         api_key=SimpleNamespace(
-            context_data={"flow_execution_id": RUN, "flow_id": FLOW}
+            context_data={
+                "flow_execution_id": str(RUN),
+                "flow_id": str(FLOW),
+                "runtime_principal": {"type": "flow_execution", "id": str(RUN)},
+            }
         ),
     )
-    service._gateway_request_id = "1"
-    monkeypatch.setattr(service, "_resolve_runtime_session", lambda: None)
-    monkeypatch.setattr(service, "_resolve_managed_agent_id", lambda: None)
-    service._emit_gateway_request_started(
-        ai_model=Mock(),
-        requested_model="example",
-        request_payload={},
-        endpoint_kind="example",
+    service = MagicMock(
+        spec=OpenAIGatewayService,
+        auth_context=auth,
+        _resolve_runtime_session=lambda: None,
+        _resolve_managed_agent_id=lambda: None,
+        _gateway_request_id="request",
     )
-    manager, sinks = _listeners()
-    await manager.broadcast_json(emit.call_args.args[0], ACCOUNT)
-    assert _counts(sinks) == [0, 0, 0]
+    usage = _build_usage(
+        account_id=ACCOUNT,
+        flow_execution_id=RUN,
+        flow_id=FLOW,
+        runtime_session_id=SESSION,
+        runtime_principal_id=str(RUN),
+        api_key_id=None,
+    )
+    database.execute.return_value.one_or_none.return_value = (
+        (ACCOUNT, FLOW) if ordinary else None
+    )
+    sink = SimpleNamespace(is_closed=False, publish=AsyncMock())
+    publisher = RealtimePublisher()
+    publisher.start(lambda: sink)
+    with (
+        patch("preloop.sync.services.realtime_publisher.realtime_publisher", publisher),
+        patch(
+            "preloop.services.execution_realtime.stamp_execution_event",
+            side_effect=lambda event: event,
+        ),
+        patch("preloop.models.crud.execution_tool_evidence.persist_tool_evidence"),
+        patch(
+            "preloop.services.model_gateway_events.crud_flow_execution.append_log"
+        ) as store,
+        patch.object(ModelGatewayEventEmitter, "_emit_budget_webhooks") as budget,
+        patch.object(
+            ModelGatewayEventEmitter, "_resolve_managed_agent_id", return_value=None
+        ),
+    ):
+        try:
+            OpenAIGatewayService._emit_gateway_request_started(
+                service,
+                MagicMock(),
+                "example",
+                {"execution_id": str(uuid4())},
+                "responses",
+            )
+            ModelGatewayEventEmitter(database).emit_for_usage(
+                usage=usage, request_payload=None, response_payload=None
+            )
+        finally:
+            await publisher.stop()
+    store.assert_called_once()
+    budget.assert_called_once()
+    assert publisher.stats.submitted == 4
+    if ordinary:
+        assert sink.publish.await_count == 4
+        for call in sink.publish.await_args_list:
+            event = json.loads(call.args[1])
+            assert event["account_id"] == str(ACCOUNT)
+            assert event["execution_id"] == str(RUN)
+        assert any(
+            call.args[0] == f"flow-updates.{RUN}"
+            for call in sink.publish.await_args_list
+        )
+    else:
+        sink.publish.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary", [True, False])
+async def test_linked_approval_update(database: MagicMock, ordinary: bool) -> None:
+    """Keep the original approval lifecycle and do not relay a private run."""
+    from datetime import UTC, datetime, timedelta
+
+    from preloop.services import approval_service
+
+    database.execute.return_value.one_or_none.return_value = (
+        (ACCOUNT, FLOW) if ordinary else None
+    )
+    now = datetime.now(UTC)
+    row = models.ApprovalRequest(
+        id=uuid4(),
+        account_id=ACCOUNT,
+        approval_workflow_id=uuid4(),
+        execution_id=str(RUN),
+        tool_name="example",
+        tool_args={},
+        status="pending",
+        requested_at=now,
+        expires_at=now + timedelta(minutes=1),
+    )
+    service = approval_service.ApprovalService(AsyncMock(), "")
+    publisher = AsyncMock()
+    with (
+        patch.object(approval_service, "get_task_publisher", return_value=publisher),
+        patch(
+            "preloop.models.crud.owner_consent.get_by_approval_async", return_value=None
+        ),
+        patch.object(service, "_enqueue_approval_webhook") as webhook,
+    ):
+        await service._broadcast_approval_update(row, "created", {"execution_id": None})
+    webhook.assert_awaited_once()
+    assert publisher.nc.publish.await_count == int(ordinary)
+
+
+@pytest.mark.asyncio
+async def test_legacy_execution_socket_never_subscribes_to_a_private_run(
+    database: MagicMock,
+) -> None:
+    """The owner panel is the reader for private runs, even for an admin."""
+    from tests.endpoints.test_execution_lifecycle import socket
+
+    client = socket()
+    account = client.scope["state"]["user"].account_id
+    flow = models.Flow(id=FLOW, account_id=account, builtin_agent=True)
+    with (
+        patch.object(websockets.crud_flow_execution, "get_flow_id", return_value=FLOW),
+        patch.object(websockets.crud_flow, "get", return_value=flow),
+        patch.object(websockets, "EventBus") as bus,
+    ):
+        await websockets.flow_execution_websocket(client, RUN)
+    bus.assert_not_called()
+    client.send_json.assert_awaited_once_with({"error": "Execution not found"})
+    client.close.assert_awaited_once_with(code=1008)
+
+
+@pytest.mark.asyncio
+async def test_unavailable_runtime_and_conflicting_alias_are_private(
+    database: MagicMock,
+) -> None:
+    """Deny missing associations even when an ordinary outer run is present."""
+    event = {"runtime_session_id": str(SESSION), "execution_id": str(RUN)}
+    database.execute.return_value.one_or_none.return_value = (ACCOUNT, FLOW)
+    for links in (None, {"execution_id": uuid4()}, {"flow_id": uuid4()}):
+        with patch.object(crud, "runtime_links", return_value=links):
+            assert not await visibility.event_visible(event, str(ACCOUNT))
+
+
+@pytest.mark.asyncio
+async def test_mixed_relay_and_persistence(database: MagicMock) -> None:
+    """Old execution and account frames share a gate, separate from storage."""
+    import asyncio
+    from typing import Any
+
+    from preloop.services import websocket_manager as sockets
+
+    manager = WebSocketManager()
+    peer = AsyncMock()
+    _bind(manager, await manager.connect_with_account(peer, str(ACCOUNT)))
+    callbacks: dict[tuple[str, str], Any] = {}
+    ready = asyncio.Event()
+
+    async def subscribe(subject: str, *, queue: str, cb: Any) -> AsyncMock:
+        """Capture handlers without creating a transport."""
+        callbacks[(subject, queue)] = cb
+        if ("account-updates.*", "") in callbacks:
+            ready.set()
+        return AsyncMock()
+
+    bus = SimpleNamespace(is_connected=True, subscribe=subscribe)
+    event = {
+        "type": "status_update",
+        "execution_id": str(RUN),
+        "account_id": str(ACCOUNT),
+        "flow_id": str(FLOW),
+        "payload": {"status": "STARTING", "resolved_input_prompt": "example"},
+    }
+    flow_frame = SimpleNamespace(
+        subject=f"flow-updates.{RUN}", data=json.dumps(event).encode()
+    )
+    account_frame = SimpleNamespace(
+        subject=f"account-updates.{ACCOUNT}",
+        data=json.dumps({**event, "topic": "audit", "type": "audit_event"}).encode(),
+    )
+    with (
+        patch.object(
+            sockets, "get_task_publisher", return_value=SimpleNamespace(nc=bus)
+        ),
+        patch.object(sockets, "persist_execution_log") as persist,
+    ):
+        task = asyncio.create_task(sockets.nats_consumer(manager))
+        try:
+            await asyncio.wait_for(ready.wait(), timeout=2)
+            await callbacks[("flow-updates.*", "log-persisters")](flow_frame)
+            persist.assert_awaited_once_with(str(RUN), event)
+            for message in (flow_frame, account_frame):
+                await callbacks[(message.subject.partition(".")[0] + ".*", "")](message)
+            peer.send_text.assert_not_awaited()
+            database.execute.return_value.one_or_none.return_value = (ACCOUNT, FLOW)
+            relay = callbacks[("flow-updates.*", "")]
+            await relay(flow_frame)
+            await relay(
+                SimpleNamespace(subject=f"flow-updates.{uuid4()}", data=flow_frame.data)
+            )
+            await relay(
+                SimpleNamespace(
+                    subject=flow_frame.subject,
+                    data=json.dumps({**event, "account_id": None}).encode(),
+                )
+            )
+            peer.send_text.assert_awaited_once()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("lineage", ["parent_session_id", "root_session_id"])
+@pytest.mark.parametrize("ordinary", [True, False])
+def test_session_ancestry_is_part_of_delivery_scope(
+    database: MagicMock, lineage: str, ordinary: bool
+) -> None:
+    """An ordinary-looking child can be attached to a protected execution."""
+    parent = uuid4()
+    links = {
+        SESSION: {lineage: parent},
+        parent: {"root_session_id": parent, "execution_id": RUN},
+    }
+    database.execute.return_value.one_or_none.return_value = (
+        (ACCOUNT, FLOW) if ordinary else None
+    )
+    with patch.object(
+        crud, "runtime_links", side_effect=lambda db, account, key: links[key]
+    ) as lookup:
+        assert visibility.ordinary_session(database, ACCOUNT, SESSION) is ordinary
+        assert (
+            visibility.ordinary_session_end(
+                database, ACCOUNT, SESSION, {"reason": "idle"}
+            )
+            is ordinary
+        )
+        assert lookup.call_count == 4
+
+
+def test_runtime_projection_checks_indirect_run_sources(database: MagicMock) -> None:
+    """A usage principal or command may be the only recorded association."""
+    crud.runtime_links(database, ACCOUNT, SESSION)
+    sql = str(database.execute.call_args.args[0])
+    assert "api_usage.runtime_principal_type" in sql
+    assert "api_usage.runtime_principal_id" in sql
+    assert "agent_control_command.flow_execution_id" in sql
+
+
+@pytest.mark.asyncio
+async def test_scope_lookup_once_off_loop(database: MagicMock) -> None:
+    """One notice needs a single routing lookup regardless of listener count."""
+    from threading import get_ident
+
+    manager = WebSocketManager()
+    first, second, unrelated = (AsyncMock() for _ in range(3))
+    for member in (first, second):
+        _bind(manager, await manager.connect_with_account(member, str(ACCOUNT)))
+    await manager.connect_with_account(unrelated, str(uuid4()))
+    threads: list[int] = []
+
+    def scope() -> tuple[UUID, UUID]:
+        threads.append(get_ident())
+        return ACCOUNT, FLOW
+
+    database.execute.return_value.one_or_none.side_effect = scope
+    await manager.broadcast_json(
+        {"type": "status_update", "execution_id": str(RUN)}, str(ACCOUNT)
+    )
+    assert len(threads) == 1 and threads[0] != get_ident()
+    first.send_text.assert_awaited_once()
+    second.send_text.assert_awaited_once()
+    unrelated.send_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stale_execution_snapshot_preserves_unstored_logs(
+    database: MagicMock,
+) -> None:
+    """An ordinary local snapshot does not override the current routing scope."""
+    from preloop.services import flow_orchestrator
+    from tests.services.test_private_execution_events import _run
+
+    run = _run(False)
+    with (
+        patch(
+            "preloop.services.execution_realtime.stamp_execution_event_async",
+            side_effect=lambda event, **kwargs: event,
+        ),
+        patch.object(flow_orchestrator.crud_flow_execution_log, "append_logs") as store,
+    ):
+        await run._publish_update("agent_log_line", {})
+        await run._publish_update("agent_log_line", {}, stored_log_id=str(uuid4()))
+        run.nats_client.publish.assert_not_awaited()
+        store.assert_called_once()
+        [(execution, saved)] = store.call_args.args[1]
+        assert execution == str(run.execution_log.id)
+        assert saved["type"] == "agent_log_line" and saved["_persistence_id"]
+
+        database.execute.return_value.one_or_none.return_value = (
+            run.flow.account_id,
+            run.flow.id,
+        )
+        await run._publish_update("agent_log_line", {})
+        run.nats_client.publish.assert_awaited_once()
+        store.assert_called_once()

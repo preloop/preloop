@@ -163,7 +163,9 @@ class CRUDWorkSelection(CRUDBase[WorkSelection]):
                 func.count(),
             )
             .filter(WorkSelectionItem.selection_id == selection_id)
-            .group_by(WorkSelectionItem.preview_outcome, WorkSelectionItem.apply_outcome)
+            .group_by(
+                WorkSelectionItem.preview_outcome, WorkSelectionItem.apply_outcome
+            )
             .all()
         )
         counts: Dict[str, int] = {

@@ -1,8 +1,9 @@
 """Atomic New flow requests and scoped picker reads."""
 
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import case, or_
+from sqlalchemy import Select, case, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, aliased, load_only
 
@@ -60,8 +61,9 @@ def presets(
     )
     # Match the existing picker: a visible account copy replaces its original.
     copies = aliased(f)
+    copied: Select[tuple[UUID]] | list[UUID]
     if get_authorizer() is None:
-        copied = db.query(copies.source_preset_id).filter(
+        copied = select(copies.source_preset_id).where(
             copies.is_preset,
             copies.account_id == user.account_id,
             copies.source_preset_id.is_not(None),
@@ -100,22 +102,21 @@ def presets(
         )
     if get_authorizer() is None and count_only:
         return query.count()
-    query = query.options(
-        load_only(
-            f.id,
-            f.name,
-            f.account_id,
-            f.source_preset_id,
-            f.description,
-            f.icon,
-            f.trigger_event_source,
-            f.trigger_event_types,
-            f.allowed_mcp_tools,
-            f.git_clone_config,
-            f.agent_type,
-            f.is_enabled,
-        )
-    ).order_by(
+    fields: tuple[Any, ...] = (
+        f.id,
+        f.name,
+        f.account_id,
+        f.source_preset_id,
+        f.description,
+        f.icon,
+        f.trigger_event_source,
+        f.trigger_event_types,
+        f.allowed_mcp_tools,
+        f.git_clone_config,
+        f.agent_type,
+        f.is_enabled,
+    )
+    query = query.options(load_only(*fields)).order_by(
         case(promoted, value=f.name, else_=3) if promoted else f.name,
         f.name,
         f.account_id.is_(None),
@@ -186,9 +187,10 @@ def originals(
     ids = {row.source_preset_id for row in rows if row.source_preset_id}
     if not ids:
         return {}
+    fields: tuple[Any, ...] = (models.Flow.id, models.Flow.name, models.Flow.account_id)
     query = (
         db.query(models.Flow)
-        .options(load_only(models.Flow.id, models.Flow.name, models.Flow.account_id))
+        .options(load_only(*fields))
         .filter(
             models.Flow.is_preset,
             models.Flow.account_id.is_(None),

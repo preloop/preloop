@@ -57,6 +57,8 @@ from preloop.schemas.session_saved_search import (
 )
 from preloop.services import session_saved_search as saved_search_service
 from preloop.services import session_search_audit
+from preloop.services import session_view_preview
+from preloop.services.effective_access import PreviewNotFoundError
 from preloop.services.member_scope import (
     own_session_principals,
     restrict_search_results,
@@ -129,11 +131,12 @@ def _ensure_can_share(
 def _load_visible(
     db: Session,
     *,
-    account: Account,
-    user: User,
+    account: models.Account,
+    user: models.User,
     saved_search_id: UUID,
+    versions: tuple[int, ...],
     for_update: bool = False,
-) -> SessionSavedSearch:
+) -> models.SessionSavedSearch:
     """Load a saved search the caller may see, or refuse with a 404.
 
     A private saved search belonging to somebody else is not found rather
@@ -145,6 +148,7 @@ def _load_visible(
         account_id=account.id,
         user_id=user.id,
         saved_search_id=saved_search_id,
+        versions=versions,
         for_update=for_update,
     )
     if saved is None:
@@ -232,9 +236,7 @@ def _create(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    response = saved_search_service.to_read(saved, caller_user_id=user.id)
-    crud_session_saved_search.commit(db)
-    return response
+    return _snapshot_and_commit(db, saved, user)
 
 
 def _update(
@@ -294,10 +296,7 @@ def _update(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(conflict)
         ) from conflict
-    # Snapshot this edit before releasing the lock to a newer writer.
-    response = saved_search_service.to_read(updated, caller_user_id=user.id)
-    crud_session_saved_search.commit(db)
-    return response
+    return _snapshot_and_commit(db, updated, user)
 
 
 def _changes_the_question(values: Dict[str, Any]) -> bool:
@@ -331,11 +330,17 @@ def _run(
     user: models.User,
     saved_search_id: UUID,
     paging: SessionSavedSearchRunRequest,
+    versions: tuple[int, ...],
     actor: session_search_audit.SearchActor,
 ) -> SessionSavedSearchRunResponse:
     """Authorize each visible question before resolving filters or ranking."""
     saved = _load_visible(
-        db, account=account, user=user, saved_search_id=saved_search_id, for_update=True
+        db,
+        account=account,
+        user=user,
+        saved_search_id=saved_search_id,
+        versions=versions,
+        for_update=True,
     )
     if saved.filters_version == VIEW_SCHEMA_VERSION:
         if paging.offset or paging.limit > 50:
@@ -622,10 +627,11 @@ def delete_saved_session_search(
 @require_permission("view_runtime_sessions")
 def run_saved_session_search(
     saved_search_id: UUID,
-    account: Annotated[Account, Depends(get_account_for_user)],
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    versions: SupportedVersions,
     request: Request,
     response: Response,
-    current_user: User = Depends(get_current_active_user),
+    current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     paging: Optional[SessionSavedSearchRunRequest] = None,
 ) -> SessionSavedSearchRunResponse:

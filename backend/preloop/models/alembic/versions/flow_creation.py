@@ -4,7 +4,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "flow_creation"
-down_revision = "console_proposal_backfill"
+down_revision = "extension_decision_revision"
 branch_labels = None
 depends_on = None
 

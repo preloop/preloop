@@ -661,50 +661,49 @@ describe('AIModelsView', () => {
     expect(filterModels(models, '', '', 'enabled')).to.deep.equal([]);
   });
 
-  for (const choice of [null, false, true]) {
-    it(`only restores the URL search in the new console (choice ${choice})`, async () => {
-      const start = location.href;
+  for (const choice of ['unset', 'off']) {
+    it(`keeps Classic rows, actions and local search with q and the switch ${choice}`, async () => {
+      const original = location.href;
+      if (choice === 'off') setNewConsoleForTest(false);
       try {
-        if (choice !== null) setNewConsoleForTest(choice);
-        const path = choice ? '/console/models' : '/console/ai-models';
-        history.replaceState({}, '', path + '?q=absent#list');
+        history.replaceState(null, '', '/console/ai-models?q=absent#models');
         const element = await fixture<AIModelsView>(
           html`<ai-models-view></ai-models-view>`
         );
-        await waitUntil(() => element.modelTable.rows.length > 0);
         element.onAfterEnter();
+        await waitUntil(() => !element['isLoading']);
         await element.updateComplete;
         const root = element.shadowRoot!;
-        const toolbar = root.querySelector('list-toolbar')!;
-        expect(toolbar.search).to.equal(choice ? 'absent' : '');
-        expect(!!root.querySelector('.model-row')).to.equal(!choice);
-        if (!choice) {
-          expect(
-            root.querySelector(
-              'a.model-link[href="/console/ai-models/model-1"]'
-            )
-          ).to.exist;
-          expect(root.querySelector('.model-row resource-actions')).to.exist;
-        }
-        toolbar.dispatchEvent(
-          new CustomEvent('search-change', { detail: { value: 'primary' } })
-        );
-        await element.updateComplete;
-        expect(location.search + location.hash).to.equal(
-          choice ? '?q=primary#list' : '?q=absent#list'
-        );
+        expect(
+          root.querySelector('.model-link')?.getAttribute('href')
+        ).to.equal('/console/ai-models/model-1');
+        const menu = root.querySelector('.model-row resource-actions');
+        expect(
+          Array.from(
+            menu!.shadowRoot!.querySelectorAll('sl-menu-item'),
+            (item) => item.textContent?.trim()
+          )
+        ).to.deep.equal(['View', 'Edit', 'Delete']);
+
+        const search = async (value: string): Promise<void> => {
+          root
+            .querySelector('list-toolbar')!
+            .dispatchEvent(
+              new CustomEvent('search-change', { detail: { value } })
+            );
+          await element.updateComplete;
+        };
+        await search('absent');
+        expect(root.textContent).to.include('No models match');
+        await search('Primary');
         element.onAfterEnter();
         await element.updateComplete;
-        expect(toolbar.search).to.equal('primary');
-        const href = root.querySelector('a.model-link')!.getAttribute('href')!;
-        expect(href.split('?')[0]).to.equal(path + '/model-1');
-        if (choice)
-          expect(
-            new URL(href, location.origin).searchParams.get('back')
-          ).to.equal(path + '?q=primary#list');
+        expect(root.querySelectorAll('.model-row')).to.have.length(1);
+        expect(element['search']).to.equal('Primary');
+        expect(location.search + location.hash).to.equal('?q=absent#models');
       } finally {
+        history.replaceState(null, '', original);
         resetConsolePreferencesForTest();
-        history.replaceState({}, '', start);
       }
     });
   }
@@ -1163,6 +1162,7 @@ describe('AIModelsView attention dismissals', () => {
   let dismissalWrites: { url: string; method: string; body: any }[];
   let overviewRequests: string[];
   let fallbackRefused = false;
+  let countsDenied = false;
   let lastFailureAt: string;
   let failedRequestsSince: number;
   let countsGate: Promise<void> | null;
@@ -1230,6 +1230,7 @@ describe('AIModelsView attention dismissals', () => {
     dismissalWrites = [];
     overviewRequests = [];
     fallbackRefused = false;
+    countsDenied = false;
     lastFailureAt = '2026-09-14T09:00:00Z';
     failedRequestsSince = 2;
     countsGate = null;
@@ -1302,7 +1303,9 @@ describe('AIModelsView attention dismissals', () => {
         if (url.startsWith('/api/v1/ai-models/overview/failure-counts')) {
           overviewRequests.push(url);
           if (fallbackRefused) return new Response(null, { status: 404 });
-          return json({ 'model-1': 2 });
+          if (countsGate) await countsGate;
+          if (countsDenied) return new Response(null, { status: 403 });
+          return json({ 'model-1': failedRequestsSince });
         }
 
         if (url.startsWith('/api/v1/ai-models/overview')) {
@@ -1311,6 +1314,7 @@ describe('AIModelsView attention dismissals', () => {
           return json({
             period_start: '2026-08-15T00:00:00Z',
             period_end: '2026-09-14T23:59:59Z',
+            prior_period_estimated_cost: 3,
             cost_withheld: fallbackRefused && url.includes('failed_since'),
             models: [overviewRow(url.includes('failed_since'))],
           });
@@ -1514,9 +1518,8 @@ describe('AIModelsView attention dismissals', () => {
       },
     ];
     const element = await mount();
-    await waitUntil(
-      () => element['modelOverview'].get('model-1')?.failed_requests_since === 2
-    );
+    await waitUntil(() => !element['refreshInFlight']);
+    expect(sinceText(element)).to.equal('2 failed since fix');
     expect(element['fleetSpend']).to.equal(null);
     expect(element['priorFleetSpend']).to.equal(null);
   });

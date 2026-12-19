@@ -476,9 +476,9 @@ describe('Governance findings clarity', () => {
     expect(findingTitle('First seen cli_client: example-cli')).to.equal(
       'First seen client: example-cli'
     );
-    expect(findingTitle('First seen gateway_subject: Jane Doe')).to.equal(
-      'First seen gateway identity: Jane Doe'
-    );
+    expect(
+      findingTitle('First seen gateway_subject: Example identity')
+    ).to.equal('First seen gateway identity: Example identity');
     expect(findingTitle('First seen new_kind: x')).to.equal(
       'First seen new kind: x'
     );

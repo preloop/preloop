@@ -298,6 +298,10 @@ export class ServerRuleSuggestions extends LitElement {
     );
   }
 
+  private get requestSuggestions(): typeof suggestServerRules {
+    return this.planReview?.request ?? suggestServerRules;
+  }
+
   /** Ask for suggestions for the current server. */
   private async _load(): Promise<void> {
     this._review?.controller.abort();
@@ -319,7 +323,7 @@ export class ServerRuleSuggestions extends LitElement {
     if (!this._loading) return;
     let data: RuleSuggestions | null = null;
     try {
-      const result = await suggestServerRules(review.serverId, {
+      const result = await this.requestSuggestions(review.serverId, {
         waitSeconds: this.waitSeconds,
         signal: review.controller.signal,
       });
@@ -328,8 +332,9 @@ export class ServerRuleSuggestions extends LitElement {
       data = result;
     } catch {
       if (!this._current(review)) return;
-      this._error =
-        'Suggestions could not be loaded. Choose tools to add a rule manually.';
+      this._error = this.planReview
+        ? 'Could not verify suggestions for this server. Try again or return to the preset.'
+        : 'Suggestions could not be loaded. Choose tools to add a rule manually.';
     }
     if (!this._current(review)) return;
     this._loading = false;
@@ -404,7 +409,7 @@ export class ServerRuleSuggestions extends LitElement {
         signal: review.controller.signal,
       };
       this._revisionNote = 'Checking tools…';
-      const data = await suggestServerRules(review.serverId, options);
+      const data = await this.requestSuggestions(review.serverId, options);
       if (!this._current(review)) return;
       if (data.server_id !== review.serverId)
         throw new Error('Suggestions belong to a different server.');
@@ -415,7 +420,7 @@ export class ServerRuleSuggestions extends LitElement {
           throw new Error('The inventory changed. Try again.');
         seen.add(cursor);
         this._revisionNote = `Checked ${data.checked_tools} of ${data.total_tools} tools…`;
-        const page = await suggestServerRules(review.serverId, {
+        const page = await this.requestSuggestions(review.serverId, {
           ...options,
           startTool: cursor,
         });
@@ -459,7 +464,13 @@ export class ServerRuleSuggestions extends LitElement {
 
   private async _save(): Promise<void> {
     const review = this._review;
-    if (!review || !this._current(review) || this._saving || this._revising)
+    if (
+      !review ||
+      !this._current(review) ||
+      this._saving ||
+      this._revising ||
+      (this.planReview && !this._data)
+    )
       return;
     const chosen = this._ticked();
     if (chosen.length === 0) {

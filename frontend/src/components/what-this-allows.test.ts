@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import {
   WhatThisAllows,
   dependsOnSignIn,
+  identityPhrase,
   outcomeLabel,
   outcomeVariant,
   sampleSentence,
@@ -10,6 +11,7 @@ import {
   type AccessSample,
   type AllowsState,
 } from './what-this-allows';
+import { signInPhrase } from './effective-access-preview';
 import './what-this-allows';
 import {
   resetConsolePreferencesForTest,
@@ -231,7 +233,7 @@ describe('what-this-allows', () => {
     expect(states.at(-1)).to.include({ loading: false, fresh: true });
   });
 
-  it('keeps the last result and asks for a fresh preview on error', async () => {
+  it('removes the previous allowance and asks for a fresh preview on error', async () => {
     localStorage.setItem('accessToken', 'test');
     const fetch = sinon.stub(window, 'fetch');
     fetch
@@ -253,7 +255,7 @@ describe('what-this-allows', () => {
     expect(root.querySelector('[role="alert"]')!.textContent).to.contain(
       'Could not load a reliable preview.'
     );
-    expect(root.querySelector('li[data-tool]')).to.not.equal(null);
+    expect(root.querySelector('li[data-tool]')).to.equal(null);
     expect(states.at(-1)!.fresh).to.equal(false);
   });
 

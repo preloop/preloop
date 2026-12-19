@@ -110,6 +110,20 @@ class CRUDFlowRunner(CRUDBase[FlowRunner]):
             .all()
         )
 
+    def lock_for_change(
+        self, db: Session, *, id: UUID, account_id: str
+    ) -> models.FlowRunner | None:
+        """Read the latest revision under a lock held through the reviewed write."""
+        return (
+            db.query(models.FlowRunner)
+            .filter(
+                models.FlowRunner.id == id, models.FlowRunner.account_id == account_id
+            )
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+
     def get_fresh(self, db: Session, *, runner_id: UUID) -> Optional[models.FlowRunner]:
         """Reload committed runner state after a compare-and-swap update."""
         return (

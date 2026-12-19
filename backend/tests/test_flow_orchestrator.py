@@ -1,7 +1,7 @@
 """Tests for FlowExecutionOrchestrator."""
 
 from tests.credential_fixtures import ai_model_with_secret
-from tests.flow_fixtures import running_execution
+from tests.flow_fixtures import flow_run, running_execution
 
 import json
 import io
@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -1265,9 +1265,9 @@ class TestFlowExecutionOrchestrator:
             ),
             nats_client=mock_nats_client,
         )
-        orchestrator.flow = test_flow
-        unsaved = models.FlowExecution(
-            id=uuid4(), flow_id=test_flow.id, status="RUNNING"
+        orchestrator.flow = flow
+        target = models.FlowExecution(
+            id=execution_id, flow_id=flow.id, status="RUNNING"
         )
         with (
             patch.object(orchestrator, "execution_log", target),

@@ -5,7 +5,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "work_07"
-down_revision = "20270218_console_merge"
+down_revision = "20270219_invitation_exact_scope"
 branch_labels = None
 depends_on = None
 

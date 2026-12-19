@@ -44,9 +44,11 @@ from preloop.api.managed_credentials import (
 )
 from preloop.models import models
 from preloop.models.crud import access_request, crud_account, crud_work_case
+from preloop.models.crud.flow_execution import STOPPABLE_RUN_STATES
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
+from preloop.models.schemas.flow_execution import ExecutionRetryKind
 from preloop.services.member_scope import (
     ensure_execution_visible,
     own_work_user_id,
@@ -153,6 +155,7 @@ class RuleDraft(BaseModel):
     tool_name: str
     server_name: Optional[str] = None
     fields: list[str] = Field(default_factory=list)
+    propose_only: bool = False
     href: str
 
 
@@ -265,6 +268,7 @@ class RunCase(BaseModel):
     publications: list[RunPublication] = Field(default_factory=list)
     publication_verified: bool = False
     can_retry: bool = False
+    retry_kind: ExecutionRetryKind | None = None
     can_stop: bool = False
     links: list[CaseLink] = Field(default_factory=list)
     record: CaseRecord
@@ -986,14 +990,7 @@ def read_run_case(
         )
         for item in evidence
     )
-    terminal = str(execution.status).upper() in {
-        "SUCCEEDED",
-        "FAILED",
-        "CANCELLED",
-        "STOPPED",
-        "TIMEOUT",
-    }
-    may_execute = _may(db, current_user, "execute_flows")
+    may_execute = work_selection.holds_permission(db, current_user, "execute_flows")
     return RunCase(
         id=str(execution.id),
         status=str(execution.status),
@@ -1009,8 +1006,18 @@ def read_run_case(
         cost=_run_cost(db, rows) if cost_visible else None,
         publications=publications,
         publication_verified=bool(publications),
-        can_retry=may_execute and terminal,
-        can_stop=may_execute and not terminal and execution.stop_requested_at is None,
+        retry_kind=cast(ExecutionRetryKind | None, execution.retry_kind),
+        can_retry=may_execute
+        and execution.status in work_selection.TERMINAL
+        and flow.retired_at is None
+        and (flow.git_clone_config or {}).get("publication_mode") != "read_only"
+        and (
+            execution.retry_kind == "ordinary"
+            or (execution.retry_kind == "manual_repair" and flow.is_enabled)
+        ),
+        can_stop=may_execute
+        and execution.status in STOPPABLE_RUN_STATES
+        and execution.stop_requested_at is None,
         links=links,
         record=_record(
             db,
@@ -1205,6 +1212,9 @@ def read_session_case(
 
     held = crud_work_case.session_approvals(
         db,
+        viewer_id=None
+        if is_managed_execution_credential(current_user)
+        else current_user.id,
         account_id=account_id,
         runtime_session_id=row.runtime_session_id,
         execution_id=row.execution_id if conversation is not None else None,

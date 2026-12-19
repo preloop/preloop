@@ -69,6 +69,7 @@ export function consolePage(
           ? 'Extensions'
           : 'Agents';
       if (!extension) page.title = page.current;
+      // One name for the CI page: its title, its section link and Find.
       if (legacy === 'settings/ci-identities') page.title = 'CI identities';
       if (connections && ci && allowed('tools')) {
         page.sections = [link('Agent connections', 'agents/connections'), ci];
@@ -81,19 +82,20 @@ export function consolePage(
       const invitations = links.find((item) => item.label === 'Invitations');
       if (members || invitations)
         page.tabs.push({ ...(members ?? invitations)!, label: 'Members' });
-      page.tabs.push(
-        ...links.filter((item) =>
-          ['Roles', 'Teams', 'Access'].includes(item.label)
-        )
-      );
+      const teams = links.find((item) => item.label === 'Teams');
+      if (teams) page.tabs.push(teams);
+      const roles = links.find((item) => item.label === 'Roles');
+      if (roles) page.tabs.push(roles);
+      page.tabs.push(...links.filter((item) => item.label === 'Access'));
       page.current =
-        legacy === 'settings/roles'
-          ? 'Roles'
-          : legacy === 'settings/teams'
-            ? 'Teams'
-            : legacy === 'settings/access-grants'
-              ? 'Access'
+        legacy === 'settings/teams'
+          ? 'Teams'
+          : legacy === 'settings/access-grants'
+            ? 'Access'
+            : legacy === 'settings/roles'
+              ? 'Roles'
               : 'Members';
+      if (page.current === 'Roles') page.title = 'Roles';
       if (legacy === 'settings/users') page.title = 'People';
       if (page.current === 'Access') page.title = 'Access';
       if (page.current === 'Members' && members && invitations) {
@@ -220,11 +222,6 @@ export function consolePage(
       if (page.current === 'Budgets') page.title = 'Budgets';
       break;
     case 'reports':
-      if (
-        legacy.startsWith('delivery-reports/') ||
-        legacy.startsWith('governance/findings/')
-      )
-        break;
       page.tabs = links;
       page.current = legacy.startsWith('delivery-reports')
         ? 'Delivery'

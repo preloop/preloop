@@ -2,7 +2,7 @@ import { withWeeklyReportRoutes } from '../weekly-report-routes';
 import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
-import { beginOverviewShell } from '../utils/overview-bootstrap';
+import { talkAliasTarget } from '../utils/session-window';
 import {
   isNewConsole,
   consoleRouteSuffix,
@@ -178,7 +178,7 @@ export function consoleChildRoutes(): Route[] {
       path: '/delivery-reports/:reportId',
       component: 'delivery-report-view',
     },
-    { path: '/agent', component: 'agent-sessions-view' },
+    { path: '/agent', component: 'agent-conversations-view' },
     { path: '/agents', component: 'agents-view' },
     // Before ':agentId' would not matter to Vaadin Router (it matches
     // the full path), but keeping the more specific route first is how
@@ -307,10 +307,14 @@ export function consoleChildRoutes(): Route[] {
       path: 'settings/subscriptions',
       component: 'subscriptions-view',
     },
-    { path: 'settings/roles', component: 'roles-view' },
     { path: 'settings/users', component: 'user-management-view' },
-    // New in the rebuilt People section; the old frame never links here.
-    { path: 'settings/roles', component: 'roles-view' },
+    {
+      path: 'settings/roles',
+      component: 'roles-view',
+      matchesSearch: (params) =>
+        isNewConsole() && params.get('editor') !== 'custom',
+    },
+    { path: 'settings/roles', component: 'classic-roles-view' },
     {
       path: 'settings/users/:userId',
       component: 'user-detail-view',
@@ -780,11 +784,10 @@ export class LitApp extends LitElement {
             }
           }
 
-          // Match again after boot if the bare Sessions default changed.
-          // No child module, guard or instance runs for the provisional match.
+          // The frame can change the matching leaf. Resolve it before any
+          // provisional child guard runs or a child instance is attached.
           if (!localStorage.getItem('accessToken')) return;
           if (!router.getOutlet()?.querySelector('console-shell')) {
-            beginOverviewShell();
             void consoleRouteLoaders['console-shell']().catch(() => undefined);
             // Warm only unambiguous destinations during the identity read.
             const path = context.pathname.replace(/^\/console\/?|\/$/g, '');
@@ -818,7 +821,7 @@ export class LitApp extends LitElement {
               context.pathname,
               context.search,
               !!frame.profile &&
-                frame.features?.features?.user_management === true &&
+                frame.features?.features?.rbac === true &&
                 hasAnyPermission(frame.profile.permissions ?? null, [
                   'view_users',
                 ])
@@ -856,7 +859,10 @@ export class LitApp extends LitElement {
         // Today's pages, then each again at its path in the new navigation
         // (prepended, so the local wildcard stays last). One parent, one
         // registry: both frames route through the same children.
-        children: withConsoleAliases(consoleChildRoutes()),
+        children: [
+          ...inboxRoutes(),
+          ...withConsoleAliases(consoleChildRoutes()),
+        ],
       },
       // Must stay last: Vaadin Router matches in order, so a catch-all above
       // any real route would swallow it.

@@ -216,6 +216,46 @@ async def test_directory_cost_coverage(
 
 
 @pytest.mark.asyncio
+async def test_directory_failure_aliases(db_session: Session) -> None:
+    """Keep only the visible window's failing aliases, even without spend."""
+    start = datetime(2026, 1, 2, tzinfo=UTC)
+    failed = Receipt(1, 2, "former", 503)
+    usage = crud.crud_api_usage
+    with (
+        patch.object(
+            account_hooks,
+            "_authorizer",
+            lambda ctx, action, resource: (
+                account_hooks.Decision("deny")
+                if action == "view_cost"
+                else account_hooks.ALLOW
+            ),
+        ),
+        patch.object(
+            usage, "get_gateway_usage_by_model", wraps=usage.get_gateway_usage_by_model
+        ) as read,
+    ):
+        page, count = await _directory(
+            db_session,
+            [failed, failed, Receipt(1, 2, "current", 502), PAID],
+            [Receipt(1, 2, "earlier", 500)],
+        )
+    (row,) = page.items
+    assert read.call_count == 2  # One grouped read each for the page and count.
+    assert page.cost_withheld and count.cost_withheld
+    assert row.cost is count.cost is count.prior_cost is None
+    assert page.period_start == start and page.period_end == start + timedelta(days=1)
+    assert {g.alias: g.failed_requests for g in row.alias_failures} == {
+        "former": 2,
+        "current": 1,
+    }
+    assert row.last_failure == start.replace(tzinfo=None)
+    for group in row.alias_failures:
+        assert group.last_failure_at == row.last_failure
+        assert group.failed_requests_since is None
+
+
+@pytest.mark.asyncio
 async def test_directory_cost_denied(db_session: Session) -> None:
     """A cost veto still prevents ordering and the prior read even with full prices."""
     vetoes = 0

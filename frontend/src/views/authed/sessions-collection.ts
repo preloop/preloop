@@ -14,8 +14,8 @@ import {
   type RunnerRecord,
   type RunnerSessionStarted,
 } from '../../api';
+import { focusConsoleHeading } from '../../console-transition';
 import { Router } from '../../router';
-import { pageTitle } from '../../utils/page-title';
 import { randomUuid } from '../../utils/random-uuid';
 import { type ConsoleSession } from '../../console-session';
 import { ConsolePager, type CursorPage } from '../../console-paging';
@@ -23,7 +23,7 @@ import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import type { ListAnchor } from '../../components/console-windowed-list';
-import { hasPermission } from '../../permissions';
+import { canStartRunnerSession, hasPermission } from '../../permissions';
 import {
   querySessions,
   readSessionTurns,
@@ -128,10 +128,7 @@ export class SessionsCollection extends LitElement {
     );
   }
   private get canStartSession(): boolean {
-    return (
-      this.allowed &&
-      hasPermission(this.session.permissions, 'control_managed_agent')
-    );
+    return this.allowed && canStartRunnerSession(this.session.permissions);
   }
   private get modified(): boolean {
     return (
@@ -197,8 +194,9 @@ export class SessionsCollection extends LitElement {
       window.addEventListener('keydown', this.shortcut);
       this.load(!!back);
       void this.updateComplete.then(() => {
-        if (!this.anchor)
-          this.renderRoot.querySelector('h1')?.focus({ preventScroll: true });
+        const heading = this.renderRoot.querySelector('h1');
+        if (heading && !this.anchor && !this.shadowRoot?.activeElement)
+          focusConsoleHeading(heading);
       });
     }
   }
@@ -236,13 +234,6 @@ export class SessionsCollection extends LitElement {
     event.preventDefault();
     this.renderRoot.querySelector('input')?.focus();
   };
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    // This page draws its own heading rather than view-header, so it names
-    // the tab itself; otherwise the tab keeps the marketing default.
-    document.title = pageTitle('Sessions');
-  }
 
   private reset(): void {
     window.removeEventListener('keydown', this.shortcut);
@@ -771,7 +762,6 @@ export class SessionsCollection extends LitElement {
         line-height: 1.25;
         font-weight: 600;
         margin: 0 0 8px;
-        outline: none;
       }
       .toolbar,
       .chips {

@@ -21,6 +21,15 @@ export interface FlowListSession {
   transitioned?: boolean;
 }
 
+export const REVIEW_PERMISSIONS = [
+  'create_flows',
+  'view_flows',
+  'view_trackers',
+  'view_organizations',
+  'view_projects',
+  'view_ai_models',
+] as const;
+
 export function flowsRoute({
   permissions,
 }: Pick<FlowListSession, 'permissions'>): ConsoleRouteShape {
@@ -40,6 +49,11 @@ export function flowsRoute({
       : undefined,
     tabs,
     tools: [
+      ...(REVIEW_PERMISSIONS.every((permission) =>
+        hasPermission(permissions, permission)
+      )
+        ? [{ label: 'Set up review', href: '/console/flows/new?setup=reviews' }]
+        : []),
       { label: 'Runs', href: '/console/flows/executions' },
       { label: 'Flow settings', href: '/console/settings/flows' },
     ],
@@ -51,6 +65,14 @@ export function flowsRoute({
       { label: 'Runs', numeric: true },
     ],
   };
+}
+
+/** Use one opaque history key for the list anchor and its breadcrumb. */
+export function flowListVisit(): string {
+  if (history.state?.flowsVisit) return history.state.flowsVisit;
+  const visit = randomUuid();
+  history.replaceState({ ...history.state, flowsVisit: visit }, '');
+  return visit;
 }
 
 const opened = new WeakMap<
@@ -72,9 +94,7 @@ export function rememberFlow(
     event.altKey
   )
     return;
-  const visit = randomUuid();
-  history.replaceState({ ...history.state, flowsVisit: visit }, '');
-  opened.set(cache, { id, visit, depth: inAppDepth() });
+  opened.set(cache, { id, visit: flowListVisit(), depth: inAppDepth() });
 }
 
 export function backToFlows(event: MouseEvent, id: string): void {

@@ -84,8 +84,7 @@ describe('Console Preloop tools', () => {
       const path = url.pathname.replace(/^\/api\/v1/, '');
       if (init?.method && init.method !== 'GET')
         writes.push({ path, body: JSON.parse(String(init.body)) });
-      if (path === '/tools/summary')
-        return Response.json(summary, { status });
+      if (path === '/tools/summary') return Response.json(summary, { status });
       if (init?.method && init.method !== 'GET')
         return Response.json({ id: 'c2' });
       return Response.json([]);
@@ -126,9 +125,8 @@ describe('Console Preloop tools', () => {
     await waitUntil(() => host()?.querySelector('h1') && names().length === 4);
     expect(host().querySelector('h1')!.textContent).to.equal('Preloop tools');
     expect(names()).to.not.include('docs_read');
-    const text = host()
-      .querySelector('console-windowed-list')!
-      .shadowRoot!.textContent!;
+    const text = host().querySelector('console-windowed-list')!.shadowRoot!
+      .textContent!;
     expect(text).to.contain('No rule');
     expect(text).to.contain('1 rule');
     expect(text).to.contain('Unavailable');
@@ -144,9 +142,8 @@ describe('Console Preloop tools', () => {
     await waitUntil(() => host() && names().length === 1);
     expect(names()).to.deep.equal(['get_issue']);
     expect(host().querySelector('.count')!.textContent).to.contain('1 of 4');
-    expect(
-      host().querySelector('a[href="/console/tools?mcp_server=preloop"]')
-    ).to.exist;
+    expect(host().querySelector('a[href="/console/tools?mcp_server=preloop"]'))
+      .to.exist;
   });
 
   it('sorts by known keys and falls back to name for unknown ones', async () => {
@@ -302,13 +299,15 @@ describe('Console Preloop tools', () => {
     await start('?mcp_server=preloop');
     await waitUntil(() => host() && names().length === 4);
     const list = host().querySelector('console-windowed-list')!;
-    list.shadowRoot!
-      .querySelector<HTMLElement>('tr[data-id="update_issue"] .action button')
+    list
+      .shadowRoot!.querySelector<HTMLElement>(
+        'tr[data-id="update_issue"] .action button'
+      )
       ?.click();
     await waitUntil(() =>
-      Array.from(host().querySelectorAll('sl-button')).concat(
-        Array.from(list.shadowRoot!.querySelectorAll('sl-button'))
-      ).some((b) => b.textContent!.trim() === 'Enable')
+      Array.from(host().querySelectorAll('sl-button'))
+        .concat(Array.from(list.shadowRoot!.querySelectorAll('sl-button')))
+        .some((b) => b.textContent!.trim() === 'Enable')
     );
     const button = Array.from(
       list.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')
@@ -318,7 +317,9 @@ describe('Console Preloop tools', () => {
       document.querySelector('confirm-dialog, sl-dialog[open]')
     ).then(() => document.querySelector('confirm-dialog, sl-dialog[open]')!);
     await waitUntil(() =>
-      (dialog.shadowRoot ?? dialog).querySelector('sl-button[variant="primary"]')
+      (dialog.shadowRoot ?? dialog).querySelector(
+        'sl-button[variant="primary"]'
+      )
     );
     (dialog.shadowRoot ?? dialog)
       .querySelector<HTMLElement>('sl-button[variant="primary"]')!

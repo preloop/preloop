@@ -17,6 +17,7 @@ import { live } from 'lit/directives/live.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import {
+  onApiCachesInvalidated,
   createAccessRule,
   getFeatures,
   getMcpServerCatalogEntry,
@@ -191,6 +192,8 @@ export class ToolRulePage extends LitElement {
   private scoped = false;
   private identity = '';
   private review?: EditorSession;
+  private scopedReader?: string | null;
+  private releaseScope?: () => void;
   @state() private receipt = '';
 
   private retire(
@@ -209,27 +212,34 @@ export class ToolRulePage extends LitElement {
 
   private current(version: number): boolean {
     if (!this.isConnected || version !== this.loadVersion) return false;
-    if (!this.scoped && !this.review?.current) {
+    if (
+      this.scoped
+        ? this.scopedReader !== getConsoleReaderIdentity()
+        : !this.review?.current
+    ) {
       this.retire();
       return false;
     }
     return true;
   }
 
-  private reviewIdentity(): string | null {
-    return this.scoped
-      ? getConsoleReaderIdentity()
-      : localStorage.getItem('accessToken');
-  }
-
   private bindReview(): void {
     this.intentViewer = null;
     this.review?.dispose();
     this.releaseScope?.();
-    this.releaseScope = currentConsoleSession()?.cache.onDispose(() =>
-      this.retire()
-    );
-    this.token = this.reviewIdentity();
+    if (this.scoped) {
+      this.scopedReader = getConsoleReaderIdentity();
+      const unbind = currentConsoleSession()?.cache.onDispose(() =>
+        this.retire()
+      );
+      const unsubscribe = onApiCachesInvalidated(() => {
+        if (this.scopedReader !== getConsoleReaderIdentity()) this.retire();
+      });
+      this.releaseScope = () => {
+        unbind?.();
+        unsubscribe();
+      };
+    }
     this.proposalVersion++;
     this.generated = undefined;
     this.busy = false;
@@ -243,7 +253,6 @@ export class ToolRulePage extends LitElement {
     rule?: AccessRule,
     describe = false
   ): void {
-    this.review?.dispose();
     this.scoped = true;
     this.bindReview();
     this.proposing = false;
@@ -462,6 +471,7 @@ export class ToolRulePage extends LitElement {
       );
     }
     if (this.builtin) {
+      this.review?.dispose();
       ++this.loadVersion;
       this.ready = false;
       return;
@@ -478,6 +488,7 @@ export class ToolRulePage extends LitElement {
           this.params.get('editor') !== 'advanced' &&
           !this.params.getAll('intent').includes('propose')))
     ) {
+      this.review?.dispose();
       ++this.loadVersion;
       this.ready = false;
       this.editorSession = frame;
@@ -505,6 +516,7 @@ export class ToolRulePage extends LitElement {
 
   disconnectedCallback(): void {
     this.review?.dispose();
+    this.releaseScope?.();
     this.ready = false;
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.loadVersion++;
@@ -519,7 +531,6 @@ export class ToolRulePage extends LitElement {
     this.ready = false;
     this.saving = false;
     this.receipt = '';
-    this.review?.dispose();
     this.review = new EditorSession(
       async (review) => {
         if (!this.ready) {
@@ -1532,14 +1543,11 @@ export class ToolRulePage extends LitElement {
       await checkTools(this.tools);
     }
     if (!fresh() || !this.current(version)) return false;
-    if (!remove && this.draft.action === 'require_approval' && this.workflow)
+    if (!remove && this.needsWorkflow) {
+      if (!this.workflow)
+        throw new ReviewChanged('Choose an approval workflow.');
       await checkWorkflow(this.workflow);
     }
-    return this.current(version);
-  }
-
-  private async verified(version: number): Promise<boolean> {
-    if (!this.scoped) await this.review?.verified();
     return this.current(version);
   }
 
@@ -2388,7 +2396,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
               ${!this.model && !this.proposing && this.intentViewer !== undefined ? html`<approval-intent-setting .viewer=${this.intentViewer}></approval-intent-setting>` : nothing}
               ${
-                this.canWorkflows
+                this.canWorkflows && !this.proposing
                   ? html`<button class="link" @click=${this.openWorkflow}>
                         Create workflow
                       </button>

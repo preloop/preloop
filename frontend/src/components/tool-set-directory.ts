@@ -21,6 +21,7 @@ import {
   assignmentBlocker,
   bindingPath,
   type SetInput,
+  type MemberAccess,
   type SetRule,
   type SetMember,
   type Caller,
@@ -43,8 +44,7 @@ import { confirmDialog } from './confirm-dialog';
 import { type AllowsState } from './what-this-allows';
 import './what-this-allows';
 import './effective-access-preview';
-import type { MCPSetupDialog } from './mcp-setup-dialog';
-import './mcp-setup-dialog';
+import { clientServers, type MCPSetupDialog } from './mcp-setup-dialog';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 
 interface SetSummary {
@@ -53,6 +53,7 @@ interface SetSummary {
   slug: string;
   enabled: boolean;
   read_only: boolean;
+  approve_changes?: boolean;
   selected: number;
   whole: number;
   include_builtins: boolean;
@@ -127,7 +128,11 @@ const scope = (row: SetSummary): string =>
   !row.selected && !row.include_builtins
     ? 'No tools'
     : [
-        row.read_only ? 'Read only' : 'Selected tools',
+        row.read_only
+          ? 'Read only'
+          : row.approve_changes
+            ? 'Writes need approval'
+            : 'Selected tools',
         row.whole
           ? row.whole + ' whole ' + (row.whole === 1 ? 'server' : 'servers')
           : '',
@@ -178,6 +183,8 @@ export class ToolSetDirectory extends LitElement {
   @state() private busy = false;
   @state() private message = '';
   @state() private mode: Mode = 'read';
+  private clientServers: MCPSetupDialog['servers'] = [];
+  private clientRead?: AbortController;
   @state() private clientSet?: SetSummary;
   @state() private discoveryFor?: SetSummary;
   @state() private savedDiscovery = false;
@@ -235,7 +242,34 @@ export class ToolSetDirectory extends LitElement {
       }
     `,
   ];
+  private async connectClient(row: SetSummary): Promise<void> {
+    this.clientRead?.abort();
+    const { signal } = (this.clientRead = new AbortController());
+    const session = this.session;
+    this.message = 'Checking your tool sets…';
+    this.clientSet = undefined;
+    try {
+      const [mine, servers] = await Promise.all([
+        request<MemberAccess>('/tool-sets/mine', { cache: 'no-store', signal }),
+        clientServers(session, signal, row),
+      ]);
+      if (signal.aborted || session.cache.disposed) return;
+      if (!mine.can_manage || assignmentBlocker(mine) || !row.enabled)
+        throw new Error('Tool set unavailable.');
+      this.mine = mine;
+      this.clientServers = servers;
+      this.message = '';
+      this.clientSet = row;
+    } catch {
+      if (!signal.aborted && !session.cache.disposed)
+        this.message =
+          'Could not verify this tool set and your provider connections. Reopen setup to try again.';
+    }
+  }
+
   private clearEndpoint(): void {
+    this.clientRead?.abort();
+    this.clientServers = [];
     this.clientSet = undefined;
     this.discoveryFor = undefined;
     this.savedDiscovery = false;
@@ -264,6 +298,7 @@ export class ToolSetDirectory extends LitElement {
       this.message = 'Choose an enabled tool set to connect an agent.';
     }
     if (!changed.has('session') && !changed.has('address')) return;
+    this.clearEndpoint();
     const params = new URL(this.address || location.href, location.href)
       .searchParams;
     this.params = params;
@@ -478,7 +513,11 @@ export class ToolSetDirectory extends LitElement {
         this.labels = { ...sources };
         this.selected = row;
         this.draft = input;
-        this.mode = row.read_only ? 'read' : 'custom';
+        this.mode = row.read_only
+          ? 'read'
+          : row.approve_changes
+            ? 'approval'
+            : 'custom';
       } catch {
         if (generation === this.requestId) {
           this.loadFailure = true;
@@ -534,25 +573,15 @@ export class ToolSetDirectory extends LitElement {
   }
   private async review(): Promise<void> {
     if (this.busy) return;
-    if (
-      this.mode === 'approval' &&
-      (this.draft.include_builtins ||
-        this.draft.members.some((m) => !m.tool_name))
-    ) {
-      this.message =
-        'Choose individual tools for approved changes. Whole servers and all built-ins can add future writes.';
-      return;
-    }
     this.busy = true;
     this.message = '';
     const id = ++this.requestId;
     try {
       const current = this.selected;
       const result = await request<Review>(
-        '/tool-sets/review?approval_mode=' +
-          String(this.mode === 'approval') +
+        '/tool-sets/review' +
           (current
-            ? '&set_id=' + current.id + '&revision=' + current.revision
+            ? '?set_id=' + current.id + '&revision=' + current.revision
             : ''),
         {
           method: 'POST',
@@ -775,15 +804,18 @@ export class ToolSetDirectory extends LitElement {
   }
 
   private row(row: SetSummary): ConsoleRow {
-    const url = new URL(this.directoryHref, location.origin);
-    url.searchParams.set('set', row.id);
+    const active = row.enabled && !!row.slug;
+    const discovery = active && this.discoveryFor === row;
+    const url = mcpEndpoint(row.slug, discovery);
+    const link = new URL(this.directoryHref, location.origin);
+    link.searchParams.set('set', row.id);
     const open = (): void => {
       void this.open(row.id, 'edit');
     };
     return {
       id: row.id,
       name: row.name,
-      href: url.pathname + url.search,
+      href: link.pathname + link.search,
       activate: open,
       facts: [
         row.enabled
@@ -806,7 +838,7 @@ export class ToolSetDirectory extends LitElement {
         <sl-button
           size="small"
           ?disabled=${!row.enabled || !!assignmentBlocker(this.mine ?? null)}
-          @click=${() => (this.clientSet = row)}
+          @click=${() => void this.connectClient(row)}
           >Connect an agent</sl-button
         >
         <sl-button size="small" @click=${() => this.open(row.id, 'review')}
@@ -847,7 +879,8 @@ export class ToolSetDirectory extends LitElement {
     key: SetMember,
     label: string,
     detail: string,
-    blocked = false
+    blocked = false,
+    codeExecutor = false
   ): unknown {
     const draft = this.draft;
     const whole =
@@ -888,9 +921,16 @@ export class ToolSetDirectory extends LitElement {
           ? html`<select
               aria-label=${'Decision for ' + label}
               @change=${(e: Event) => {
-                const decision = value(e) as SetRule['decision'];
+                const decision = value(e) as
+                  SetRule['decision'] | NonNullable<SetRule['preset']>;
                 const rules = (draft.rules || []).filter((r) => !same(r, key));
-                if (decision) rules.push({ ...key, decision });
+                if (decision === 'code_writes' || decision === 'code_no_delete')
+                  rules.push({
+                    ...key,
+                    decision: 'require_approval',
+                    preset: decision,
+                  });
+                else if (decision) rules.push({ ...key, decision });
                 this.change({ rules });
               }}
             >
@@ -899,11 +939,17 @@ export class ToolSetDirectory extends LitElement {
                 ['allow', 'Allow within set'],
                 ['deny', 'Deny'],
                 ['require_approval', 'Require approval'],
+                ...(codeExecutor || rule?.preset
+                  ? [
+                      ['code_writes', 'Reads run, writes need approval'],
+                      ['code_no_delete', 'Deny deletes, approve other writes'],
+                    ]
+                  : []),
               ].map(
                 ([key, text]) =>
                   html`<option
                     value=${key}
-                    ?selected=${(rule?.decision || '') === key}
+                    ?selected=${(rule?.preset ?? rule?.decision ?? '') === key}
                   >
                     ${text}
                   </option>`
@@ -942,7 +988,8 @@ export class ToolSetDirectory extends LitElement {
         key,
         tool ? row.upstream_name : row.name,
         detail,
-        row.shared || (tool && (!row.is_enabled || row.coverage === 'unknown'))
+        row.shared || (tool && (!row.is_enabled || row.coverage === 'unknown')),
+        tool && row.code_executor
       ),
     };
   }
@@ -1033,7 +1080,8 @@ export class ToolSetDirectory extends LitElement {
                       <span
                         >${rule.tool_name}<small
                           >${rule.mcp_server_id ? this.labels[rule.mcp_server_id] || 'Unavailable server' : 'Built-in'}
-                          · ${rule.decision.replace(/_/g, ' ')}</small
+                          ·
+                          ${rule.preset === 'code_no_delete' ? 'Deny deletes, approve other writes' : rule.preset === 'code_writes' ? 'Reads run, writes need approval' : rule.decision.replace(/_/g, ' ')}</small
                         ></span
                       ><sl-button
                         size="small"
@@ -1098,12 +1146,12 @@ export class ToolSetDirectory extends LitElement {
         [
           'read',
           'Strict read-only',
-          'Only tools with a positive read hint can pass. Writes and missing hints are refused.',
+          'Only verified reads or tools with a positive read hint can pass.',
         ],
         [
           'approval',
           'Writes need approval',
-          'Select individual tools. Every write and missing read hint requires the default workflow.',
+          'Writes and unknown calls need approval. Verified reads can pass.',
         ],
         [
           'custom',
@@ -1121,7 +1169,10 @@ export class ToolSetDirectory extends LitElement {
               .checked=${this.mode === id}
               @change=${() => {
                 this.mode = id as Mode;
-                this.change({ read_only: id === 'read' });
+                this.change({
+                  read_only: id === 'read',
+                  approve_changes: id === 'approval',
+                });
               }}
           /></label>`
       )}
@@ -1298,6 +1349,7 @@ export class ToolSetDirectory extends LitElement {
         direct assignments. Other limits still apply.
       </p>
       <h2>What this allows</h2>
+      ${check.rules.some((r) => r.preset) || this.draft.approve_changes ? html`<p>Code inspection can verify reads. Unverified calls require approval. Stricter limits still apply.</p>` : nothing}
       <p>
         ${check.selected} ${check.selected === 1 ? 'tool passes' : 'tools pass'}
         this selection. ${check.held}
@@ -1447,6 +1499,19 @@ export class ToolSetDirectory extends LitElement {
       </footer></sl-dialog
     >`;
   }
+  private assignments(): unknown {
+    if (this.session.cache.disposed || !this.mine?.assignments?.length)
+      return nothing;
+    return html`<section aria-label="Your tool sets">
+      <strong>Your tool sets</strong>
+      ${this.mine.assignments.map((set) => html`<div>${set.name} · ${set.source === 'team' ? 'Team ' + set.label : 'Direct assignment'}${set.enabled ? '' : ' · Disabled'}</div>`)}
+      <p>
+        Every assigned set applies. Account rules and upstream permissions still
+        apply.
+      </p>
+      <a href="/console/tools?editor=advanced">What you can call</a>
+    </section>`;
+  }
   render(): unknown {
     if (this.session.cache.disposed) return nothing;
     const count = this.list?.totals;
@@ -1581,7 +1646,25 @@ export class ToolSetDirectory extends LitElement {
               )}`
       }
       ${this.dialog()}
-      ${this.clientSet && this.mine && !assignmentBlocker(this.mine) ? html`<mcp-setup-dialog open .setSlug=${this.clientSet.slug} .setId=${this.clientSet.id} .assignedSets=${this.mine.assignments.map((set) => set.name)} @close=${() => (this.clientSet = undefined)}></mcp-setup-dialog>` : nothing}
+      ${
+        this.clientSet && this.mine && !assignmentBlocker(this.mine)
+          ? html`<mcp-setup-dialog
+              open
+              .clientSession=${this.session}
+              .clientAccess=${this.mine}
+              .servers=${this.clientServers}
+              @member-connections-changed=${() => {
+                invalidateTools(this.session.cache);
+                if (this.clientSet) void this.connectClient(this.clientSet);
+              }}
+              .setSlug=${this.clientSet.slug}
+              .setId=${this.clientSet.id}
+              .setName=${this.clientSet.name}
+              .assignedSets=${this.mine.assignments.map((set) => set.name)}
+              @close=${() => (this.clientSet = undefined)}
+            ></mcp-setup-dialog>`
+          : nothing
+      }
     </div>`;
   }
 }

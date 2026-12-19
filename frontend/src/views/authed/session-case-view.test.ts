@@ -661,9 +661,9 @@ describe('session-case-view', () => {
         expect(link.getAttribute('href')).to.equal('/console/sessions');
         expect(link.textContent!.trim()).to.equal('Go to Sessions');
         expect(root.querySelector('button,sl-button')).to.equal(null);
-        expect(
-          el.shadowRoot!.querySelector('access-request-dialog')
-        ).to.equal(null);
+        expect(el.shadowRoot!.querySelector('access-request-dialog')).to.equal(
+          null
+        );
         expect(visibleText(el)).not.to.contain(ID);
         expect(visibleText(el)).not.to.contain('Check refund retries');
         expect(accessCalls()).to.deep.equal([]);
@@ -1454,6 +1454,18 @@ describe('session-case-view', () => {
         )
       );
       await waitUntil(() => !shadow(el, '[data-problem]'));
+    });
+
+    it('does not blame a single turn when the server omits the fit', async () => {
+      scope = () =>
+        json({ ...data, result: null, result_id: null, too_large: true });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() => shadow(el, '[data-problem]'));
+      expect(shadow(el, '[data-problem]')!.textContent).to.contain(
+        'Choose fewer turns'
+      );
+      expect(shadow(el, '[data-fit]')).not.to.exist;
+      expect(calls).not.to.include('generate');
     });
 
     it('tells a turn too large alone, no captured requests and a lost connection apart', async () => {

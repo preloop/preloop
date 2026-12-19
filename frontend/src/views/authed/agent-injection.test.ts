@@ -191,7 +191,10 @@ describe('Hosted agent owner controls', () => {
     expect(second.textContent).to.include('Access changed');
   });
   it('pages only the private filter and renders a forged card as a title', async () => {
-    const root = await mount('conversations');
+    const route = await fixture<HTMLElement>(
+      html`<agent-conversations-view></agent-conversations-view>`
+    );
+    const root = route.shadowRoot!;
     await waitUntil(() => !!root.textContent?.includes('68'));
     expect(queries.map((q) => q.count_only).sort()).to.deep.equal([
       false,

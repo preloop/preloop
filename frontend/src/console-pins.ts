@@ -58,6 +58,15 @@ const targets: Record<PinPage, [string, string, string?, string?]> = {
   models: ['Models', 'models', 'models', 'models'],
   providers: ['Providers', 'models/providers', 'models', 'providers'],
   rules: ['Rules', 'rules', 'rules', 'rules'],
+  'tools-seen': ['Tools seen', 'rules', 'rules', 'tools-seen'],
+  'access-rules': ['Access rules', 'rules', 'rules', 'access-rules'],
+  files: ['Policy file', 'rules/policy-file', 'rules', 'files'],
+  'sensitive-data': [
+    'Sensitive data',
+    'rules/sensitive-data',
+    'rules',
+    'sensitive-data',
+  ],
   workflows: [
     'Approval workflows',
     'rules/approval-workflows',
@@ -222,7 +231,7 @@ function label(key: string, value: string): string {
         ? 'Ungrouped'
         : 'By ' + words(value).toLowerCase();
   if (value === 'true' || value === '1') return words(key);
-  if (key === 'scope') return 'All tools';
+  if (key === 'scope' && value === 'all') return 'All tools';
   if (key === 'view' && value === 'canvas') return 'Map view';
   if (key === 'direction') return value === 'asc' ? 'Ascending' : 'Descending';
   if (key === 'view') return words(value) + ' view';
@@ -287,6 +296,7 @@ export function listPin(page: PinPage, input: Input): PinnedView | null {
           : value
       );
   }
+  if (page === 'tools-seen' || page === 'access-rules') query.set('tab', page);
   if (list === 'briefing' && tab) query.set('section', tab);
   if (page === 'objects' && !(options.tab && options.sort && options.direction))
     return null;
@@ -456,6 +466,11 @@ const resources: Partial<Record<PinnedView['page'], string>> = {
   map: 'console.map',
   agents: '/agents/directory',
   connections: '/agents/connections',
+  extensions: '/agents/discovery-extensions/directory',
+  'tools-seen': '/tools/registry/directory',
+  'access-rules': '/policies/access-directory',
+  files: '/policies/history',
+  'sensitive-data': '/policies/sensitive-data/directory',
   ci: '/ci-identities/directory',
   invitations: 'people',
   teams: 'team-directory',

@@ -12,7 +12,7 @@ import json
 from types import SimpleNamespace
 from typing import List
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.orm import Session
@@ -193,6 +193,10 @@ async def test_release_does_not_expire_execution_before_publish(
     )
     orchestrator.flow = flow
     monkeypatch.setattr(orchestrator, "execution_log", execution)
+    from preloop.models.crud import realtime_visibility
+
+    scope = realtime_visibility.execution_scope(db_session, UUID(str(execution.id)))
+    assert scope == (account.id, flow.id)
     orchestrator.tool_calls_count = -1
     monkeypatch.setattr(orchestrator, "_persist_live_metrics", AsyncMock())
 

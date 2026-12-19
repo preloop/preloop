@@ -1,3 +1,9 @@
+import {
+  peopleControls,
+  peopleSearch,
+  peopleFilters,
+  peopleSelect,
+} from './people-controls';
 import { pinControl } from '../../components/pin-view';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import { Router } from '../../router';
@@ -13,6 +19,16 @@ import '../../components/console-route-skeleton';
 import { type ConsoleRow } from '../../components/console-windowed-list';
 import '../../components/console-windowed-list';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
+import {
+  InvitationSession,
+  sessionOwner,
+} from '../../controllers/invitation-session';
+import {
+  activeInviteHost,
+  discardInviteDraft,
+  takeInviteDraft,
+  type ReviewedDraft,
+} from '../../components/invitation-checkout';
 import '../../components/invite-person';
 import '../../components/invite-several';
 import '../../components/member-create-dialog';
@@ -53,6 +69,8 @@ export interface PersonRow {
   team: string;
   when?: string;
   sentAt?: string;
+  invitedBy?: string;
+  inviterName?: string;
   acceptedAt?: string;
   signIn?: SignIn;
   acceptedUserId?: string;
@@ -118,6 +136,7 @@ interface ApiPerson {
   sign_in?: SignIn | null;
   expires_at: string | null;
   sent_at?: string | null;
+  invited_by?: string | null;
   accepted_at?: string | null;
   accepted_user_id: string | null;
 }
@@ -180,6 +199,12 @@ export function projectPerson(item: ApiPerson): PersonRow {
       (item.kind === 'member' ? item.last_activity : item.expires_at) ??
       undefined,
     sentAt: item.sent_at ?? undefined,
+    invitedBy:
+      item.kind === 'invitation' &&
+      item.invited_by &&
+      /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(item.invited_by)
+        ? item.invited_by
+        : undefined,
     acceptedAt: item.accepted_at ?? undefined,
     acceptedUserId: item.accepted_user_id ?? undefined,
   };
@@ -246,8 +271,17 @@ export function peopleSource(
   return {
     async page(cursor, limit, signal) {
       const page = await read(params(cursor, limit) + '&part=page', signal);
+      const items = page.items.map(projectPerson);
+      const names = new Map(
+        items
+          .filter((row) => row.kind === 'member')
+          .map((row) => [row.personId, row.name])
+      );
+      for (const row of items) {
+        if (row.invitedBy) row.inviterName = names.get(row.invitedBy);
+      }
       return {
-        items: page.items.map(projectPerson),
+        items,
         nextCursor: page.next_cursor,
       };
     },
@@ -360,7 +394,7 @@ export class MembersView extends LitElement {
     const create = params.get('dialog') === 'create';
     const several = params.get('dialog') === 'invite-several';
     void consoleSessionReady().then((session) => {
-      if (!this.isConnected) return;
+      if (!this.isConnected || activation !== this.activation) return;
       this.session = session;
       if (session?.enabled)
         document.title = pageTitle(
@@ -404,6 +438,8 @@ export class MembersView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    ++this.activation;
+    this.clearInvite();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
     this.pager = undefined;
@@ -413,6 +449,7 @@ export class MembersView extends LitElement {
 
   private get allowed(): boolean {
     return Boolean(
+      !this.accessLost &&
       this.session?.enabled &&
       !this.session.cache.disposed &&
       hasPermission(this.session.permissions, 'view_users')
@@ -507,7 +544,35 @@ export class MembersView extends LitElement {
     await focusFormTitle(this, signal, 'invite-person');
   }
 
+  private async resumeInvitation(activation: number): Promise<void> {
+    await this.updateComplete;
+    const page = this.pending ? 'invitations' : 'users';
+    const current = (): boolean =>
+      activation === this.activation &&
+      this.renewal.current &&
+      !!this.session &&
+      !this.session.cache.disposed &&
+      activeInviteHost(this) &&
+      !this.inviting &&
+      !this.invitingSeveral &&
+      !this.launch &&
+      !this.creating;
+    if (!current()) return;
+    if (!this.canInvite || (!this.pending && !this.allowed)) {
+      discardInviteDraft(page);
+      return;
+    }
+    const draft = await takeInviteDraft(page, current, true).catch(() => null);
+    if (!current() || !this.canInvite || !draft?.person) return;
+    const several = draft.person.remaining !== undefined;
+    if (several && !this.allowed) return;
+    this.resumed = { ...draft, person: draft.person };
+    this.invitingSeveral = several;
+    this.inviting = !several;
+  }
+
   private clearInvite = (): void => {
+    this.resumed = undefined;
     this.launch?.removeEventListener('abort', this.clearInvite);
     this.launch = undefined;
     this.initialEmail = undefined;
@@ -515,6 +580,7 @@ export class MembersView extends LitElement {
   };
 
   private openInvite(): void {
+    if (!this.canInvite) return;
     this.inviting = true;
     const url = new URL(location.href);
     url.searchParams.set('dialog', 'invite');
@@ -543,6 +609,11 @@ export class MembersView extends LitElement {
     if (name) url.searchParams.set('dialog', name);
     else url.searchParams.delete('dialog');
     history.replaceState(history.state, '', url);
+    if (!name && this.allowed)
+      this.renderRoot
+        .querySelector('console-route-skeleton')
+        ?.shadowRoot?.querySelector<HTMLElement>('.more summary')
+        ?.focus({ preventScroll: true });
   }
 
   private openRole(row: PersonRow, event: Event): void {
@@ -566,6 +637,21 @@ export class MembersView extends LitElement {
     row: PersonRow,
     action: 'resend' | 'cancel'
   ): Promise<void> {
+    const session = this.session;
+    const current = (): boolean =>
+      session === this.session &&
+      this.renewal.current &&
+      activeInviteHost(this) &&
+      this.allowed &&
+      this.canInvite &&
+      !!this.pager?.rows.some(
+        (item) =>
+          item.key === row.key &&
+          item.personId === row.personId &&
+          item.kind === 'invitation' &&
+          item.state === 'pending'
+      );
+    if (!current()) return;
     if (action === 'cancel') {
       const ok = await confirmDialog({
         title: 'Cancel invitation',
@@ -574,14 +660,20 @@ export class MembersView extends LitElement {
         cancelLabel: 'Keep invitation',
         variant: 'danger',
       });
-      if (!ok) return;
+      if (!ok || !current()) return;
     }
+    if (!(await this.renewal.verified()) || !current()) return;
     const response = await fetchWithAuth(
       // Opt in to the 409 that names the member an accepted invitation made.
       `${REST_API_PREFIX}/invitations/${row.personId}${action === 'resend' ? '/resend' : ''}?conflict_detail=true`,
-      { method: action === 'resend' ? 'POST' : 'DELETE' }
+      {
+        method: action === 'resend' ? 'POST' : 'DELETE',
+        isCurrent: current,
+        verifySession: this.renewal.verified,
+      }
     ).catch(() => null);
     const body = await response?.json().catch(() => ({}));
+    if (!(await this.renewal.verified()) || !current()) return;
     const detail = body?.detail;
     const accepted =
       response?.status === 409 && typeof detail === 'object'
@@ -591,9 +683,22 @@ export class MembersView extends LitElement {
       showToast(`${row.email} has already joined.`, 'primary', {
         label: 'Open person',
         onClick: () => {
-          location.href = `/console/people/${accepted}`;
+          if (
+            session === this.session &&
+            activeInviteHost(this) &&
+            this.allowed
+          )
+            Router.go(`/console/people/${encodeURIComponent(accepted)}`);
         },
       });
+    } else if (
+      response?.status === 409 &&
+      detail?.code === 'invitation_not_pending'
+    ) {
+      showToast(
+        detail.message ?? 'This invitation is no longer pending.',
+        'warning'
+      );
     } else if (!response?.ok) {
       showToast(
         typeof detail === 'string'
@@ -602,7 +707,9 @@ export class MembersView extends LitElement {
         'warning',
         {
           label: 'Retry',
-          onClick: () => void this.invitationAction(row, action),
+          onClick: () => {
+            if (current()) void this.invitationAction(row, action);
+          },
         }
       );
     } else if (action === 'resend') {
@@ -721,7 +828,7 @@ export class MembersView extends LitElement {
           ? `/console/people/${row.personId}`
           : row.acceptedUserId
             ? `/console/people/${row.acceptedUserId}`
-            : `/console/people/invitations?q=${encodeURIComponent(row.email)}`,
+            : '/console/people/invitations',
       warm: this.warm(row),
       compactSummary: row.signIn
         ? html` · ${source} · Last login ${last} ${verification}`
@@ -742,44 +849,33 @@ export class MembersView extends LitElement {
         row.toolSet,
         row.team,
       ],
-      actions: html`${row.kind === 'member' && row.email ? html`<div>Email · ${row.email}${verified === true ? ' · Verified' : nothing}</div>` : nothing}${this.actions(row)}`,
+      actions: html`${row.invitedBy ? html`<div><a href=${'/console/people/' + row.invitedBy}>${row.inviterName ? 'Invited by ' + row.inviterName : 'View inviter'}</a></div>` : nothing}${row.kind === 'member' && row.email ? html`<div>Email · ${row.email}${verified === true ? ' · Verified' : nothing}</div>` : nothing}${this.actions(row)}`,
     };
   }
 
   private renderFilters() {
     return html`<div slot="filters" class="filters">
-      <input
-        type="search"
-        placeholder="Search people"
-        aria-label="Search people"
-        .value=${this.query.q}
-        @input=${(e: Event) => {
-          const q = (e.target as HTMLInputElement).value;
-          clearTimeout(this.searchTimer);
-          this.searchTimer = window.setTimeout(() => this.setQuery({ q }), 250);
-        }}
-      />
-      <select
-        aria-label="State"
-        .value=${this.query.state}
-        @change=${(e: Event) => this.setQuery({ state: (e.target as HTMLSelectElement).value })}
-      >
-        ${STATE_FILTERS.map(
-          ([value, label]) =>
-            html`<option value=${value} ?selected=${value === this.query.state}>
-              ${label}
-            </option>`
-        )}
-      </select>
+      ${peopleSearch('Search people', this.query.q, (q) => {
+        clearTimeout(this.searchTimer);
+        this.searchTimer = window.setTimeout(() => this.setQuery({ q }), 250);
+      })}
+      ${peopleFilters(
+        this.filtersOpen,
+        () => (this.filtersOpen = !this.filtersOpen),
+        html`
+          ${peopleSelect('State', this.query.state, STATE_FILTERS, (state) => this.setQuery({ state }))}
+          ${peopleSelect(
+            'Sort people',
+            this.query.descending ?? '',
+            [
+              ['', 'Name A–Z'],
+              ['true', 'Name Z–A'],
+            ],
+            (descending) => this.setQuery({ descending })
+          )}
+        `
+      )}
       ${pinControl(this.pending ? 'invitations' : 'people', { ...this.query, q: undefined, state: this.query.state || (this.pending ? 'all' : '') })}
-      <select
-        aria-label="Sort people"
-        .value=${this.query.descending ?? ''}
-        @change=${(e: Event) => this.setQuery({ descending: (e.target as HTMLSelectElement).value })}
-      >
-        <option value="">Name A–Z</option>
-        <option value="true">Name Z–A</option>
-      </select>
       ${
         this.pending ||
         this.query.team_id ||
@@ -836,11 +932,12 @@ export class MembersView extends LitElement {
           </p>
         </console-route-skeleton>
         <invite-person
+          .resumed=${this.resumed}
           .initialEmail=${this.initialEmail}
           ?open=${this.inviting && this.canInvite}
           @invite-person-closed=${this.closeInvite}
         ></invite-person>`;
-    if (this.session && !this.allowed)
+    if (this.accessLost || (this.session && !this.allowed))
       return html`<console-route-skeleton
         directory
         .shape=${{ ...shape, state: 'Access unavailable', tabs: undefined, action: undefined, more: undefined, filters: undefined, columns: undefined }}

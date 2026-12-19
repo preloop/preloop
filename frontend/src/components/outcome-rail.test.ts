@@ -97,6 +97,17 @@ describe('Your plan rail', () => {
     expect(picker.shadowRoot!.querySelector('.link')).to.equal(null);
   });
 
+  it('marks a completed step without a destination only once', async () => {
+    const view = await mount(
+      rail([step('server', 'done'), step('rule', 'todo')])
+    );
+    const row = view.shadowRoot!.querySelector('.step')!;
+    expect(row.querySelectorAll('sl-icon.done')).to.have.length(1);
+    expect(row.querySelector('.title sl-icon')!.getAttribute('label')).to.equal(
+      'Done'
+    );
+  });
+
   it('never shows unknown evidence as done', async () => {
     const view = await mount(
       rail([step('server', 'unknown'), step('rule', 'todo')])

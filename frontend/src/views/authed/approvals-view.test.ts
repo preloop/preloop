@@ -2299,6 +2299,17 @@ describe('ApprovalsView', () => {
       });
     }
 
+    it('keeps Decided when switching a direct approvals bookmark to classic', async () => {
+      history.replaceState(null, '', '/console/approvals?state=decided&q=test');
+      stubServer(60);
+      const element = await mountView();
+      expect(listCalls().at(-1)!.get('status')).to.equal('decided');
+      (element as any).handleStatusFilterChange({
+        target: { value: 'pending' },
+      });
+      expect(location.search).to.equal('?q=test');
+    });
+
     it('reads ?status=denied as the Denied filter instead of failing', async () => {
       window.history.replaceState(null, '', '?status=denied');
       stubServer(60);

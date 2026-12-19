@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, String, and_, cast, select, update
+from sqlalchemy import Select, String, cast, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -47,35 +47,36 @@ def private_sources(account_id: UUID | str) -> Any:
 
 def private_aliases(db: Session, account_id: UUID | str) -> list[Any]:
     """Exclude private aliases unless this reader may see the exact host."""
-    if not isinstance(db.info.get("artifact_reader"), dict):
-        return []
-    thread, alias = models.FlowConversation, models.SessionBinding
-    hidden = (
-        select(alias.runtime_session_id)
-        .join(thread, thread.id == alias.conversation_id)
-        .join(models.Flow, models.Flow.id == thread.flow_id)
-        .where(alias.account_id == account_id, models.Flow.builtin_agent.is_(True))
+    from .flow_visibility import ordinary_session_id
+
+    runtime, alias = models.RuntimeSession, models.SessionBinding
+    thread, run = models.FlowConversation, models.FlowExecution
+    hidden = select(runtime.id).where(
+        runtime.account_id == account_id,
+        ~ordinary_session_id(runtime.id, account_id),
     )
     owner = history_owner(db, account_id)
     if owner:
         user_id, host = owner
-        hidden = hidden.where(
-            ~and_(
+        # History follows only a canonical binding on the verified host.
+        # A suffix, inherited link or matching label cannot grant access.
+        owned = (
+            select(alias.runtime_session_id)
+            .join(thread, thread.id == alias.conversation_id)
+            .join(run, run.id == alias.execution_id)
+            .where(
+                alias.account_id == account_id,
                 thread.account_id == account_id,
                 thread.owner_user_id == user_id,
                 thread.flow_id == host,
+                run.flow_id == host,
+                runtime.session_source_type == "flow_execution",
+                runtime.session_source_id == cast(run.id, String),
             )
+            .correlate(runtime)
         )
-    runtime = models.RuntimeSession
-    unbound = select(runtime.id).where(
-        runtime.account_id == account_id,
-        runtime.session_source_type == "flow_execution",
-        runtime.session_source_id.in_(private_sources(account_id)),
-        ~select(alias.id)
-        .where(alias.account_id == account_id, alias.runtime_session_id == runtime.id)
-        .exists(),
-    )
-    return [hidden.union_all(unbound)]
+        hidden = hidden.where(runtime.id.not_in(owned))
+    return [hidden.correlate(None)]
 
 
 def get(
@@ -286,23 +287,27 @@ def cancel(
                 and run.status in crud_flow_execution.ACTIVE_ORCHESTRATOR_STATUSES
             ):
                 now = datetime.now(UTC)
-                values: dict[str, Any] = dict(
-                    stop_requested_at=now,
-                    stop_reason=reason,
-                    stop_source="account_halt"
-                    if reason.startswith("Emergency")
-                    else "operator",
-                )
+                # The account stop receipt is keyed by the original request time.
+                values: dict[str, Any] = {}
+                if run.stop_requested_at is None:
+                    values.update(
+                        stop_requested_at=now,
+                        stop_reason=reason,
+                        stop_source="account_halt"
+                        if reason.startswith("Emergency")
+                        else "operator",
+                    )
                 if run.status == "PENDING":
                     values.update(status="CANCELLED", end_time=now)
-                db.execute(
-                    update(models.FlowExecution)
-                    .where(
-                        models.FlowExecution.id == run.id,
-                        models.FlowExecution.status == run.status,
+                if values:
+                    db.execute(
+                        update(models.FlowExecution)
+                        .where(
+                            models.FlowExecution.id == run.id,
+                            models.FlowExecution.status == run.status,
+                        )
+                        .values(**values)
                     )
-                    .values(**values)
-                )
                 crud_api_key.deactivate_runtime_keys_for_flow_execution(
                     db,
                     account_id=account_id,

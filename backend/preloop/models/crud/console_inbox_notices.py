@@ -373,6 +373,9 @@ def _latest_sessions(
             latest,
             func.count(usage.id).label("total"),
             func.count(usage.id).filter(usage.status_code >= 400).label("failed"),
+            func.max(usage.timestamp)
+            .filter(usage.status_code >= 400)
+            .label("last_failed_at"),
         )
         .outerjoin(
             usage,
@@ -508,6 +511,7 @@ def agent_entries(
                 failed=failed,
                 total=session.total,
                 started_at=_iso(session.started),
+                last_failed_at=_iso(session.last_failed_at),
             )
         entries.append(
             InboxEntry(

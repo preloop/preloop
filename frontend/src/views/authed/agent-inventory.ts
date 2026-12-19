@@ -25,6 +25,8 @@ import { formatUsd, formatUsdExact } from '../../utils/money';
 import type { ManagedAgentSummary } from '../../types';
 import {
   AgentCollection,
+  deviceGaps,
+  type DeviceGaps,
   agentsPath,
   summaryPath,
   optionalSection,
@@ -59,7 +61,7 @@ interface AgentRow {
   connection_counts?: Record<string, number>;
   connections: { id: string; name: string; state: string; last_use?: string }[];
 }
-interface Summary {
+interface Summary extends DeviceGaps {
   types?: string[];
   definitions?: number;
   /** Discovered agents plus expected machines with no fresh report. */
@@ -87,7 +89,7 @@ interface Options {
 const decisions = '/console/settings/compliance?tab=needs-decision';
 const connections = '/console/agents/connections';
 const typeReview = (kind: string): string =>
-  decisions + '&kind=agent&agent=' + encodeURIComponent(kind);
+  '/console/agents?reviewType=' + encodeURIComponent(kind);
 
 @customElement('agent-inventory')
 export class AgentInventory extends AgentCollection<AgentRow> {
@@ -183,7 +185,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       ? typeReview(s.types[0])
       : s.definitions
         ? decisions
-        : '/console/devices';
+        : undefined;
     const parts = [
       total &&
         `${total} agent${total === 1 ? '' : 's'}${s.machines ? ` on ${s.machines} machines` : ''}.`,
@@ -191,9 +193,6 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         `${s.types.length} agent type${s.types.length === 1 ? ' needs' : 's need'} a decision.`,
       s.definitions &&
         `${s.definitions} extension${s.definitions === 1 ? ' needs' : 's need'} a decision.`,
-      s.failed && `${s.failed} write${s.failed === 1 ? '' : 's'} failed.`,
-      s.missing &&
-        `${s.missing} machine${s.missing === 1 ? ' has' : 's have'} not reported.`,
     ];
     return html`<aside class="notice">
       <sl-icon name="exclamation-triangle"></sl-icon
@@ -521,25 +520,21 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       ${this.review()}
       <div class="bar">
         ${this.search(agentsRoute.filters[0])}
-        ${this.pick('state', 'All states', [
-          ['active', 'Active'],
-          ['suspended', 'Paused'],
-          ['decommissioned', 'Decommissioned'],
-          ['discovered', 'Discovered'],
-          ['ignored', 'Ignored'],
-        ])}
-        <sl-button
-          size="small"
-          @click=${() => (this.filtersOpen = !this.filtersOpen)}
-          aria-expanded=${String(this.filtersOpen)}
-          >Filters
-          ${[f.kind, f.owner, f.seen, f.source, f.coverage].filter(Boolean).length || ''}</sl-button
-        >
-        <sl-button
-          size="small"
-          @click=${() => this.change('group', f.group ? '' : 'true')}
-          >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
-        >
+        ${this.filterButton([f.kind, f.owner, f.seen, f.source, f.coverage, f.state].filter(Boolean).length)}
+        <div class="quick" ?data-open=${this.filtersOpen}>
+          ${this.pick('state', 'All states', [
+            ['active', 'Active'],
+            ['suspended', 'Paused'],
+            ['decommissioned', 'Decommissioned'],
+            ['discovered', 'Discovered'],
+            ['ignored', 'Ignored'],
+          ])}
+          <sl-button
+            size="small"
+            @click=${() => this.change('group', f.group ? '' : 'true')}
+            >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
+          >
+        </div>
         ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
         ${this.count('agents', 'agent')}
         ${

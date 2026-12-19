@@ -30,6 +30,7 @@ export interface Draft {
   state: DraftState;
   /** True once a review closed without sending. */
   tried?: boolean;
+  undelivered?: boolean;
 }
 
 export interface ParsedAddresses {
@@ -257,7 +258,13 @@ export class InviteSeveral extends LitElement {
   }
 
   private review(draft: Draft): void {
-    if (this.halted || this.current || draft.state !== 'draft') return;
+    if (
+      this.renewal.checking ||
+      this.halted ||
+      this.current ||
+      draft.state !== 'draft'
+    )
+      return;
     this.current = draft;
     this.returnTo = draft.email;
   }
@@ -269,12 +276,22 @@ export class InviteSeveral extends LitElement {
     void this.focusIn('.primary-action');
   }
 
-  private onSent(e: CustomEvent<{ email?: string }>): void {
+  private onSent(
+    e: CustomEvent<{ email?: string; email_sent?: boolean }>
+  ): void {
     const draft = this.current;
     if (!this.open || !draft || draft.state !== 'draft') return;
     draft.state = 'sent';
+    draft.undelivered = e.detail?.email_sent === false;
     if (e.detail?.email) draft.email = e.detail.email;
     this.drafts = [...this.drafts];
+  }
+
+  private onEmailSent(): void {
+    if (this.current?.state === 'sent') {
+      this.current.undelivered = false;
+      this.drafts = [...this.drafts];
+    }
   }
 
   private onUncertain(): void {
@@ -364,6 +381,10 @@ export class InviteSeveral extends LitElement {
   }
 
   private chip(d: Draft) {
+    if (d.undelivered)
+      return html`<sl-badge variant="warning"
+        >Created · Email not sent</sl-badge
+      >`;
     if (d.state === 'sent')
       return html`<sl-badge variant="success">${STATE_LABEL.sent}</sl-badge>`;
     if (d.state === 'unconfirmed')
@@ -378,6 +399,7 @@ export class InviteSeveral extends LitElement {
   private renderList() {
     const visible = this.drafts.filter((d) => d.state !== 'removed');
     const sent = visible.filter((d) => d.state === 'sent').length;
+    const undelivered = visible.filter((d) => d.undelivered).length;
     const unclear = visible.filter((d) => d.state === 'unconfirmed').length;
     const left = this.remaining.length;
     const { invalid, duplicate } = this.leftOut;
@@ -385,7 +407,7 @@ export class InviteSeveral extends LitElement {
     return html`<div class="stack">
       <p role="status">
         ${left} to review · ${sent}
-        sent${unclear ? ` · ${unclear} not confirmed` : ''}
+        ${undelivered ? `created · ${undelivered} email delivery failed` : 'sent'}${unclear ? ` · ${unclear} not confirmed` : ''}
       </p>
       ${
         this.halted
@@ -523,9 +545,12 @@ export class InviteSeveral extends LitElement {
       </sl-dialog>
       <invite-person
         queued
+        .resumed=${reviewing?.email === this.resumed?.emails && !reviewing?.tried ? this.resumed : undefined}
+        .remaining=${this.remaining.filter((d) => d !== reviewing).map((d) => d.email)}
         .initialEmail=${reviewing ? reviewing.email : undefined}
         ?open=${this.open && !!reviewing}
         @invite-person-sent=${this.onSent}
+        @invite-email-sent=${this.onEmailSent}
         @invite-person-uncertain=${this.onUncertain}
         @invite-person-closed=${this.onPersonClosed}
       ></invite-person>`;

@@ -5,7 +5,7 @@ export type StatusTone = 'success' | 'warning' | 'danger' | 'neutral';
 
 /** Status chips reserve the primary colour for actions and links. */
 export function statusBadge(
-  text: string,
+  text: string | TemplateResult,
   tone: StatusTone = 'neutral'
 ): TemplateResult {
   switch (tone) {

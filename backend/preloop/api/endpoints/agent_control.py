@@ -3753,6 +3753,13 @@ def get_managed_agent_command_status(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Command not found"
         )
+    if "_client_request" in record.envelope:
+        agent = crud_managed_agent.get_visible_target(
+            db, account_id=current_user.account_id, agent_id=agent_uuid
+        )
+        if agent is None or record.created_by_user_id != current_user.id:
+            raise HTTPException(404, "Command not found")
+        _check_scope(db, current_user, agent, record.runtime_session_id)
     crud_agent_control_command.expire_stale(
         db,
         now=datetime.now(UTC),

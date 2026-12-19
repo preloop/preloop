@@ -5,12 +5,12 @@ import {
   fetchWithAuth,
   getUserProfile,
   hasPermission,
-  onApiCachesInvalidated,
   type UserProfile,
   getRoles,
   getFeatures,
   createInvitation,
 } from '../api';
+import { InvitationSession } from '../controllers/invitation-session';
 import { REST_API_PREFIX } from '../api-path';
 import { visibleHost } from '../controllers/invitation-access';
 import {
@@ -153,7 +153,6 @@ export class PreloopInviteDialog extends LitElement {
   @state()
   private unsentInvites: FailedInvite[] = [];
 
-  private createdCount = 0;
   @state() private teamRequired = false;
   private closeTimer?: number;
   /** Whether the teams and roles have been asked for. */
@@ -168,28 +167,23 @@ export class PreloopInviteDialog extends LitElement {
   // request retries, so replies to an already dispatched batch can settle.
   private revision = 0;
   private validation?: Promise<void>;
-  private session: string | null = null;
   private owner?: UserProfile;
-  private unsubscribe?: () => void;
-
-  connectedCallback(): void {
-    super.connectedCallback();
-    this.session = localStorage.getItem('accessToken');
-    this.unsubscribe = onApiCachesInvalidated((reason) => {
-      this.session = localStorage.getItem('accessToken');
-      if (reason === 'refresh' && this.session && visibleHost(this)) {
-        if (this.open) void this.loadData();
-        // An unopened return may still be verifying its stored draft.
-        else if (this.dataRequested || this.owner) this.resetAccess();
-        return;
-      }
+  private readonly renewal = new InvitationSession(
+    this,
+    () => (this.open ? this.owner : undefined),
+    () => {
       this.resetAccess();
       if (this.open) this.handleClose();
-    });
-  }
+    },
+    () => {
+      if (this.open && visibleHost(this)) void this.loadData();
+      else if (this.dataRequested || this.owner) this.resetAccess();
+    }
+  );
+  private created = new Set<string>();
+  @state() private unconfirmed: string[] = [];
 
   disconnectedCallback(): void {
-    this.unsubscribe?.();
     this.resetAccess();
     this.open = false;
     super.disconnectedCallback();
@@ -201,6 +195,7 @@ export class PreloopInviteDialog extends LitElement {
     window.clearTimeout(this.closeTimer);
     this.dataRequested = false;
     this.owner = undefined;
+    this.advancedRolesEnabled = false;
     this.roles = [];
     this.teams = [];
     this.isSending = false;
@@ -215,11 +210,16 @@ export class PreloopInviteDialog extends LitElement {
       generation === this.generation &&
       visibleHost(this) &&
       !this.open &&
-      this.session === localStorage.getItem('accessToken');
+      this.renewal.current;
     let owner: UserProfile | undefined;
-    const draft = await takeInviteDraft(this.resume, current, (profile) => {
-      owner = profile;
-    }).catch(() => null);
+    const draft = await takeInviteDraft(
+      this.resume,
+      current,
+      false,
+      (profile) => {
+        owner = profile;
+      }
+    ).catch(() => null);
     if (!draft || !owner || !current()) return;
     this.owner = owner;
     this.emailsText = draft.emails;
@@ -231,8 +231,8 @@ export class PreloopInviteDialog extends LitElement {
   private current(generation: number): boolean {
     return (
       generation === this.generation &&
+      this.renewal.current &&
       this.open &&
-      this.session === localStorage.getItem('accessToken') &&
       visibleHost(this)
     );
   }
@@ -275,6 +275,7 @@ export class PreloopInviteDialog extends LitElement {
         },
         this.owner,
         current,
+        this.renewal.verified,
         this.resume
       );
       if (!current()) return;
@@ -314,9 +315,14 @@ export class PreloopInviteDialog extends LitElement {
       this.successMessage = null;
       this.failedInvites = [];
       this.unsentInvites = [];
-      this.createdCount = 0;
+      this.unconfirmed = [];
+      this.created.clear();
     }
-    if (changed.has('open') && this.open && this.initialEmail)
+    if (
+      (changed.has('open') || changed.has('initialEmail')) &&
+      this.open &&
+      this.initialEmail
+    )
       this.emailsText = this.initialEmail;
     if (changed.has('open') && this.open && !this.dataRequested) {
       void this.loadData();
@@ -359,7 +365,8 @@ export class PreloopInviteDialog extends LitElement {
       !profile ||
       !canInvite(profile, this.owner, this.resume) ||
       !features?.features ||
-      features.features.user_management === false
+      features.features.user_management === false ||
+      (this.advancedRolesEnabled && features.features.rbac !== true)
     ) {
       this.resetAccess();
       this.handleClose();
@@ -410,11 +417,16 @@ export class PreloopInviteDialog extends LitElement {
         return (
           !after ||
           (before &&
-            JSON.stringify(permissionNames(before).sort()) !==
-              JSON.stringify(permissionNames(after).sort()))
+            (before.name !== after.name ||
+              JSON.stringify(permissionNames(before).sort()) !==
+                JSON.stringify(permissionNames(after).sort())))
         );
       }) ||
-      this.selectedTeamIds.some((id) => !teams?.some((team) => team.id === id));
+      this.selectedTeamIds.some((id) => {
+        const before = this.teams?.find((team) => team.id === id);
+        const after = teams?.find((team) => team.id === id);
+        return !after || (before && before.name !== after.name);
+      });
     if (changed) {
       this.selectedRoleIds = [];
       this.selectedTeamIds = [];
@@ -487,6 +499,19 @@ export class PreloopInviteDialog extends LitElement {
     )
       return;
     const { valid: emails, invalid } = this.parseEmails();
+    if (
+      emails.some(
+        (email) =>
+          this.created.has(email.toLowerCase()) ||
+          this.unconfirmed.some(
+            (previous) => previous.toLowerCase() === email.toLowerCase()
+          )
+      )
+    ) {
+      this.error =
+        'Check existing invitations before trying this address again.';
+      return;
+    }
     if (invalid.length > 0) {
       this.error = `${invalid.length === 1 ? 'This is' : 'These are'} not ${invalid.length === 1 ? 'an email address' : 'email addresses'}: ${invalid.join(', ')}. Fix or remove ${invalid.length === 1 ? 'it' : 'them'}, then send again.`;
       return;
@@ -552,11 +577,23 @@ export class PreloopInviteDialog extends LitElement {
       this.error = null;
       this.teamRequired = false;
       this.successMessage = null;
+      const previousCreations = this.created.size;
       const failed: FailedInvite[] = [];
       const unsent: FailedInvite[] = [];
       results.forEach((result, index) => {
+        const email = emails[index]!;
         if (result.status === 'fulfilled') {
-          if (result.value.email_sent === false) {
+          const row = result.value;
+          if (
+            !row?.id ||
+            (row.status && row.status !== 'pending') ||
+            (row.email && row.email.toLowerCase() !== email.toLowerCase())
+          ) {
+            this.unconfirmed = [...this.unconfirmed, email];
+            return;
+          }
+          this.created.add(email.toLowerCase());
+          if (row.email_sent === false) {
             unsent.push({
               email: emails[index],
               reason: result.value.email_error || 'The email was not sent.',
@@ -564,9 +601,13 @@ export class PreloopInviteDialog extends LitElement {
           }
         } else {
           if (
-            result.reason instanceof ApiError &&
-            result.reason.detail?.required_plan === 'team'
+            !(result.reason instanceof ApiError) ||
+            result.reason.status >= 500
           ) {
+            this.unconfirmed = [...this.unconfirmed, email];
+            return;
+          }
+          if (result.reason.detail?.required_plan === 'team') {
             this.teamRequired = true;
           }
           failed.push({
@@ -578,20 +619,23 @@ export class PreloopInviteDialog extends LitElement {
           });
         }
       });
-      const created = emails.length - failed.length;
       this.failedInvites = failed;
-      this.createdCount += created;
+      const created = this.created.size;
       this.unsentInvites = [...this.unsentInvites, ...unsent];
-      const undelivered = this.unsentInvites.length;
+      const count = this.unsentInvites.length;
+      const summary = count ? this.creationSummary : `Sent ${created}`;
 
-      if (created > 0) {
+      if (created > previousCreations) {
         this.dispatchEvent(
           new CustomEvent('invitations-sent', {
             bubbles: true,
             composed: true,
             // partial keeps the host's dialog open: failed addresses stay to
             // retry, and unsent emails need a warning the admin can read.
-            detail: { partial: failed.length > 0 || undelivered > 0 },
+            detail: {
+              partial:
+                failed.length > 0 || count > 0 || this.unconfirmed.length > 0,
+            },
           })
         );
       }
@@ -599,26 +643,26 @@ export class PreloopInviteDialog extends LitElement {
       if (failed.length > 0) {
         // Keep only the failed addresses, so a retry does not invite the
         // others twice.
-        if (created > 0)
+        if (emails.length > failed.length)
           this.emailsText = failed.map((entry) => entry.email).join('\n');
-        const summary = undelivered
-          ? this.creationSummary
-          : `Sent ${this.createdCount}`;
         this.error =
-          this.createdCount > 0
+          created > 0
             ? `${summary} · ${failed.length} failed. The failed ${failed.length === 1 ? 'address is' : 'addresses are'} left in the form to retry.`
-            : `No invitations were sent. ${failed.length} failed.`;
+            : this.unconfirmed.length
+              ? 'Some invitations could not be confirmed.'
+              : 'No invitations were sent.';
         return;
       }
 
       this.emailsText = '';
       this.selectedRoleIds = [];
       this.selectedTeamIds = [];
-      if (undelivered > 0) {
+      if (count || this.unconfirmed.length) {
+        if (!count && created) this.successMessage = summary;
         // Stay open: the admin has to tell these people another way.
         return;
       }
-      this.successMessage = `Sent ${this.createdCount} invitation${this.createdCount === 1 ? '' : 's'}.`;
+      this.successMessage = `Sent ${created} invitation${created === 1 ? '' : 's'}.`;
 
       // Auto close after a short delay so user sees the success state
       this.closeTimer = window.setTimeout(() => {
@@ -639,7 +683,7 @@ export class PreloopInviteDialog extends LitElement {
 
   private get creationSummary(): string {
     const count = this.unsentInvites.length;
-    return `Created ${this.createdCount} (${count} ${count === 1 ? 'email' : 'emails'} not sent)`;
+    return `Created ${this.created.size} (${count} ${count === 1 ? 'email' : 'emails'} not sent)`;
   }
 
   private handleClose(): void {
@@ -862,6 +906,17 @@ export class PreloopInviteDialog extends LitElement {
                         )
                   }
                 </sl-select>`
+          }
+          ${
+            this.unconfirmed.length
+              ? html`<sl-alert variant="warning" open role="alert">
+                  Could not confirm these invitations. Check pending invitations
+                  before sending again.
+                  <ul>
+                    ${this.unconfirmed.map((email) => html`<li>${email}</li>`)}
+                  </ul>
+                </sl-alert>`
+              : ''
           }
           ${
             this.successMessage

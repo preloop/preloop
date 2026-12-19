@@ -1,5 +1,15 @@
 import '../../../components/view-header';
-import { isNewConsole } from '../../../utils/console-preferences';
+import './ci-directory';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../../console-session';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
 import { confirmDialog } from '../../../components/confirm-dialog';

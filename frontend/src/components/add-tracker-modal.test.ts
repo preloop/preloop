@@ -41,6 +41,20 @@ describe('AddTrackerModal', () => {
     return { validateStub, addStub, updateStub, listProjectsStub };
   };
 
+  it('keeps focus on a launcher heading after a guided connection mounts', async () => {
+    const clock = sandbox.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout'],
+    });
+    element = await fixture(
+      html`<add-tracker-modal guided></add-tracker-modal>`
+    );
+    const field = element.shadowRoot!.querySelector('sl-input')!;
+    const focus = sandbox.spy(field, 'focus');
+    element.focusTitle = true;
+    await clock.tickAsync(101);
+    expect(focus.called).to.be.false;
+  });
+
   describe('Add Mode', () => {
     beforeEach(async () => {
       element = await fixture(html`<add-tracker-modal></add-tracker-modal>`);

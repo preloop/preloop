@@ -1,4 +1,4 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { FlowView } from './flow-view';
@@ -38,12 +38,20 @@ const FLOW = {
   allowed_mcp_servers: ['preloop-mcp'],
   allowed_mcp_tools: [{ name: 'get_pull_request' }, { name: 'add_comment' }],
   git_clone_config: { review_publication: { required: true } },
-  execution_stats: { total_execs: 2, estimated_cost: 0.08 },
+  execution_stats: {
+    total_execs: 2,
+    estimated_cost: 0.08,
+    runs: 2,
+    failed: 1,
+    first_execution_id: 'run-1',
+  },
 };
 
 const RUNS = [
   {
     id: 'run-2',
+    estimated_cost: 0.08,
+    cost_is_partial: true,
     flow_id: 'flow-1',
     status: 'SUCCEEDED',
     start_time: new Date(Date.now() - 60_000).toISOString(),
@@ -61,6 +69,7 @@ interface Api {
   preference?: false | null | 'failed';
   flow?: Record<string, unknown> | (() => Response | Promise<Response>);
   cost?: (url: URL) => Response | Promise<Response>;
+  refuse?: 'page' | 'count';
   runs?: (url: URL) => { rows: unknown[]; total: number | null };
   permissions?: string[];
   personId?: string;
@@ -116,6 +125,8 @@ function stubApi(api: Api = {}) {
         });
       }
       if (path === '/api/v1/flows/executions') {
+        if (api.refuse && url.searchParams.get('part') === api.refuse)
+          return json({}, 403);
         const page = api.runs?.(url) ?? { rows: RUNS, total: RUNS.length };
         return json(
           page.rows,
@@ -735,6 +746,16 @@ describe('FlowView in the new console', () => {
     );
   });
 
+  it('does not present the live flow as an earlier proposal revision', async () => {
+    fetch = stubApi();
+    const el = await mount('?revision=3');
+    await waitUntil(() =>
+      text(q(el, '.flow-page')).includes('Revision 3 is unavailable')
+    );
+    expect(q(el, '.flow-page a[href="/console/flows/flow-1"]')).to.exist;
+    expect(q(el, '[data-testid="flow-state"]')).to.equal(null);
+  });
+
   it('names the browser tab Flow while loading, then after the flow', async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => (release = resolve));
@@ -1269,6 +1290,65 @@ describe('FlowView in the new console', () => {
     expect(text(q(el, '.case-list'))).to.include('Not priced');
   });
 
+  it('retires a delayed estimate across renewal until a fresh detail read', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 's',
+      accessRevision: '1',
+    });
+    const permissions = ['view_flows', 'view_cost'];
+    setConsoleSession({ enabled: true, permissions, cache });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let reads = 0;
+    const api: Api = {
+      permissions,
+      flow: async () => {
+        const first = ++reads === 1;
+        if (first) await held;
+        return json({
+          ...FLOW,
+          account_id: 'a',
+          git_clone_config: {},
+          execution_stats: {
+            ...FLOW.execution_stats,
+            estimated_cost: first ? 3 : 0,
+          },
+        });
+      },
+    };
+    fetch = stubApi(api);
+    try {
+      await getUserProfile();
+      const el = await mount();
+      await waitUntil(() => reads === 1);
+      invalidateApiCaches('refresh');
+      api.permissions = ['view_flows'];
+      await getUserProfile();
+      api.permissions = permissions;
+      invalidateUserProfileCache();
+      await getUserProfile();
+      release();
+      await waitUntil(() => !!q(el, '[data-first-case]'));
+      expect(text(q(el, '.flow-facts'))).to.include('50%');
+      expect(text(q(el, '.flow-page'))).not.to.include('$');
+      expect(reads).to.equal(1);
+      el.onBeforeEnter({ params: { flowId: 'flow-1' }, search: '?page=2' });
+      await waitUntil(() => text(q(el, '.flow-facts')).includes('$0.00'));
+      expect(reads).to.equal(2);
+      api.permissions = ['view_flows'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await el.updateComplete;
+      expect(text(q(el, '.flow-page'))).not.to.include('$');
+    } finally {
+      release();
+      setConsoleSession(null);
+    }
+  });
+
   it('keeps the retired state and offers no edit for a retired flow', async () => {
     fetch = stubApi({
       flow: { ...FLOW, is_enabled: false, retired_at: '2026-12-01T00:00:00Z' },
@@ -1295,7 +1375,7 @@ describe('FlowView in the new console', () => {
     await waitUntil(() => (el as any).cases !== null);
     await el.updateComplete;
     const caseRead = reads.find(
-      (url) => url.searchParams.get('limit') === '25'
+      (url) => url.searchParams.get('limit') === '50'
     )!;
     expect(caseRead.searchParams.get('flow_id')).to.equal('flow-1');
     expect(caseRead.searchParams.get('skip')).to.equal('0');
@@ -1398,6 +1478,173 @@ describe('FlowView in the new console', () => {
       release();
       setConsoleSession(null);
     }
+  });
+
+  for (const reason of ['definition', 'page', 'count'] as const) {
+    it(`keeps the definition without stale run links after ${reason} withholding`, async () => {
+      const flow = {
+        ...FLOW,
+        execution_stats: reason === 'definition' ? null : FLOW.execution_stats,
+        agent_config: { interactive: { enabled: true } },
+        recent_commit_trigger_skips: [
+          {
+            commit_sha: 'aaaaaaaa',
+            existing_execution_id: 'run-1',
+            timestamp: '2026-01-02T00:00:00Z',
+          },
+        ],
+      };
+      fetch = stubApi({
+        flow,
+        refuse: reason === 'definition' ? undefined : reason,
+        permissions: ['view_flows', 'view_cost'],
+      });
+      const el = await mount();
+      await waitUntil(
+        () => !!q(el, '[data-testid=flow-title]') && (el as any).flowReady
+      );
+      await nextFrame();
+      expect(text(q(el, '[data-testid=flow-title]'))).to.equal(FLOW.name);
+      expect(text(q(el, '.cases'))).to.include('Run history unavailable');
+      expect(
+        q(el, '.case-link, [data-first-case], a[href*="/executions/"]')
+      ).to.equal(null);
+      expect(
+        !!q(
+          el,
+          'flow-conversation-list, [data-neighbour=conversations], [data-testid=flow-primary]'
+        )
+      ).to.be.false;
+      expect(text(q(el, '.flow-facts'))).not.to.include('$0.08');
+    });
+  }
+
+  it('masks stale links on a saved refusal until a fresh definition permits history', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 's',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    await cache.read(
+      { resource: 'flow', filters: { id: FLOW.id } },
+      async () => ({
+        ...FLOW,
+        execution_stats: null,
+        recent_commit_trigger_skips: [
+          {
+            existing_execution_id: 'old-run',
+            commit_sha: 'aaaaaaaa',
+            timestamp: '2026-01-02T00:00:00Z',
+          },
+        ],
+      })
+    ).refresh;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetch = stubApi({
+      flow: async () => {
+        await pending;
+        return json(FLOW);
+      },
+    });
+    try {
+      const el = await mount();
+      await waitUntil(() =>
+        text(q(el, '.cases')).includes('Run history unavailable')
+      );
+      await waitUntil(() => (el as any).cases?.length === RUNS.length);
+      await el.updateComplete;
+      expect(!!q(el, 'a[href*="/executions/"], .flow-facts time')).to.be.false;
+      release();
+      await waitUntil(() => !!q(el, '.case-link'));
+      expect(q(el, '.flow-facts time')).to.exist;
+      expect(q(el, 'a[href*="old-run"]')).to.equal(null);
+    } finally {
+      release();
+      setConsoleSession(null);
+      cache.dispose();
+    }
+  });
+
+  it('keeps refreshing a saved definition after an independent case refusal', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 's',
+      accessRevision: 'one',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    const key = { resource: 'flow', filters: { id: FLOW.id } };
+    await cache.read(key, async () => structuredClone(FLOW)).refresh;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetch = stubApi({
+      refuse: 'count',
+      flow: async () => {
+        await pending;
+        return json({ ...FLOW, name: 'Updated definition' });
+      },
+    });
+    try {
+      const el = await mount();
+      await waitUntil(() =>
+        text(q(el, '.cases')).includes('Run history unavailable')
+      );
+      expect(cache.disposed).to.be.false;
+      expect(q(el, '[data-first-case], .case-link')).to.equal(null);
+      release();
+      await waitUntil(
+        () => text(q(el, '[data-testid=flow-title]')) === 'Updated definition',
+        'The permitted definition refresh should complete',
+        { timeout: 2000 }
+      );
+      expect(text(q(el, '.cases'))).to.include('Run history unavailable');
+      expect(q(el, '[data-first-case], .case-link')).to.equal(null);
+      expect(cache.peek<typeof FLOW>(key)?.value.execution_stats).not.to.exist;
+    } finally {
+      release();
+      setConsoleSession(null);
+      cache.dispose();
+    }
+  });
+
+  it('keeps a Classic definition without requesting withheld runs', async () => {
+    setNewConsoleForTest(false);
+    fetch = stubApi({
+      flow: {
+        ...FLOW,
+        execution_stats: null,
+        recent_commit_trigger_skips: [
+          {
+            existing_execution_id: 'run-1',
+            commit_sha: 'aaaaaaaa',
+            timestamp: '2026-01-02T00:00:00Z',
+          },
+        ],
+      },
+    });
+    const el = await mount();
+    await waitUntil(() => !!q(el, '[data-recent-executions]'));
+    expect(text(q(el, '[data-recent-executions]'))).to.include(
+      'Execution history unavailable'
+    );
+    expect(q(el, '[data-flow-details]')).to.exist;
+    expect(q(el, 'a[href*="/executions/"], flow-ci-health-card')).to.equal(
+      null
+    );
+    expect(
+      fetch
+        .getCalls()
+        .some(({ args }) => String(args[0]).includes('/flows/executions'))
+    ).to.be.false;
   });
 
   it('says the flow waits for its first event and links the trigger', async () => {
@@ -2758,6 +3005,33 @@ describe('FlowView flow editors', () => {
     expect(text(q(el, '[data-testid="edit-waiting"]'))).to.contain(
       'No matching event yet.'
     );
+  });
+
+  it('requires a new confirmation when access changes at the same revision', async () => {
+    let calls = 0;
+    let writes = 0;
+    fetch = stubApi({
+      preview: () =>
+        json(
+          ++calls === 1 ? REVIEW : { ...REVIEW, unknowns: ['Access changed'] }
+        ),
+      save: () => {
+        writes++;
+        return json(FLOW);
+      },
+    });
+    const el = await mount('?edit=true');
+    await continueFrom(el, { prompt_template: 'draft' });
+    await waitUntil(() => (el as any).editReview);
+    q(el, '[data-testid="edit-save"]')!.click();
+    await waitUntil(() => (el as any).editChanged);
+    expect(writes).to.equal(0);
+    expect(text(q(el, '[data-edit-step="2"]'))).to.include(
+      'Review the new comparison'
+    );
+    q(el, '[data-testid="edit-save"]')!.click();
+    await waitUntil(() => (el as any).editStep === 3);
+    expect(writes).to.equal(1);
   });
 
   it('refuses to save a stale draft and compares again with the latest revision', async () => {

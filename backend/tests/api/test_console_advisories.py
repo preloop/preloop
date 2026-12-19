@@ -124,7 +124,7 @@ def test_soft_warning_before_hard_stop(
     rows = items(db_session, test_user, kind="limits")
     assert len(rows) == 1
     assert rows[0]["evidence"]["stopped"] is False
-    assert "passed its warning" in rows[0]["title"]
+    assert "reached its warning" in rows[0]["title"]
     assert rows[0]["evidence"]["can_edit"] is True
 
 

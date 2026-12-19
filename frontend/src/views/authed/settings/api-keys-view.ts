@@ -124,7 +124,7 @@ export class ApiKeyInventoryList extends ConsoleWindowedList<ApiKey> {
         margin: 0;
         cursor: pointer;
       }
-      @media (max-width: 767px) {
+      @media (max-width: 767px), (pointer: coarse) {
         .name .pick {
           min-width: 44px;
           min-height: 44px;
@@ -1187,6 +1187,13 @@ export class ApiKeysView extends LitElement {
     const pager = this.pager;
     const count = pager?.count;
     const empty = pager?.ready && !this.apiKeys.length;
+    const selectable = this.selection.order.length;
+    const selectionLabel =
+      selectable < this.apiKeys.length
+        ? 'Select all loaded active keys'
+        : pager?.hasMore || this.query.trim()
+          ? 'Select all loaded keys'
+          : 'Select all keys';
     return html` <view-header
         headerText="API keys"
         description="Manage the credentials you own. Open a key to check its access and recent activity."
@@ -1226,7 +1233,7 @@ export class ApiKeysView extends LitElement {
             <option value="all">Any state</option>
           </select>
           ${
-            this.apiKeys.some((key) => !this.isRetired(key))
+            selectable > 0
               ? html`<label class="select-all">
                   <input
                     type="checkbox"
@@ -1239,7 +1246,7 @@ export class ApiKeysView extends LitElement {
                         (e.target as HTMLInputElement).checked
                       )}
                   />
-                  Select all keys
+                  ${selectionLabel}
                 </label>`
               : nothing
           }
@@ -1681,7 +1688,7 @@ export class ApiKeysView extends LitElement {
           font-size: var(--console-text-meta);
           cursor: pointer;
         }
-        @media (max-width: 767px) {
+        @media (max-width: 767px), (pointer: coarse) {
           .select-all {
             min-height: 44px;
           }

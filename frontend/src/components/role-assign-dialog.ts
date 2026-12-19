@@ -115,6 +115,7 @@ export class RoleAssignDialog extends LitElement {
   @state() private saved: string[] = [];
   @state() private selected: string[] = [];
   @state() private loading = false;
+  @state() private loadError = '';
   @state() private saving = false;
   @state() private confirming = false;
   @state() private error = '';
@@ -136,6 +137,12 @@ export class RoleAssignDialog extends LitElement {
       this.controller.abort();
       this.close();
     });
+    this.loadRoles();
+  }
+
+  private loadRoles(): void {
+    this.loadError = '';
+    this.error = '';
     this.catalogue = this.loadCatalogue();
     if (this.subject) void this.loadSubject(this.subject);
   }
@@ -175,9 +182,7 @@ export class RoleAssignDialog extends LitElement {
 
   private async loadCatalogue(): Promise<void> {
     if (!this.allowed) return;
-    const features = await getFeatures().catch(() => null);
-    this.enforced = features?.features?.rbac === true;
-    if (!this.enforced) return;
+    this.enforced = null;
     try {
       const features = await getFeatures();
       if (!this.allowed) return;
@@ -195,32 +200,29 @@ export class RoleAssignDialog extends LitElement {
       this.roles = roles;
       if (!roles.length) this.loadError = 'No roles are available.';
     } catch {
-      this.error = 'Could not load the roles. Try again.';
+      if (this.allowed) this.loadError = 'Could not load the roles.';
     }
   }
 
   private async loadSubject(subject: RoleSubject): Promise<void> {
     if (!this.allowed) return;
-    if (this.enforced === null) await this.catalogue;
-    if (!this.enforced) {
-      this.subject = subject;
-      return;
-    }
     this.subject = subject;
     this.loading = true;
     this.error = '';
     this.done = '';
     this.confirming = false;
     try {
+      await this.catalogue;
+      if (!this.allowed || this.loadError || !this.enforced) return;
       const held =
         subject.kind === 'team'
           ? await getTeamRoles(subject.id)
           : await getUserRoles(subject.id);
+      if (!this.allowed || this.subject !== subject) return;
       this.saved = held.map((r) => r.id);
       this.selected = [...this.saved];
     } catch {
-      this.error = 'Could not load the current roles. Try again.';
-      this.saved = this.selected = [];
+      if (this.allowed) this.loadError = 'Could not load the current roles.';
     } finally {
       this.loading = false;
     }
@@ -275,7 +277,14 @@ export class RoleAssignDialog extends LitElement {
 
   private async save(): Promise<void> {
     const subject = this.subject;
-    if (!subject || this.saving || !this.allowed) return;
+    if (
+      !subject ||
+      this.loading ||
+      this.loadError ||
+      this.saving ||
+      !this.allowed
+    )
+      return;
     const change = roleChange(this.roles, this.saved, this.selected);
     if (!change.add.length && !change.remove.length) return;
     if (change.remove.length && !this.confirming) {
@@ -308,6 +317,7 @@ export class RoleAssignDialog extends LitElement {
     );
     // The server is the record: show the roles as they are now.
     await this.loadSubject(subject);
+    if (!this.allowed || this.loadError) return;
     if (failed.length)
       this.error = `Some changes were refused. ${failed.join(' ')}`;
     else this.done = `Roles saved for ${subject.name}.`;
@@ -419,7 +429,7 @@ export class RoleAssignDialog extends LitElement {
               >`
         }
         ${
-          subject && this.allowed && this.enforced
+          subject && this.allowed && this.enforced && !this.loadError
             ? html`<sl-button
                 style="margin-inline-start:auto"
                 size="small"

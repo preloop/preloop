@@ -17,7 +17,13 @@ import {
   mcpSignInSetup,
   type McpSetupClientId,
 } from '../../utils/ide-configs';
-import { knownState, memberConnection } from '../../utils/mcp-sign-in';
+import {
+  knownState,
+  memberConnection,
+  signInError,
+  verifySignInViewer,
+  watchPendingSignIns,
+} from '../../utils/mcp-sign-in';
 import { assignmentHref } from './connection-binding';
 import { connectionsPath, when } from './agent-collection';
 import type { Connection } from './connections-view';
@@ -31,6 +37,7 @@ interface Service {
   mode: string;
   auth: string;
   state?: string;
+  sign_in_error?: string | null;
   revision?: number;
   binding_revision?: string;
   credential_kind?: 'oauth' | 'key';
@@ -95,7 +102,10 @@ function providerLabel(s: Service, machine: boolean): string {
       ? 'No provider sign-in required'
       : 'Shared connection';
   if (s.mode !== 'per_member') return 'Status unavailable';
-  const state = memberConnection(knownState(s.state) ? s.state : null).label;
+  const state = memberConnection(
+    knownState(s.state) ? s.state : null,
+    machine && s.assignment !== 'service' ? null : s.sign_in_error
+  ).label;
   if (!machine)
     return s.assignment
       ? 'Status unavailable'
@@ -159,6 +169,63 @@ export class ConnectAgent extends LitElement {
   private watch?: number;
   private baseline?: Setup;
   private life = new AbortController();
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      this.live &&
+      this.step === 1 &&
+      this.signIn?.state === 'connecting' &&
+      this.signIn.mode === 'per_member',
+    async (signal) => {
+      const ticket = this.generation;
+      const service = this.signIn;
+      const current = () =>
+        !signal.aborted &&
+        this.live &&
+        this.signInCurrent() &&
+        !this.busy &&
+        ticket === this.generation &&
+        service === this.signIn &&
+        this.step === 1;
+      if (!current()) return;
+      try {
+        await verifySignInViewer(signal);
+        if (!current()) return;
+        const next = await this.readOptions(signal);
+        if (!current() || !this.options) return;
+        if (
+          !this.sameScope(this.options, next) ||
+          this.options.servers.length !== next.servers.length ||
+          this.options.servers.some((s, i) => {
+            const updated = next.servers[i];
+            return (
+              s.id !== updated.id ||
+              s.auth !== updated.auth ||
+              s.mode !== updated.mode ||
+              s.assignment !== updated.assignment ||
+              (i !== this.provider &&
+                JSON.stringify(s) !== JSON.stringify(updated))
+            );
+          })
+        )
+          throw new Error('Scope changed.');
+        this.options = next;
+        this.confirmed = false;
+      } catch {
+        if (current()) this.invalidateSetup();
+      }
+    },
+    () => this.stop()
+  );
+
+  private invalidateSetup(): void {
+    this.options = this.baseline = undefined;
+    this.discovery = this.confirmed = this.verified = false;
+    this.step = this.provider = 0;
+    this.error =
+      'Could not verify the connection. Check your access and try again.';
+  }
+
   static styles = [
     ...toolsStyles,
     css`
@@ -295,14 +362,8 @@ export class ConnectAgent extends LitElement {
     const ticket = ++this.generation;
     this.busy = true;
     this.error = '';
-    const params = new URLSearchParams();
-    if (this.endpoint) params.set('selection', this.endpoint);
-    if (this.selected) params.set('connection', this.selected);
     try {
-      const options = await request<Setup>(
-        connectionsPath + '/setup?' + params,
-        { cache: 'no-store', signal: this.life.signal }
-      );
+      const options = await this.readOptions(this.life.signal);
       if (ticket !== this.generation || !this.live) return;
       const reviewed = this.checks.slice(0, this.provider);
       const old = this.options;
@@ -450,7 +511,28 @@ export class ConnectAgent extends LitElement {
     this.popup = popup;
     this.busy = true;
     this.error = '';
+    const current = () =>
+      this.live &&
+      ticket === this.generation &&
+      this.popup === popup &&
+      this.signIn === s &&
+      this.kind === 'app' &&
+      this.step === 1;
+    const check = async (): Promise<void> => {
+      const { signal } = this.life;
+      await verifySignInViewer(signal);
+      if (!current() || popup.closed) throw new Error('Sign-in cancelled.');
+      const fresh = await this.readOptions(signal);
+      if (
+        !current() ||
+        popup.closed ||
+        !this.options ||
+        !this.sameAccess(this.options, fresh)
+      )
+        throw new Error('Connection changed.');
+    };
     try {
+      await check();
       const result = await request<{ authorize_token: string }>(
         '/upstream-connections/' + s.id + '/authorize-token',
         {
@@ -481,9 +563,19 @@ export class ConnectAgent extends LitElement {
           '/oauth/authorize?code=' +
           encodeURIComponent(result.authorize_token)
       );
+      const deadline = Date.now() + 11 * 60_000;
       this.watch = window.setInterval(() => {
-        let returned = false,
-          success = false;
+        if (!current() || Date.now() >= deadline) {
+          clearInterval(this.watch);
+          popup.close();
+          if (current()) {
+            this.busy = false;
+            this.error =
+              'Sign-in timed out. Check sign-in before trying again.';
+          }
+          return;
+        }
+        let returned = false;
         try {
           if (!popup.closed) {
             const callback = new URL(popup.location.href);
@@ -491,8 +583,6 @@ export class ConnectAgent extends LitElement {
               callback.origin === location.origin &&
               callback.pathname === '/console/tools' &&
               callback.searchParams.get('connect') === s.id;
-            success =
-              returned && callback.searchParams.get('result') === 'connected';
           }
         } catch {
           return;
@@ -501,8 +591,16 @@ export class ConnectAgent extends LitElement {
         clearInterval(this.watch);
         popup.close();
         this.confirmed = false;
+        this.popup = null;
         void this.read().then((fresh) => {
-          if (fresh && this.live && ticket + 1 === this.generation && !success)
+          if (
+            fresh &&
+            this.live &&
+            ticket + 1 === this.generation &&
+            this.signIn?.id === s.id &&
+            !serviceReady(this.signIn, false) &&
+            this.signIn.state !== 'connecting'
+          )
             this.error = 'Sign-in did not finish. Your choices are still here.';
         });
       }, 350);
@@ -510,7 +608,8 @@ export class ConnectAgent extends LitElement {
       popup.close();
       if (ticket !== this.generation || !this.live) return;
       this.busy = false;
-      this.error = 'Could not start sign-in. Try again.';
+      this.popup = null;
+      this.invalidateSetup();
     }
   }
   private get ready(): boolean {
