@@ -2005,6 +2005,8 @@ def test_build_openai_codex_payload_sanitizes_responses_payload(caplog):
     ):
         assert rejected not in upstream, rejected
     assert upstream["model"] == "gpt-5.6-sol"
+    # Report the adapter's forced flag, even when the caller asked to store.
+    assert service._last_upstream_parameters["store"] is False
     assert upstream["store"] is False
     assert upstream["stream"] is True
     assert upstream["instructions"] == "Be terse."

@@ -677,7 +677,10 @@ class ModelGatewayEventEmitter:
         # emit_for_usage separately preserves the required review evidence.
         snapshot = meta_data.get("route_snapshot")
         strict = suppress_previews or (
-            isinstance(snapshot, dict) and snapshot.get("strict") is True
+            isinstance(snapshot, dict)
+            and (
+                snapshot.get("strict") is True or snapshot.get("private_review") is True
+            )
         )
         if strict:
             request_payload = response_payload = None
