@@ -38,6 +38,7 @@ the gate fails closed instead of accepting a receipt for an unknown revision.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Tuple
 from urllib.parse import unquote, urlparse
@@ -76,8 +77,32 @@ def _config_block(git_clone_config: Any) -> Optional[Mapping[str, Any]]:
     return block if isinstance(block, Mapping) else None
 
 
+# Fingerprint only the two sections github_review_prompt replaces, never
+# the team's review criteria. Keep historical copies usable across releases.
+_STOCK_REACTION_SECTIONS = {
+    "ceb58f1d62c8c2f21ecf5b3fb59e5f060a19119bbee047437f82dda4732f9010",  # 8d388be83
+    "c53cfd1836e58932e2324a9fa66a3fdfe70da021b0d08eb29929ece5c50d79a8",  # 60107b903
+    "bf70933dc7e916f0070f737672149413b6dc9f3ec11cb5cd71e6a5817e8f8223",  # 06eba2d60
+}
+
+
+def _stock_reactions(template: str) -> bool:
+    """Do both reaction sections still match a shipped reviewer preset?"""
+    start = template.find("PHASE 0:")
+    read = template.find("PHASE 1:", start)
+    finish = template.find("PHASE 8:")
+    result = template.find("**Step 8.2: Record Completion", finish)
+    if not 0 <= start < read < finish < result:
+        return False
+    sections = "\n".join(
+        " ".join(block.split())
+        for block in (template[start:read], template[finish:result])
+    )
+    return hashlib.sha256(sections.encode()).hexdigest() in _STOCK_REACTION_SECTIONS
+
+
 def managed_github_reviewer(flow: Any, event: Any) -> bool:
-    """Identify a stock, writable GitHub reviewer, including saved preset copies."""
+    """Identify writable GitHub reviewers using the preset reaction steps."""
     config = getattr(flow, "git_clone_config", None)
     template = getattr(flow, "prompt_template", None)
     return (
@@ -85,9 +110,15 @@ def managed_github_reviewer(flow: Any, event: Any) -> bool:
         and event.get("source") == "github"
         and review_publication_required(config)
         and config.get("publication_mode") != "read_only"
-        and not getattr(flow, "prompt_customized", False)
         and isinstance(template, str)
         and "<!-- preloop-review:flow-id:pr-reviewer -->" in template
+        and (
+            not getattr(flow, "prompt_customized", False)
+            or (
+                bool(getattr(flow, "source_preset_id", None))
+                and _stock_reactions(template)
+            )
+        )
     )
 
 
@@ -105,6 +136,7 @@ def github_review_prompt(template: str) -> str:
         "Preloop manages the eyes reaction. Start with get_pull_request. "
         "Never send reactions or progress comments. Use update_pull_request "
         "only for the final review with review_action or a changed description. "
+        "Never post a preliminary or placeholder review. Do not send the title. "
         "Omit unused fields. Never repeat an identical write.\n\n" + template
     )
 
@@ -130,7 +162,9 @@ def is_review_start_notice(body: str | None) -> bool:
         return True
     return bool(
         re.fullmatch(
-            r"(?:👀\ufe0f?\s*)?(?:preloop\s+)?(?:starting review|review in progress|review started)[.!…]*",
+            r"(?:👀\ufe0f?\s*)?(?:preloop\s+)?"
+            r"(?:starting review|review in progress|review started|(?:preliminary )?review placeholder)"
+            r"(?:\s*[-–—:,.…]\s*(?:full|detailed|final) (?:review|summary) (?:follows|to follow))?[.!…]*",
             (body or "").strip(),
             flags=re.IGNORECASE,
         )
