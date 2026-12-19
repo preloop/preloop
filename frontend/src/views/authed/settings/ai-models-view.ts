@@ -262,6 +262,10 @@ export class AIModelsView extends LitElement {
   @state()
   private error: string | null = null;
 
+  @state() private additionalModelsWarning: string | null = null;
+  // A denial or disconnect can retire the notice while the dialog is still open.
+  private acceptAdditionNotice = false;
+
   @state()
   private isModalOpen = false;
 
@@ -646,6 +650,7 @@ export class AIModelsView extends LitElement {
   }
 
   private resetIdentity(): void {
+    this.additionalModelsWarning = null;
     this.snapshotScope = Promise.resolve(null);
     this.models = [];
     this.modelOverview = new Map();
@@ -673,6 +678,8 @@ export class AIModelsView extends LitElement {
     this.stopClassic();
   }
   private stopClassic(): void {
+    this.acceptAdditionNotice = false;
+    this.additionalModelsWarning = null;
     this.unsubscribeSnapshotReset?.();
     this.clearSpend();
     ++this.fetchGeneration;
@@ -749,6 +756,8 @@ export class AIModelsView extends LitElement {
     let accessDenied = false;
     const deny = () => {
       accessDenied = true;
+      this.acceptAdditionNotice = false;
+      this.additionalModelsWarning = null;
       this.models = [];
       this.modelOverview = new Map();
       this.markerCounts = new Map();
@@ -1442,6 +1451,18 @@ export class AIModelsView extends LitElement {
       <div class="column-layout narrow">
         <div class="main-column">
           <div class="page">
+            ${
+              this.additionalModelsWarning
+                ? html`<sl-alert
+                    variant="warning"
+                    open
+                    closable
+                    style="overflow-wrap: anywhere"
+                    @sl-hide=${() => (this.additionalModelsWarning = null)}
+                    >${this.additionalModelsWarning}</sl-alert
+                  >`
+                : null
+            }
             ${
               this.dismissError
                 ? html`
@@ -2332,6 +2353,8 @@ export class AIModelsView extends LitElement {
 
   openAddModelModal() {
     if (!this.editPermissions.allows('create_ai_models')) return;
+    this.additionalModelsWarning = null;
+    this.acceptAdditionNotice = true;
     // Freeze suggestions for this dialog so live updates never rewrite a
     // route while someone is typing. The server still checks uniqueness.
     this.takenGatewayAliases = new Set(
@@ -2353,17 +2376,26 @@ export class AIModelsView extends LitElement {
       !this.editPermissions.allows('edit_ai_models')
     )
       return;
+    this.additionalModelsWarning = null;
+    this.acceptAdditionNotice = false;
     this.editingModel = model;
     this.isModalOpen = true;
   }
 
   closeModal() {
+    this.acceptAdditionNotice = false;
     this.takenGatewayAliases = new Set();
     this.isModalOpen = false;
     this.editingModel = null;
   }
 
-  private async _handleModelSaved() {
+  private async _handleModelSaved(
+    event: CustomEvent<{ additionalModelsWarning?: string }>
+  ): Promise<void> {
+    this.additionalModelsWarning =
+      this.isConnected && this.acceptAdditionNotice
+        ? (event.detail?.additionalModelsWarning ?? null)
+        : null;
     this.closeModal();
     await this.fetchModels();
   }
@@ -2375,6 +2407,7 @@ export class AIModelsView extends LitElement {
       !this.editPermissions.allows('delete_ai_models')
     )
       return;
+    this.additionalModelsWarning = null;
     this.modelToDelete = model;
     this.deleteRefusal = null;
     this.isDeleteConfirmOpen = true;
@@ -2382,6 +2415,7 @@ export class AIModelsView extends LitElement {
 
   async handleSetDefault(model: AIModel) {
     if (model.is_built_in) return;
+    this.additionalModelsWarning = null;
     try {
       await updateAIModel(model.id, { is_default: true });
       await this.fetchModels();

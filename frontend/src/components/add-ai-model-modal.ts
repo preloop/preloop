@@ -208,7 +208,8 @@ const FALLBACK_REASON_LABELS: Record<string, string> = {
  *   <add-ai-model-modal
  *     ?open=${this.isOpen}
  *     .model=${modelToEdit}        <!-- null/undefined for "Add" mode -->
- *     @model-created=${handler}     <!-- detail: { model } -->
+ *     @model-created=${handler}
+ *       <!-- detail: { model, additionalModels, additionalModelsWarning? } -->
  *     @model-updated=${handler}     <!-- detail: { model } -->
  *     @close-modal=${handler}
  *   ></add-ai-model-modal>
@@ -720,6 +721,9 @@ export class AddAIModelModal extends LitElement {
    * stop a field from syncing into the submitted model.
    */
   protected _syncFormFromDom() {
+    // A DOM read can catch a missed input event. Only an actual change
+    // invalidates the listing and the extra models selected from it.
+    let bedrockChanged = false;
     const inputs = this.shadowRoot?.querySelectorAll('[data-field]') ?? [];
     for (const input of inputs) {
       const field = input.getAttribute('data-field');
@@ -734,14 +738,19 @@ export class AddAIModelModal extends LitElement {
         this._currentModel.api_endpoint = val;
       else if (field === 'api_key' && val) this._currentModel.api_key = val;
       else if (field === 'bedrock_api_key') {
+        bedrockChanged ||= this._bedrockApiKey !== val;
         this._bedrockApiKey = val || '';
       } else if (field === 'bedrock_access_key_id') {
+        bedrockChanged ||= this._bedrockAccessKeyId !== val;
         this._bedrockAccessKeyId = val || '';
       } else if (field === 'bedrock_secret_access_key') {
+        bedrockChanged ||= this._bedrockSecretAccessKey !== val;
         this._bedrockSecretAccessKey = val || '';
       } else if (field === 'bedrock_session_token') {
+        bedrockChanged ||= this._bedrockSessionToken !== val;
         this._bedrockSessionToken = val || '';
       } else if (field === 'bedrock_region') {
+        bedrockChanged ||= this._bedrockRegion !== val;
         this._bedrockRegion = val || BEDROCK_DEFAULT_REGION;
       } else if (field === 'azure_api_version') {
         this._azureApiVersion = val || '';
@@ -752,7 +761,7 @@ export class AddAIModelModal extends LitElement {
       } else if (field === 'model_identifier')
         this._currentModel.model_identifier = val || undefined;
     }
-    if (this._isBedrock) this._syncBedrockApiKey();
+    if (this._isBedrock && bedrockChanged) this._syncBedrockApiKey();
     const serviceKindSelect = this.shadowRoot?.querySelector(
       'sl-select[data-field="model_kind"]'
     ) as SlSelect | null;
@@ -1081,16 +1090,28 @@ export class AddAIModelModal extends LitElement {
    * already created successfully, so we surface a partial-success message
    * rather than throwing.
    */
-  private async _createAdditionalModels(primary: AIModel): Promise<AIModel[]> {
+  private async _createAdditionalModels(
+    primary: AIModel,
+    selection: readonly string[]
+  ): Promise<{
+    additionalModels: AIModel[];
+    additionalModelsWarning?: string;
+  }> {
     const secretId = primary.credentials_secret_id;
-    if (!this._additionalModelIds.length || !secretId) return [];
+    if (
+      !selection.length ||
+      !secretId ||
+      selection !== this._additionalModelIds
+    )
+      return { additionalModels: [] };
 
     const created: AIModel[] = [];
     const failed: string[] = [];
     const taken = new Set(this.takenGatewayAliases);
     taken.add(gatewayAliasForModel(primary));
 
-    for (const modelId of this._additionalModelIds) {
+    for (const modelId of selection) {
+      if (selection !== this._additionalModelIds) break;
       try {
         const extra = await createAIModel({
           name: modelId,
@@ -1112,10 +1133,15 @@ export class AddAIModelModal extends LitElement {
       }
     }
 
-    if (failed.length) {
-      this._formError = `Added ${primary.model_identifier}, but these could not be added: ${failed.join(', ')}. You can add them separately.`;
+    if (failed.length && selection === this._additionalModelIds) {
+      const added = [primary, ...created].map(
+        (model) => model.model_identifier
+      );
+      const warning = `Added ${added.join(', ')}. Could not add ${failed.join(', ')}. Add those models separately.`;
+      this._formError = warning;
+      return { additionalModels: created, additionalModelsWarning: warning };
     }
-    return created;
+    return { additionalModels: created };
   }
 
   private get _isOpenRouter(): boolean {
@@ -1302,11 +1328,13 @@ export class AddAIModelModal extends LitElement {
           })
         );
       } else {
+        // A reopened dialog owns a new selection, even for the same IDs.
+        const selection = this._additionalModelIds;
         const created = await createAIModel(payload, this.connectionId);
-        const extraModels = await this._createAdditionalModels(created);
+        const extras = await this._createAdditionalModels(created, selection);
         this.dispatchEvent(
           new CustomEvent('model-created', {
-            detail: { model: created, additionalModels: extraModels },
+            detail: { model: created, ...extras },
             bubbles: true,
             composed: true,
           })
