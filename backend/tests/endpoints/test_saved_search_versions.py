@@ -33,6 +33,7 @@ from tests.endpoints.test_session_saved_search_api import (
     _create,
     _indexed_session,
 )
+from tests.permission_helpers import grant_permission
 
 VIEW = {
     "name": "Filtered",
@@ -97,6 +98,7 @@ def test_mixed_pages_and_runs(
     assert current["items"][0]["id"] == view["id"]
     assert current["items"][0]["run_count"] == 2
     assert not current["items"][0]["owned_by_caller"]
+    grant_permission(db_session, peer, "search_session_content")
     ranked = f"{SAVED_URL}/{shared['id']}/run"
     for params in ({}, {"max_filters_version": "1"}, VIEW_PARAMS):
         result = client.post(ranked, params=params, json={"offset": 1, "limit": 1})
@@ -200,6 +202,7 @@ def test_missing_or_denied_session_scope(
     ranked = _create(client, query="billing", visibility="account").json()
     view = _view(client, visibility="account")
     peer = _colleague(db_session, test_user.account_id)
+    grant_permission(db_session, peer, "search_session_content")
     _act_as(app, peer)
     monkeypatch.setattr(
         "preloop.services.member_scope.can_view_others_work", lambda db, user: False

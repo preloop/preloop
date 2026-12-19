@@ -43,7 +43,8 @@ from preloop.services import (
     managed_agent_onboarding_cleanup as cleanup,
 )
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
-from preloop.services.openai_gateway import ModelGatewayAPIError, OpenAIGatewayService
+from preloop.services.openai_gateway import OpenAIGatewayService
+from tests.permission_helpers import grant_permission
 
 
 def _current(user: models.User) -> Any:
@@ -417,6 +418,8 @@ def test_runtime_bindings(
     app.dependency_overrides[get_db_session] = lambda: db
     peer = create_user(account=test_user.account)
     other = create_user()
+    grant_permission(db, peer, "view_runtime_sessions")
+    grant_permission(db, other, "view_runtime_sessions")
     with TestClient(app) as client:
         for actor in (test_user, peer, other):
             app.dependency_overrides[get_current_user] = _current(actor)

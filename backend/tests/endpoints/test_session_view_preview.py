@@ -18,6 +18,7 @@ from tests.endpoints.test_session_saved_search_api import (
     _act_as,
     _colleague,
 )
+from tests.permission_helpers import grant_permission
 from tests.services import test_flow_conversations
 
 thread = test_flow_conversations.thread
@@ -109,6 +110,8 @@ def test_preview_matches_actual_view_and_turn(
     )
     assert client.get(f"/api/v1/runtime-sessions/{row.id}/turns").status_code == 404
     monkeypatch.undo()
+    # The account still restricts members to their own work.
+    grant_permission(db_session, member, "view_others_work")
     assert client.post(path + "/run", params=VIEW_PARAMS).json()["search"]["items"][0][
         "id"
     ] == str(row.id)
@@ -278,6 +281,7 @@ def test_off_switch_delegation_and_wrong_author(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No privilege to preview another author's draft, even as administrator."""
+    grant_permission(db_session, member, "share_session_searches")
     _act_as(app, member)
     body = _body(member)
     shared = client.post(SAVED_URL, params=VIEW_PARAMS, json=body["draft"]).json()
@@ -444,6 +448,7 @@ def test_read_only_preview_and_gateway_admin_boundary(
     assert not writes
 
     # In core, sharing is possible without the effective-access admin grant.
+    grant_permission(db_session, member, "share_session_searches")
     console_preference.update(
         db_session,
         member,
