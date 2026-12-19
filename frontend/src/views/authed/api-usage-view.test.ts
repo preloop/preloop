@@ -1,7 +1,13 @@
 import { render } from 'lit';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { resolveTimeRange } from '../../utils/time-range';
+import type { GatewayUsageByModel } from '../../types';
 
 import './api-usage-view';
 import type { ApiUsageView } from './api-usage-view';
@@ -682,6 +688,114 @@ describe('ApiUsageView', () => {
 
     expect(searchCall).to.not.equal(undefined);
     expect(String(searchCall?.args[0])).to.contain('limit=10');
+  });
+
+  for (const useNew of [false, true]) {
+    it(`distinguishes model price gaps from measured zero in ${useNew ? 'New' : 'Classic'}`, async () => {
+      setNewConsoleForTest(useNew);
+      try {
+        const element = await fixture<ApiUsageView>(
+          html`<api-usage-view></api-usage-view>`
+        );
+        await waitUntil(() => !!element['summary']);
+        const root = element.shadowRoot!;
+        if (useNew)
+          root.querySelector<HTMLElement>('.console-more > summary')!.click();
+        const summary = element['summary']!;
+        const model = (
+          alias: string,
+          cost: number,
+          unpriced: number,
+          zero: number
+        ): GatewayUsageByModel => ({
+          ...summary.usage_by_model[0],
+          model_alias: alias,
+          request_count: unpriced + zero + Number(cost > 0),
+          estimated_cost: cost,
+          unpriced_request_count: unpriced,
+          zero_priced_request_count: zero,
+        });
+        const models = [
+          model('missing', 0, 1, 0),
+          model('zero', 0, 0, 1),
+          model('mixed zero', 0, 1, 1),
+          model('mixed paid', 0.0012, 2, 0),
+          model('paid', 2, 0, 0),
+        ];
+        const original = structuredClone(models);
+        element['summary'] = { ...summary, usage_by_model: models };
+        await element.updateComplete;
+        const costs = (): string[] =>
+          Array.from(
+            root.querySelectorAll('.model-breakdown tr[data-row]'),
+            (row) =>
+              row.lastElementChild!.textContent!.trim().replace(/\s+/g, ' ')
+          );
+        expect(costs()).to.deep.equal([
+          '$2.00',
+          '< $0.01 Partial · 2 unpriced',
+          'Unpriced',
+          '$0.00',
+          '$0.00 Partial · 1 unpriced',
+        ]);
+        expect(root.querySelector('.model-breakdown [title="$0.0012"]')).to
+          .exist;
+        await loadShoelaceTokens();
+        const table = root.querySelector<HTMLElement>('.model-breakdown')!;
+        table.style.width = '318px';
+        const scroll = table.querySelector('.table-scroll')!;
+        expect(scroll.clientWidth).to.be.greaterThan(0);
+        expect(scroll.scrollWidth).to.equal(scroll.clientWidth);
+        element.modelTable.setSearch('mixed');
+        element.modelTable.toggleSort('cost');
+        await element.updateComplete;
+        expect(costs()).to.deep.equal([
+          '$0.00 Partial · 1 unpriced',
+          '< $0.01 Partial · 2 unpriced',
+        ]);
+        expect(models).to.deep.equal(original);
+      } finally {
+        resetConsolePreferencesForTest();
+      }
+    });
+  }
+
+  it('keeps older amounts and avoids inferring zero from missing or failed usage', async () => {
+    const element = await fixture<ApiUsageView>(
+      html`<api-usage-view></api-usage-view>`
+    );
+    await waitUntil(() => !!element['summary']);
+    const summary = element['summary']!;
+    const legacy = { ...summary.usage_by_model[0], estimated_cost: 0 };
+    const empty = {
+      ...legacy,
+      request_count: 0,
+      token_usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      unpriced_request_count: 0,
+      zero_priced_request_count: 0,
+    };
+    element['summary'] = {
+      ...summary,
+      usage_by_model: [
+        summary.usage_by_model[1],
+        legacy,
+        {
+          ...empty,
+          model_alias: 'failed',
+          request_count: 1,
+          failed_request_count: 1,
+        },
+        { ...empty, model_alias: 'idle' },
+      ],
+    };
+    await element.updateComplete;
+    const cells = element.shadowRoot!.querySelectorAll(
+      '.model-breakdown tr[data-row] td:last-child'
+    );
+    expect(Array.from(cells, (cell) => cell.textContent!.trim())).to.deep.equal(
+      ['$0.71', 'Unknown', 'Unknown', 'No requests']
+    );
+    expect(cells[1].querySelector('[title]')).to.be.null;
   });
 
   it('windows long lists, takes the full page width, and lays out rate-limit rows', async () => {
