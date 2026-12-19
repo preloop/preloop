@@ -81,6 +81,152 @@ describe('Additional model choices', () => {
     return { target: { value } } as unknown as Event;
   }
 
+  describe('Classic Save during model discovery', () => {
+    function listed(): AddAIModelModal {
+      const modal = draft(false, 'custom');
+      modal['_currentModel'].api_endpoint = 'https://example.com';
+      modal['_currentModel'].model_kind = 'stt';
+      modal['_currentModel'].name = 'a';
+      modal['_handleAdditionalModelsChange'](change(['b', 'c']));
+      draw(modal);
+      return modal;
+    }
+
+    // Let the listing settle at a chosen point, even when aborted.
+    function refresh(
+      modal: AddAIModelModal
+    ): (result: string[] | Error) => Promise<void> {
+      let settle!: (result: string[] | Error) => void;
+      const pending = new Promise<string[] | Error>((resolve) => {
+        settle = resolve;
+      });
+      modal['_fetchModelSuggestionsForProvider'] = async () => {
+        const result = await pending;
+        if (result instanceof Error) throw result;
+        return { models: result, source: 'live' };
+      };
+      const done = modal['_fetchModelsForCurrentProvider']();
+      return (result) => {
+        settle(result);
+        return done;
+      };
+    }
+
+    const outcomes: [string, string[] | Error][] = [
+      ['reduced list', ['a', 'c']],
+      ['empty list', []],
+      ['error', new Error('Listing unavailable')],
+    ];
+    for (const [label, result] of outcomes) {
+      it(`keeps both extras after a late refresh (${label})`, async () => {
+        const modal = listed();
+        const complete = refresh(modal);
+        const signal = modal['_discoveryController']!.signal;
+        draw(modal);
+        modal['_syncFormFromDom']();
+        const finish = modal['_beginSave']();
+        const plan = modal['_reviewModels']();
+        await complete(result);
+        expect(modal['_ownsSelection'](plan)).to.equal(true);
+        expect(plan.extras).to.deep.equal(['b', 'c']);
+        expect(signal.aborted).to.equal(true);
+        expect(modal['_isFetchingModels']).to.equal(false);
+        expect(modal['_modelsFetchError']).to.equal(null);
+        expect(draw(modal).textContent).not.to.contain('Removed from Also add');
+        finish();
+      });
+    }
+
+    it('keeps the remaining choice when refresh finishes between extras', async () => {
+      const modal = listed();
+      const complete = refresh(modal);
+      const finish = modal['_beginSave']();
+      const plan = modal['_reviewModels']();
+      const choices = [];
+      for (const id of plan.extras) {
+        if (!modal['_ownsSelection'](plan)) break;
+        choices.push(id);
+        if (id === 'b') await complete(['a', 'c']);
+      }
+      expect(choices).to.deep.equal(['b', 'c']);
+      finish();
+    });
+
+    it('rejects a queued refresh before it can start or clear the picker', async () => {
+      const modal = listed();
+      const finish = modal['_beginSave']();
+      const plan = modal['_reviewModels']();
+      const complete = refresh(modal);
+      expect(modal['_isFetchingModels']).to.equal(false);
+      await complete([]);
+      expect(modal['_ownsSelection'](plan)).to.equal(true);
+      finish();
+    });
+
+    it('ignores queued automatic listings while saving', async () => {
+      const modal = listed();
+      const finish = modal['_beginSave']();
+      const plan = modal['_reviewModels']();
+      modal['_fetchModelSuggestionsForProvider'] = async () => ({
+        models: [],
+        source: 'live',
+      });
+      modal['_handleServiceKindChange'](change('stt'));
+      await modal['_handleProviderChange'](change('custom'));
+      expect(modal['_ownsSelection'](plan)).to.equal(true);
+      finish();
+    });
+
+    it('allows a fresh listing after failure and ignores the old completion', async () => {
+      const modal = listed();
+      const old = refresh(modal);
+      const late = refresh(modal);
+      const finish = modal['_beginSave']();
+      finish();
+      await late([]);
+      expect(modal['_additionalModelIds']).to.deep.equal(['b', 'c']);
+      const current = refresh(modal);
+      await old(new Error('Late error'));
+      expect(modal['_isFetchingModels']).to.equal(true);
+      expect(modal['_modelsFetchError']).to.equal(null);
+      await current(['a', 'c']);
+      expect(modal['_additionalModelIds']).to.deep.equal(['c']);
+      expect(modal['_isFetchingModels']).to.equal(false);
+      expect(draw(modal).textContent).to.contain('Removed from Also add · b');
+    });
+
+    it('keeps a manual ID available while a refresh is pending', async () => {
+      const modal = listed();
+      modal['_handleModelNameChange'](change('other'));
+      modal['_handleCustomModelInput'](change('manual'));
+      const complete = refresh(modal);
+      draw(modal);
+      modal['_syncFormFromDom']();
+      const finish = modal['_beginSave']();
+      const plan = modal['_reviewModels']();
+      await complete(['a', 'c']);
+      expect(plan.primary).to.equal('manual');
+      expect(plan.extras).to.deep.equal([]);
+      expect(modal['_ownsSelection'](plan)).to.equal(true);
+      finish();
+    });
+
+    it('does not unlock a later save when a previous dialog finishes', async () => {
+      const modal = listed();
+      const previous = modal['_beginSave']();
+      const original = modal['_reviewModels']();
+      modal['_isSubmitting'] = false;
+      modal['_additionalModelIds'] = ['b', 'c'];
+      const finish = modal['_beginSave']();
+      const plan = modal['_reviewModels']();
+      previous();
+      await refresh(modal)([]);
+      expect(modal['_ownsSelection'](original)).to.equal(false);
+      expect(modal['_ownsSelection'](plan)).to.equal(true);
+      finish();
+    });
+  });
+
   for (const guided of [false, true]) {
     describe(guided ? 'Guided' : 'Classic', () => {
       it('disarms extras on Other even if the manual ID matches a choice', () => {
