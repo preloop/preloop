@@ -17,6 +17,7 @@ import {
 } from '../../../utils/model-spend';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import { EditPermissions } from '../../../controllers/edit-permissions';
+import { gatewayAliasForModel } from '../../../utils/model-allowlist';
 import { LitElement, html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router } from '../../../router';
@@ -3465,8 +3466,6 @@ export class AIModelDetailView extends LitElement {
           ? this.model.meta_data
           : {}),
       };
-      const provider = String(this.model.provider_name || '').toLowerCase();
-      const mid = this.model.model_identifier;
       // Keep whatever the gateway block already carries. `url` in particular
       // is written by `preloop agents onboard` and is the only thing that
       // tells a private or self-hosted runtime where the gateway lives;
@@ -3482,7 +3481,7 @@ export class AIModelDetailView extends LitElement {
         ...previousGateway,
         enabled: true,
         provider_adapter: 'preloop',
-        model_alias: `${provider}/${mid}`,
+        model_alias: gatewayAliasForModel(this.model),
       };
       this.model = await updateAIModel(this.model.id, { meta_data: meta });
       await this.loadData({ preserveLoadingState: true });
