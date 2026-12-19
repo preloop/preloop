@@ -86,6 +86,7 @@ class Manifest:
     operations: Mapping[str, Operation]
     schemas: dict[str, Any]
     reviews: Mapping[Route, Review]
+    excluded_ids: tuple[str, ...] = ()
 
     def require_coverage(self, *, exact: bool = False) -> None:
         """Fail builds for unreviewed operations and obsolete core reviews."""
@@ -94,6 +95,7 @@ class Manifest:
             for op in self.operations.values()
             if not op.reviewed
         ]
+        missing.extend(self.excluded_ids)
         if missing:
             raise ValueError(f"Unreviewed operations: {', '.join(missing)}")
         if exact:
@@ -119,13 +121,19 @@ class Manifest:
 
 
 def build_manifest(
-    schema: dict[str, Any], *, plugins: Mapping[Route, Review] | None = None
+    schema: dict[str, Any],
+    *,
+    plugins: Mapping[Route, Review] | None = None,
+    runtime_multi_method_routes: Mapping[str, frozenset[Route]] | None = None,
 ) -> Manifest:
     """Index the generated core or installed application schema.
 
     Args:
         schema: OpenAPI document from the release or the running API.
         plugins: Independently reviewed routes of installed extensions.
+        runtime_multi_method_routes: Exact method/path sets for single FastAPI
+            routes sharing an ID across verbs. Only the running bridge supplies
+            these, and only without plugin reviews can it exclude a whole group.
 
     Returns:
         A manifest with unreviewed routes protected and ineligible for dispatch.
@@ -141,14 +149,9 @@ def build_manifest(
         reviews[key] = operation_id, OperationClass(kind)
         ids.add(operation_id)
 
+    candidates = {} if plugins else runtime_multi_method_routes or {}
     operations: dict[str, Operation] = {}
-    version = schema.get("info", {}).get("version", "")
-    manifest = Manifest(
-        f"{SCHEMA_VERSION}:{version}",
-        MappingProxyType(operations),
-        schema.get("components", {}).get("schemas", {}),
-        MappingProxyType(reviews),
-    )
+    multi_method: dict[str, list[Operation]] = {}
     for path, item in schema["paths"].items():
         for verb in METHODS.intersection(item):
             spec = item[verb]
@@ -171,7 +174,35 @@ def build_manifest(
                 spec.get("requestBody", {}),
                 spec.get("responses", {}),
             )
-            operations[operation_id] = operation
+            if operation_id in candidates:
+                multi_method.setdefault(operation_id, []).append(operation)
+            else:
+                operations[operation_id] = operation
+
+    # Check every verb against the review table, even when its ID has drifted.
+    excluded: list[str] = []
+    for operation_id, group in multi_method.items():
+        if len(group) == 1:
+            operations[operation_id] = group[0]
+            continue
+        routes = {(op.method, op.template) for op in group}
+        if (
+            operation_id in ids
+            or not routes.isdisjoint(reviews)
+            or len({op.template for op in group}) != 1
+            or routes != candidates[operation_id]
+        ):
+            raise ValueError(f"Missing or duplicate operation ID: {operation_id}")
+        excluded.append(operation_id)
+
+    version = schema.get("info", {}).get("version", "")
+    manifest = Manifest(
+        f"{SCHEMA_VERSION}:{version}",
+        MappingProxyType(operations),
+        schema.get("components", {}).get("schemas", {}),
+        MappingProxyType(reviews),
+        tuple(excluded),
+    )
     # Validate edges once, without inlining types into each operation.
     for ref in _refs((schema["paths"], manifest.schemas)):
         if (
