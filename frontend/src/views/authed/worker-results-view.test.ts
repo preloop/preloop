@@ -127,6 +127,42 @@ describe('Worker results', () => {
     }
   });
 
+  it('explains a cold Classic list denial without offering a retry', async () => {
+    sinon
+      .stub(window, 'fetch')
+      .resolves(Response.json({ detail: 'Private detail' }, { status: 403 }));
+    const view = await fixture<WorkerResultsView>(
+      html`<worker-results-view></worker-results-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('[role=alert]')!.textContent!.trim()).to.equal(
+      'You cannot read these sessions. Ask an admin for access.'
+    );
+    expect(root.textContent).not.to.include('Try again');
+    expect(
+      root.querySelector('article, a, nav[aria-label="Result pages"]')
+    ).to.equal(null);
+  });
+
+  it('keeps a refused spawn lookup generic', async () => {
+    sinon
+      .stub(window, 'fetch')
+      .resolves(Response.json({ detail: 'Private detail' }, { status: 403 }));
+    const view = await fixture<WorkerResultsView>(
+      html`<worker-results-view
+        sessionId="parent"
+        spawnId="run"
+      ></worker-results-view>`
+    );
+    const root = view.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.textContent).to.include('Worker results unavailable.');
+    expect(root.textContent).to.include('Try again');
+    expect(root.textContent).not.to.include('Private detail');
+    expect(root.querySelector('article, a')).to.equal(null);
+  });
+
   it('withdraws Classic rows and ignores late replies without a preferences cache', async () => {
     let allowed = true;
     let hold = false;

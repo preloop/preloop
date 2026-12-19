@@ -415,7 +415,7 @@ export class WorkerResultsView extends LitElement {
         this.sessionId ? undefined : { cache: 'no-store' }
       );
       if (sequence !== this.sequence) return;
-      if (this.enhanced && response.status === 403) {
+      if (!this.sessionId && response.status === 403) {
         this.error = 'denied';
         return;
       }
