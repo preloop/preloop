@@ -1,4 +1,4 @@
-import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
@@ -81,7 +81,7 @@ describe('Recorded $0 costs in New Inbox', () => {
     expect(unexpected).to.be.empty;
   });
 
-  async function mount(
+  async function mountList(
     search = '',
     permissions = ['view_cost'],
     enabled = true
@@ -93,7 +93,6 @@ describe('Recorded $0 costs in New Inbox', () => {
       ></inbox-view>`
     );
     await waitUntil(() => view.shadowRoot!.querySelector('.empty'));
-    await nextFrame();
     return view;
   }
 
@@ -101,6 +100,31 @@ describe('Recorded $0 costs in New Inbox', () => {
     view.shadowRoot!.querySelector('.price-review');
   const words = (view: InboxView) =>
     review(view)?.textContent?.replace(/\s+/g, ' ') ?? '';
+
+  // The list can already be empty while costs or shared dismissals are pending.
+  async function mount(
+    ...args: Parameters<typeof mountList>
+  ): Promise<InboxView> {
+    const view = await mountList(...args);
+    await waitUntil(
+      () => review(view)?.getAttribute('aria-busy') !== 'true',
+      'recorded cost review finished'
+    );
+    return view;
+  }
+
+  async function finishLateRead(
+    view: InboxView,
+    finish: (response: Response) => void,
+    data: unknown
+  ): Promise<void> {
+    const response = json(data);
+    const parsed = sinon.spy(response, 'json');
+    finish(response);
+    await waitUntil(() => parsed.calledOnce, 'late response consumed');
+    await parsed.firstCall.returnValue;
+    await view.updateComplete;
+  }
 
   it('shows only qualifying requests outside the routed count, with no model actions', async () => {
     const before = Date.now();
@@ -195,6 +219,7 @@ describe('Recorded $0 costs in New Inbox', () => {
         total: 1,
       });
     const view = await mount();
+    expect(reads).to.have.length(2);
     expect(review(view)).to.equal(null);
     view.remove();
     usage = () =>
@@ -203,6 +228,7 @@ describe('Recorded $0 costs in New Inbox', () => {
         usage_by_model: [{ ...group, model_alias: 'Other model' }],
       });
     expect(words(await mount())).to.include('Other model');
+    expect(reads).to.have.length(4);
   });
 
   it('never asks outside New, without cost access or in an unrelated filter', async () => {
@@ -232,11 +258,14 @@ describe('Recorded $0 costs in New Inbox', () => {
   it('discards a late reply when the viewer changes', async () => {
     let finish!: (value: Response) => void;
     usage = () => new Promise((resolve) => (finish = resolve));
-    const view = await mount();
+    const view = await mountList();
+    await waitUntil(
+      () => typeof finish === 'function',
+      'usage summary requested'
+    );
     expect(review(view)?.getAttribute('aria-busy')).to.equal('true');
     setConsoleSession(null);
-    finish(json(summary));
-    await nextFrame();
+    await finishLateRead(view, finish, summary);
     expect(view.shadowRoot!.textContent).not.to.include('Sample model');
     expect(review(view)).to.equal(null);
     expect(reads).to.have.length(1);
@@ -245,12 +274,16 @@ describe('Recorded $0 costs in New Inbox', () => {
   it('drops a late dismissal list when the filtered view has changed', async () => {
     let finish!: (value: Response) => void;
     dismissed = () => new Promise((resolve) => (finish = resolve));
-    const view = await mount();
+    const view = await mountList();
+    await waitUntil(
+      () => typeof finish === 'function',
+      'shared dismissals requested'
+    );
     expect(reads).to.have.length(2);
+    expect(review(view)?.getAttribute('aria-busy')).to.equal('true');
     view.location = { pathname: '/console/inbox', search: '?range=7d' };
     await view.updateComplete;
-    finish(json({ items: [], total: 0 }));
-    await nextFrame();
+    await finishLateRead(view, finish, { items: [], total: 0 });
     expect(review(view)).to.equal(null);
     expect(reads).to.have.length(2);
   });
