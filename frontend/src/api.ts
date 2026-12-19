@@ -7411,10 +7411,11 @@ export async function sendCommandToExecution(
 }
 
 export async function recoverNativeReview(
-  executionId: string
+  executionId: string,
+  pausedProjectRevision?: number | null
 ): Promise<{ id: string }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review`,
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review${pausedProjectRevision == null ? '' : `?paused_project_revision=${pausedProjectRevision}`}`,
     { method: 'POST' }
   );
   if (!response.ok) {

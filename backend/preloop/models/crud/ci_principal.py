@@ -17,6 +17,10 @@ from .api_key import CRUDApiKey
 from .audit_log import CRUDAuditLog
 
 
+class CiProjectMismatchError(ValueError):
+    """The shared flow checkout and trigger lists disagree."""
+
+
 def stored_binding(
     principal: models.CiPrincipal,
 ) -> tuple[UUID, str, dict[str, object]]:
@@ -221,6 +225,18 @@ class CRUDCiPrincipal:
             read_only_review,
         )
 
+        if (
+            shared
+            and selected
+            and set(projects)
+            != {
+                repo.get("project_id")
+                for repo in repositories
+                if isinstance(repo, dict)
+            }
+        ):
+            raise CiProjectMismatchError("Shared flow project mismatch")
+
         # Read-only review may also run on a named private runner pool with a
         # Codex host profile; every other CI flow is hosted.
         private_review = read_only_review(configuration) and read_only_private_runner(
@@ -241,12 +257,6 @@ class CRUDCiPrincipal:
                     configuration.get("publication_mode") != "read_only"
                     or str(project.id) not in projects
                     or len(projects) != len(set(projects))
-                    or set(projects)
-                    != {
-                        repo.get("project_id")
-                        for repo in repositories
-                        if isinstance(repo, dict)
-                    }
                 )
             )
         ):

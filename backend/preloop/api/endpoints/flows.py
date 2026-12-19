@@ -2156,13 +2156,10 @@ def read_flow_execution(
         db, account_id=current_user.account_id, execution=execution
     )
     execution.platform_review = _platform_review_with_links(db, execution)
-    from preloop.services.event_review import native_review_recovery_source
+    from preloop.services.native_review_recovery import recovery_options
 
-    execution.native_review_recoverable = (
-        execution.flow is not None
-        and execution.flow.runner_pool == "server"
-        and native_review_recovery_source(execution, operator_requested=True)
-        is not None
+    execution.native_review_recoverable, execution.paused_project_revision = (
+        recovery_options(db, execution, current_user)
     )
     from preloop.services.execution_refinalize import refinalization_mark
 
@@ -4894,6 +4891,7 @@ def evaluate_flow_precheck(
 @require_permission("edit_flows")
 def recover_native_review_execution(
     *,
+    paused_project_revision: int | None = None,
     db: Session = Depends(get_db),
     execution_id: uuid.UUID,
     current_user: User = Depends(get_current_active_user),
@@ -4919,7 +4917,12 @@ def recover_native_review_execution(
         raise HTTPException(404, "Execution not found")
     try:
         execution, created = run_async(
-            recover_native_review(db, original=original, operator=current_user)
+            recover_native_review(
+                db,
+                original=original,
+                operator=current_user,
+                paused_project_revision=paused_project_revision,
+            )
         )
     except FlowHaltActiveError:
         raise _halted_response()
@@ -4962,7 +4965,11 @@ def recover_native_review_execution(
             user=current_user,
             config_type="flow_execution",
             action="native_review_recovered",
-            new_value={**result, "retry_of_execution_id": str(execution_id)},
+            new_value={
+                **result,
+                "retry_of_execution_id": str(execution_id),
+                "paused_project_revision": paused_project_revision,
+            },
         )
         try:
             dispatch_native_review_recovery(

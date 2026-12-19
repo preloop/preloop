@@ -19,6 +19,7 @@ from preloop.api.flow_preconditions import (
 )
 from preloop.models import crud, models
 from preloop.models.crud.ci_administration import CiSharedFlowError
+from preloop.models.crud.ci_principal import CiProjectMismatchError
 from preloop.models.schemas.flow_revision import FlowRevisionMismatchError
 from preloop.models.db.session import get_db_session
 from preloop.schemas.ci_administration import (
@@ -58,6 +59,11 @@ def _call(operation: Callable[[], T]) -> T:
     except CiSharedFlowError as error:
         # Fixed sentences only; see CiSharedFlowError.
         raise HTTPException(409, str(error)) from None
+    except CiProjectMismatchError:
+        raise HTTPException(
+            400,
+            "Shared CI requires matching checkout and trigger projects. Check trigger_selected in the shared flow.",
+        ) from None
     except ValueError:
         raise HTTPException(
             400, "Invalid CI administration request or resource binding"

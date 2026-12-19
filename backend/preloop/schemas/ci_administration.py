@@ -216,12 +216,13 @@ class CiSharedFlowUpdate(BaseModel):
 
 
 class CiSharedFlowProject(BaseModel):
-    """One admitted project and how many live identities are bound to it."""
+    """One checkout project and how many live identities are bound to it."""
 
     project_id: UUID
     name: str | None
     repository_slug: str | None
     identities: int
+    trigger_selected: bool
 
 
 class CiSharedFlowRead(BaseModel):

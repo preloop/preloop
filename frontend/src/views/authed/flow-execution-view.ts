@@ -161,6 +161,7 @@ interface ExecutionUpstreamRoute {
 
 interface FlowExecution {
   native_review_recoverable?: boolean;
+  paused_project_revision?: number | null;
   agent_type?: string | null;
   pull_request?:
     import('../../delivery-reports-api').ExecutionPullRequest | null;
@@ -5408,20 +5409,26 @@ ${log.payload.content}</pre>
   }
 
   private async recoverAppReview() {
-    if (!this.executionId || this.isRetrying) return;
+    const executionId = this.executionId;
+    if (!executionId || this.isRetrying || this.execution?.id !== executionId)
+      return;
+    const revision = this.execution.paused_project_revision;
     this.isRetrying = true;
     try {
       const confirmed = await confirmDialog({
         title: 'Recover GitHub App review',
         message: 'Start a fresh review of the original pull request candidate?',
         detail:
-          'Preloop checks that the pull request is still open, its head and base are unchanged, and the original admission still applies.',
-        confirmLabel: 'Recover review',
+          revision != null
+            ? `Automatic reviews are paused for this project. Authorize one review and publication under flow revision ${revision} for the unchanged head and base. Automatic triggers and CI access stay unchanged.`
+            : 'Preloop checks that the pull request is still open, its head and base are unchanged, and the original admission still applies.',
+        confirmLabel:
+          revision != null ? 'Authorize one review' : 'Recover review',
         cancelLabel: 'Cancel',
         variant: 'primary',
       });
       if (!confirmed) return;
-      const result = await recoverNativeReview(this.executionId);
+      const result = await recoverNativeReview(executionId, revision);
       window.location.href = `/console/flows/executions/${result.id}`;
     } catch (error) {
       showToast(
