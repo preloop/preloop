@@ -16,6 +16,7 @@ from tests.api.test_briefing_traffic import ROOT
 from tests.api.test_console_navigation import _seed
 from tests.api.test_console_preferences import _member, _save
 from tests.models.crud.test_overview_pulse import _audit, _session
+from tests.permission_helpers import grant_permission
 
 HOME = ROOT + "delivery?measure=definition"
 DEFINITION = ROOT + "delivery/definition"
@@ -383,6 +384,7 @@ def test_membership_boundary(
     }
     assert client.put(DEFINITION, json=body).status_code == 200
     peer = _member(db_session, test_user.account_id)
+    grant_permission(db_session, peer, "view_flows")
     app.dependency_overrides[get_current_active_user] = lambda: peer
     peer_scope = _save(client, new_console=True)["scope"]
     assert client.get(DEFINITION).json()["revision"] == 1

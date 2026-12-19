@@ -20,6 +20,7 @@ from preloop.models.alembic.versions import console_preference as migration
 from preloop.models.alembic.versions import console_views
 from preloop.models.crud import console_preference as crud
 from preloop.models.crud import crud_user
+from tests.permission_helpers import grant_permission
 
 ME = "/api/v1/console/me"
 
@@ -108,6 +109,7 @@ def test_identity_boundaries(
     """Two people in one account and one person across two accounts."""
     peer = _member(db_session, test_user.account_id)
     other = _member(db_session, test_viewer_user.account_id, test_user.person_id)
+    grant_permission(db_session, other, "view_flows")
     saved = _save(client, new_console=True, revealed=["agents"], show_everything=True)
     app.dependency_overrides[get_current_active_user] = lambda: peer
     assert client.get(ME).json()["new_console"] is None
