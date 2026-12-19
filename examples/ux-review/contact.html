@@ -59,16 +59,44 @@
     const form = document.querySelector("form");
     const button = form.querySelector("button");
     const statusBox = document.querySelector("#status");
+    const text = form.querySelector("textarea");
+    let pending;
+    function describeRetry() {
+      if (!pending) return;
+      const edited = pending.text !== text.value;
+      button.textContent = edited ? "Send as new message" : "Retry";
+      if (pending.uncertain) {
+        statusBox.textContent = edited
+          ? "The original may have arrived. Sending this edit will create a new message."
+          : "We lost confirmation. Your message may have arrived. Your text is still here.";
+      } else {
+        statusBox.textContent = "Message not sent. Your text is still here.";
+      }
+    }
+    text.addEventListener("input", describeRetry);
     form.onsubmit = async (event) => {
       event.preventDefault();
-      if (button.disabled) return;
-      button.disabled = true;
+      if (button.getAttribute("aria-disabled") === "true") return;
+      // Keep focus on the button while the request is in flight.
+      button.setAttribute("aria-disabled", "true");
+      text.readOnly = true;
+      if (pending?.text !== text.value)
+        pending = {
+          id: crypto.randomUUID(),
+          text: text.value,
+          uncertain: false,
+        };
       try {
         const result = await fetch("/inbox", {
           method: "POST",
-          body: form.querySelector("textarea").value,
+          headers: { "Submission-Id": pending.id },
+          body: pending.text,
         });
-        if (!result.ok) throw new Error();
+        if (!result.ok) {
+          describeRetry();
+          return;
+        }
+        pending = undefined;
         form.reset();
         statusBox.textContent = "";
         if (location.search === "?clear") {
@@ -77,11 +105,11 @@
             "Thank you. Your message was sent. We’ll reply within 48 hours.";
         }
       } catch {
-        statusBox.textContent =
-          "Message not sent. Your text is still here. Please retry.";
-        button.textContent = "Retry";
+        pending.uncertain = true;
+        describeRetry();
       } finally {
-        button.disabled = false;
+        text.readOnly = false;
+        button.removeAttribute("aria-disabled");
       }
     };
   </script>

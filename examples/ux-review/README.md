@@ -2,7 +2,7 @@
 
 Test two synthetic success states at 390 and 1280 CSS pixels. Playwright intercepts
 requests to a reserved invalid domain. An in-memory inbox accepts messages and
-can return one 503 before success. There is no email transport. A run checks
+can reject a request before delivery or lose the response after acceptance. There is no email transport. A run checks
 empty input, first-attempt success, preserved input on failure and explicit retry.
 It counts matching deliveries separately from the visible status. Axe runs at
 every captured step. The silent version deliberately leaves a stale action after
@@ -10,14 +10,14 @@ retry. Use that as a positive control for the visual reviewers.
 
 ## Run locally
 
-From this directory use Node 22 or newer and an empty output directory name.
+From this directory use Node 22 or newer and a new output directory name.
 The runner needs Playwright, Chromium and axe-core. For example, in a disposable
 environment run
 
 ```sh
 export PRELOOP_DISABLE_TELEMETRY=true
-npm install --no-save --package-lock=false playwright@1.65.1 axe-core@4.11.1
-npx playwright install chromium
+npm install --prefix . --no-save --package-lock=false playwright@1.65.1 axe-core@4.11.1
+./node_modules/.bin/playwright install chromium
 node trial.cjs evidence
 ```
 
@@ -26,6 +26,37 @@ directory. Each run records the HTML digest, browser, viewport, screenshots,
 attempts and accepted messages. A broken test exits nonzero. An axe violation
 is a finding in the report. Automated results cannot establish what someone
 heard or understood. Keep the synthetic fixture separate from real forms.
+
+## Reproduce the lost confirmation
+
+All 14 journeys use keyboard events from page load. Tab through the empty
+form and press Enter. Browser validation should return focus to the message.
+Type the message, Tab to the button and press Enter. After an unsuccessful
+attempt, check that the text survives and focus stays on Retry.
+
+Both widths exercise these scenarios. The last three use the clear form.
+The inbox accepts the first message and then drops its response. The form
+cannot tell whether the message arrived.
+
+| Scenario | Next action | Expected requests | Expected inbox |
+| --- | --- | --- | --- |
+| `direct` | None | 1 | 1 message |
+| `retry` | Retry after a 503 before acceptance | 2, same ID | 1 message |
+| `lost-unprotected` | Retry unchanged, inbox ignores ID | 2, same ID | 2 identical messages |
+| `lost-protected` | Retry unchanged, inbox deduplicates by ID | 2, same ID | 1 message |
+| `lost-edit` | Shift+Tab, edit, Tab, choose **Send as new message** | 2, different IDs | Original and edited messages |
+
+Compare `requests` with `inbox` in each run. The duplicate is deliberate.
+The two unchanged retries end with the same thank-you. Only the inbox proves
+which delivered twice. The edited path warns that the original may have
+arrived and waits for explicit submission. The fixture keeps IDs only during
+a single page visit. The simulation covers neither reloads nor concurrent
+requests to a production mail service.
+
+The panel below uses the original twelve comparison images. Review the
+uncertain and edited states separately in the local evidence directory.
+With a screen reader, record what you actually hear on validation, lost
+confirmation, editing and success, and whether focus is easy to follow.
 
 ## Install a panel
 
