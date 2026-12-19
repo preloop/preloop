@@ -218,8 +218,8 @@ describe('gateway-console', () => {
     );
     await waitUntil(
       () =>
-        element.shadowRoot!.querySelectorAll('tbody tr').length === 4 &&
-        !element.shadowRoot!.querySelector('.skeleton')
+        element.shadowRoot!.querySelectorAll('tbody tr').length ===
+          items.length && !element.shadowRoot!.querySelector('.skeleton')
     );
     return element;
   }
@@ -404,6 +404,85 @@ describe('gateway-console', () => {
     expect(rows[3].querySelector('td.col-cost')!.textContent).to.contain(
       'No charge'
     );
+  });
+
+  it('shows time, cost and model once as request columns disappear', async () => {
+    const original = { width: innerWidth, height: innerHeight };
+    try {
+      await loadShoelaceTokens();
+      items[1].estimated_cost = 0;
+      items.push(
+        row({
+          api_usage_id: 'unknown',
+          estimated_cost: null,
+          rate_source: null,
+        })
+      );
+      const element = await mount();
+      const rows =
+        element.shadowRoot!.querySelectorAll<HTMLTableRowElement>('tbody tr');
+      const costs = ['$0.04 est.', '$0.00 est.', null, 'No charge', '—'];
+      for (const width of [767, 768, 820, 1023, 1024]) {
+        await setViewport({ width, height: 900 });
+        rows.forEach((tr, i) => {
+          const label = `row ${i} at ${width}px`;
+          const visible = tr.innerText.replace(/\s+/g, ' ');
+          const request = tr.cells[0].innerText.replace(/\s+/g, ' ');
+          const checkFact = (fact: string, inRequest: boolean): void => {
+            expect(
+              visible.split(fact).length - 1,
+              `${label}: ${fact}`
+            ).to.equal(1);
+            expect(request.includes(fact), label).to.equal(inRequest);
+          };
+          checkFact(items[i].model_alias!, width < 768);
+          checkFact('12m ago', width < 1024);
+          const cost = costs[i];
+          if (cost !== null) checkFact(cost, width < 1024);
+        });
+      }
+    } finally {
+      await setViewport(original);
+    }
+  });
+
+  it('keeps a long model alias readable without scrolling away from prices', async () => {
+    const original = { width: innerWidth, height: innerHeight };
+    try {
+      await loadShoelaceTokens();
+      const alias = 'm'.repeat(239);
+      items[0].model_alias = alias;
+      items[0].estimated_cost = 12_345_678.91;
+      items[1].timestamp = new Date(Date.now() - 24 * 3_600_000).toISOString();
+      const element = await mount();
+      const root = element.shadowRoot!;
+      const card = root.querySelector<HTMLElement>('.card.table')!;
+      const model = root.querySelector<HTMLButtonElement>('.col-model button')!;
+      for (const width of [390, 820, 1280, 1440]) {
+        await setViewport({ width, height: 900 });
+        // Leave room for the wide shell's sidebar and page insets.
+        element.style.width = width >= 1280 ? `${width - 232 - 64}px` : '';
+        const label = `model at ${width}px`;
+        if (width < 768) {
+          expect(
+            root.querySelector<HTMLElement>('td.request')!.innerText
+          ).to.contain(alias);
+        } else {
+          model.focus();
+          expect(model.matches(':focus'), label).to.be.true;
+          expect(model.innerText, label).to.equal(alias);
+          const text = document.createRange();
+          text.selectNodeContents(model);
+          const bounds = text.getBoundingClientRect();
+          expect(bounds.width, label).to.be.at.most(model.clientWidth + 1);
+          expect(bounds.height, label).to.be.at.most(model.clientHeight + 1);
+          model.blur();
+        }
+        expect(card.scrollWidth, label).to.equal(card.clientWidth);
+      }
+    } finally {
+      await setViewport(original);
+    }
   });
 
   it('keeps one reachable Fix price per unpriced row across breakpoints', async () => {

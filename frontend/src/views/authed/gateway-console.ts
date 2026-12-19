@@ -274,21 +274,37 @@ export class GatewayConsole extends LitElement {
         overflow-wrap: anywhere;
         min-width: 9rem;
       }
+      /* Share table space between long request names and model aliases. */
+      @media (width > 767px) {
+        td.request {
+          max-width: 14rem;
+        }
+      }
       .card.table {
         overflow-x: auto;
       }
-      td.col-model,
       td.col-time,
-      td.col-rate,
-      td.col-cost {
+      td.col-rate {
         white-space: nowrap;
       }
       td.col-model button {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
         max-width: 14rem;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        display: inline-block;
+        overflow-wrap: anywhere;
         vertical-align: bottom;
+      }
+      /* Keep the list compact until the full alias is read. */
+      td.col-model button:not(:focus):not(:hover) span {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
       }
       .skeleton {
         display: block;
@@ -343,7 +359,8 @@ export class GatewayConsole extends LitElement {
         gap: var(--sl-spacing-medium);
         padding: var(--sl-spacing-medium);
       }
-      .narrow-line {
+      .narrow-line,
+      .narrow-model {
         display: none;
       }
       .rate-details {
@@ -388,15 +405,17 @@ export class GatewayConsole extends LitElement {
         .col-cost {
           display: none;
         }
-      }
-      /* When Cost is hidden but Model still has a column, keep the price
-         action with the request and leave the phone metadata hidden. */
-      @media (767px < width <= 1023px) {
-        .narrow-line:has(price-gap-fix) {
+        .narrow-line {
           display: block;
+          grid-column: 1 / -1;
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+          padding-top: var(--sl-spacing-2x-small);
         }
-        .narrow-line > span {
-          display: none;
+      }
+      @media (767px < width <= 1023px) {
+        .narrow-line {
+          padding-bottom: var(--sl-spacing-2x-small);
         }
       }
       @media (max-width: 767px) {
@@ -438,12 +457,8 @@ export class GatewayConsole extends LitElement {
         .col-model {
           display: none;
         }
-        .narrow-line {
-          display: block;
-          grid-column: 1 / -1;
-          color: var(--console-meta-color);
-          font-size: var(--console-text-meta);
-          padding-top: var(--sl-spacing-2x-small);
+        .narrow-model {
+          display: inline;
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -848,7 +863,7 @@ export class GatewayConsole extends LitElement {
             : name.label
         }
         <span class="narrow-line"
-          ><span>${model} · </span>${fix ?? cost}<span>
+          ><span class="narrow-model">${model} · </span>${fix ?? cost}<span>
             · ${relative(row.timestamp)}</span
           ></span
         >
@@ -862,14 +877,13 @@ export class GatewayConsole extends LitElement {
       <td class="col-model">
         <button
           class="link"
-          style="all: unset; cursor: pointer"
           title="Only this model"
           @click=${() => {
             this.setFilters({ model: row.model_alias ?? '' });
             this.loadPage();
           }}
         >
-          ${model}
+          <span>${model}</span>
         </button>
       </td>
       <td class="col-time muted" title=${row.timestamp}>
