@@ -598,6 +598,7 @@ def test_directory_last_run_requires_work_visibility(
 ) -> None:
     """Keep the latest run scoped to the binding and the viewer's access."""
     from preloop.services import member_scope
+    from tests.permission_helpers import grant_permission
 
     issued = create(client, ci_resources)
     context = crud.crud_ci_principal.authenticate(db_session, token=issued["token"])
@@ -605,6 +606,7 @@ def test_directory_last_run_requires_work_visibility(
     execution = crud.crud_ci_execution.create(
         db_session, context=context, binding=review_binding(context), event={}
     )
+    grant_permission(db_session, ci_resources[0], "view_flows")
     url = BASE + "/directory"
     monkeypatch.setattr(member_scope, "can_view_others_work", lambda db, actor: True)
     assert client.get(url).json()["items"][0]["last_run"] == str(execution.id)

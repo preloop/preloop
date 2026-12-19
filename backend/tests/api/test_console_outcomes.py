@@ -18,6 +18,7 @@ from preloop.models.alembic.versions import console_outcome as outcome_migration
 from preloop.models.alembic.versions import console_plan as plan_migration
 from preloop.models.crud import crud_user
 from preloop.models.crud import user_guide_preference as guide
+from tests.permission_helpers import grant_permission
 
 URL = "/api/v1/console/outcomes"
 
@@ -72,6 +73,7 @@ def test_look_around_first_is_per_membership(
     assert body["landing"] == "briefing"
     assert body["welcome_dismissed"] is True
     peer = _member(db_session, test_user.account_id)
+    grant_permission(db_session, peer, "manage_account")
     app.dependency_overrides[get_current_active_user] = lambda: peer
     assert client.get(URL).json()["landing"] == "start"
 
