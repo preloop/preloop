@@ -1,4 +1,5 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 import { invalidateUserProfileCache } from '../../api';
@@ -136,6 +137,120 @@ describe('Classic Tools → Connect an agent', () => {
     ).find((button) => button.textContent?.includes('Refresh setup status'))!;
     return { view, root, connect, dialog, refresh };
   }
+
+  it('returns focus to Connect an agent on Escape after Back', async () => {
+    const view = await selectSet();
+    const root = view.shadowRoot!;
+    const connect = root.querySelector<SlButton>('[data-connect-agent]')!;
+    const dialog = root.querySelector<MCPSetupDialog>('mcp-setup-dialog')!;
+    const client = dialog.shadowRoot!;
+    const modal = client.querySelector('sl-dialog')!;
+    const shown = oneEvent(modal, 'sl-after-show');
+    connect.focus();
+    await sendKeys({ press: 'Enter' });
+    await shown;
+
+    client.querySelector<HTMLElement>('sl-switch')!.click();
+    change(client, '#agent', 'custom');
+    await dialog.updateComplete;
+    const wizard = client.querySelector('preloop-deploy-wizard')!;
+    await waitUntil(
+      () => !!wizard.shadowRoot?.querySelector('[value="set-a"]')
+    );
+    wizard.shadowRoot!.querySelector<HTMLElement>('.wizard-back')!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => client.activeElement?.id === 'agent');
+    expect(client.querySelector('sl-switch')!.checked).to.be.true;
+
+    const hidden = oneEvent(modal, 'sl-after-hide');
+    await sendKeys({ press: 'Escape' });
+    await hidden;
+    expect(dialog.open).to.be.false;
+    expect(root.activeElement).to.equal(connect);
+    expect(requests).to.be.empty;
+  });
+
+  it('keeps a selection on renewal and withdraws it on a permission change', async () => {
+    const { view, root, dialog, connect } = await setupRefresh();
+    invalidateApiCaches('refresh');
+    await view.updateComplete;
+    expect(dialog.selectedSet?.id).to.equal(documents.id);
+    connect.click();
+    await view.updateComplete;
+    user = { ...user, permissions: ['view_tools'] };
+    await view['loadData']();
+    await view.updateComplete;
+    expect(dialog.open).to.be.false;
+    expect(dialog.selectedSet).to.be.null;
+    expect(connect.disabled).to.be.true;
+    expect(
+      root.querySelector('tool-sets-panel')?.shadowRoot?.querySelector('select')
+        ?.value
+    ).to.equal('');
+    expect(requests).to.be.empty;
+  });
+
+  it('ignores the initial managed setup profile if sign-out comes first', async () => {
+    const dialog = await selectDocuments();
+    invalidateUserProfileCache();
+    let finish!: (response: Response) => void;
+    identity = () => new Promise((resolve) => (finish = resolve));
+    const wizard = await fixture<PreloopDeployWizard>(
+      html`<preloop-deploy-wizard
+        .initialPath=${'custom'}
+      ></preloop-deploy-wizard>`
+    );
+    await waitUntil(() => !!finish);
+    invalidateApiCaches();
+    finish(Response.json(profile));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await wizard.updateComplete;
+    expect(wizard['setupAllowed']).to.be.false;
+    expect(
+      !!wizard.shadowRoot!.querySelector(
+        '[label="Owner"], [name="display_name"]'
+      )
+    ).to.be.false;
+    expect(dialog.open).to.be.false;
+    expect(requests).to.be.empty;
+  });
+
+  it('invalidates a held submission on sign-out before a late profile', async () => {
+    const wizard = await custom(await selectDocuments());
+    await chooseOwner(wizard);
+    await waitUntil(() => !primary(wizard.shadowRoot!).disabled);
+    let finish!: (response: Response) => void;
+    identity = () => new Promise((resolve) => (finish = resolve));
+    const pending = wizard['handleCustomRegister']();
+    await waitUntil(() => !!finish);
+    invalidateApiCaches();
+    finish(Response.json(profile));
+    await pending;
+    expect(requests).to.be.empty;
+  });
+
+  it('withdraws an open editor and ignores old choices on sign-out', async () => {
+    const { view, root, dialog, connect } = await setupRefresh();
+    connect.click();
+    await view.updateComplete;
+    let finish!: (response: Response) => void;
+    choices = () => new Promise((resolve) => (finish = resolve));
+    const pending = view['loadData']();
+    await waitUntil(() => !!finish);
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    finish(Response.json([documents]));
+    await pending;
+    await view.updateComplete;
+    expect(view['tools']).to.be.empty;
+    expect(dialog.open).to.be.false;
+    expect(
+      root.querySelectorAll(
+        'tool-sets-panel, [data-connect-agent], mcp-setup-dialog'
+      ).length
+    ).to.equal(0);
+    expect(requests).to.be.empty;
+  });
 
   for (const status of [401, 403]) {
     it(`clears the previous setup when both reads return ${status}`, async () => {
