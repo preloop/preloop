@@ -1042,13 +1042,22 @@ describe('Managed setup across console entry points', () => {
           );
           edit(root, '[name=display_name]', 'Reader');
           edit(root, '[name=usage]', 'models');
-          await (root.host as LitElement).updateComplete;
+          const wizard = root.host as LitElement;
+          await wizard.updateComplete;
           expect(root.querySelector(selected)).to.have.property(
             'value',
             docs.id
           );
-          root.querySelector<HTMLElement>(registration)!.click();
-          await waitUntil(() => root.querySelector('.wizard-summary'));
+          // The selected set can appear while its tool summary is still loading.
+          const next =
+            root.querySelector<HTMLElementTagNameMap['sl-button']>(
+              registration
+            )!;
+          await waitUntil(() => !next.disabled, 'Continue enabled');
+          await next.updateComplete;
+          next.click();
+          await wizard.updateComplete;
+          expect(root.querySelector('.wizard-summary')).to.exist;
           expect(root.querySelector('section.notice')?.textContent)
             .to.include(docs.name)
             .and.not.include('/mcp/');
