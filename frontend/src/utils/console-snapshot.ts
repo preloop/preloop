@@ -8,8 +8,15 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 32;
 const MAX_ENTRY_LENGTH = 32 * 1024;
 
-/** A refused Flow summary read on either Flows or Agents invalidates every range. */
-export const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
+// A reader expecting a price would display a counter-only entry as zero.
+export const LEGACY_FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
+export const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v2:';
+
+/** A refused summary read on either Flows or Agents invalidates every range. */
+export function removeFlowSnapshots(scope: ConsoleSnapshotScope | null): void {
+  removeConsoleSnapshots(scope, LEGACY_FLOW_SNAPSHOT_PREFIX);
+  removeConsoleSnapshots(scope, FLOW_SNAPSHOT_PREFIX);
+}
 
 export interface ConsoleSnapshotScope {
   readonly owner: string;
@@ -136,10 +143,10 @@ function isRecent(snapshot: Snapshot, scope: ConsoleSnapshotScope): boolean {
   );
 }
 
-export function readConsoleSnapshot<T>(
+function readSnapshot(
   scope: ConsoleSnapshotScope | null,
   key: string
-): T | null {
+): Snapshot | null {
   if (!isCurrent(scope)) return null;
   const storageKey = ENTRY_PREFIX + key;
   const cached = memory.get(storageKey);
@@ -153,15 +160,43 @@ export function readConsoleSnapshot<T>(
         return cached &&
           isRecent(cached, scope) &&
           cached.savedAt > snapshot.savedAt
-          ? (cached.value as T)
-          : (snapshot.value as T);
+          ? cached
+          : snapshot;
       }
       localStorage.removeItem(storageKey);
     }
   } catch {
     // Malformed entries and unavailable storage are cache misses.
   }
-  return cached && isRecent(cached, scope) ? (cached.value as T) : null;
+  return cached && isRecent(cached, scope) ? cached : null;
+}
+
+export function readConsoleSnapshot<T>(
+  scope: ConsoleSnapshotScope | null,
+  key: string
+): T | null {
+  return (readSnapshot(scope, key)?.value as T | undefined) ?? null;
+}
+
+/**
+ * Prefer the current format even if an older tab has written more recently.
+ * Project before display or storage and preserve the original expiry on import.
+ */
+export function readMigratedSnapshot<T>(
+  scope: ConsoleSnapshotScope | null,
+  key: string,
+  legacyKey: string,
+  project: (value: T) => T | null
+): T | null {
+  const current = readSnapshot(scope, key);
+  const legacy = readSnapshot(scope, legacyKey);
+  if (legacy) removeConsoleSnapshot(scope, legacyKey);
+  const snapshot = current ?? legacy;
+  if (!snapshot) return null;
+  const value = project(snapshot.value as T);
+  if (!current && value !== null)
+    saveSnapshot(scope, key, value, snapshot.savedAt);
+  return value;
 }
 
 export function writeConsoleSnapshot<T>(
@@ -169,9 +204,18 @@ export function writeConsoleSnapshot<T>(
   key: string,
   value: T
 ): void {
+  saveSnapshot(scope, key, value, Date.now());
+}
+
+function saveSnapshot(
+  scope: ConsoleSnapshotScope | null,
+  key: string,
+  value: unknown,
+  savedAt: number
+): void {
   if (!isCurrent(scope)) return;
   const storageKey = ENTRY_PREFIX + key;
-  const snapshot = { owner: scope.owner, savedAt: Date.now(), value };
+  const snapshot = { owner: scope.owner, savedAt, value };
   let raw: string;
   try {
     raw = JSON.stringify(snapshot);
