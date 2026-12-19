@@ -4554,6 +4554,47 @@ describe('DashboardView', () => {
       return element;
     }
 
+    it('loads only checklist inputs at /console and keeps guide topics live', async () => {
+      const url = location.href;
+      history.replaceState(history.state, '', '/console');
+      mePermissions = ['manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      try {
+        const element = await mountHome();
+        expect(stepIdsOf(element)).to.include('grow-second-agent');
+        const paths = fetchStub
+          .getCalls()
+          .map(
+            (call) => new URL(String(call.args[0]), location.origin).pathname
+          );
+        expect(
+          paths.filter((path) => path === '/api/v1/agents')
+        ).to.have.length(1);
+        for (const prefix of [
+          'overview/',
+          'account/gateway-usage/',
+          'runtime-sessions',
+          'audit-logs/',
+          'ai-models',
+          'approval-requests',
+        ]) {
+          expect(paths.filter((path) => path.startsWith('/api/v1/' + prefix)))
+            .to.be.empty;
+        }
+        const topics = subscribeStub.getCalls().map((call) => call.args[0]);
+        expect(topics).to.include.members([
+          'managed_agents',
+          'runtime_sessions',
+          'flow_executions',
+          'budget_health',
+        ]);
+        expect(topics).not.to.include('gateway_activity');
+        expect(element['backgroundTimer']).to.equal(null);
+      } finally {
+        history.replaceState(history.state, '', url);
+      }
+    });
+
     it('skips hidden Inventory breakdowns on Home load and refresh', async () => {
       mePermissions = ['manage_agents', 'view_cost'];
       homeSession(mePermissions);

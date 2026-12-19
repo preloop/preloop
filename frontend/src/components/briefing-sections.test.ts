@@ -499,6 +499,25 @@ describe('Home Briefing sections', () => {
     expect(el.hidden).to.equal(true);
   });
 
+  it('keeps in-flight sections on a background refresh', async () => {
+    const el = await mount();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetch.callsFake(async () => {
+      await held;
+      return json(section('usage'));
+    });
+    const load = el.load('usage');
+    const pending = el['pending'].get('usage')!;
+    try {
+      el['refresh']();
+      expect(pending.signal.aborted).to.equal(false);
+    } finally {
+      release();
+      await load;
+    }
+  });
+
   it('paints a cached answer at once on return, then refreshes behind it', async () => {
     await mount();
     let release!: () => void;

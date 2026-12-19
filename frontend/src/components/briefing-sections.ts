@@ -180,7 +180,12 @@ export class BriefingSections extends LitElement {
   private resize = (): void => this.requestUpdate();
 
   private refresh = (): void => {
-    if (!this.abort.signal.aborted && !document.hidden) this.loadAll();
+    if (this.abort.signal.aborted || document.hidden) return;
+    // Focus and timer refreshes should not restart a slow initial read.
+    // Explicit range and unit changes still supersede it.
+    for (const id of this.permitted) {
+      if (!this.pending.has(id)) void this.load(id);
+    }
   };
   private cleanup: (() => void)[] = [];
 

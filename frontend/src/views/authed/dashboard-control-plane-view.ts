@@ -1979,6 +1979,10 @@ export class DashboardView extends AuthedElement {
     `,
   ];
 
+  private get guideOnly(): boolean {
+    return this.briefing && this.stepsOnly;
+  }
+
   connectedCallback() {
     super.connectedCallback();
     if (this.briefing && this.stepsOnly && this.planShown) {
@@ -1996,7 +2000,7 @@ export class DashboardView extends AuthedElement {
     this.unsubscribeAttentionReset = this.attentionSource?.onDispose(() =>
       this.resetAttention()
     );
-    this.snapshotScope = getConsoleSnapshotScope();
+    if (!this.guideOnly) this.snapshotScope = getConsoleSnapshotScope();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
       this.ownerEmail = '';
       ++this.ownerRequest;
@@ -2009,6 +2013,7 @@ export class DashboardView extends AuthedElement {
       this.modelBreakdown = 'pending';
       this.aiModelOverview = [];
       this.modelUsageRange = null;
+      if (this.guideOnly) return;
       const previous = this.snapshotScope;
       // The API first finishes dropping its coalesced profile. A token refresh
       // can then resume this view's cache if the verified owner still agrees.
@@ -2027,7 +2032,7 @@ export class DashboardView extends AuthedElement {
       });
     });
     void this.fetchDashboardData();
-    void this.restoreOverviewSnapshots();
+    if (!this.guideOnly) void this.restoreOverviewSnapshots();
     this.connectRealtime();
   }
 
@@ -2633,18 +2638,23 @@ export class DashboardView extends AuthedElement {
     // Not subscribed: `audit` (the feed ingests the event itself and the
     // exceptions card is on the background timer) and `system:authenticated`
     // (the initial fetch has already run by the time it arrives).
-    const unsubscribers = routes.map((route) =>
-      unifiedWebSocketManager.subscribe(route.topic, () =>
-        this.scheduleTopicRefresh(route.key, route.run)
+    const unsubscribers = routes
+      .filter(
+        ({ key }) =>
+          !this.guideOnly || (key !== 'gateway' && key !== 'approvals')
       )
-    );
+      .map((route) =>
+        unifiedWebSocketManager.subscribe(route.topic, () =>
+          this.scheduleTopicRefresh(route.key, route.run)
+        )
+      );
     const onDecision = (): void => {
       if (currentConsoleSession()?.enabled)
         this.scheduleTopicRefresh('approvals', () =>
           this.refreshPendingApprovals()
         );
     };
-    window.addEventListener(APPROVAL_DECIDED, onDecision);
+    if (!this.guideOnly) window.addEventListener(APPROVAL_DECIDED, onDecision);
     this.unsubscribeRealtime = () => {
       window.removeEventListener(APPROVAL_DECIDED, onDecision);
       for (const unsubscribe of unsubscribers) {
@@ -2652,6 +2662,7 @@ export class DashboardView extends AuthedElement {
       }
     };
     void unifiedWebSocketManager.connect();
+    if (this.guideOnly) return;
 
     // The two expensive reads (attention inputs, usage breakdown) are worth
     // a minute of staleness and nothing more; a hidden tab is worth nothing.
@@ -2840,17 +2851,20 @@ export class DashboardView extends AuthedElement {
   /** What a session or agent event can change. */
   private async refreshFleet(): Promise<void> {
     const [runtimeSessions, managedAgents] = await Promise.all([
-      this.readOnboardingInput(
-        'sessions',
-        getAccountRuntimeSessions({
-          status: 'all',
-          limit: FOLD_SESSIONS_LIMIT,
-          startDate: this.getGatewayStartDate(),
-        }),
-        { items: [] } as unknown as Awaited<
-          ReturnType<typeof getAccountRuntimeSessions>
-        >
-      ),
+      // Only the Classic welcome card needs evidence of a past session.
+      this.guideOnly
+        ? undefined
+        : this.readOnboardingInput(
+            'sessions',
+            getAccountRuntimeSessions({
+              status: 'all',
+              limit: FOLD_SESSIONS_LIMIT,
+              startDate: this.getGatewayStartDate(),
+            }),
+            { items: [] } as unknown as Awaited<
+              ReturnType<typeof getAccountRuntimeSessions>
+            >
+          ),
       this.readOnboardingInput(
         'agents',
         getAccountAgents({ status: 'all', limit: 100 }),
@@ -2885,7 +2899,10 @@ export class DashboardView extends AuthedElement {
       this.readOnboardingInput('flows', getFlowSummaries(), [] as any[]),
       this.readOnboardingInput(
         'executions',
-        getFlowExecutions({ limit: FLOW_EXECUTIONS_PAGE_SIZE }),
+        getFlowExecutions({
+          part: this.guideOnly ? 'page' : undefined,
+          limit: FLOW_EXECUTIONS_PAGE_SIZE,
+        }),
         [] as FlowExecution[]
       ),
     ]);
@@ -2992,7 +3009,7 @@ export class DashboardView extends AuthedElement {
       const [budgetAgents] = await Promise.all([
         options.sharedAgents
           ? Promise.resolve(options.sharedAgents)
-          : this.managedAgents.length > 0
+          : this.guideOnly || this.managedAgents.length > 0
             ? Promise.resolve({
                 items: this.managedAgents,
                 total: this.totalAgentsCount,
@@ -3001,7 +3018,7 @@ export class DashboardView extends AuthedElement {
                 items: [] as ManagedAgentSummary[],
                 total: 0,
               })),
-        options.features !== undefined
+        this.guideOnly || options.features !== undefined
           ? Promise.resolve(options.features)
           : getFeatures().catch(() => null),
       ]);
@@ -3280,6 +3297,7 @@ export class DashboardView extends AuthedElement {
     const startDateStr = this.getGatewayStartDate();
     const priorWindow = this.getPriorGatewayWindow();
     if (
+      !this.guideOnly &&
       !options.preserveLoadingState &&
       ['/console', '/console/'].includes(window.location.pathname)
     ) {
@@ -3294,11 +3312,11 @@ export class DashboardView extends AuthedElement {
 
     // The chart's own small request, alongside the headline rather than
     // behind the breakdown wave (#1610). Not awaited: nothing else reads it.
-    void this.loadUsageSeries(range);
+    if (!this.guideOnly) void this.loadUsageSeries(range);
 
     // Identity lists start with the fold, not after it. They do not block
     // `loading = false`, and each tab paints the moment its list lands.
-    if (!options.preserveLoadingState) {
+    if (!this.guideOnly && !options.preserveLoadingState) {
       this.startInventoryListFetches();
     }
 
@@ -3315,6 +3333,32 @@ export class DashboardView extends AuthedElement {
       }
       const featuresPromise = this.fetchFeatures();
       this.featuresReady = featuresPromise;
+      if (this.guideOnly) {
+        // Home owns its sections and Inbox. Start just the guide inputs
+        // together, without the server's full Overview bootstrap manifest.
+        await Promise.all([
+          this.refreshFleet().finally(() => {
+            this.fetchingAgents = false;
+          }),
+          this.refreshFlowRuns().finally(() => {
+            this.fetchingFlows = false;
+            this.fetchingRecentExecutions = false;
+          }),
+          this.fetchToolsList(),
+          this.fetchGuideServers(),
+          this.fetchBudgetSummary(),
+          this.loadCompliance(),
+          Promise.all([adminPromise, featuresPromise]).then(() =>
+            this.fetchUsersList()
+          ),
+        ]);
+        if (!this.isConnected || generation !== this.dashboardLoadGeneration)
+          return;
+        this.loading = false;
+        this.lastUpdatedAt = new Date().toISOString();
+        loadCoveredTopics = true;
+        return;
+      }
       // Fleet activity, Delivery and Compliance read nothing the fold
       // reads, so they start with it rather than after it: each card
       // paints the moment its own response lands. The pulse is one request
@@ -4033,6 +4077,23 @@ export class DashboardView extends AuthedElement {
     }
   }
 
+  private async readGuideServers(): Promise<MCPServer[]> {
+    try {
+      const servers = await getMCPServers();
+      this.mcpServersUnknown = false;
+      return servers;
+    } catch {
+      // A failure is not evidence that the account needs to connect a tool.
+      this.mcpServersUnknown = true;
+      return this.mcpServers;
+    }
+  }
+
+  private async fetchGuideServers(): Promise<void> {
+    this.mcpServers = await this.readGuideServers();
+    this.fetchingMCPAndTools = false;
+  }
+
   /**
    * Audit exceptions, teammates, the tool catalogue and the model list. The
    * usage breakdown starts beside this pass.
@@ -4093,18 +4154,7 @@ export class DashboardView extends AuthedElement {
         // Tools and models are fetched as Inventory identity above. This
         // pass is only the companions the Gateway card reads.
         const [mcpServers, apiKeys] = await Promise.all([
-          // A failed read is not "no servers": Next steps would offer
-          // "Connect a tool" to an account that has them.
-          getMCPServers().then(
-            (servers) => {
-              this.mcpServersUnknown = false;
-              return servers as MCPServer[];
-            },
-            () => {
-              this.mcpServersUnknown = true;
-              return this.mcpServers;
-            }
-          ),
+          this.readGuideServers(),
           // Only a count is shown, so ask for one: the key list with its
           // activity stats took about two seconds on a busy account (#1694).
           // "Active" means usable: not revoked, not past its expiry.
