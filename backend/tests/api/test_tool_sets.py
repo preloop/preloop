@@ -29,6 +29,7 @@ from preloop.models.crud import (
 from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
 from preloop.services.dynamic_fastmcp import DynamicFastMCP, GrantDispatchSnapshot
 from preloop.services.dynamic_mcp_server import UserContext
+from tests.permission_helpers import grant_permission
 
 ROOT = "/api/v1/tool-sets"
 
@@ -1107,7 +1108,7 @@ async def test_builtin_set_approval(
     with Session(approval_db_engine) as db:
         account_id = crud_account.create(db, obj_in={"organization_name": "Example"}).id
         request.addfinalizer(cleanup)
-        user_id = crud_user.create(
+        user = crud_user.create(
             db,
             obj_in={
                 "account_id": account_id,
@@ -1116,7 +1117,10 @@ async def test_builtin_set_approval(
                 "hashed_password": "unused",
                 "is_active": True,
             },
-        ).id
+        )
+        user_id = user.id
+        if action == "require_approval":
+            grant_permission(db, user, "decide_approvals")
         workflow = crud_approval_workflow.create(
             db,
             account_id=str(account_id),

@@ -841,6 +841,7 @@ def test_hidden_reviewer_and_timeout(
     from tests.api.test_access_requests import member
 
     other = member(db_session, test_user)
+    _grant(db_session, other, "view_approvals", "decide_approvals")
     flow = workflow(db_session, test_user, users=[other.id])
     db_session.commit()
     with patch(

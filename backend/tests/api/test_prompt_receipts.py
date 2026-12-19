@@ -17,6 +17,7 @@ from tests.api.test_agent_control_commands import _live_terminal_agent
 from tests.endpoints.test_agent_control_persistence import _setup_controllable_agent
 from tests.models.crud.test_herdr_command import prompt_data  # noqa: F401
 from tests.models.crud.test_terminal_location import terminal_data  # noqa: F401
+from tests.permission_helpers import grant_permission
 
 
 @pytest.fixture
@@ -253,6 +254,7 @@ def test_claim_and_release_fence_other_operators(
             "user_source": "local",
         },
     )
+    grant_permission(db_session, member, "control_managed_agent")
     from preloop.api.auth import get_current_active_user
 
     assert isinstance(client.app, FastAPI)

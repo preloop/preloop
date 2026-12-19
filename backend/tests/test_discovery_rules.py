@@ -12,6 +12,7 @@ from preloop.models.crud import console_inbox, discovery_review, discovery_rule
 from preloop.schemas.discovery_rule import DiscoveryRuleDraft
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from tests.permission_helpers import grant_permission
 
 MANAGER = console_inbox.InboxAccess(manage_agents=True, view_agents=True)
 
@@ -601,6 +602,8 @@ def test_workflow_and_rollback(db_session: Session, test_user: models.User) -> N
             user_source="local",
         ),
     )
+    grant_permission(db, second, "manage_agents")
+    grant_permission(db, second, "view_agents")
     workflow = models.ApprovalWorkflow(
         account_id=test_user.account_id, name="Review", approver_user_ids=[second.id]
     )
