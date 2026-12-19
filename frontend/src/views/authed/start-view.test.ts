@@ -335,10 +335,35 @@ describe('Start: What should Preloop do first?', () => {
       return release;
     }
 
+    it('shows only a status until the permission check settles', async () => {
+      const finish = withdraw();
+      await view.updateComplete;
+      expect(root(view).textContent?.trim()).to.equal('Checking access…');
+      expect(root(view).querySelector('a, button, sl-button, strong')).to.be
+        .null;
+      finish();
+      await waitUntil(() => root(view).querySelector('a[href="/console"]'));
+      expect(root(view).textContent).to.contain('Your access changed.');
+    });
+
+    it('shows only a loading status until the fresh plan is refused', async () => {
+      const release = await holdPlan();
+      expect(
+        root(view).querySelector('[role="status"]')?.textContent?.trim()
+      ).to.equal('Loading choices…');
+      expect(root(view).querySelector('a, button, sl-button, strong')).to.be
+        .null;
+      release(json({}, 403));
+      await waitUntil(() => root(view).querySelector('a[href="/console"]'));
+      expect(root(view).textContent).to.contain('Your access changed.');
+      expect(cards(view)).to.be.empty;
+    });
+
     it('waits for the accepted reader and fresh choices, keeping only unsaved picks', async () => {
       const oldCard = cards(view)[0];
       cards(view)[2].click();
       const release = await holdPlan();
+      expect(root(view).textContent?.trim()).to.equal('Loading choices…');
       release(
         json(
           outcomes({
@@ -372,6 +397,7 @@ describe('Start: What should Preloop do first?', () => {
         await nextFrame();
         expect(cards(view)).to.be.empty;
         expect(continueButton(view)).to.be.null;
+        expect(root(view).textContent).to.contain('Your access changed.');
       });
     }
 

@@ -100,6 +100,7 @@ export class StartView extends LitElement {
   @state() private saving = false;
   @state() private saveError = '';
   @state() private scopeLost = false;
+  @state() private pending?: 'access' | 'choices';
   @state() private reloadStart?: () => void;
   private abort = new AbortController();
   private unwatch?: () => void;
@@ -260,6 +261,7 @@ export class StartView extends LitElement {
       onApiCachesInvalidated((reason) => {
         if (reason !== 'refresh' && this.scopeLost) {
           this.abort.abort();
+          this.pending = undefined;
           this.reloadStart = undefined;
         }
       })
@@ -276,6 +278,7 @@ export class StartView extends LitElement {
   }
 
   private clearPlan(): void {
+    this.pending = undefined;
     this.ownerEmail = '';
     this.saveError = '';
     this.outcomes = undefined;
@@ -306,10 +309,13 @@ export class StartView extends LitElement {
       if (!check) return;
 
       // Only a navigation revision can hand this mounted page a successor.
+      this.pending = 'access';
       this.abort = new AbortController();
       const { signal } = this.abort;
       void check.then((next) => {
-        if (signal.aborted || !next || !startReader(next, login)) return;
+        if (signal.aborted) return;
+        this.pending = undefined;
+        if (!next || !startReader(next, login)) return;
         // A different grant list may get a new plan, never the old picks.
         const { scope } = cache;
         if (
@@ -338,11 +344,14 @@ export class StartView extends LitElement {
     const reader = startReader(cache, login);
     if (!reader || signal.aborted) return;
     this.reloadStart = undefined;
+    this.pending = 'choices';
     let outcomes: ConsoleOutcomes | null = null;
     try {
       outcomes = await fetchOutcomes(signal);
     } catch (error) {
       if ([401, 403].includes(readStatus(error) ?? 0)) return;
+    } finally {
+      if (!signal.aborted) this.pending = undefined;
     }
     if (signal.aborted) return;
     const current = startReader(cache, login);
@@ -484,6 +493,10 @@ export class StartView extends LitElement {
   }
 
   render() {
+    if (this.pending)
+      return html`<p class="meta" role="status">
+        ${this.pending === 'access' ? 'Checking access…' : 'Loading choices…'}
+      </p>`;
     if (this.reloadStart)
       return html`<div class="error" role="alert">
         Could not load your current choices.
