@@ -18,6 +18,7 @@ from preloop.models import crud, models
 from preloop.plugins import account_hooks
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.services.model_directory import DirectoryCount, DirectoryPage
+from preloop.utils.reporting_window import as_utc
 from tests.conftest import maybe_await
 
 
@@ -249,9 +250,11 @@ async def test_directory_failure_aliases(db_session: Session) -> None:
         "former": 2,
         "current": 1,
     }
-    assert row.last_failure == start.replace(tzinfo=None)
+    # The VALUES timestamps can be naive UTC or aware depending on the driver.
+    assert row.last_failure is not None
+    assert as_utc(row.last_failure) == start
     for group in row.alias_failures:
-        assert group.last_failure_at == row.last_failure
+        assert as_utc(group.last_failure_at) == start
         assert group.failed_requests_since is None
 
 
