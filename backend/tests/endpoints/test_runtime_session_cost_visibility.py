@@ -135,6 +135,8 @@ def test_session_cost_visibility(
     user = test_viewer_user if access in {"viewer", "oss"} else test_user
     if access != "oss":
         monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    else:
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     assert has_permission(user, "view_runtime_sessions", db)
     assert has_permission(user, "view_cost", db) == (access != "viewer")
     allowed = access in {"owner", "oss"}
@@ -456,6 +458,8 @@ def test_model_session_list(
     path = f"/ai-models/{model.id}/runtime-sessions"
     assert _reader(db, test_user).get(path).status_code == 404
     client = _reader(db, user)
+    # Compare OSS membership and the viewer role on the same model.
+    monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     listed = client.get(path).json()
     assert listed["items"][0]["estimated_cost"] == 12.34
     assert listed["items"][0]["cost_is_known"] and not listed["cost_withheld"]

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from preloop.api.endpoints import flows
 from preloop.models import crud, models
 from preloop.models.crud.base import CRUDBase
+from preloop.utils import permissions
 
 
 @pytest.fixture
@@ -156,7 +157,9 @@ def test_flow_legacy_prices(db_session: Session, reader: models.User) -> None:
     assert row.token_usage["total_tokens"] == 66
 
 
-def test_flow_price_readers(db_session: Session, reader: models.User) -> None:
+def test_flow_price_readers(
+    db_session: Session, reader: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Full, summary and detail agree on independently scoped price coverage."""
     flow = _flow(db_session, reader, "Mixed")
     _run(db_session, flow, 1.75, days=2)
@@ -168,6 +171,9 @@ def test_flow_price_readers(db_session: Session, reader: models.User) -> None:
     app.dependency_overrides[flows.get_current_active_user] = lambda: reader
     app.dependency_overrides[flows.get_current_actor] = lambda: reader
     since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    # This roleless OSS member sees price coverage. Under RBAC even the
+    # unpriced count and token usage would be withheld without view_cost.
+    monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     with TestClient(app) as client:
         for path in ("/flows", "/flows/summary"):
             pages = [
