@@ -180,6 +180,27 @@ const cleared = {
 };
 const remembered = new WeakMap<FlowListSession['cache'], string>();
 
+const DISCLOSURE_SELECTOR =
+  'button.detail-toggle, details.run-details > summary';
+const DISCLOSURE_INTERRUPTS = [
+  'focusin',
+  'pointerdown',
+  'keydown',
+  'wheel',
+  'touchmove',
+];
+
+/** Only move a clipped control, leaving room for its outline and offset. */
+function disclosureScrollDelta(target: Element, outlet: HTMLElement): number {
+  const rect = target.getBoundingClientRect();
+  const top = outlet.getBoundingClientRect().top + outlet.clientTop;
+  const bottom = top + outlet.clientHeight;
+  const ring = 4;
+  if (rect.top < top) return Math.floor(rect.top - top) - ring;
+  if (rect.bottom > bottom) return Math.ceil(rect.bottom - bottom) + ring;
+  return 0;
+}
+
 /** Older Run cases emitted this one bookmark. Other outcomes are unrelated. */
 function legacyFailures(params: URLSearchParams): boolean {
   const outcomes = params.getAll('outcome');
@@ -306,7 +327,8 @@ export class ConsoleRunsPage extends LitElement {
   private groups?: CursorChain<RunGroup>;
   private members?: CursorChain<RunRow>;
   private renderedRows?: RunRow[];
-  private pendingDisclosure?: HTMLElement;
+  private disclosureVisible = false;
+  private pendingDisclosure?: { target: HTMLElement; reveal: boolean };
   private lifetime = new AbortController();
   private cleanup: Array<() => void> = [];
   private searchTimer?: number;
@@ -376,9 +398,12 @@ export class ConsoleRunsPage extends LitElement {
   private readonly cancelDisclosureFocus = (): void => {
     if (!this.pendingDisclosure) return;
     this.pendingDisclosure = undefined;
-    const doc = this.ownerDocument;
-    doc.removeEventListener('focusin', this.cancelDisclosureFocus, true);
-    doc.removeEventListener('pointerdown', this.cancelDisclosureFocus, true);
+    for (const event of DISCLOSURE_INTERRUPTS)
+      this.ownerDocument.removeEventListener(
+        event,
+        this.cancelDisclosureFocus,
+        true
+      );
   };
 
   private readonly measure = (): void => {
@@ -387,7 +412,11 @@ export class ConsoleRunsPage extends LitElement {
       this.frame = 0;
       if (!this.isConnected || this.cache.disposed) return;
       const root = this.renderRoot;
-      this.paneWidth = this.clientWidth;
+      const width = this.clientWidth;
+      // Media queries can move the old control before Lit swaps layouts.
+      // Keep its last measured visibility across the resize.
+      if (width === this.paneWidth) this.rememberDisclosureVisibility();
+      this.paneWidth = width;
       const scroller = scrollerOf(this);
       if (this.scroller !== scroller) {
         this.scroller?.removeEventListener('scroll', this.measure);
@@ -409,15 +438,24 @@ export class ConsoleRunsPage extends LitElement {
       else if (this.pendingDisclosure) {
         // Focusing before the new rows have settled makes the disclosure
         // the scroll anchor while the window is still changing height.
-        const target = this.pendingDisclosure;
+        const { target, reveal } = this.pendingDisclosure;
         this.cancelDisclosureFocus();
         if (
           this.allowed &&
           this.shadowRoot?.contains(target) &&
           this.ownerDocument.hasFocus() &&
           this.ownerDocument.activeElement === this.ownerDocument.body
-        )
+        ) {
           target.focus({ preventScroll: true });
+          if (
+            reveal &&
+            this.shadowRoot.activeElement === target &&
+            scroller !== this.ownerDocument.scrollingElement
+          ) {
+            const delta = disclosureScrollDelta(target, scroller);
+            if (delta) scroller.scrollTop += delta;
+          }
+        }
       }
     });
   };
@@ -425,12 +463,11 @@ export class ConsoleRunsPage extends LitElement {
   protected override update(changed: PropertyValues): void {
     const doc = this.ownerDocument;
     const focused = this.shadowRoot?.activeElement;
-    const row = focused?.matches(
-      'button.detail-toggle, details.run-details > summary'
-    )
+    const row = focused?.matches(DISCLOSURE_SELECTOR)
       ? focused.closest<HTMLElement>('.run-rows > [data-window]')
       : null;
     const member = row?.dataset.window;
+    const reveal = this.disclosureVisible;
     super.update(changed);
 
     // Lit can reinsert a pinned tbody when the window moves past it.
@@ -468,10 +505,13 @@ export class ConsoleRunsPage extends LitElement {
       `.run-rows > [data-window="${CSS.escape(member)}"] ${counterpart}`
     );
     if (!target) return;
-    this.pendingDisclosure = target;
-    // A reader can move elsewhere and blur again before measurement.
-    doc.addEventListener('focusin', this.cancelDisclosureFocus, true);
-    doc.addEventListener('pointerdown', this.cancelDisclosureFocus, true);
+    this.pendingDisclosure = { target, reveal };
+    // User input takes precedence. Layout shifts can also fire scroll events.
+    for (const event of DISCLOSURE_INTERRUPTS)
+      doc.addEventListener(event, this.cancelDisclosureFocus, {
+        capture: true,
+        passive: true,
+      });
   }
 
   protected updated(): void {
@@ -488,8 +528,18 @@ export class ConsoleRunsPage extends LitElement {
     }
   }
 
+  private rememberDisclosureVisibility(): void {
+    const target = this.shadowRoot?.activeElement;
+    this.disclosureVisible = !!(
+      this.scroller &&
+      target?.matches(DISCLOSURE_SELECTOR) &&
+      disclosureScrollDelta(target, this.scroller) === 0
+    );
+  }
+
   private rememberFocus(): void {
     this.lastAnchor = focusedAnchor(this.shadowRoot);
+    this.rememberDisclosureVisibility();
     if (this.scroller) this.offset = this.scroller.scrollTop;
   }
 

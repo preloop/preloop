@@ -155,4 +155,51 @@ describe('Grouped Runs member table', () => {
     await resize(1280, '.detail-toggle');
     expect(root.activeElement).to.equal(search);
   });
+
+  it('keeps the focused disclosure visible across desktop and phone layouts', async () => {
+    const disclosure = (selector: string): HTMLElement | null =>
+      root.querySelector<HTMLElement>(`[data-window="run-21"] ${selector}`);
+    const center = async (control: HTMLElement): Promise<void> => {
+      const rect = control.getBoundingClientRect();
+      outlet.scrollTop +=
+        rect.top -
+        outlet.getBoundingClientRect().top +
+        (rect.height - outlet.clientHeight) / 2;
+      await nextFrame();
+    };
+    const check = async (selector: string): Promise<void> => {
+      await waitUntil(async () => {
+        const target = disclosure(selector);
+        if (!target || target !== root.activeElement) return false;
+        const top = target.getBoundingClientRect().top;
+        await nextFrame();
+        return top === target.getBoundingClientRect().top;
+      });
+      const control = disclosure(selector)!;
+      expect(root.activeElement).to.equal(control);
+      const rect = control.getBoundingClientRect();
+      const bounds = outlet.getBoundingClientRect();
+      expect(rect.top).to.be.at.least(bounds.top);
+      expect(rect.bottom).to.be.at.most(bounds.bottom);
+    };
+
+    outlet.style.height = '844px';
+    await setViewport({ width: 1440, height: 900 });
+    root.querySelector<HTMLButtonElement>('.detail-toggle')!.click();
+    await nextFrame();
+    outlet.scrollTop = 2000;
+    await waitUntil(() => disclosure('.detail-toggle'));
+    const button = disclosure('.detail-toggle')!;
+    button.focus({ preventScroll: true });
+    await center(button);
+
+    outlet.style.height = '729px';
+    await setViewport({ width: 390, height: 844 });
+    await check('summary');
+    await center(disclosure('summary')!);
+
+    outlet.style.height = '844px';
+    await setViewport({ width: 1440, height: 900 });
+    await check('.detail-toggle');
+  });
 });
