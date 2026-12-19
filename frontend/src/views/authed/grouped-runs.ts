@@ -179,10 +179,21 @@ const cleared = {
 };
 const remembered = new WeakMap<FlowListSession['cache'], string>();
 
+/** Older Run cases emitted this one bookmark. Other outcomes are unrelated. */
+function legacyFailures(params: URLSearchParams): boolean {
+  const outcomes = params.getAll('outcome');
+  return outcomes.length === 1 && outcomes[0] === 'failed';
+}
+
 export function defaultRunsState(search = ''): RunsState {
   const params = new URLSearchParams(search);
   const group = params.get('group');
-  const rawStatus = params.getAll('status').join(',');
+  const rawStatus =
+    !params.has('status') &&
+    !params.has('exact_status') &&
+    legacyFailures(params)
+      ? 'failed'
+      : params.getAll('status').join(',');
   const status = rawStatus.toLowerCase();
   const exact = (
     params.get('exact_status') ||
@@ -281,6 +292,7 @@ export class ConsoleRunsPage extends LitElement {
   @state() private count?: RunCount;
   @state() private countFailed = false;
   @state() private open: string | null = null;
+  private readonly expandedRuns = new Set<string>();
   @state() private filtersOpen = false;
   @state() private narrow = false;
   @state() private fresh = false;
@@ -532,6 +544,7 @@ export class ConsoleRunsPage extends LitElement {
         this.flowChoices = this.runnerChoices = this.trackerChoices = [];
         this.refusal = undefined;
         this.pending.clear();
+        this.expandedRuns.clear();
         this.requestUpdate();
       })
     );
@@ -719,7 +732,10 @@ export class ConsoleRunsPage extends LitElement {
     refresh = false
   ): Promise<void> | undefined {
     const previous = refresh ? this.members : undefined;
-    if (!previous) this.memberWindow.clear();
+    if (!previous) {
+      this.memberWindow.clear();
+      this.expandedRuns.clear();
+    }
     if (this.open && this.members && !force)
       this.memberPages.set(this.open, this.members.pages);
     this.memberRequest?.abort();
@@ -803,6 +819,7 @@ export class ConsoleRunsPage extends LitElement {
   private writeUrl(): void {
     const url = new URL(location.href);
     const params = url.searchParams;
+    if (legacyFailures(params)) params.delete('outcome');
     for (const name of [
       'group',
       'exact_status',
@@ -1146,13 +1163,10 @@ export class ConsoleRunsPage extends LitElement {
     this.offset = scrollerOf(this).scrollTop;
   }
 
-  private details(run: RunRow): unknown {
+  private detailFields(run: RunRow): unknown {
     const parent = run.resume_of || run.park_resume_of;
-    return html`<details class="run-details" @toggle=${this.measure}>
-      <summary aria-label=${'Details for ' + (run.subject || run.flow_name)}>
-        Details
-      </summary>
-      <dl>
+    return html`
+      <dl id=${'run-details-' + run.id}>
         <dt>Subject</dt>
         <dd>${run.subject || 'Not recorded'}</dd>
         <dt>Runner</dt>
@@ -1206,7 +1220,7 @@ export class ConsoleRunsPage extends LitElement {
             : nothing
         }
       </dl>
-    </details>`;
+    `;
   }
 
   private renderRun(run: RunRow, index: number): unknown {
@@ -1234,6 +1248,7 @@ export class ConsoleRunsPage extends LitElement {
       this.rememberLink(event, run);
       Router.go(caseHref(run));
     };
+    const label = 'Details for ' + (run.subject || run.flow_name);
     if (this.compact)
       return html`<div
         class="member"
@@ -1257,18 +1272,56 @@ export class ConsoleRunsPage extends LitElement {
           >
           · ${runTime(run)}
         </div>
-        <div class="run-foot">${this.details(run)}${this.runActions(run)}</div>
+        <div class="run-foot">
+          <details class="run-details" @toggle=${this.measure}>
+            <summary aria-label=${label}>Details</summary>
+            ${this.detailFields(run)}
+          </details>
+          ${this.runActions(run)}
+        </div>
       </div>`;
-    return html`<tr
-      class="member"
-      aria-rowindex=${index + 2}
-      data-window=${run.id}
-      data-anchor=${'run:' + run.id}
-      @click=${activate}
-    >
-      ${renderListCells(this.table, run)}
-      <td>${this.runActions(run)}${this.details(run)}</td>
-    </tr>`;
+    const expanded = this.expandedRuns.has(run.id);
+    // Measure both rows together so the window includes the open details.
+    return html`<tbody data-window=${run.id}>
+      <tr
+        class="member"
+        aria-rowindex=${index + 2}
+        data-anchor=${'run:' + run.id}
+        @click=${activate}
+      >
+        ${renderListCells(this.table, run)}
+        <td>
+          ${this.runActions(run)}
+          <button
+            type="button"
+            class="btn text detail-toggle"
+            aria-label=${label}
+            aria-expanded=${expanded}
+            aria-controls=${expanded ? 'run-details-' + run.id : nothing}
+            data-anchor=${'details:' + run.id}
+            @click=${() => {
+              if (expanded) this.expandedRuns.delete(run.id);
+              else this.expandedRuns.add(run.id);
+              this.requestUpdate();
+            }}
+          >
+            Details
+          </button>
+        </td>
+      </tr>
+      ${
+        expanded
+          ? html`<tr class="run-details" role="presentation">
+              <td
+                role="presentation"
+                colspan=${this.table.visibleColumns.length + 1}
+              >
+                ${this.detailFields(run)}
+              </td>
+            </tr>`
+          : nothing
+      }
+    </tbody>`;
   }
 
   private memberRows(group: RunGroup, members: CursorChain<RunRow>): unknown {
@@ -1292,6 +1345,7 @@ export class ConsoleRunsPage extends LitElement {
         </div>`
       : html`<div class="table-wrap">
           <table
+            class="run-rows"
             style=${'min-width:' + (this.table.visibleColumns.reduce((width, column) => width + (this.table.widthOfColumn(column.id) ?? column.minWidth ?? 0), 0) + 128) + 'px'}
             aria-label=${label}
             aria-rowcount=${this.memberCount === undefined ? -1 : this.memberCount + 1}
@@ -1302,9 +1356,7 @@ export class ConsoleRunsPage extends LitElement {
                 <th class="actions-heading">Actions</th>
               </tr>
             </thead>
-            <tbody class="run-rows">
-              ${rows}
-            </tbody>
+            ${rows}
           </table>
         </div>`;
   }
@@ -2010,6 +2062,7 @@ export class ConsoleRunsPage extends LitElement {
       }
       .table-wrap {
         overflow-x: auto;
+        container-type: inline-size;
       }
       .member .row-actions {
         white-space: nowrap;
@@ -2102,7 +2155,8 @@ export class ConsoleRunsPage extends LitElement {
         bottom: 100%;
         top: auto;
       }
-      .member:first-child .menu-list {
+      .member:not(tr):first-child .menu-list,
+      tbody:first-of-type .member .menu-list {
         bottom: auto;
         top: 100%;
       }
@@ -2135,10 +2189,12 @@ export class ConsoleRunsPage extends LitElement {
         color: var(--console-link-color);
         width: fit-content;
       }
+      .detail-toggle::before,
       .run-details summary::before {
         content: '›';
         margin-right: var(--sl-spacing-x-small);
       }
+      .detail-toggle[aria-expanded='true']::before,
       .run-details[open] summary::before {
         transform: rotate(90deg);
       }
@@ -2155,11 +2211,23 @@ export class ConsoleRunsPage extends LitElement {
       .run-details dd {
         margin: 0;
       }
-      td .run-details dl {
-        display: block;
+      tr.run-details dl {
+        grid-template-columns: repeat(3, auto minmax(0, 1fr));
+        margin: var(--sl-spacing-small) 0;
+        column-gap: var(--sl-spacing-medium);
+        /* Extra columns can make the table wider than the visible pane. */
+        position: sticky;
+        inset-inline-start: var(--sl-spacing-small);
+        max-width: calc(100cqi - 2 * var(--sl-spacing-small));
       }
-      td .run-details dd {
-        margin-bottom: var(--sl-spacing-small);
+      tr.run-details dd,
+      tr.run-details .execution-model > span,
+      tr.run-details .execution-runner > * {
+        min-width: 0;
+        white-space: normal;
+      }
+      tr.run-details .execution-model {
+        flex-wrap: wrap;
       }
       .member:not(tr) {
         display: block;
@@ -2241,7 +2309,8 @@ export class ConsoleRunsPage extends LitElement {
         grid-template-columns: minmax(0, 1fr);
       }
       @media (max-width: 767px), (pointer: coarse) {
-        .member a {
+        .member a,
+        tr.run-details a {
           min-height: 44px;
           min-width: 44px;
           display: inline-flex;
