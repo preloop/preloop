@@ -279,43 +279,66 @@ def _latest_agent_models(
         for session_id in session_ids
     ]
     if owned_pairs:
+        # A missing principal winner must not open the entire account's
+        # history for every other owner. Keep its bound with each session.
         owned = _owned_sessions_from(
             owned_pairs,
             ("owned_session_id", "owner_type", "owner_id"),
             "model_owned_sessions",
+            cutoffs=[
+                newest[(kind, key)][0] if (kind, key) in newest else None
+                for _, kind, key in owned_pairs
+            ],
         )
-        # A session call must strictly beat the principal's own timestamp.
-        # Bound all probes by the oldest winner only when every owner has one.
-        owners = {(kind, key) for _, kind, key in owned_pairs}
-        newer = []
-        if owners <= newest.keys():
-            newer.append(ApiUsage.timestamp > min(newest[key][0] for key in owners))
-        # A timestamp-ordered LIMIT per session can walk the account's
-        # history once for each empty run. Join the sessions as a set and
-        # keep only the newest qualifying row per owner, breaking ties by id.
         owner = (owned.c.owner_type, owned.c.owner_id)
-        session_latest = (
-            select(*owner, *_own_call_columns())
-            .select_from(
-                owned.join(
-                    ApiUsage, ApiUsage.runtime_session_id == owned.c.owned_session_id
-                )
-            )
+        # OFFSET 0 separates the account/session/timestamp range scan from
+        # the outer limit. Keep the published partial-index predicate here
+        # and defer the current JSON purpose check until after base-principal
+        # exclusions. Ties at the cutoff still lose to the principal in offer.
+        scope = (
+            select(*_own_call_columns(), ApiUsage.meta_data)
             .where(
+                ApiUsage.runtime_session_id == owned.c.owned_session_id,
+                ApiUsage.timestamp
+                >= func.coalesce(
+                    owned.c.cutoff, literal_column("'-infinity'::timestamp")
+                ),
                 *_session_usage_filter(
                     account_id=account_id,
                     known_principals=ownership.known_principals,
                     start_date=start_date,
                     end_date=end_date,
                 ),
-                # The published partial index covers a superset of agent
-                # traffic. Keep the current purpose exclusions as well.
                 text(AGENT_GATEWAY_INDEX_PREDICATE),
-                _agent_traffic_condition(),
-                *newer,
             )
+            .order_by(ApiUsage.timestamp.desc())
+            .offset(literal_column("0"))
+            .correlate(owned)
+            .subquery("bounded_usage")
+        )
+        # The session index orders by time only. Keep all ties so the
+        # final owner ranking can break them by request id.
+        latest = (
+            select(
+                scope.c.own_call_id,
+                scope.c.own_call_at,
+                scope.c.own_model_alias,
+                scope.c.own_provider_name,
+            )
+            .where(
+                func.coalesce(scope.c.meta_data["purpose"].astext, "").notin_(
+                    sorted(GATEWAY_USAGE_PURPOSES)
+                )
+            )
+            .order_by(scope.c.own_call_at.desc())
+            .fetch(1, with_ties=True)
+            .lateral("session_candidate")
+        )
+        session_latest = (
+            select(*owner, latest)
+            .select_from(owned.join(latest, true()))
             .distinct(*owner)
-            .order_by(*owner, ApiUsage.timestamp.desc(), ApiUsage.id.desc())
+            .order_by(*owner, latest.c.own_call_at.desc(), latest.c.own_call_id.desc())
         )
         for row in db.execute(session_latest):
             offer((row.owner_type, row.owner_id), row, 1)
@@ -1122,27 +1145,39 @@ def _session_ids_param(session_ids: list[Any]) -> Any:
 
 
 def _owned_sessions_from(
-    owned_pairs: list[tuple[Any, str, str]], names: tuple[str, str, str], name: str
+    owned_pairs: list[tuple[Any, str, str]],
+    names: tuple[str, str, str],
+    name: str,
+    *,
+    cutoffs: Optional[list[Optional[datetime]]] = None,
 ) -> Any:
-    """``(session, owner_type, owner_id)`` rows as ``unnest`` of three arrays.
+    """Expand session-owner arrays and optional per-session time bounds.
 
     A VALUES list bound three parameters per owned session, so an agent with
-    more than 21,845 sessions failed to load. Three array parameters keep the
+    more than 21,845 sessions failed to load. Array parameters keep the
     statement the same size however many sessions an agent owns.
     """
     session_ids, owner_types, owner_ids = (
         list(part) for part in zip(*owned_pairs, strict=False)
     )
+    dates = (
+        [bindparam(None, value=cutoffs, type_=ARRAY(DateTime))]
+        if cutoffs is not None
+        else []
+    )
+    columns = [column("cutoff", DateTime)] if cutoffs is not None else []
     return (
         func.unnest(
             bindparam(None, value=session_ids, type_=ARRAY(PG_UUID(as_uuid=True))),
             bindparam(None, value=owner_types, type_=ARRAY(String)),
             bindparam(None, value=owner_ids, type_=ARRAY(String)),
+            *dates,
         )
         .table_valued(
             column(names[0], PG_UUID(as_uuid=True)),
             column(names[1], String),
             column(names[2], String),
+            *columns,
         )
         .render_derived(name=name)
     )

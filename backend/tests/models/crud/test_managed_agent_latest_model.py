@@ -266,9 +266,54 @@ def test_latest_session_scan_is_batched_by_owner() -> None:
     db.execute.assert_called_once()
 
     sql = str(db.execute.call_args.args[0].compile(dialect=postgresql.dialect()))
-    assert "LATERAL" not in sql
+    assert "api_usage.runtime_session_id = model_owned_sessions.owned_session_id" in sql
+    assert "api_usage.timestamp >= coalesce(model_owned_sessions.cutoff," in sql
+    assert sql.index("OFFSET 0") < sql.index("WITH TIES")
     assert (
         "DISTINCT ON (model_owned_sessions.owner_type, model_owned_sessions.owner_id)"
         in sql
     )
     assert AGENT_GATEWAY_INDEX_PREDICATE in sql
+
+
+def test_latest_session_scan_keeps_each_owners_cutoff(
+    db_session: Session, test_user: Any
+) -> None:
+    """One owner has no direct call. Its older session still wins for it alone."""
+    from preloop.models.crud.managed_agent import (
+        _AgentSessionOwnership,
+        _latest_agent_models,
+    )
+
+    first = _agent_with_trailing_summary(db_session, test_user)
+    second = _agent_with_trailing_summary(db_session, test_user, own_calls=False)
+    direct = ("claude_code", first.session_source_id)
+    indirect = ("claude_code", second.session_source_id)
+    for agent in (first, second):
+        session = db_session.get(models.RuntimeSession, agent.runtime_session_id)
+        assert session is not None
+        for minutes, purpose in ((10, None), (6, "session_summary")):
+            _call(
+                db_session,
+                test_user,
+                session=session,
+                principal_id=f"{agent.session_source_id}:run",
+                model_alias="older" if not purpose else "internal",
+                provider="synthetic",
+                minutes_ago=minutes,
+                purpose=purpose,
+            )
+    result = _latest_agent_models(
+        db_session,
+        account_id=str(test_user.account_id),
+        principals=[direct, indirect],
+        ownership=_AgentSessionOwnership(
+            sessions_by_principal={
+                direct: [first.runtime_session_id],
+                indirect: [second.runtime_session_id],
+            },
+            known_principals=[direct, indirect],
+        ),
+    )
+    assert result[direct] == ("anthropic/claude-opus-5-5", "anthropic")
+    assert result[indirect] == ("older", "synthetic")
