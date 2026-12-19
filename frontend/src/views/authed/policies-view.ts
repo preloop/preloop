@@ -1,3 +1,4 @@
+import { focusConsoleHeading } from '../../console-transition';
 import { pageTitle } from '../../utils/page-title';
 import { rulesTabs, toolsLayout } from '../../components/tools-route';
 import {
@@ -14,6 +15,7 @@ import {
   consoleSessionReady,
   consoleSessionResolving,
   currentConsoleSession,
+  matchesConsoleReader,
   type ConsoleSession,
 } from '../../console-session';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
@@ -39,6 +41,7 @@ import { formatCallDuration } from '../../utils/duration';
 import { parseUTCDate } from '../../utils/date';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { guard } from 'lit/directives/guard.js';
 import {
@@ -55,6 +58,7 @@ import {
   updateAccessRule,
   deleteAccessRule,
   getUserProfile,
+  currentUserProfile,
   listPolicyVersions,
   normalizePolicyDiff,
   normalizePolicyRollback,
@@ -70,7 +74,11 @@ import type {
 } from '../../api';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import type { RouterCommands, RouterLocation } from '../../router';
-import { canWriteToolRules, hasPermission } from '../../permissions';
+import {
+  canWriteToolRules,
+  hasPermission,
+  type UserPermissions,
+} from '../../permissions';
 import type { ApprovalWorkflow } from '../../components/tool-card';
 import '../../components/policy-generate-dialog';
 import '../../components/sensitive-data-panel';
@@ -930,7 +938,12 @@ export class PoliciesView extends LitElement {
     event.returnValue = '';
   };
 
+  private shell: ConsoleShell | null = null;
+
   disconnectedCallback() {
+    this.shell?.removeEventListener('console-page-changed', this.renewReader);
+    this.shell = null;
+    this._dataRequest?.abort();
     window.removeEventListener('beforeunload', this._beforeUnload);
     window.removeEventListener('auth-change', this._onExportAuthChange);
     this._exportRequest?.abort();
@@ -977,6 +990,8 @@ export class PoliciesView extends LitElement {
   }
   connectedCallback() {
     super.connectedCallback();
+    this.shell = this.closest<ConsoleShell>('console-shell');
+    this.shell?.addEventListener('console-page-changed', this.renewReader);
     window.addEventListener('beforeunload', this._beforeUnload);
     window.addEventListener('auth-change', this._onExportAuthChange);
     this._activeTab = this._linkedPanel(
@@ -1031,42 +1046,94 @@ export class PoliciesView extends LitElement {
     }
   }
 
-  /**
-   * A gated route must not fetch. The shell hides the outlet, but a routed
-   * view is a light-DOM child and stays connected, so the view checks the
-   * viewer's permissions itself before asking for tools, workflows or rules.
-   * An unreadable profile is not a denial: the API gates every call anyway.
-   */
-  private async _loadIfPermitted() {
-    // Set before the first await so the view reads as loading from its first
-    // render, as it did when connectedCallback fetched straight away.
+  /** The shell has reconciled this reader, including Classic without preferences. */
+  private shellPermissions(): UserPermissions {
+    if (!this.shell) return undefined;
+    if (!this.shell.canReadPolicies) return [];
+    const session = currentConsoleSession();
+    if (session) return session.permissions;
+    const profile = currentUserProfile();
+    return profile && matchesConsoleReader(profile)
+      ? profile.permissions
+      : undefined;
+  }
+
+  private applyPermissions(permissions: UserPermissions): void {
+    this._canReadPolicies = hasPermission(permissions, 'view_policies');
+    this._permissionDenied = !this._canReadPolicies;
+    this._canReadTools = hasPermission(permissions, 'view_tools');
+    this._canReadWorkflows = hasPermission(permissions, 'view_approvals');
+    this._canManageWorkflows = hasPermission(
+      permissions,
+      'manage_approval_workflows'
+    );
+    this._canManageTools = canWriteToolRules(permissions);
+    this._canManagePolicies = hasPermission(permissions, 'manage_policies');
+    this._canManageAccount = hasPermission(permissions, 'manage_account');
+  }
+
+  /** A profile change can retire the reader without another route entry. */
+  private renewReader = (): void => {
+    if (this.resolvingRules || !this.shell) return;
+    if (this.rulesSession) {
+      const session = currentConsoleSession();
+      if (
+        this.rulesSession.cache.disposed &&
+        session?.enabled &&
+        this.shell.canReadPolicies
+      ) {
+        // Filters use replaceState, so the entry address can be stale.
+        this.rulesAddress = location.href;
+        this.rulesSession = session;
+      }
+      return;
+    }
+
+    const permissions = this.shellPermissions();
+    if (permissions === undefined) return;
+    const denied = this._permissionDenied;
+    const tools = this._canReadTools;
+    const workflows = this._canReadWorkflows;
+    const manager = this._canManagePolicies;
+    this.applyPermissions(permissions);
+    if (tools && !this._canReadTools) {
+      this._tools = [];
+      this._toolAccessRules = [];
+    }
+    if (workflows && !this._canReadWorkflows) this._approvalPolicies = [];
+    if (this._permissionDenied || (manager && !this._canManagePolicies)) {
+      this._exportRequest?.abort();
+      void this._closeGenerateDialog();
+    }
+    if (this._permissionDenied) {
+      this._dataRequest?.abort();
+      this._modelIORules = [];
+      this._loading = false;
+    } else if (
+      denied ||
+      tools !== this._canReadTools ||
+      workflows !== this._canReadWorkflows ||
+      (this._loading && manager !== this._canManagePolicies)
+    ) {
+      void this.loadData();
+    }
+  };
+
+  /** A gated route stays connected even when the shell hides its outlet. */
+  private async _loadIfPermitted(): Promise<void> {
     this._loading = true;
     try {
-      const profile = await getUserProfile();
-      if (!hasPermission(profile?.permissions, 'view_policies')) {
-        this._permissionDenied = true;
+      const permissions = this.shellPermissions();
+      if (permissions === undefined) {
+        const profile = await getUserProfile();
+        if (!this.isConnected || (this.shell && !matchesConsoleReader(profile)))
+          return;
+        this.applyPermissions(profile.permissions);
+      } else this.applyPermissions(permissions);
+      if (this._permissionDenied) {
         this._loading = false;
         return;
       }
-      this._canReadPolicies = true;
-      this._canReadTools = hasPermission(profile.permissions, 'view_tools');
-      this._canReadWorkflows = hasPermission(
-        profile.permissions,
-        'view_approvals'
-      );
-      this._canManageWorkflows = hasPermission(
-        profile?.permissions,
-        'manage_approval_workflows'
-      );
-      this._canManageTools = canWriteToolRules(profile.permissions);
-      this._canManagePolicies = hasPermission(
-        profile?.permissions,
-        'manage_policies'
-      );
-      this._canManageAccount = hasPermission(
-        profile?.permissions,
-        'manage_account'
-      );
     } catch {
       // Keep the list readable, but don't open editors without a permission check.
       this._canReadPolicies =
@@ -1084,8 +1151,7 @@ export class PoliciesView extends LitElement {
       );
       return;
     }
-    await this.loadData();
-    if (!this._error) this._openRuleLink(params);
+    if (await this.loadData()) this._openRuleLink(params);
   }
 
   private _linkedPanel(params: URLSearchParams): string {
@@ -1198,7 +1264,12 @@ export class PoliciesView extends LitElement {
     });
   }
 
-  private async loadData() {
+  private _dataRequest?: AbortController;
+
+  private async loadData(): Promise<boolean> {
+    // A replacement reader must not join an in-flight GET from the old scope.
+    this._dataRequest?.abort();
+    const { signal } = (this._dataRequest = new AbortController());
     this._loading = true;
     this._error = null;
     this._workflowLookupFailed = false;
@@ -1207,9 +1278,9 @@ export class PoliciesView extends LitElement {
     try {
       const [tools, policies, featuresResponse, modelIORules] =
         await Promise.all([
-          this._canReadTools ? getToolRules() : [],
+          this._canReadTools ? getToolRules(signal) : [],
           this._canReadWorkflows && this.canReadRouting
-            ? getApprovalWorkflows().catch((error) => {
+            ? getApprovalWorkflows(undefined, signal).catch((error) => {
                 // Coverage can still show model rules. Classic defaults need
                 // the complete workflow list before the form is usable.
                 if (!coverage) throw error;
@@ -1217,10 +1288,11 @@ export class PoliciesView extends LitElement {
               })
             : [],
           getFeatures(),
-          listModelIORules(),
+          listModelIORules(signal),
           this._refreshCurrentExport(),
         ]);
 
+      if (signal.aborted) return false;
       this._tools = tools;
       this._workflowLookupFailed = policies === null;
       this._approvalPolicies = policies ?? [];
@@ -1291,11 +1363,14 @@ export class PoliciesView extends LitElement {
           },
         ];
       });
+      return true;
     } catch (err: any) {
+      if (signal.aborted) return false;
       this._reportError(err, 'Failed to load data');
       console.error('Error loading policies data:', err);
+      return false;
     } finally {
-      this._loading = false;
+      if (!signal.aborted) this._loading = false;
     }
   }
 
@@ -1364,7 +1439,7 @@ export class PoliciesView extends LitElement {
    * so the model diffs against reality rather than a stale export.
    */
   private _openGenerateDialog = async () => {
-    if (this._showGenerateDialog) return;
+    if (this._showGenerateDialog || !this._canManagePolicies) return;
     const cache = currentConsoleSession()?.cache;
     this._error = null;
     const request = new AbortController();
@@ -1385,14 +1460,16 @@ export class PoliciesView extends LitElement {
     this._showGenerateDialog = true;
   };
 
-  private _closeGenerateDialog = async (event: Event): Promise<void> => {
+  private _closeGenerateDialog = async (event?: Event): Promise<void> => {
     if (!this._showGenerateDialog) return;
     this._showGenerateDialog = false;
     const identity = this._exportIdentity;
-    const dialog = event.currentTarget;
+    const dialog =
+      event?.currentTarget ??
+      this.renderRoot.querySelector('policy-generate-dialog');
     const cache = currentConsoleSession()?.cache;
     // The file editor may hold unrelated unsaved work.
-    if (event.type === 'policy-saved') await this.loadData();
+    if (event?.type === 'policy-saved') await this.loadData();
     // Wait for the modal to release its focus trap.
     await new Promise(requestAnimationFrame);
     if (
@@ -1403,7 +1480,16 @@ export class PoliciesView extends LitElement {
       (!this.shadowRoot?.activeElement ||
         this.shadowRoot.activeElement === dialog)
     ) {
-      this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
+      if (this._canManagePolicies) {
+        this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
+      } else if (this._canReadPolicies) {
+        const heading =
+          this.renderRoot.querySelector('h1') ??
+          this.renderRoot
+            .querySelector('view-header')
+            ?.shadowRoot?.querySelector('h1');
+        if (heading) focusConsoleHeading(heading);
+      }
     }
   };
 
@@ -4155,11 +4241,7 @@ defaults:
     if (this.resolvingRules)
       return html`<sl-skeleton effect="none"></sl-skeleton>`;
     // A denied outlet hides its slot but leaves its child connected.
-    if (
-      this.rulesSession &&
-      this.closest<ConsoleShell>('console-shell')?.canReadPolicies === false
-    )
-      return nothing;
+    if (this.shell?.canReadPolicies === false) return nothing;
     if (this.rulesSession && this._activeTab !== 'rules')
       return html`<rule-panels
         .session=${this.rulesSession}
@@ -4191,7 +4273,7 @@ defaults:
 
       <div class="column-layout extra-wide">
         <div class="main-column">
-          ${this._canManagePolicies ? html`<policy-proposals @policy-applied=${() => this.loadData()}></policy-proposals>` : nothing}
+          ${this._canManagePolicies ? keyed(currentConsoleSession()?.cache, html`<policy-proposals @policy-applied=${() => this.loadData()}></policy-proposals>`) : nothing}
           ${
             this._error
               ? html`
