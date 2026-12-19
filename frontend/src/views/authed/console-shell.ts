@@ -1552,6 +1552,7 @@ export class ConsoleShell extends LitElement {
               resolve(cache);
             };
           });
+          void this._retainFindFocus(previous.permissionCheck);
         }
         this._applyProfile(null);
         setConsoleSession(null);
@@ -1660,6 +1661,88 @@ export class ConsoleShell extends LitElement {
     this._drawerTrigger?.focus();
     this._drawerTrigger = null;
   };
+
+  private _findTrigger(bar: Element | null): HTMLButtonElement | undefined {
+    const button = bar?.shadowRoot?.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="dialog"]'
+    );
+    if (
+      !button ||
+      button.matches(':disabled, [aria-disabled=true], [hidden], [inert]') ||
+      !button.checkVisibility({
+        visibilityProperty: true,
+        opacityProperty: true,
+      })
+    )
+      return;
+    return button;
+  }
+
+  /** A revision replaces both bars while the shell verifies the same reader. */
+  private async _retainFindFocus(
+    check: Promise<ConsoleReadCache | undefined>
+  ): Promise<void> {
+    const bar = this.shadowRoot!.activeElement;
+    const name = bar?.localName;
+    if (
+      !this._newFrame ||
+      (name !== 'console-find-dialog' && name !== 'console-bottom-bar') ||
+      !this._findTrigger(bar)?.matches(':focus') ||
+      this.renderRoot.querySelector('console-find-dialog')?.isOpen
+    )
+      return;
+
+    const address = location.href;
+    const revision = this._accessRevision;
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    const cancel = (): void => controller.abort();
+    // The temporary refusal focuses its own heading. Any other focus or
+    // interaction wins, even if its target also leaves before the reply.
+    window.addEventListener(
+      'focusin',
+      (event) => {
+        const heading = this.renderRoot
+          .querySelector('permission-denied[standalone]')
+          ?.shadowRoot?.querySelector('h2');
+        if (event.composedPath()[0] !== heading) cancel();
+      },
+      options
+    );
+    for (const type of [
+      'keydown',
+      'pointerdown',
+      'click',
+      'popstate',
+      LOCATION_CHANGED,
+    ])
+      window.addEventListener(type, cancel, options);
+    window.addEventListener('blur', cancel, { signal: controller.signal });
+
+    try {
+      const cache = await check;
+      if (!cache || controller.signal.aborted) return;
+      await this.updateComplete;
+      const replacement = this.renderRoot.querySelector(name);
+      await replacement?.updateComplete;
+      if (
+        controller.signal.aborted ||
+        !this.isConnected ||
+        !this._newFrame ||
+        this._accessRevision !== revision ||
+        currentConsoleSession()?.cache !== cache ||
+        location.href !== address ||
+        document.activeElement !== document.body ||
+        this.renderRoot.querySelector('permission-denied') ||
+        this.renderRoot.querySelector('console-find-dialog')?.isOpen
+      )
+        return;
+      // Focusing the dialog host would open it.
+      this._findTrigger(replacement)?.focus({ preventScroll: true });
+    } finally {
+      cancel();
+    }
+  }
 
   private _openFind = async (event?: Event) => {
     const trigger = (event as CustomEvent<{ trigger?: HTMLElement }>)?.detail

@@ -1774,6 +1774,123 @@ describe('console frame in the shell', () => {
     await waitUntil(() => el.shadowRoot!.querySelector('slot:not([name])'));
   });
 
+  describe('Find trigger during a permission revision', () => {
+    async function revise(
+      width: number,
+      profileFirst: boolean,
+      whilePending?: () => void | Promise<void>
+    ): Promise<HTMLButtonElement> {
+      choice = true;
+      revealed = ['rules'];
+      await setViewport({ width, height: 844 });
+      const profile = {
+        id: 'member-1',
+        person_id: 'person-1',
+        account_id: 'account-1',
+        permissions: ['view_policies', 'manage_policies'],
+      };
+      const reader = fetchStub.withArgs('/api/v1/auth/users/me');
+      reader.callsFake(async () => json(profile));
+      const shell = await mount();
+      const root = shell.shadowRoot!;
+      const find = (): ConsoleFindDialog =>
+        root.querySelector('console-find-dialog')!;
+      const trigger = (): HTMLButtonElement => {
+        const bar =
+          width < 768 ? root.querySelector('console-bottom-bar')! : find();
+        return [...bar.shadowRoot!.querySelectorAll('button')].find((button) =>
+          button.textContent?.includes('Find or ask')
+        )!;
+      };
+      await waitUntil(() => find()?.scope);
+      const first = trigger();
+      first.focus();
+      expect(first.matches(':focus')).to.be.true;
+      profile.permissions = ['view_policies'];
+      if (profileFirst) {
+        invalidateUserProfileCache();
+        await getUserProfile();
+        await shell.updateComplete;
+        expect(first.matches(':focus')).to.be.true;
+      }
+
+      const mask = await consoleApi('/api/v1/console/navigation')!.json();
+      fetchStub
+        .withArgs('/api/v1/console/navigation')
+        .callsFake(async () => json({ ...mask, permission_revision: 'p2' }));
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => (release = resolve));
+      reader.callsFake(async () => {
+        await pending;
+        return json(profile);
+      });
+      await loadNavigation();
+      await shell.updateComplete;
+      expect(first.isConnected).to.be.false;
+      expect(currentConsoleSession() === null).to.be.true;
+      await whilePending?.();
+      release();
+      await waitUntil(() => find()?.scope);
+      expect(currentConsoleSession()?.permissions).to.eql(['view_policies']);
+      expect(find().isOpen).to.be.false;
+      return trigger();
+    }
+
+    it('restores the phone Find button after the profile arrives first', async () => {
+      const button = await revise(390, true);
+      expect(button.matches(':focus')).to.be.true;
+    });
+
+    it('restores the header Find button after navigation arrives first', async () => {
+      const button = await revise(1440, false);
+      expect(button.matches(':focus')).to.be.true;
+    });
+
+    it('respects a later focus move even if that control disappears', async () => {
+      const button = await revise(1440, true, () => {
+        const other = document.createElement('button');
+        document.body.append(other);
+        other.focus();
+        other.remove();
+      });
+      expect(button.matches(':focus')).to.be.false;
+      expect(document.activeElement === document.body).to.be.true;
+    });
+
+    it('leaves focus alone after navigation to a different address', async () => {
+      const button = await revise(390, false, () => {
+        history.replaceState({}, '', '/console/tools');
+      });
+      expect(button.matches(':focus')).to.be.false;
+    });
+
+    it('does not transfer focus to a different bar after a resize', async () => {
+      const button = await revise(1440, false, async () => {
+        await setViewport({ width: 390, height: 844 });
+      });
+      expect(button.checkVisibility()).to.be.false;
+      expect(document.activeElement === document.body).to.be.true;
+    });
+
+    it('cancels the return on a pointer interaction without a focus move', async () => {
+      const button = await revise(390, true, () => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown'));
+      });
+      expect(button.matches(':focus')).to.be.false;
+    });
+
+    it('does not carry Find focus across a second withdrawal', async () => {
+      const button = await revise(1440, false, async () => {
+        const mask = await consoleApi('/api/v1/console/navigation')!.json();
+        fetchStub
+          .withArgs('/api/v1/console/navigation')
+          .callsFake(async () => json({ ...mask, permission_revision: 'p3' }));
+        await loadNavigation();
+      });
+      expect(button.matches(':focus')).to.be.false;
+    });
+  });
+
   // A new permission revision withdraws the header during the profile check.
   // Repeat the search in the replacement dialog once access is verified.
   async function reopenFind(
