@@ -2409,19 +2409,23 @@ describe('FlowView flow editors', () => {
     const el = await mount('?edit=true');
     const original = await classicForm(el);
     change(original, '[data-field=name]', 'Discard on withdrawal');
+    expect(original.isDirty).true;
     api.permissions = ['view_flows'];
     invalidateUserProfileCache();
     await getUserProfile();
     await el.updateComplete;
     expect(original.isConnected).false;
+    api.flow = { ...FLOW, revision: 5 };
     api.permissions = ['view_flows', 'edit_flows'];
     invalidateUserProfileCache();
     await getUserProfile();
-    await nextFrame();
-    expect(q(el, 'preloop-flow-form')).to.exist;
+    // Regrant starts a separate read. Wait for the replacement editor's fields.
     const fresh = await classicForm(el);
+    expect(fresh).to.exist;
     expect(fresh).not.to.equal(original);
     expect(fresh.flow.name).to.equal(FLOW.name);
+    expect(fresh.flow.revision).to.equal(5);
+    expect(fresh.isDirty).false;
     expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PUT'))
       .false;
   });
