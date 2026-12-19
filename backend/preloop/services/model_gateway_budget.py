@@ -109,6 +109,8 @@ class BudgetCheckResult:
     # allowlist that denied it.
     requested_model: Optional[str] = None
     allowed_models: Optional[tuple[str, ...]] = None
+    # Internal observation hint only. Usage recording resolves the active row.
+    pricing_override_id: str | None = None
 
     def __post_init__(self) -> None:
         """Do not retain mutable allowlists supplied by callers."""
@@ -140,10 +142,9 @@ class ModelGatewayBudgetService:
                 "gateway_subject_id": str(gateway_subject.id),
             }
 
+        pricing_override = self._pricing_override_for_request(ai_model, payload)
         estimated_request_cost = self._estimate_request_cost(
-            ai_model,
-            payload,
-            pricing_override=self._pricing_override_for_request(ai_model, payload),
+            ai_model, payload, pricing_override=pricing_override
         )
         pricing_available = estimated_request_cost is not None
 
@@ -295,6 +296,9 @@ class ModelGatewayBudgetService:
             soft_limit_exceeded=soft_limit_exceeded,
             enforcement_reason=enforcement_reason,
             pricing_available=pricing_available,
+            pricing_override_id=pricing_override.get("id")
+            if pricing_override
+            else None,
             reset_at=reset_at,
             requested_model=requested_model_label(ai_model, payload.get("model")),
             allowed_models=tuple(denied_allowed_models)
