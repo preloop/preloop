@@ -1531,6 +1531,7 @@ export class ConsoleBottomBar extends LitElement {
       ${link('inbox', '/console/inbox', 'inbox', 'Inbox')}
       <button
         type="button"
+        aria-haspopup="dialog"
         @click=${(e: Event) => this._emit('console-find-open', e)}
       >
         <sl-icon name="search" aria-hidden="true"></sl-icon
