@@ -160,6 +160,16 @@ export class GrantAccessWizard extends LitElement {
         color: var(--sl-input-color);
         flex: 1;
       }
+      .scope-choice,
+      .scope-choice select,
+      [data-reassign] {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .scope-choice ~ .issues {
+        margin-top: var(--sl-spacing-small);
+        color: var(--console-help-color);
+      }
       small,
       .meta {
         color: var(--console-meta-color);
@@ -268,6 +278,7 @@ export class GrantAccessWizard extends LitElement {
         }
       }
       @media (max-width: 767px) {
+        .scope-choice label,
         [data-console-form]
           label:has(
             select,
@@ -568,16 +579,21 @@ export class GrantAccessWizard extends LitElement {
   }
 
   private async apply(): Promise<void> {
-    if (this.busy || this.needsReview || this.progress.invitationUnconfirmed)
+    if (
+      this.busy ||
+      this.needsReview ||
+      this.progress.invitationUnconfirmed ||
+      this.forbidden ||
+      this.step !== 'plan' ||
+      this.blocking().length
+    )
       return;
     if (
       this.session &&
-      (this.forbidden ||
-        this.step !== 'plan' ||
-        this.blocking().length ||
-        !(await this.checkAccess()) ||
+      (!(await this.checkAccess()) ||
         !this.current() ||
-        this.needsReview)
+        this.needsReview ||
+        this.blocking().length)
     )
       return;
     if (
@@ -710,12 +726,15 @@ export class GrantAccessWizard extends LitElement {
   private scopeStep(): TemplateResult {
     const draft = this.draft;
     const creating = !!draft.newScope;
-    return html`<fieldset>
+    const selected = this.existingSet;
+    const unavailable = !!draft.toolSetId && !selected?.enabled;
+    return html`<fieldset class="scope-choice">
         <legend>Which tools?</legend>
         <label
           >Tool set
           <select
             aria-label="Tool set"
+            aria-describedby=${unavailable ? 'grant-issues' : nothing}
             @change=${(e: Event) => {
               const value = (e.target as HTMLSelectElement).value;
               this.patch(
@@ -736,30 +755,27 @@ export class GrantAccessWizard extends LitElement {
               );
             }}
           >
-            <option
-              value=""
-              ?selected=${!draft.toolSetId && !creating}
-              disabled
-            >
+            <option value="" .selected=${!selected && !creating} disabled>
               Choose a tool set
             </option>
             ${this.sets.map(
               (s) =>
                 html`<option
                   value=${s.id}
-                  ?disabled=${!!this.session && !s.enabled}
-                  ?selected=${s.id === draft.toolSetId}
+                  ?disabled=${!s.enabled}
+                  .selected=${s.id === draft.toolSetId}
                 >
-                  ${s.name}${this.session && !s.enabled ? ' · Disabled' : ''}
+                  ${s.name}${s.enabled ? '' : ' · Disabled'}
                 </option>`
             )}
-            <option value="+" ?selected=${creating}>
+            <option value="+" .selected=${creating}>
               + New tool set from individual tools
             </option>
           </select></label
         >
       </fieldset>
-      ${creating ? this.newScopeEditor() : nothing} ${this.decisionsTable()}`;
+      ${this.reassignment()} ${creating ? this.newScopeEditor() : nothing}
+      ${this.decisionsTable()}`;
   }
 
   private toggleMember(member: SetMember, on: boolean): void {
@@ -940,11 +956,21 @@ export class GrantAccessWizard extends LitElement {
 
   private reassignment(): TemplateResult | typeof nothing {
     const d = this.draft;
-    if (!d.previousToolSetId || d.previousToolSetId === d.toolSetId)
-      return nothing;
+    if (!d.previousToolSetId) return nothing;
+    const previous = this.sets.find((s) => s.id === d.previousToolSetId);
+    const replacing = d.previousToolSetId !== d.toolSetId;
+    if (!replacing && previous?.enabled) return nothing;
+    const name = d.previousToolSetName || previous?.name || 'a tool set';
+    const status = !previous
+      ? ' (unavailable)'
+      : previous.enabled
+        ? ''
+        : ' (disabled)';
+    const warning = isNewConsole()
+      ? 'Applying replaces that assignment. Restoring it requires another review.'
+      : 'Applying replaces that assignment. Revoke puts it back.';
     return html`<p role="note" data-reassign>
-      Already assigned to ${d.previousToolSetName || 'another tool set'}.
-      ${isNewConsole() ? 'Applying replaces that assignment. Restoring it requires another review.' : 'Applying replaces that assignment; Revoke puts it back.'}
+      Already assigned to ${name}${status}. ${replacing ? warning : nothing}
     </p>`;
   }
 
@@ -1188,12 +1214,16 @@ export class GrantAccessWizard extends LitElement {
   }
 
   private plan(): TemplateResult {
-    const scopeName = this.draft.newScope?.name || this.existingSet?.name || '';
+    const scopeName =
+      this.draft.newScope?.name ||
+      this.existingSet?.name ||
+      'the unavailable tool set';
     const role = this.roles.find((r) => r.id === this.draft.roleId)?.name ?? '';
     const steps = planSteps(this.draft, scopeName, role, isNewConsole());
     return html`<p>
         ${isNewConsole() ? (this.draft.newScope ? 'Create this tool set first. Review access before assigning it.' : 'Review the following changes before applying them.') : 'Nothing has changed yet. Applying runs these steps in order:'}
       </p>
+      ${this.draft.previousToolSetId === this.draft.toolSetId ? this.reassignment() : nothing}
       <ol aria-label="Plan">
         ${steps.map(
           (s) =>
@@ -1302,11 +1332,17 @@ export class GrantAccessWizard extends LitElement {
       )
         issues.push('Choose an available role.');
     }
-    if (this.session && this.draft.toolSetId) {
-      if (!this.existingSet?.enabled)
-        issues.push('Choose an available, enabled tool set.');
+    if (this.draft.toolSetId) {
+      const selected = this.existingSet;
+      if (!selected)
+        issues.push(
+          'This tool set is no longer available. Choose an enabled tool set.'
+        );
+      else if (!selected.enabled)
+        issues.push('This tool set is disabled. Choose an enabled tool set.');
       else if (
-        this.scope?.members.some(
+        this.session &&
+        selected.members.some(
           (m) =>
             m.mcp_server_id &&
             !this.servers.some((s) => s.id === m.mcp_server_id)
@@ -1380,7 +1416,7 @@ export class GrantAccessWizard extends LitElement {
       }
       ${ready && (this.step === 'plan' || this.step === 'result') ? this.summary() : nothing}
       ${body}
-      ${issues.length && this.step !== 'who' ? html`<small class="issues">${issues.join(' ')}</small>` : nothing}
+      ${issues.length && this.step !== 'who' ? html`<small class="issues" id="grant-issues">${issues.join(' ')}</small>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       <footer slot=${this.session ? 'footer' : nothing}>
         ${
@@ -1422,7 +1458,11 @@ export class GrantAccessWizard extends LitElement {
             ? html`<sl-button
                 variant="primary"
                 ?disabled=${issues.length > 0}
-                @click=${() => (next === 'plan' ? this.review() : (this.step = next))}
+                @click=${() => {
+                  if (this.blocking().length) return;
+                  if (next === 'plan') void this.review();
+                  else this.step = next;
+                }}
                 >Next</sl-button
               >`
             : nothing

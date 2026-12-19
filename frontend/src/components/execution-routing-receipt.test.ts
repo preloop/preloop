@@ -106,3 +106,130 @@ describe('Execution routing receipt', () => {
       .and.not.include('one-request');
   });
 });
+
+describe('Routing receipt display', () => {
+  afterEach(() => setConsoleSession(null));
+
+  const route = {
+    purpose: 'gateway',
+    timestamp: '2026-01-02T03:04:05Z',
+    model_alias: null,
+    requested_model: null,
+    model: null,
+    provider: null,
+    upstream_provider: null,
+    upstream_request_id: 'upstream-1',
+    status_code: 503,
+    is_retry: false,
+    gateway_attempt: 1,
+    upstream_retries: 0,
+    endpoint_host: null,
+    managed: null,
+    credential_reference: null,
+    strict: true,
+    preferences: null,
+  };
+  const page = {
+    execution_id: 'run',
+    total: 1,
+    errors: 1,
+    session_summaries: 0,
+    client_retries: 0,
+    upstream_retries: 0,
+    next_skip: null,
+  };
+  const value = (root: ShadowRoot, label: string) =>
+    Array.from(root.querySelectorAll('dt'))
+      .find((term) => term.textContent === label)
+      ?.nextElementSibling?.textContent?.trim();
+
+  for (const frame of ['Classic', 'New']) {
+    it(`separates strict dispatch counts from retries and receipt in ${frame}`, async () => {
+      if (frame === 'New') {
+        setConsoleSession({
+          enabled: true,
+          permissions: ['view_flows'],
+          cache: new ConsoleReadCache({
+            person: 'member',
+            effectivePerson: 'member',
+            account: 'account',
+            scope: 'account',
+            accessRevision: '1',
+          }),
+        });
+      }
+      const el = await fixture<ExecutionRoutingReceipt>(
+        html`<execution-routing-receipt></execution-routing-receipt>`
+      );
+      const root = el.shadowRoot!;
+      const gatewayId = '0123456789abcdef'.repeat(2);
+      for (const count of [undefined, null, 0, 2]) {
+        el['receipt'] = {
+          ...page,
+          requests: [
+            {
+              ...route,
+              gateway_request_id: gatewayId,
+              transport_attempts: count,
+            },
+          ],
+        };
+        await el.updateComplete;
+        expect(value(root, 'Gateway attempt')).to.equal('1');
+        expect(value(root, 'Upstream retries')).to.equal('0');
+        expect(value(root, 'Transport attempts')).to.equal(
+          count == null ? 'Not recorded' : String(count)
+        );
+        expect(value(root, 'Gateway request ID')).to.equal(gatewayId);
+        expect(value(root, 'Upstream request ID')).to.equal('upstream-1');
+        expect(root.textContent).to.match(
+          /dispatch does not confirm provider receipt/i
+        );
+      }
+    });
+  }
+
+  it('keeps old and invalid fields unknown without leaking raw metadata', async () => {
+    const el = await fixture<ExecutionRoutingReceipt>(
+      html`<execution-routing-receipt></execution-routing-receipt>`
+    );
+    const root = el.shadowRoot!;
+    const legacy = { ...route, gateway_attempt: null, upstream_retries: null };
+    for (const count of [-1, 0.5, 1_000_000_000]) {
+      el['receipt'] = {
+        ...page,
+        requests: [
+          {
+            ...legacy,
+            gateway_request_id: 'invalid-reference',
+            transport_attempts: count,
+          },
+        ],
+      };
+      await el.updateComplete;
+      expect(root.textContent).not.to.include('invalid-reference');
+      expect(value(root, 'Transport attempts')).to.equal('Not recorded');
+      expect(value(root, 'Gateway attempt')).to.equal('Not recorded');
+      expect(value(root, 'Upstream retries')).to.equal('Not recorded');
+    }
+    el['receipt'] = { ...page, requests: [{ ...legacy, strict: null }] };
+    await el.updateComplete;
+    expect(value(root, 'Upstream request ID')).to.equal('upstream-1');
+    expect(value(root, 'Transport attempts')).to.be.undefined;
+    const id = 'a'.repeat(32);
+    el['receipt'] = {
+      ...page,
+      requests: [
+        {
+          ...route,
+          strict: false,
+          gateway_request_id: id,
+          transport_attempts: 2,
+        },
+      ],
+    };
+    await el.updateComplete;
+    expect(value(root, 'Gateway request ID')).to.equal(id);
+    expect(value(root, 'Transport attempts')).to.be.undefined;
+  });
+});

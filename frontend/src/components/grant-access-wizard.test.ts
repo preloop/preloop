@@ -1,3 +1,4 @@
+import { render } from 'lit';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -1005,4 +1006,162 @@ describe('Grant access wizard', () => {
       window.history.replaceState(null, '', before);
     }
   });
+});
+
+describe('Grant tool set availability', () => {
+  afterEach(() => resetConsolePreferencesForTest());
+
+  const disabled = { ...SET, enabled: false };
+  const replacement = { ...SET, id: 'set-2', name: 'Reports' };
+
+  // Detached projections keep the directory and preview reads out of these checks.
+  function project(frame: string, step: 'scope' | 'details' | 'plan') {
+    const wizard = new GrantAccessWizard();
+    const root = document.createElement('div');
+    setNewConsoleForTest(frame === 'New');
+    if (frame === 'New') {
+      wizard.session = {
+        enabled: true,
+        permissions: ['view_tools'],
+        cache: new ConsoleReadCache({
+          person: 'member',
+          effectivePerson: 'member',
+          account: 'account',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      };
+    }
+    wizard.sets = [disabled, replacement];
+    wizard.servers = [{ id: 'desk', name: 'Desk' }];
+    wizard['step'] = step;
+    wizard['draft'] = {
+      ...emptyDraft('person', SET.id),
+      previousToolSetId: SET.id,
+      previousToolSetName: SET.name,
+      memberId: 'member',
+      roleId: 'role',
+    };
+    wizard['callers'] = [
+      {
+        kind: 'users',
+        id: 'member',
+        user_id: null,
+        name: 'Member',
+        tool_set_id: SET.id,
+      },
+    ];
+    wizard['roles'] = [
+      {
+        id: 'role',
+        name: 'Viewer',
+        description: null,
+        is_system_role: true,
+        permissions: [],
+      },
+    ];
+    const draw = () => {
+      render(wizard.render(), root);
+      return root.querySelector('sl-button[variant="primary"]')!;
+    };
+    return { wizard, root, draw };
+  }
+
+  for (const frame of ['Classic', 'New']) {
+    it(`keeps disabled and missing drafts blocked without choosing a substitute in ${frame}`, () => {
+      const { wizard, root, draw } = project(frame, 'scope');
+      const next = draw();
+      const select = root.querySelector('select')!;
+      expect(select.value).to.equal(SET.id);
+      expect(select.selectedOptions[0].disabled).to.be.true;
+      expect(select.selectedOptions[0].textContent).to.include('Disabled');
+      expect(next.hasAttribute('disabled')).to.be.true;
+      expect(select.getAttribute('aria-describedby')).to.equal(
+        root.querySelector('.issues')?.id
+      );
+      expect(root.querySelector('.issues')?.textContent).to.include('disabled');
+      expect(root.querySelector('[data-reassign]')?.textContent).to.include(
+        SET.name
+      );
+
+      wizard.sets = [replacement];
+      expect(draw().hasAttribute('disabled')).to.be.true;
+      expect(select.value).to.equal('');
+      expect(root.querySelector('.issues')?.textContent).to.include(
+        'no longer available'
+      );
+      expect(wizard['draft'].toolSetId).to.equal(SET.id);
+
+      wizard['draft'] = { ...wizard['draft'], toolSetId: replacement.id };
+      expect(draw().hasAttribute('disabled')).to.be.false;
+      expect(select.value).to.equal(replacement.id);
+      expect(select.hasAttribute('aria-describedby')).to.be.false;
+      expect(root.querySelector('[data-reassign]')?.textContent)
+        .to.include(SET.name)
+        .and.include('replaces');
+      wizard.sets = [{ ...replacement, enabled: false }];
+      expect(draw().hasAttribute('disabled')).to.be.true;
+      expect(select.selectedOptions[0].disabled).to.be.true;
+    });
+
+    it(`requires an eligible set at details and review in ${frame}`, () => {
+      for (const step of ['details', 'plan'] as const) {
+        const { wizard, root, draw } = project(frame, step);
+        expect(draw().hasAttribute('disabled')).to.be.true;
+        expect(root.querySelector('.issues')?.textContent).to.include(
+          'disabled'
+        );
+        wizard.sets = [];
+        expect(draw().hasAttribute('disabled')).to.be.true;
+        expect(root.querySelector('.issues')?.textContent).to.include(
+          'no longer available'
+        );
+        expect(root.querySelector('[data-reassign]')?.textContent).to.include(
+          SET.name
+        );
+        wizard.sets = [disabled, replacement];
+        wizard['draft'] = { ...wizard['draft'], toolSetId: replacement.id };
+        const needsReview = frame === 'New' && step === 'plan';
+        expect(draw().hasAttribute('disabled')).to.equal(needsReview);
+        if (step === 'details') {
+          expect(root.querySelector('[data-reassign]')?.textContent)
+            .to.include(SET.name)
+            .and.include('replaces');
+        } else {
+          expect(root.querySelector('ol')?.textContent).to.include(
+            'replacing their assignment to Support'
+          );
+        }
+      }
+    });
+
+    it(`keeps undo available when a partial plan loses its set in ${frame}`, () => {
+      const { wizard, draw, root } = project(frame, 'plan');
+      wizard['error'] = 'Role unavailable';
+      wizard['progress'] = { done: ['scope', 'bind'] };
+      const action = draw();
+      expect(action.textContent?.trim()).to.equal(
+        frame === 'New' ? 'Review again' : 'Retry'
+      );
+      expect(action.hasAttribute('disabled')).to.be.true;
+      expect(root.querySelector('ol')?.textContent).to.include('(done)');
+      const undo = root.querySelector('sl-button[variant="danger"]')!;
+      expect(undo.textContent?.trim()).to.equal('Undo completed steps');
+      expect(undo.hasAttribute('disabled')).to.be.false;
+    });
+
+    it(`preserves inline creation and server checks in ${frame}`, () => {
+      const { wizard, draw } = project(frame, 'scope');
+      wizard.servers = [];
+      wizard['draft'] = emptyDraft('person', replacement.id);
+      expect(draw().hasAttribute('disabled')).to.equal(frame === 'New');
+      wizard['draft'] = emptyDraft('person');
+      expect(draw().hasAttribute('disabled')).to.be.true;
+      wizard['draft'] = {
+        ...wizard['draft'],
+        newScope: { ...SET, members: [], include_builtins: true },
+      };
+      expect(draw().hasAttribute('disabled')).to.be.false;
+    });
+  }
 });
