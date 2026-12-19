@@ -40,6 +40,8 @@ CONFIG = {
 
 @pytest.fixture
 def storage():
+    from preloop.models import crud
+
     engine = create_engine(os.environ["DATABASE_URL"])
     factory = sessionmaker(engine)
     with factory() as db:
@@ -55,6 +57,18 @@ def storage():
         )
         db.add(user)
         db.flush()
+        edit = crud.crud_permission.get_by_name(db, name="edit_mcp_servers")
+        assert edit is not None and edit.is_active
+        crud.crud_role.create(
+            db,
+            obj_in={
+                "account_id": account.id,
+                "name": "MCP server editor",
+                "role_permissions": [models.RolePermission(permission_id=edit.id)],
+                "user_roles": [models.UserRole(user_id=user.id)],
+            },
+            commit=False,
+        )
         server = crud_mcp_server.create(
             db,
             obj_in=dict(
