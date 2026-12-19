@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 from typing import Literal
@@ -77,7 +78,7 @@ def overview_reads(
             )
         ]
 
-    # These four reads claim the initial slots. Inventory can show identities
+    # These reads lead the bootstrap queue. Inventory can show identities
     # before the comparison, rate-limit and detailed usage aggregates finish.
     return [
         gateway_reads[0],
@@ -225,10 +226,12 @@ async def overview_shell(
         "me/memberships",
         "flows/executions?limit=10&status=PENDING&status=STARTING&status=INITIALIZING&status=RUNNING",
     ]
-    return stream_reads(request, ["/api/v1/" + path for path in paths])
+    return stream_reads(request, ["/api/v1/" + path for path in paths], shell=True)
 
 
-def stream_reads(request: Request, paths: list[str]) -> StreamingResponse:
+def stream_reads(
+    request: Request, paths: list[str], *, shell: bool = False
+) -> StreamingResponse:
     """Dispatch a server-owned manifest through ordinary route dependencies."""
     # Forward authentication, never hop-by-hop or caller-controlled routing.
     headers = {
@@ -249,6 +252,15 @@ def stream_reads(request: Request, paths: list[str]) -> StreamingResponse:
         if semaphore is None:
             semaphore = asyncio.Semaphore(MAX_CONCURRENT_READS)
             request.app.state.overview_read_slots = semaphore
+        # A long bootstrap can hold every slot until its deadline. Admit
+        # bulk reads through a smaller gate *before* the shared semaphore
+        # so the shell can start immediately, or use all four slots if idle.
+        bulk = getattr(request.app.state, "overview_bulk_slots", None)
+        if bulk is None:
+            bulk = asyncio.Semaphore(MAX_CONCURRENT_READS - 1)
+            request.app.state.overview_bulk_slots = bulk
+        # Keep room for one shell's workers in the pending queue as well.
+        limit = MAX_PENDING_READS if shell else MAX_PENDING_READS - MAX_CONCURRENT_READS
         deadline = asyncio.get_running_loop().time() + READ_DEADLINE_SECONDS
         async with httpx.AsyncClient(
             transport=transport, base_url=str(request.base_url), headers=headers
@@ -264,14 +276,14 @@ def stream_reads(request: Request, paths: list[str]) -> StreamingResponse:
 
             async def read(path: str) -> dict[str, object]:
                 pending = getattr(request.app.state, "overview_pending_reads", 0)
-                if pending >= MAX_PENDING_READS:
+                if pending >= limit:
                     return unavailable(path)
                 request.app.state.overview_pending_reads = pending + 1
                 try:
                     # Queue time counts too: a saturated worker must not keep
                     # browser loads and authentication sessions alive forever.
                     async with asyncio.timeout_at(deadline):
-                        async with semaphore:
+                        async with nullcontext() if shell else bulk, semaphore:
                             response = await client.get(path)
                     return {
                         "url": path,

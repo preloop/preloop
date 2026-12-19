@@ -290,11 +290,12 @@ async def test_disconnect_cancels_queued_and_running_reads() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pending_limit_returns_unavailable_without_dispatch() -> None:
+@pytest.mark.parametrize("pending", [60, 64])
+async def test_pending_limit_returns_unavailable_without_dispatch(pending: int) -> None:
     from preloop.api.endpoints.overview import stream_reads
 
     app = FastAPI()
-    app.state.overview_pending_reads = 64
+    app.state.overview_pending_reads = pending
     request = Request(
         {
             "type": "http",
@@ -309,7 +310,7 @@ async def test_pending_limit_returns_unavailable_without_dispatch() -> None:
     response = stream_reads(request, ["/would-not-run"])
     lines = [json.loads(line) async for line in response.body_iterator]
     assert lines[1]["status"] == 503
-    assert app.state.overview_pending_reads == 64
+    assert app.state.overview_pending_reads == pending
 
 
 def test_plan_without_custom_prices_does_not_read_them() -> None:
@@ -400,3 +401,47 @@ async def test_stream_deadline_includes_queued_and_not_yet_started_reads(
     assert all(result["status"] == 503 for result in lines[1:])
     assert app.state.overview_pending_reads == 0
     assert app.state.overview_read_slots._value == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+async def test_shell_can_start_while_bootstraps_are_blocked(busy: bool) -> None:
+    """Reserve one slot under load and allow four shell reads when idle."""
+    from preloop.api.endpoints.overview import overview_shell, stream_reads
+
+    app = FastAPI()
+    full = asyncio.Event()
+    entered: list[str] = []
+
+    @app.get("/{path:path}")
+    async def hold(path: str) -> None:
+        entered.append(path)
+        if len(entered) == 4:
+            full.set()
+        await asyncio.Event().wait()
+
+    request = Request(
+        {"type": "http", "app": app, "headers": [], "client": ("127.0.0.1", 1234)}
+    )
+    streams = []
+    try:
+        if busy:
+            for _ in range(2):
+                bulk = stream_reads(request, [f"/bulk/{i}" for i in range(12)])
+                streams.append(bulk.body_iterator)
+                await anext(bulk.body_iterator)
+            await asyncio.sleep(0)
+        shell = await overview_shell(request, Mock(is_superuser=False))
+        streams.append(shell.body_iterator)
+        await anext(shell.body_iterator)
+        await asyncio.wait_for(full.wait(), timeout=1)
+        await asyncio.sleep(0)
+        assert len(entered) == 4
+        assert entered.count("api/v1/features") == 1
+        assert sum(path.startswith("bulk/") for path in entered) == (3 if busy else 0)
+    finally:
+        for stream in reversed(streams):
+            await stream.aclose()
+    assert app.state.overview_pending_reads == 0
+    assert app.state.overview_read_slots._value == 4
+    assert app.state.overview_bulk_slots._value == 3
