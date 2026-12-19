@@ -23,6 +23,16 @@ def _identifier(value: Any, pattern: re.Pattern[str] = _IDENTIFIER) -> str | Non
     return value
 
 
+def gateway_request_id(value: Any) -> str | None:
+    """Expose only canonical gateway correlation IDs."""
+    return _identifier(value, _REQUEST_ID)
+
+
+def public_credential_reference(value: Any) -> str | None:
+    """Restrict persisted credential labels to non-secret display references."""
+    return _identifier(value, _REFERENCE)
+
+
 def _preferences(value: Any) -> dict[str, Any] | None:
     """Return bounded provider controls, never arbitrary extra parameters."""
     if not isinstance(value, dict):
@@ -53,7 +63,7 @@ def public_request(row: dict[str, Any]) -> dict[str, Any]:
     count = row.get("transport_attempts")
     return {
         "id": row["id"],
-        "gateway_request_id": _identifier(row.get("gateway_request_id"), _REQUEST_ID),
+        "gateway_request_id": gateway_request_id(row.get("gateway_request_id")),
         "transport_attempts": count
         if strict is True and type(count) is int and 0 <= count < 10**9
         else None,
@@ -64,6 +74,7 @@ def public_request(row: dict[str, Any]) -> dict[str, Any]:
         "model_alias": _identifier(row["model_alias"]),
         "requested_model": _identifier(row["requested_model"]),
         "model": _identifier(row["model"]),
+        "store": row.get("store") if type(row.get("store")) is bool else None,
         "provider": _identifier(row["provider_name"], _PROVIDER),
         "upstream_provider": _identifier(row["upstream_provider"], _PROVIDER),
         "upstream_request_id": _identifier(row["upstream_request_id"]),
@@ -77,7 +88,9 @@ def public_request(row: dict[str, Any]) -> dict[str, Any]:
         if managed is False or host in _PUBLIC_HOSTS.values()
         else None,
         "managed": managed,
-        "credential_reference": _identifier(snapshot.get("credential_ref"), _REFERENCE),
+        "credential_reference": public_credential_reference(
+            snapshot.get("credential_ref")
+        ),
         "strict": strict if type(strict) is bool else None,
         "preferences": _preferences(row["preferences"]) if managed is False else None,
     }

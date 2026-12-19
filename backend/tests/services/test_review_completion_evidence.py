@@ -231,7 +231,9 @@ def test_effective_controls_match_the_local_upstream_wire(
         assert actual["output_format"] == {"type": "none"}
         assert actual["schema_in_instructions"] is False
         assert actual["tool_count"] == len(body.get("tools", []))
+        assert actual.get("store") is body.get("store")
         assert set(actual) <= {
+            "store",
             "model",
             "max_tokens",
             "reasoning_effort",

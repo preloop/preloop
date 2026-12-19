@@ -100,7 +100,7 @@ from preloop.models import models
 from preloop.models.models.managed_agent_ai_model_binding import (
     AUTOREGISTER_CONFIG_KEY_PREFIX,
 )
-from preloop.services import review_privacy
+from preloop.services import private_review, review_privacy
 from preloop.services.direct_chat_usage import DirectChatUsage
 from preloop.services.model_route import credential_reference, route_host
 from preloop.services.gateway_execution import (
@@ -257,6 +257,7 @@ from preloop.services.pricing_overrides import (
     resolve_pricing_override,
 )
 from preloop.services.model_runtime_resolver import (
+    effective_gateway_alias,
     gateway_model_alias_candidates,
     is_agent_managed_model,
     resolve_ai_model_runtime,
@@ -1423,6 +1424,7 @@ class OpenAIGatewayService:
         client_session_id_is_explicit: Optional[bool] = None,
         codex_routing_headers: Optional[Mapping[str, str]] = None,
     ) -> None:
+        self.private_review_pin: str | None = None
         self._owns_db_session = owns_db_session
         # The request dependency supplies a binding only. Every owned Session
         # is created, used and closed by the worker performing that DB phase.
@@ -1562,6 +1564,7 @@ class OpenAIGatewayService:
         # published before the usage row exists.
         self._gateway_request_id: Optional[str] = None
         self._strict_dispatches: review_privacy.StrictDispatches | None = None
+        self._private_dispatches = 0
         self._first_model_response_at: Optional[str] = None
 
     @property
@@ -1654,6 +1657,7 @@ class OpenAIGatewayService:
         self._agent_native_stream_completed = False
         self._agent_chat: DirectChatUsage | None = None
         self._strict_dispatches = None
+        self._private_dispatches = 0
         self._first_model_response_at = None
         # Per-hop latency for runner-bound models (usage meta_data).
         self._request_perf_start = time.perf_counter()
@@ -2842,6 +2846,8 @@ class OpenAIGatewayService:
                     model, payload
                 )
             if native_payload is None and response_dict is None:
+                if self.private_review_pin is not None:
+                    raise private_review.denied()
                 response = self._call_litellm(
                     model,
                     messages=messages,
@@ -4925,6 +4931,57 @@ class OpenAIGatewayService:
             )
         return self._authorized_model_ids_cache
 
+    @gateway_database_scope
+    def record_private_review_refusal(self) -> str:
+        """Record authenticated denials that precede normal usage accounting."""
+        request_id = self._gateway_request_id or uuid.uuid4().hex
+        if self.last_usage_id is not None:
+            return request_id
+        auth = self.auth_context
+        principal = getattr(auth.user, "principal_id", None)
+        crud_api_usage.log_gateway_request(
+            self.db,
+            endpoint="/openai/v1/private-review/responses",
+            method="POST",
+            status_code=403,
+            duration=0,
+            account_id=str(auth.account_id),
+            user_id=str(auth.user.id) if auth.user.id else None,
+            managed_agent_id=str(principal) if principal else None,
+            api_key_id=str(auth.api_key_id) if auth.api_key_id else None,
+            error_class="private_review_denied",
+            meta_data={
+                "gateway_request_id": request_id,
+                "route_snapshot": {"private_review": True},
+                "transport_attempts": self._private_dispatches,
+            },
+        )
+        return request_id
+
+    def _private_review_model(self, alias: str | None) -> models.AIModel:
+        """Resolve only an exact authorized alias without implicit registration."""
+        if not alias:
+            raise private_review.denied()
+        inventory = self._get_account_models()
+        allowed = self._authorized_model_ids(inventory)
+        matches = [
+            model
+            for model in inventory
+            if str(model.id) in allowed and effective_gateway_alias(model) == alias
+        ]
+        if len(matches) != 1 or not self._allowlists_permit(
+            matches[0], self._subject_model_allowlists()
+        ):
+            raise private_review.denied()
+        return matches[0]
+
+    @gateway_database_scope
+    def private_review_preflight(self, alias: str) -> dict[str, Any]:
+        """Describe the configured route without making an inference call."""
+        return private_review.describe(
+            self.auth_context, self._private_review_model(alias)
+        )
+
     def _resolve_requested_model(
         self, requested_model: Optional[str], *, provider: GatewayProvider
     ) -> GatewayModel:
@@ -4934,7 +4991,15 @@ class OpenAIGatewayService:
             and provider != "openai"
         ):
             raise review_privacy.blocked()
-        model = self._resolve_requested_model_row(requested_model, provider=provider)
+        if self.private_review_pin is not None:
+            if provider != "openai":
+                raise private_review.denied()
+            model = self._private_review_model(requested_model)
+            private_review.describe(self.auth_context, model, self.private_review_pin)
+        else:
+            model = self._resolve_requested_model_row(
+                requested_model, provider=provider
+            )
         review_privacy.enforce_route(self.auth_context, model)
         if provider == "anthropic" and self._seat_oauth_token() is not None:
             if model.provider_name.strip().lower() != "anthropic":
@@ -5938,6 +6003,10 @@ class OpenAIGatewayService:
         self._last_alibaba_cache_mode = None
         if self._owns_db_session:
             ai_model = self._model_for_credentials(ai_model)
+        if self.private_review_pin is not None:
+            private_review.describe(
+                self.auth_context, ai_model, self.private_review_pin
+            )
         try:
             resolved = get_secret_service().resolve_ai_model_credentials(
                 ai_model,
@@ -5967,6 +6036,10 @@ class OpenAIGatewayService:
                 status_code=400,
                 message="OpenAI Codex OAuth credentials are not configured",
             )
+        if self.private_review_pin is not None and str(
+            resolved.secret_reference_id
+        ) != str(ai_model.credentials_secret_id):
+            raise private_review.denied()
         # Codex always authenticates upstream via subscription OAuth: no
         # marginal dollar cost, so savings denominate as rate-limit window.
         self._last_upstream_credential_type = "oauth"
@@ -6454,7 +6527,17 @@ class OpenAIGatewayService:
         self._codex_transport_meta = {"transport": "http"}
         # Resolved while the DB phase is still open (account override).
         self._codex_ws_override_source = None
-        use_websocket = self._codex_upstream_ws_enabled(ai_model)
+        if self.private_review_pin is not None:
+            private_review.validate_request([self.private_review_pin], upstream_payload)
+            if (
+                upstream_payload.get("store") is not False
+                or upstream_payload.get("model") != ai_model.model_identifier
+            ):
+                raise private_review.denied()
+        use_websocket = (
+            self.private_review_pin is None
+            and self._codex_upstream_ws_enabled(ai_model)
+        )
         # Which switch decided the transport (model | account | global).
         override_source = getattr(self, "_codex_ws_override_source", None)
         if override_source:
@@ -6481,6 +6564,9 @@ class OpenAIGatewayService:
             nonlocal refreshed
             while True:
                 try:
+                    if self.private_review_pin is not None:
+                        self._private_dispatches += 1
+                        return private_review.dispatch(req)
                     return urllib_request.urlopen(req, timeout=600)
                 except urllib_error.HTTPError as exc:
                     try:
@@ -9775,7 +9861,7 @@ class OpenAIGatewayService:
                     attempt + 1,
                     max_attempts,
                     delay,
-                    exc,
+                    type(exc).__name__ if self.private_review_pin else exc,
                 )
                 self.release_db_for_wait(ai_model)
                 _sleep_before_upstream_retry(delay)
@@ -12723,7 +12809,9 @@ class OpenAIGatewayService:
             review_privacy.strict_context(self.auth_context) is not None
             or runtime_context.get("builtin_agent") is True
         )
-        if strict_review:
+        private_request = self.private_review_pin is not None
+        suppress_content = strict_review or private_request
+        if suppress_content:
             # Provider diagnostics can echo request text. Keep the error class
             # and status for attribution without copying diagnostics to audit.
             error_detail = None
@@ -12807,7 +12895,7 @@ class OpenAIGatewayService:
                 "error_class": error_class,
                 **(
                     {"budget_denied": True}
-                    if strict_review and audit_outcome == "budget_denied"
+                    if suppress_content and audit_outcome == "budget_denied"
                     else {}
                 ),
                 "budget": self._budget_meta_data(budget_result),
@@ -12857,6 +12945,8 @@ class OpenAIGatewayService:
                 **(
                     {"transport_attempts": self._strict_dispatches.count}
                     if strict_review and self._strict_dispatches is not None
+                    else {"transport_attempts": self._private_dispatches}
+                    if private_request
                     else {}
                 ),
                 # Retries the GATEWAY made inside this one request after a
@@ -12872,7 +12962,7 @@ class OpenAIGatewayService:
                     else None
                 ),
                 "tools_meta": None
-                if ingest_degraded or strict_review
+                if ingest_degraded or suppress_content
                 else self._last_tools_meta,
                 "ingest_degraded": ingest_degraded,
                 "upstream_credential_type": self._last_upstream_credential_type,
@@ -12891,6 +12981,7 @@ class OpenAIGatewayService:
                     ),
                     "managed": getattr(ai_model, "account_id", None) is None,
                     "strict": strict_review,
+                    **({"private_review": True} if private_request else {}),
                 },
             },
             gateway_subject_id=(
@@ -13103,9 +13194,13 @@ class OpenAIGatewayService:
         try:
             ModelGatewayEventEmitter(self.db).emit_for_usage(
                 usage=usage_row,
-                suppress_previews=strict_review,
-                request_payload=None if ingest_degraded else request_payload,
-                response_payload=None if ingest_degraded else response_payload,
+                suppress_previews=suppress_content,
+                request_payload=None
+                if ingest_degraded or private_request
+                else request_payload,
+                response_payload=None
+                if ingest_degraded or private_request
+                else response_payload,
             )
         except Exception as exc:
             # Bookkeeping must never turn a successful model call into a 502.
@@ -13115,7 +13210,7 @@ class OpenAIGatewayService:
             # request. Log the exception TYPE only; the payload that triggered
             # this can contain customer content.
             self._rollback_activity_recording(exc, context="gateway activity event")
-        if not ingest_degraded and not strict_review:
+        if not ingest_degraded and not suppress_content:
             try:
                 # Build the bounded document here, write it elsewhere. Building
                 # reads the payloads once and keeps none of them, so the bodies
@@ -13165,7 +13260,7 @@ class OpenAIGatewayService:
                 if runtime_session is not None:
                     if (
                         not ingest_degraded
-                        and not strict_review
+                        and not suppress_content
                         and self._seat_oauth_token() is None
                     ):
                         self._maybe_refresh_runtime_session_summary(
@@ -13273,9 +13368,13 @@ class OpenAIGatewayService:
         context = getattr(
             getattr(self.auth_context, "api_key", None), "context_data", None
         )
-        if review_privacy.strict_context(self.auth_context) is not None or (
-            isinstance(context, dict)
-            and context.get("disable_session_summaries") is True
+        if (
+            self.private_review_pin is not None
+            or review_privacy.strict_context(self.auth_context) is not None
+            or (
+                isinstance(context, dict)
+                and context.get("disable_session_summaries") is True
+            )
         ):
             return
         status_code = getattr(usage, "status_code", None)

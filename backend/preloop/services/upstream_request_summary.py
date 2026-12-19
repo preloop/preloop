@@ -26,6 +26,10 @@ def summarize_upstream_request(
     extra = body.get("extra_body")
     effective = {**body, **extra} if isinstance(extra, dict) else body
     result: dict[str, Any] = {}
+    # Native Responses adapters send the top-level flag. Never infer it from
+    # a nested client extension, a default, or an account retention policy.
+    if type(body.get("store")) is bool:
+        result["store"] = body["store"]
     if isinstance(effective.get("model"), str):
         result["model"] = effective["model"]
     config = effective.get("generationConfig") or effective.get("inferenceConfig") or {}
@@ -153,6 +157,7 @@ def public_upstream_summary(value: Any) -> dict[str, Any] | None:
         key: value[key]
         for key in (
             "model",
+            "store",
             "max_tokens",
             "reasoning",
             "reasoning_effort",
