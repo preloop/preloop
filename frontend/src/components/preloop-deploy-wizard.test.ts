@@ -6,6 +6,7 @@ import {
   waitUntil,
 } from '@open-wc/testing';
 import sinon from 'sinon';
+import { sendKeys } from '@web/test-runner-commands';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 
 import {
@@ -52,6 +53,159 @@ function expectNoWrites(fetchStub: sinon.SinonStub): void {
     .map((call) => call.args[1]?.method ?? 'GET');
   expect(methods.filter((method) => method !== 'GET')).to.be.empty;
 }
+
+describe('Custom setup dialog focus', () => {
+  let wizard: PreloopDeployWizard;
+  let root: ShadowRoot;
+  let opener: SlButton;
+  let reads: sinon.SinonStub;
+
+  beforeEach(async () => {
+    localStorage.setItem('accessToken', 'test');
+    invalidateUserProfileCache();
+    reads = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+      if ((init?.method ?? 'GET') !== 'GET')
+        throw new Error('Unexpected write');
+      const path = String(url);
+      if (path.endsWith('/users/me'))
+        return Response.json({ ...memberProfile, is_account_owner: true });
+      if (path.endsWith('/tool-sets'))
+        return Response.json([
+          {
+            id: 'selection',
+            slug: 'docs',
+            name: 'Documents',
+            enabled: true,
+            include_builtins: true,
+            members: [],
+          },
+        ]);
+      if (path.endsWith('/tools/summary'))
+        return Response.json([
+          { source: 'builtin', name: 'list_items', read_only_hint: true },
+        ]);
+      return Response.json([]);
+    });
+    const dialog = await fixture(
+      html`<sl-dialog open label="Connect an agent">
+        <preloop-deploy-wizard
+          initial-path="custom"
+          .modelsFromHost=${true}
+          .initialSetSlug=${'docs'}
+        ></preloop-deploy-wizard>
+      </sl-dialog>`
+    );
+    wizard = dialog.querySelector<PreloopDeployWizard>(
+      'preloop-deploy-wizard'
+    )!;
+    root = wizard.shadowRoot!;
+    await waitUntil(() => root.querySelector('[name="display_name"]'));
+    enter(root, '[name="display_name"]', 'Example reviewer');
+    await waitUntil(() => primary(wizard)?.disabled === false);
+    await primary(wizard).updateComplete;
+    opener = root.querySelector<SlButton>('[data-create-set]')!;
+  });
+
+  afterEach(() => {
+    fixtureCleanup();
+    sinon.restore();
+    invalidateUserProfileCache();
+    localStorage.removeItem('accessToken');
+    expectNoWrites(reads);
+  });
+
+  async function advance(): Promise<void> {
+    const button = primary(wizard);
+    expect(button.textContent?.trim()).to.equal('Continue');
+    button.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => root.querySelector('.wizard-summary'));
+  }
+
+  async function openEditor(): Promise<ShadowRoot> {
+    opener.focus();
+    await sendKeys({ press: 'Enter' });
+    const editor = () => root.querySelector('tool-sets-panel')?.shadowRoot;
+    await waitUntil(() => editor()?.querySelector('form'));
+    return editor()!;
+  }
+
+  it('focuses the Models heading and tabs into the review', async () => {
+    await advance();
+    expect(root.activeElement).to.equal(root.querySelector('.wizard-title'));
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(root.querySelector('sl-switch'));
+  });
+
+  it('returns to the populated agent name on Back', async () => {
+    await advance();
+    root.querySelector<SlButton>('.wizard-back')!.focus();
+    await sendKeys({ press: 'Enter' });
+    const name = root.querySelector('[name="display_name"]');
+    expect(name).to.have.property('value', 'Example reviewer');
+    expect(root.activeElement).to.equal(name);
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(root.querySelector('[name="usage"]'));
+  });
+
+  it('focuses the name in the inline tool set dialog', async () => {
+    const editor = await openEditor();
+    expect(editor.activeElement).to.equal(
+      editor.querySelector('sl-input[label="Name"]')
+    );
+  });
+
+  async function cancelEditor(editor: ShadowRoot): Promise<void> {
+    editor.querySelector<SlButton>('footer sl-button:last-child')!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => !root.querySelector('tool-sets-panel'));
+  }
+
+  it('returns to the same opener after cancelling the editor', async () => {
+    await cancelEditor(await openEditor());
+    expect(root.activeElement).to.equal(opener);
+    expect(root.querySelector('[label="Tool set"]')).to.have.property(
+      'value',
+      'selection'
+    );
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(root.querySelector('sl-switch'));
+  });
+
+  it('respects a focus change during editor dismissal', async () => {
+    const editor = await openEditor();
+    const name = root.querySelector<HTMLElement>('[name="display_name"]')!;
+    let moved = false;
+    editor.querySelector('sl-dialog')!.addEventListener('sl-hide', () => {
+      queueMicrotask(() => {
+        name.focus();
+        moved = root.activeElement === name;
+        name.blur();
+      });
+    });
+    await cancelEditor(editor);
+    expect(moved).to.be.true;
+    expect(root.activeElement).not.to.equal(opener);
+  });
+
+  it('leaves a different field alone while the catalogue loads', async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    reads.withArgs(sinon.match(/\/mcp-servers$/)).returns(pending);
+    opener.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => opener.disabled);
+    const name = root.querySelector<HTMLElement>('[name="display_name"]')!;
+    name.focus();
+    expect(root.activeElement).to.equal(name);
+    release(Response.json([]));
+    await waitUntil(() => !opener.loading);
+    expect(root.querySelector('tool-sets-panel')).to.be.null;
+    expect(root.activeElement).to.equal(name);
+  });
+});
 
 describe('PreloopDeployWizard custom agent path', () => {
   function stubProfile(admin = false): void {

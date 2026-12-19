@@ -9,7 +9,7 @@ import {
 } from '../services/tool-sets';
 import { scopeDecisions } from '../services/grant-access';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
-import './tool-sets-panel';
+import { ToolSetsPanel } from './tool-sets-panel';
 import './upstream-connections';
 import { REST_API_PREFIX } from '../api-path';
 import { gatewayExample, setupUrl } from '../utils/agent-setup';
@@ -26,6 +26,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import {
@@ -326,6 +327,9 @@ export class PreloopDeployWizard extends LitElement {
   /** A set preview needs tool summaries. Only the editor needs server access. */
   private async loadCustomCatalogue(openEditor: boolean): Promise<void> {
     if (this.catalogueLoading) return;
+    const dialog = this.closest('sl-dialog');
+    if (openEditor && dialog?.open && dialog.modal.isActive())
+      this.pendingFocus = 'editor';
     this.catalogueLoading = true;
     if (!this.customTools) this.emptySetAccepted = false;
     this.catalogueError = false;
@@ -338,6 +342,14 @@ export class PreloopDeployWizard extends LitElement {
       if (generation !== this.registrationGeneration) return;
       this.customTools = tools;
       if (openEditor) {
+        // A late catalogue must not cover the field the user moved to.
+        if (
+          dialog &&
+          (this.pendingFocus !== 'editor' ||
+            !dialog.open ||
+            !dialog.modal.isActive())
+        )
+          return;
         this.customServers = servers;
         this.creatingSet = true;
       }
@@ -348,6 +360,20 @@ export class PreloopDeployWizard extends LitElement {
       if (generation === this.registrationGeneration)
         this.catalogueLoading = false;
     }
+  }
+
+  private async cancelSetCreation(event: Event): Promise<void> {
+    const editor = event.currentTarget as ToolSetsPanel;
+    if (!this.creatingSet || !editor.isConnected) return;
+    const dialog = this.closest('sl-dialog');
+    if (dialog?.open) {
+      this.pendingFocus =
+        this.renderRoot.querySelector<SlButton>('[data-create-set]') ??
+        undefined;
+      await editor.hideCreationDialog();
+      if (!editor.isConnected) return;
+    }
+    this.creatingSet = false;
   }
 
   private get assignedSet(): ToolSet | undefined {
@@ -481,19 +507,25 @@ export class PreloopDeployWizard extends LitElement {
       if (event.target === dialog && !this.confirmDiscard())
         event.preventDefault();
     };
-    const hide = (event: Event): void => {
-      if (event.target === dialog) this.retireSetup();
-    };
     const cancelFocus = (): void => {
       this.pendingFocus = undefined;
     };
+    const hide = (event: Event): void => {
+      if (event.target === dialog) {
+        cancelFocus();
+        this.retireSetup();
+      }
+    };
     window.addEventListener('pagehide', this.retireSetup);
+    // Focus moves within this shadow root need not reach the outer dialog.
+    this.renderRoot.addEventListener('focusin', cancelFocus);
     dialog?.addEventListener('focusin', cancelFocus);
     dialog?.addEventListener('sl-request-close', confirmClose);
     dialog?.addEventListener('sl-hide', hide);
     this.releaseSetup = () => {
       active = false;
       cancelFocus();
+      this.renderRoot.removeEventListener('focusin', cancelFocus);
       dialog?.removeEventListener('focusin', cancelFocus);
       releaseSession?.();
       releaseApi();
@@ -669,31 +701,55 @@ export class PreloopDeployWizard extends LitElement {
     }
   }
 
-  private pendingFocus?: 'name' | SlSelect;
+  private pendingFocus?: 'name' | 'models' | 'editor' | SlSelect | SlButton;
 
   private async focusCustomField(): Promise<void> {
-    // The name can arrive after the permission check. A set preview briefly
-    // disables the selector while its tool summary loads.
+    // Wait for access, the set preview or the editor's hide to finish.
     const pending = this.pendingFocus;
-    if (pending !== 'name' && this.catalogueLoading) return;
+    if (
+      !pending ||
+      this.setupAllowed === undefined ||
+      (pending !== 'name' && this.catalogueLoading) ||
+      (this.creatingSet && pending !== 'editor')
+    )
+      return;
+
+    const selectors = {
+      name: 'sl-input[name="display_name"]',
+      models: this.hideStepTitle ? '.wizard-copy' : '.wizard-title',
+      editor: 'tool-sets-panel',
+    };
     const field =
-      pending === 'name'
-        ? this.renderRoot.querySelector<HTMLElementTagNameMap['sl-input']>(
-            'sl-input[name="display_name"]'
-          )
+      typeof pending === 'string'
+        ? this.renderRoot.querySelector<HTMLElement>(selectors[pending])
         : pending;
-    if (!field) return;
+    if (field && 'updateComplete' in field) await field.updateComplete;
+    if (this.pendingFocus !== pending) return;
     this.pendingFocus = undefined;
-    await field.updateComplete;
     const dialog = this.closest('sl-dialog');
     if (
-      field.isConnected &&
-      !field.disabled &&
-      dialog?.open &&
-      dialog.modal.isActive() &&
-      document.activeElement === document.body
+      !dialog?.open ||
+      this.onboardingPath !== 'custom' ||
+      this.setupBlocked ||
+      !field?.isConnected ||
+      field.matches('[disabled], [inert]') ||
+      document.activeElement !== document.body
     )
-      field.focus();
+      return;
+
+    if (field instanceof ToolSetsPanel) {
+      field.focusCreationName();
+      return;
+    }
+    if (!dialog.modal.isActive()) return;
+    if (pending === 'models') {
+      // Shoelace needs a tabbable starting point to advance past Close.
+      field.tabIndex = 0;
+      field.addEventListener('blur', () => field.removeAttribute('tabindex'), {
+        once: true,
+      });
+    }
+    field.focus();
   }
 
   updated(changedProperties: Map<string, unknown>) {
@@ -873,6 +929,7 @@ export class PreloopDeployWizard extends LitElement {
         }
       } else if (this.customSubStep === 'models') {
         // Model selection -> back to the name form.
+        this.pendingFocus = 'name';
         this.customSubStep = 'name';
       } else if (this.customSubStep === 'result') {
         if (!this.confirmDiscard()) return;
@@ -993,6 +1050,7 @@ export class PreloopDeployWizard extends LitElement {
     }
     if (this.registrationBlocked) return;
     this.customError = '';
+    this.pendingFocus = 'models';
     this.customSubStep = 'models';
     this.requestUpdate();
   }
@@ -1998,7 +2056,7 @@ export class PreloopDeployWizard extends LitElement {
               create-only
               .tools=${this.customTools ?? []}
               .servers=${this.customServers}
-              @tool-set-cancel=${() => (this.creatingSet = false)}
+              @tool-set-cancel=${this.cancelSetCreation}
               @tool-set-created=${(event: CustomEvent<ToolSet>) => {
                 if (
                   !this.creatingSet ||
