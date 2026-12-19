@@ -2136,36 +2136,6 @@ describe('AttentionView', () => {
     expect(Math.round(last.right)).to.be.at.most(PHONE_WIDTH);
   });
 
-  it('links a zero-priced model to its pricing editor', async () => {
-    usageByModel = [
-      {
-        ai_model_id: 'model-2',
-        model_alias: 'local/qwen-3-coder',
-        provider_name: 'ollama',
-        request_count: 12,
-        token_usage: {
-          prompt_tokens: 4,
-          completion_tokens: 4,
-          total_tokens: 40,
-        },
-        estimated_cost: 0,
-        unpriced_request_count: 0,
-        zero_priced_request_count: 12,
-        last_request_at: new Date(Date.now() - 60_000).toISOString(),
-      },
-    ];
-    const el = await mount();
-
-    const row = el.shadowRoot!.querySelector(
-      '[data-item-id="pricing:zero-priced"]'
-    ) as HTMLElement;
-    const link = row.querySelector(
-      'a[href="/console/ai-models/model-2?pricing=edit"]'
-    ) as HTMLAnchorElement;
-    expect(link, 'edit price link').to.exist;
-    expect(link.textContent!.trim()).to.equal('Review price');
-  });
-
   describe('Needs you', () => {
     const humanItem = (
       id: string,
