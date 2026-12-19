@@ -302,9 +302,15 @@ interface RunDraft {
 interface DraftCheck {
   previous: ConsoleReadCache;
   enabled: boolean;
+  focused: boolean;
   generation: number;
   waiting: boolean;
   successor?: ConsoleReadCache | null;
+}
+
+interface ViewCheck {
+  reader: UserProfile;
+  focused: boolean;
 }
 
 @customElement('flow-view')
@@ -366,6 +372,16 @@ export class FlowView extends LitElement {
         }
         :host([inert]) {
           visibility: hidden;
+        }
+        .open-flow {
+          display: inline-flex;
+          align-items: center;
+          margin-inline-start: var(--sl-spacing-x-small);
+        }
+        @media (max-width: 767px), (pointer: coarse) {
+          .open-flow {
+            min-height: 44px;
+          }
         }
         /* Named for a screen reader where a heading already says what it is. */
         .sr-label::part(form-control-label) {
@@ -722,14 +738,8 @@ export class FlowView extends LitElement {
       if (draft.waiting) return;
       this.checkingDraft = undefined;
       this.inert = false;
-      if (
-        draft.generation === this.flowLoadGeneration &&
-        (!session ||
-          session.enabled !== draft.enabled ||
-          (draft.successor !== undefined && scope !== draft.successor) ||
-          !this.keepDraft(draft.previous, !!draft.successor))
-      )
-        this.discardFlow();
+      if (draft.generation === this.flowLoadGeneration)
+        this.reconcileDraft(draft);
     }
     if (scope && this.costScope !== scope) {
       // Disposal clears the Classic verification profile along with its draft.
@@ -788,13 +798,14 @@ export class FlowView extends LitElement {
             this.editBusy = false;
             this.editStep = 1;
           }
-          this.inert = true;
           const draft: DraftCheck = {
             previous: scope,
             enabled: session.enabled,
+            focused: this.matches(':focus-within'),
             generation: this.flowLoadGeneration,
             waiting: !!scope.permissionCheck,
           };
+          this.inert = true;
           this.checkingDraft = draft;
           void scope.permissionCheck?.then((successor) => {
             if (this.checkingDraft !== draft) return;
@@ -808,7 +819,7 @@ export class FlowView extends LitElement {
   }
 
   /** Retire the entire read, including work still waiting for its first reply. */
-  private discardFlow(editDenied = false): void {
+  private discardFlow(check?: ViewCheck): void {
     this.flowLoadGeneration++;
     this._formInstanceId++;
     this.verificationRead = undefined;
@@ -841,56 +852,72 @@ export class FlowView extends LitElement {
     this.canCreateFlows = false;
     this.canDeleteFlows = false;
     this.canRunFlows = false;
-    this.loadProblem = editDenied ? null : 'no-access';
-    this.loadError = editDenied ? null : 'This flow is outside your access.';
-    this.accessibilityStatus.announce(
-      this.loadError ?? 'This flow cannot be edited.'
-    );
-    this.flowReady = this.permissionsKnown = true;
+    this.permissionsKnown = true;
+    if (check) {
+      this.applyPermissions(check.reader);
+      void this.loadFlowData(check);
+      return;
+    }
+    this.showFlowDenied();
+  }
+
+  private showFlowDenied(): void {
+    this.loadProblem = 'no-access';
+    this.loadError = 'This flow is outside your access.';
+    this.accessibilityStatus.announce(this.loadError);
+    this.flowReady = true;
   }
 
   private checkingDraft?: DraftCheck;
 
-  /** Follow only a verified cost change or its navigation recheck. */
-  private keepDraft(previous: ConsoleReadCache, rechecked: boolean): boolean {
+  /** Only the same reader and record can follow a replacement cache. */
+  private reconcileDraft(draft: DraftCheck): void {
     const next = currentConsoleSession();
     const profile = currentUserProfile();
     const read = this.verificationRead;
     const before = read?.reader;
-    const scope = previous.scope;
+    const scope = draft.previous.scope;
     if (
       next &&
+      next.enabled === draft.enabled &&
+      (draft.successor === undefined || next.cache === draft.successor) &&
       next.enabled === isNewConsole() &&
       sameScope(scope, {
         ...next.cache.scope,
         accessRevision: scope.accessRevision,
       }) &&
       read?.confirmed &&
-      read.cache === previous &&
+      read.cache === draft.previous &&
       read.id === this.flowId &&
       this.flow.id === read.id &&
       this.flow.account_id === scope.account &&
       !!this.flowLogin &&
       this.flowLogin === getConsoleReaderIdentity() &&
-      profile &&
+      hasConsoleIdentity(profile) &&
       matchesConsoleReader(profile) &&
       before?.permissions &&
       profile.permissions &&
       this.sameFlowReader(before, profile) &&
-      this.sameDraftAccess(before, profile) &&
       profile.permissions.includes('view_flows') &&
-      profile.permissions.includes('edit_flows') &&
-      (rechecked ||
-        before.permissions.includes('view_cost') !==
-          profile.permissions.includes('view_cost')) &&
       next.permissions === profile.permissions
     ) {
-      read.cache = next.cache;
-      read.reader = profile;
-      this.costScope = undefined;
-      return true;
+      if (!profile.permissions.includes('edit_flows')) {
+        this.discardFlow({ reader: profile, focused: draft.focused });
+        return;
+      }
+      if (
+        this.sameDraftAccess(before, profile) &&
+        (draft.successor ||
+          before.permissions.includes('view_cost') !==
+            profile.permissions.includes('view_cost'))
+      ) {
+        read.cache = next.cache;
+        read.reader = profile;
+        this.costScope = undefined;
+        return;
+      }
     }
-    return false;
+    this.discardFlow();
   }
 
   @state() private editChanged = false;
@@ -1218,11 +1245,18 @@ export class FlowView extends LitElement {
       return;
     }
     if (editing && (!permitted || !sameAccess)) {
-      const readOnly = !this.isNew && !permitted;
-      this.discardFlow(readOnly);
-      if (readOnly) {
-        this.applyPermissions(profile);
-        this.verificationRead = { ...read, reader: profile, confirmed: false };
+      if (
+        !this.isNew &&
+        !permitted &&
+        !hasPermission(profile.permissions, 'edit_flows') &&
+        hasPermission(currentConsoleSession()?.permissions, 'view_flows')
+      ) {
+        this.discardFlow({
+          reader: profile,
+          focused: this.matches(':focus-within'),
+        });
+      } else {
+        this.discardFlow();
       }
       return;
     }
@@ -1285,7 +1319,7 @@ export class FlowView extends LitElement {
     return this.reviewSetup;
   }
 
-  private async loadFlowData() {
+  private async loadFlowData(check?: ViewCheck): Promise<void> {
     this.editorFlows = undefined;
     const generation = ++this.flowLoadGeneration;
     this.newWebhookSecret = null;
@@ -1341,7 +1375,13 @@ export class FlowView extends LitElement {
         void this.loadCases(generation);
       }
       try {
-        flow = await this.readFlow(this.flowId, generation);
+        if (check) {
+          // A saved or in-flight read may predate the withdrawal.
+          this.editRead = new AbortController();
+          flow = await getFlow(this.flowId, this.editRead.signal);
+        } else {
+          flow = await this.readFlow(this.flowId, generation, costRevision);
+        }
       } catch (error) {
         if (generation !== this.flowLoadGeneration) return;
         this.loadProblem = flowLoadProblem(error);
@@ -1372,6 +1412,32 @@ export class FlowView extends LitElement {
         return;
       }
       if (generation !== this.flowLoadGeneration) return;
+      if (check) {
+        if (
+          this.verificationRead?.reader !== check.reader ||
+          !this.canOpenFlow(flow)
+        ) {
+          this.showFlowDenied();
+          return;
+        }
+        // Keep only the identity of the readable detail. Opening it reads it again.
+        this.verificationRead.confirmed = true;
+        this.flow = {
+          ...this.flow,
+          id: flow.id,
+          account_id: flow.account_id,
+          revision: flow.revision,
+        };
+        this.flowReady = true;
+        await this.updateComplete;
+        if (
+          check.focused &&
+          generation === this.flowLoadGeneration &&
+          document.activeElement === document.body
+        )
+          this.renderRoot.querySelector<HTMLElement>('.open-flow')?.focus();
+        return;
+      }
       if (
         this.isEditing &&
         (this.flowLogin !== getConsoleReaderIdentity() ||
@@ -3827,13 +3893,39 @@ export class FlowView extends LitElement {
     </p>`;
   }
 
+  private canOpenFlow(flow: Flow): boolean {
+    const read = this.verificationRead;
+    const session = currentConsoleSession();
+    const profile = currentUserProfile();
+    return (
+      !!this.flowId &&
+      !!this.flowLogin &&
+      this.flowLogin === getConsoleReaderIdentity() &&
+      read?.id === this.flowId &&
+      read.cache === session?.cache &&
+      !read.cache?.disposed &&
+      hasConsoleIdentity(profile) &&
+      read.reader === profile &&
+      matchesConsoleReader(profile) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(session?.permissions, 'view_flows') &&
+      flow?.id === this.flowId &&
+      flow.account_id === profile.account_id
+    );
+  }
+
   private renderEditDenied(): TemplateResult {
     return html`<p role="alert">
       This flow cannot be edited.
-      <a
-        href=${consoleHref(`/console/flows/${encodeURIComponent(this.flowId || '')}`)}
-        >Open flow</a
-      >
+      ${
+        this.verificationRead?.confirmed && this.canOpenFlow(this.flow)
+          ? html`<a
+              class="open-flow"
+              href=${consoleHref(`/console/flows/${encodeURIComponent(this.flowId!)}`)}
+              >Open flow</a
+            >`
+          : nothing
+      }
     </p>`;
   }
 
