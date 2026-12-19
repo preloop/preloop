@@ -409,13 +409,32 @@ describe('Your connections', () => {
           principalId="machine"
         ></upstream-connections>`
       );
-      await clock.tickAsync(100);
+      // Response bodies and Lit renders finish independently of the poll timer.
+      const waitForStatusChange = (previous?: string): Promise<string> =>
+        new Promise((resolve) => {
+          const root = el.shadowRoot!;
+          const check = (): void => {
+            const status = root.querySelector('sl-badge')?.textContent;
+            if (!status || status === previous) return;
+            observer.disconnect();
+            resolve(status);
+          };
+          const observer = new MutationObserver(check);
+          observer.observe(root, {
+            childList: true,
+            characterData: true,
+            subtree: true,
+          });
+          check();
+        });
+      const pending = await waitForStatusChange();
       expect(el.shadowRoot!.textContent).to.contain('Sign-in in progress');
       expired = true;
-      await clock.tickAsync(30100);
+      await clock.tickAsync(30_000);
+      await waitForStatusChange(pending);
       expect(el.shadowRoot!.textContent).to.contain('Request expired');
       const count = fetch.callCount;
-      await clock.tickAsync(60000);
+      await clock.tickAsync(60_000);
       expect(fetch.callCount).to.equal(count);
     } finally {
       clock.restore();
