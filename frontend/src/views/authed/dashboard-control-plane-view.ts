@@ -1,3 +1,7 @@
+import {
+  ClassicPrices,
+  priceAdviceStyles,
+} from '../../controllers/classic-prices';
 import { getNavigation, isNewConsole } from '../../utils/console-preferences';
 import '../../components/inbox-needs-you';
 import {
@@ -957,7 +961,17 @@ export class DashboardView extends AuthedElement {
     }
   }
 
+  private readonly prices = new ClassicPrices(
+    () => {
+      this.attentionMemo = null;
+      this.requestUpdate();
+      this.publishAttentionCounts();
+    },
+    () => this.resetAttention()
+  );
+
   static styles = [
+    priceAdviceStyles,
     css`
       .welcome-badge {
         display: block;
@@ -2117,6 +2131,7 @@ export class DashboardView extends AuthedElement {
     this.stopGuideProfile?.();
     this.stopGuideProfile = undefined;
     this.guideLogin = null;
+    this.prices.clear();
     this.attentionSource = undefined;
     this.attentionInputs = null;
     this.attentionMemo = null;
@@ -4586,7 +4601,10 @@ export class DashboardView extends AuthedElement {
     if (this.attentionMemo?.inputs === this.attentionInputs) {
       return this.attentionMemo.items;
     }
-    const items = deriveAttentionItems(this.attentionInputs).items;
+    const items = deriveAttentionItems({
+      ...this.attentionInputs,
+      priceAdvice: this.briefing || isNewConsole() ? undefined : this.prices,
+    }).items;
     this.attentionMemo = { inputs: this.attentionInputs, items };
     return items;
   }
@@ -4633,6 +4651,8 @@ export class DashboardView extends AuthedElement {
   ): Promise<void> {
     try {
       if (!isCurrent()) return;
+      const priceScope =
+        !this.briefing && !isNewConsole() ? this.prices.watch() : null;
       const inputs = await loadAttentionInputs({
         now: this.overviewLoadTime,
         includeAnsweredItems: false,
@@ -4643,6 +4663,13 @@ export class DashboardView extends AuthedElement {
         },
       });
       if (!isCurrent()) return;
+      if (priceScope) {
+        if (!priceScope()) return;
+        if (!hasPermission(this.permissions, 'view_cost'))
+          inputs.usageSummary = null;
+        void this.prices.load(inputs.usageSummary);
+        if (this.prices.denied) inputs.usageSummary = null;
+      }
       this.attentionInputs = inputs;
       this.publishAttentionCounts();
     } catch (error) {
@@ -5088,10 +5115,10 @@ export class DashboardView extends AuthedElement {
     const loud = all.filter((item) => item.severity !== 'low');
     const lowOnly = loud.length === 0;
     const items = lowOnly ? all : loud;
-    if (items.length === 0) {
-      return nothing;
-    }
+    if (items.length === 0) return this.prices.recovery();
     const [item] = items;
+    const models = item.evidence?.unpricedModels;
+    const gap = models?.length === 1 ? models[0].gap : undefined;
     const total = inboxWaiting();
     const countLabel =
       session?.enabled && !lowOnly
@@ -5112,6 +5139,7 @@ export class DashboardView extends AuthedElement {
           <a class="attention-chip-link" href=${attentionItemAnchor(item.id)}
             >${item.title}</a
           >
+          ${gap ? html`<span> · ${gap.model_alias}</span>` : nothing}
           ${item.detail ? html`<span> · ${item.detail}</span>` : nothing}
           ${
             item.action?.event === 'configure-limits'
@@ -5130,9 +5158,11 @@ export class DashboardView extends AuthedElement {
                   <span aria-hidden="true">→</span>
                 </a>`
           }
+          ${gap ? this.prices.advice(gap, true) : nothing}
         </div>
         ${this.renderAttentionLink(true)}
       </div>
+      ${this.prices.recovery()}
     `;
   }
 
