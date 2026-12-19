@@ -40,6 +40,7 @@ import {
   type WorkSelectionRequest,
 } from '../../run-groups-api';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
+import { readPagedList } from '../../utils/console-snapshot';
 import { RunWindow } from './run-window';
 import type { FlowRange } from './flows-view';
 import { rememberFlow, type FlowListSession } from './flows-route';
@@ -444,7 +445,10 @@ export class ConsoleFlowGroups extends LitElement {
       this.cache,
       'flows.groups',
       { ...this.readFilters, by },
-      (cursor, limit, signal) => flowGroups(by, filters, cursor, limit, signal),
+      (cursor, limit, signal) =>
+        readPagedList('flows', signal, () =>
+          flowGroups(by, filters, cursor, limit, signal)
+        ),
       () => this.requestUpdate()
     );
     const groups = this.groups;
@@ -490,7 +494,8 @@ export class ConsoleFlowGroups extends LitElement {
       this.cache,
       'flows.groups.count',
       this.readFilters,
-      (signal) => flowCount(filters, signal),
+      (signal) =>
+        readPagedList('flows', signal, () => flowCount(filters, signal)),
       abort.signal
     );
     if (read.hit) {
@@ -519,7 +524,9 @@ export class ConsoleFlowGroups extends LitElement {
       'flows.group.flows',
       { ...this.filterSet, by, key },
       (cursor, limit, signal) =>
-        groupFlows(by, key, filters, cursor, limit, signal),
+        readPagedList('flows', signal, () =>
+          groupFlows(by, key, filters, cursor, limit, signal)
+        ),
       () => this.requestUpdate()
     );
     return this.members;

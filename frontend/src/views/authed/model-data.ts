@@ -2,6 +2,7 @@ import { ApiError, fetchWithAuth } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import type { ConsoleCount, CursorSource } from '../../console-paging';
 import { ceilToMinute, resolveTimeRange } from '../../utils/time-range';
+import { readPagedList } from '../../utils/console-snapshot';
 import type { AIModelPricingResponse } from '../../types';
 import {
   readStatus,
@@ -172,16 +173,18 @@ export function modelSource(
       throw new SectionRefused('Cost sort unavailable.');
     }
   }
-  async function read<T>(suffix: string, signal: AbortSignal): Promise<T> {
-    try {
-      const result = await readModel<T>(path + suffix, signal);
-      signal.throwIfAborted();
-      return result;
-    } catch (error) {
-      // Retry an optional sort by name. A refusal there still ends the scope.
-      if (!signal.aborted && readStatus(error) === 403) checkSort(true);
-      throw error;
-    }
+  function read<T>(suffix: string, signal: AbortSignal): Promise<T> {
+    return readPagedList('models', signal, async () => {
+      try {
+        const result = await readModel<T>(path + suffix, signal);
+        signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        // Retry an optional sort by name. A refusal there still ends the scope.
+        if (!signal.aborted && readStatus(error) === 403) checkSort(true);
+        throw error;
+      }
+    });
   }
   return {
     async page(cursor, limit, signal) {
