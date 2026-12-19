@@ -19,6 +19,7 @@ from preloop.models.crud.base import CRUDBase
 from preloop.services.fleet_code_activity import build_code_activity
 from preloop.services.fleet_usage import build_fleet_usage
 from preloop.services.model_gateway_usage import ModelGatewayUsageService
+from tests.permission_helpers import grant_permission
 
 NOW = datetime.now(UTC)
 START = NOW - timedelta(hours=1)
@@ -929,6 +930,9 @@ def test_authorized_readers_share_safe_cached_pages(
             is_active=True,
         ),
     )
+    grant_permission(db_session, peer, "view_cost")
+    grant_permission(db_session, peer, "view_ai_models")
+    grant_permission(db_session, peer, "view_runtime_sessions")
     app = FastAPI()
     app.include_router(cost.router)
     app.include_router(ai_models.router)

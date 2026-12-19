@@ -33,6 +33,7 @@ from tests.endpoints.test_conversation_visibility import (
 from tests.endpoints.test_session_saved_search_api import _colleague
 from tests.endpoints.test_work_cases import _run
 from tests.models.crud.test_overview_pulse import _call, _pr
+from tests.permission_helpers import grant_permission
 
 api = visibility.api
 host = visibility.host
@@ -353,6 +354,7 @@ def test_authoritative_associations(
     assert [item["api_usage_id"] for item in _read(client, TRAFFIC)["items"]] == [
         str(visible.id)
     ]
+    grant_permission(db, test_viewer_user, "view_cost")
     other = _reader(api, test_viewer_user)
     assert _read(other, TRAFFIC + "/count")["count"] == 1
     assert _read(other, GROUPS)["total_usd"] == 100
