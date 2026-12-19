@@ -14,6 +14,7 @@ from preloop.models import crud, models
 from preloop.models.crud import access_request, console_inbox, tool_sets
 from tests.api.test_console_inbox import request, workflow
 from tests.api.test_tool_sets import server
+from tests.permission_helpers import grant_permission
 
 
 @pytest.fixture
@@ -119,6 +120,7 @@ def test_private_decision_and_inbox(
     """Another reviewer, stale input and a shared set cannot widen the grant."""
     db = db_session
     user = member(db, reviewer)
+    grant_permission(db, user, "view_approvals")
     old = selection(db, user, "shared")
     tool_sets.bind_principal(db, user.account_id, "users", user.id, old.id)
     case = refusal(db, user)
@@ -256,6 +258,7 @@ def test_inherited_refusal_and_decline(
     """An inherited ceiling survives a private exception and blocks confirmation."""
     db = db_session
     user = member(db, reviewer)
+    grant_permission(db, user, "view_approvals")
     old = selection(db, user, "direct")
     tool_sets.bind_principal(db, user.account_id, "users", user.id, old.id)
     team = crud.crud_team.create(
@@ -298,6 +301,7 @@ def test_sign_in_and_lost_membership(
     """A missing connection is conditional and is never projected as access given."""
     db = db_session
     user = member(db, reviewer)
+    grant_permission(db, user, "view_approvals")
     old = selection(db, user, "direct")
     tool_sets.bind_principal(db, user.account_id, "users", user.id, old.id)
     case = refusal(db, user)
@@ -431,6 +435,7 @@ def test_changed_saved_result_rolls_back(
     """A refusal at final verification rolls back the copy, status and delivery."""
     db = db_session
     owner = member(db, reviewer)
+    grant_permission(db, owner, "view_approvals")
     old = selection(db, owner, "limited")
     tool_sets.bind_principal(db, owner.account_id, "users", owner.id, old.id)
     case = refusal(db, owner)
@@ -473,6 +478,7 @@ def test_reviewer_visibility_and_stale_refusal(
     """Own-work restrictions, changed approval and hidden case cannot leak detail."""
     db = db_session
     user = member(db, reviewer)
+    grant_permission(db, user, "view_approvals")
     case = refusal(db, user)
     pending = api.ask(api.Ask(target=case.id, reason="Read one tool"), user, db)
     path = f"/api/v1/access-requests/{pending['id']}"
@@ -512,7 +518,9 @@ def test_two_reviewers_cannot_exchange_or_replay_decisions(
     """Interleave two authorized reviews and keep the first confirmed result."""
     db = db_session
     owner = member(db, reviewer)
+    grant_permission(db, owner, "view_approvals")
     other = member(db, reviewer)
+    grant_permission(db, other, "view_approvals")
     other.is_superuser = True
     db.commit()
     old = selection(db, owner, "restricted")
