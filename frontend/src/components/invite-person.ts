@@ -833,11 +833,18 @@ export class InvitePerson extends LitElement {
           ? html`<label
               ><span class="label">Approval workflow</span>
               <select
-                .value=${this.workflowId}
                 @change=${(e: Event) => (this.workflowId = (e.target as HTMLSelectElement).value)}
               >
                 <option value="">Choose a workflow</option>
-                ${this.workflows.map((w) => html`<option value=${w.id}>${w.name}</option>`)}
+                ${this.workflows.map(
+                  (w) =>
+                    html`<option
+                      value=${w.id}
+                      .selected=${w.id === this.workflowId}
+                    >
+                      ${w.name}
+                    </option>`
+                )}
               </select>
             </label>`
           : nothing
