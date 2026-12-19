@@ -1,3 +1,10 @@
+import {
+  currentUserProfile,
+  getUserProfile,
+  hasConsoleIdentity,
+  onApiCachesInvalidated,
+  type UserProfile,
+} from '../../api';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -10,9 +17,24 @@ import {
   type ConsoleOutcomes,
   type OutcomeChoice,
 } from '../../console-plan-api';
-import { loadNavigation } from '../../utils/console-preferences';
+import {
+  getConsolePreferences,
+  isNewConsole,
+  loadNavigation,
+} from '../../utils/console-preferences';
 import { pageTitle } from '../../utils/page-title';
-import { currentConsoleSession } from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
+import {
+  readStatus,
+  sameScope,
+  type ConsoleReadCache,
+} from '../../console-read-cache';
+import {
+  currentConsoleSession,
+  hasCurrentConsoleLogin,
+  matchesConsoleReader,
+} from '../../console-session';
+import { hasPermission } from '../../permissions';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
 import { findWords } from '../../components/agent-ask';
@@ -28,6 +50,43 @@ export function continueTarget(choices: OutcomeChoice[]): string {
     : '/console';
 }
 
+/** A completed check belongs only to the reader and cache the shell accepted. */
+function startReader(
+  cache: ConsoleReadCache,
+  login: string | null
+): UserProfile | null {
+  const session = currentConsoleSession();
+  const profile = currentUserProfile();
+  const preferences = getConsolePreferences();
+  return session?.enabled &&
+    isNewConsole() &&
+    session.cache === cache &&
+    preferences.scope &&
+    cache.scope.scope ===
+      preferences.scope + (preferences.impersonating ? ':as' : '') &&
+    login === getConsoleReaderIdentity() &&
+    hasCurrentConsoleLogin() &&
+    hasConsoleIdentity(profile) &&
+    matchesConsoleReader(profile) &&
+    session.permissions === profile.permissions
+    ? profile
+    : null;
+}
+
+function validPlan(plan: ConsoleOutcomes | null): plan is ConsoleOutcomes {
+  return (
+    !!plan &&
+    typeof plan.can_edit === 'boolean' &&
+    typeof plan.revision === 'string' &&
+    !!plan.revision.trim() &&
+    plan.revision.length <= 64 &&
+    Array.isArray(plan.choices) &&
+    plan.choices.every((row) =>
+      OUTCOME_CARDS.some((card) => card.choice === row?.choice)
+    )
+  );
+}
+
 /**
  * What should Preloop do first? Five outcomes, each with what it needs and
  * what it does not. Selection is local until Continue; saving a choice
@@ -41,7 +100,9 @@ export class StartView extends LitElement {
   @state() private saving = false;
   @state() private saveError = '';
   @state() private scopeLost = false;
+  @state() private reloadStart?: () => void;
   private abort = new AbortController();
+  private unwatch?: () => void;
   private cleanup: (() => void)[] = [];
 
   static styles = [
@@ -194,23 +255,117 @@ export class StartView extends LitElement {
     document.title = pageTitle('Start');
     this.abort = new AbortController();
     const cache = currentConsoleSession()?.cache;
-    if (cache)
-      this.cleanup.push(
-        cache.onDispose(() => {
+    if (cache) this.watch(cache);
+    this.cleanup.push(
+      onApiCachesInvalidated((reason) => {
+        if (reason !== 'refresh' && this.scopeLost) {
           this.abort.abort();
-          this.scopeLost = true;
-          this.ownerEmail = '';
-          this.outcomes = undefined;
-          this.selected = new Set();
-        })
-      );
+          this.reloadStart = undefined;
+        }
+      })
+    );
     void this.read();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unwatch?.();
     this.abort.abort();
+    this.clearPlan();
     for (const release of this.cleanup.splice(0)) release();
+  }
+
+  private clearPlan(): void {
+    this.ownerEmail = '';
+    this.saveError = '';
+    this.outcomes = undefined;
+    this.reloadStart = undefined;
+    this.selected = new Set();
+    this.saving = false;
+    this.readError = false;
+  }
+
+  private watch(cache: ConsoleReadCache): void {
+    const login = getConsoleReaderIdentity();
+    const reader = startReader(cache, login);
+    const editor =
+      reader && hasPermission(reader.permissions, 'manage_account');
+    this.unwatch = cache.onDispose(() => {
+      const check = cache.permissionCheck;
+      const draft =
+        check &&
+        editor &&
+        !this.saving &&
+        this.outcomes?.can_edit &&
+        validPlan(this.outcomes)
+          ? [...this.selected].filter((choice) => !this.chosen(choice))
+          : [];
+      this.abort.abort();
+      this.clearPlan();
+      this.scopeLost = true;
+      if (!check) return;
+
+      // Only a navigation revision can hand this mounted page a successor.
+      this.abort = new AbortController();
+      const { signal } = this.abort;
+      void check.then((next) => {
+        if (signal.aborted || !next || !startReader(next, login)) return;
+        // A different grant list may get a new plan, never the old picks.
+        const { scope } = cache;
+        if (
+          !sameScope(scope, {
+            ...next.scope,
+            accessRevision: scope.accessRevision,
+          })
+        )
+          return;
+        this.watch(next);
+        void this.reload(
+          next,
+          login,
+          sameScope(scope, next.scope) ? draft : []
+        );
+      });
+    });
+  }
+
+  private async reload(
+    cache: ConsoleReadCache,
+    login: string | null,
+    draft: OutcomeChoice[] = []
+  ): Promise<void> {
+    const { signal } = this.abort;
+    const reader = startReader(cache, login);
+    if (!reader || signal.aborted) return;
+    this.reloadStart = undefined;
+    let outcomes: ConsoleOutcomes | null = null;
+    try {
+      outcomes = await fetchOutcomes(signal);
+    } catch (error) {
+      if ([401, 403].includes(readStatus(error) ?? 0)) return;
+    }
+    if (signal.aborted) return;
+    const current = startReader(cache, login);
+    if (!current) return;
+    if (
+      current !== reader ||
+      !validPlan(outcomes) ||
+      (outcomes.can_edit &&
+        !hasPermission(current.permissions, 'manage_account'))
+    ) {
+      const retry = (): void => {
+        if (this.reloadStart === retry) void this.reload(cache, login);
+      };
+      this.reloadStart = retry;
+      return;
+    }
+    this.outcomes = outcomes;
+    if (outcomes.can_edit) {
+      this.selected = new Set(draft.filter((choice) => !this.chosen(choice)));
+      if (outcomes.landing === 'start' && reader.is_account_owner)
+        this.ownerEmail = reader.email;
+    }
+    this.scopeLost = false;
   }
 
   protected firstUpdated(): void {
@@ -246,6 +401,14 @@ export class StartView extends LitElement {
     return Boolean(this.outcomes?.choices.some((c) => c.choice === choice));
   }
 
+  /** Detached controls must not act on a later plan. */
+  private scoped(action: () => void): () => void {
+    const { signal } = this.abort;
+    return () => {
+      if (!signal.aborted) action.call(this);
+    };
+  }
+
   private toggle(choice: OutcomeChoice): void {
     const next = new Set(this.selected);
     if (next.has(choice)) next.delete(choice);
@@ -255,6 +418,7 @@ export class StartView extends LitElement {
   }
 
   private async save(): Promise<void> {
+    const { signal } = this.abort;
     if (!this.selected.size || this.saving) return;
     this.saving = true;
     this.saveError = '';
@@ -265,32 +429,33 @@ export class StartView extends LitElement {
       const saved = await mergeOutcomes(
         choices,
         this.outcomes?.revision,
-        this.abort.signal
+        signal
       );
-      if (this.abort.signal.aborted) return;
+      if (signal.aborted) return;
       this.outcomes = saved;
       void loadNavigation().catch(() => undefined);
       announcePlanChange(currentConsoleSession()?.cache);
       const all = saved.choices.map((c) => c.choice);
       Router.go(continueTarget(all));
     } catch (error) {
-      if (this.abort.signal.aborted) return;
+      if (signal.aborted) return;
       this.saveError =
         (error as { status?: number }).status === 403
           ? 'Only an admin can change account setup.'
           : 'Could not save your choices.';
     } finally {
-      this.saving = false;
+      if (!signal.aborted) this.saving = false;
     }
   }
 
   private async lookAround(): Promise<void> {
+    const { signal } = this.abort;
     try {
-      await dismissStart(this.abort.signal);
+      await dismissStart(signal);
     } catch {
       // Opening Home never depends on recording the dismissal.
     }
-    if (!this.abort.signal.aborted) Router.go('/console');
+    if (!signal.aborted) Router.go('/console');
   }
 
   private searchHelp(): void {
@@ -305,7 +470,7 @@ export class StartView extends LitElement {
       type="button"
       aria-pressed=${pressed ? 'true' : 'false'}
       data-choice=${card.choice}
-      @click=${() => this.toggle(card.choice)}
+      @click=${this.scoped(() => this.toggle(card.choice))}
     >
       <div class="card-title">
         <sl-icon name=${card.icon} aria-hidden="true"></sl-icon>
@@ -319,6 +484,13 @@ export class StartView extends LitElement {
   }
 
   render() {
+    if (this.reloadStart)
+      return html`<div class="error" role="alert">
+        Could not load your current choices.
+        <sl-button size="small" @click=${this.reloadStart}
+          >Reload Start</sl-button
+        >
+      </div>`;
     if (this.scopeLost)
       return html`<p role="status">
         Your access changed. <a href="/console">Return to Home</a>
@@ -337,7 +509,7 @@ export class StartView extends LitElement {
                 variant="primary"
                 ?disabled=${!this.selected.size}
                 ?loading=${this.saving}
-                @click=${this.save}
+                @click=${this.scoped(this.save)}
                 >Continue</sl-button
               >`
         }
@@ -355,7 +527,7 @@ export class StartView extends LitElement {
                 this.saveError
                   ? html`<div class="error" role="alert">
                       ${this.saveError}
-                      <sl-button size="small" @click=${this.save}
+                      <sl-button size="small" @click=${this.scoped(this.save)}
                         >Retry</sl-button
                       >
                     </div>`
@@ -365,21 +537,25 @@ export class StartView extends LitElement {
                 this.readError
                   ? html`<div class="error" role="alert">
                       Could not load your earlier choices.
-                      <sl-button size="small" @click=${this.read}
+                      <sl-button size="small" @click=${this.scoped(this.read)}
                         >Retry</sl-button
                       >
                     </div>`
                   : nothing
               }
               <div class="actions">
-                <button class="look" type="button" @click=${this.lookAround}>
+                <button
+                  class="look"
+                  type="button"
+                  @click=${this.scoped(this.lookAround)}
+                >
                   Look around first
                 </button>
                 <button
                   class="look"
                   type="button"
                   data-testid="start-find-help"
-                  @click=${this.searchHelp}
+                  @click=${this.scoped(this.searchHelp)}
                 >
                   Search help
                 </button>
