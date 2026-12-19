@@ -13,7 +13,7 @@ import type {
 } from '../../components/tools-editor-component';
 import { setViewport } from '@web/test-runner-commands';
 import { Router } from '../../router';
-import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
 import {
   pendingRuleSuggestions,
   rememberRuleSuggestions,
@@ -446,6 +446,352 @@ describe('ToolsView (approvals + conditions)', () => {
     });
   }
 
+  // The fake poll timer does not settle response bodies or Lit updates.
+  async function waitForConnection(ready: () => boolean): Promise<void> {
+    for (let frame = 0; frame < 60; frame++) {
+      if (ready()) return;
+      await nextFrame();
+    }
+    throw new Error('The connection read did not settle.');
+  }
+
+  describe('Classic personal status', () => {
+    const service = {
+      id: 'calendar',
+      name: 'Calendar',
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'connecting',
+      grant_revision: 'first',
+    };
+    const expired = {
+      server_id: service.id,
+      name: service.name,
+      auth_type: service.auth_type,
+      state: 'reconnect_required',
+      sign_in_error: 'expired',
+      can_administer: false,
+      assignments: [],
+    };
+    let inventory: sinon.SinonStub;
+    let self: sinon.SinonStub;
+
+    beforeEach(() => {
+      inventory = fetchStub.withArgs('/api/v1/mcp-servers');
+      inventory.callsFake(async () => Response.json([service]));
+      self = fetchStub.withArgs('/api/v1/upstream-connections');
+      self.callsFake(async () => Response.json([expired]));
+    });
+
+    function panel(el: ToolsView): ShadowRoot | undefined {
+      return (
+        el.shadowRoot!.querySelector('upstream-connections')?.shadowRoot ??
+        undefined
+      );
+    }
+
+    function card(el: ToolsView): ShadowRoot | undefined {
+      return (
+        el
+          .shadowRoot!.querySelector('tools-editor-component')
+          ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot ??
+        undefined
+      );
+    }
+
+    function personalRow(el: ToolsView): Promise<void> {
+      return waitForConnection(
+        () => !!panel(el)?.querySelector('[data-server]')
+      );
+    }
+
+    it('reflects the first self read without reloading, losing focus or polling a settled service', async () => {
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=connected'
+      );
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        for (const root of [panel(el), card(el)]) {
+          expect(root?.textContent).to.contain('Request expired');
+          expect(root?.textContent).to.contain('Retry');
+        }
+        expect(panel(el)?.activeElement?.getAttribute('data-server')).to.equal(
+          'calendar'
+        );
+        expect(el['mcpServers'][0].connection_state).to.equal('connected');
+        await clock.tickAsync(60000);
+        expect(self.callCount).to.equal(1);
+        expect(inventory.callCount).to.equal(1);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('keeps the confirmed status while a second service is pending', async () => {
+      const other = { ...service, id: 'notes', name: 'Notes' };
+      const rows = [
+        expired,
+        {
+          ...expired,
+          server_id: other.id,
+          name: other.name,
+          state: 'connecting',
+        },
+      ];
+      inventory.callsFake(async () => Response.json([service, other]));
+      self.onFirstCall().resolves(Response.json(rows));
+      const held = sinon.promise<Response>();
+      self.onSecondCall().returns(held);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        await clock.tickAsync(30000);
+        await waitForConnection(() => self.calledTwice);
+        expect(card(el)?.textContent).to.contain('Request expired');
+        expect(panel(el)?.textContent).to.contain('Request expired');
+        held.resolve(Response.json(rows));
+        await nextFrame();
+        expect(self.callCount).to.equal(2);
+        expect(inventory.callCount).to.equal(2);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('drops the confirmed status on a refused follow-up read', async () => {
+      inventory.callsFake(async () =>
+        Response.json([{ ...service, member_connection_state: 'connected' }])
+      );
+      self
+        .onFirstCall()
+        .resolves(Response.json([{ ...expired, state: 'connecting' }]));
+      self.onSecondCall().resolves(new Response(null, { status: 403 }));
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        await clock.tickAsync(30000);
+        await waitForConnection(
+          () => !!panel(el)?.querySelector('[role=alert]')
+        );
+        expect(self.callCount).to.equal(2);
+        expect(panel(el)?.querySelector('[data-server]')).to.be.null;
+        expect(card(el)?.textContent).to.contain('Status unavailable');
+        expect(card(el)?.querySelector('sl-button')).to.be.null;
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('honors an outstanding directory refusal after the self read settles', async () => {
+      const first = sinon.promise<Response>();
+      const poll = sinon.promise<Response>();
+      self.onFirstCall().returns(first);
+      inventory.onSecondCall().returns(poll);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitForConnection(() => self.calledOnce);
+        await clock.tickAsync(30000);
+        expect(inventory.callCount).to.equal(2);
+        first.resolve(Response.json([expired]));
+        await personalRow(el);
+        poll.resolve(new Response(null, { status: 403 }));
+        await waitForConnection(() => !panel(el));
+        expect(!!card(el)).to.be.false;
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('discards an initial personal read after a viewer change', async () => {
+      const held = sinon.promise<Response>();
+      self.onFirstCall().returns(held);
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => self.calledOnce);
+      localStorage.setItem('accessToken', 'other-viewer');
+      held.resolve(
+        Response.json([
+          {
+            ...expired,
+            state: 'connected',
+            provider_identity: 'Private label',
+          },
+        ])
+      );
+      await nextFrame();
+      expect(panel(el)?.querySelector('[data-server]')).not.to.exist;
+      expect(card(el)?.textContent).not.to.contain('Connected');
+    });
+
+    it('updates only the matching member status and clears its old reason', async () => {
+      inventory.callsFake(async () =>
+        Response.json([
+          {
+            ...service,
+            member_connection_state: 'reconnect_required',
+            member_sign_in_error: 'expired',
+          },
+          { ...service, id: 'other', member_connection_state: null },
+        ])
+      );
+      self.callsFake(async () =>
+        Response.json([
+          {
+            ...expired,
+            state: 'connected',
+            provider_identity: 'Private label',
+          },
+          { ...expired, server_id: 'other' },
+        ])
+      );
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=failed'
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => panel(el)?.textContent?.includes('Private label'));
+      expect(card(el)?.textContent).to.contain('Connected');
+      expect(card(el)?.textContent).not.to.contain('Private label');
+      expect(el['mcpServers'][0].member_sign_in_error).to.be.null;
+      expect(el['mcpServers'][1].member_connection_state).to.be.null;
+      expect(panel(el)?.querySelector('[data-server="other"]')).to.be.null;
+    });
+
+    for (const late of ['success', 'refusal']) {
+      it(`ignores a delayed self ${late} after replacing the grant`, async () => {
+        const held = sinon.promise<Response>();
+        self.onFirstCall().returns(held);
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() => self.calledOnce);
+        inventory.callsFake(async () =>
+          Response.json([{ ...service, grant_revision: 'second' }])
+        );
+        await el['loadData']();
+        await waitUntil(() =>
+          panel(el)?.textContent?.includes('Request expired')
+        );
+        held.resolve(
+          late === 'refusal'
+            ? new Response(null, { status: 403 })
+            : Response.json([
+                { ...expired, state: 'connected', grant_revision: 'first' },
+              ])
+        );
+        await nextFrame();
+        expect(panel(el)?.textContent).to.contain('Request expired');
+        expect(card(el)?.textContent).to.contain('Request expired');
+        expect(self.callCount).to.equal(2);
+      });
+    }
+
+    it('rejects unrelated services and a different grant on the same server', async () => {
+      self.callsFake(async () =>
+        Response.json([
+          { ...expired, server_id: 'other' },
+          { ...expired, grant_revision: 'second' },
+        ])
+      );
+      history.replaceState({}, '', '/console/tools?connect=calendar');
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(
+        () => self.calledOnce && !!panel(el)?.textContent?.trim()
+      );
+      expect(panel(el)?.querySelector('[data-server]')).to.be.null;
+      expect(card(el)?.textContent).not.to.contain('Request expired');
+    });
+
+    for (const outcome of ['failed', 'connected']) {
+      it(`consumes a full-page ${outcome} result without losing the destination`, async () => {
+        history.replaceState(
+          { visit: 1 },
+          '',
+          '/console/tools?connect=calendar&result=' +
+            outcome +
+            '&keep=yes&keep=two#section'
+        );
+        const length = history.length;
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await waitUntil(() =>
+          panel(el)?.textContent?.includes('Request expired')
+        );
+        const params = new URLSearchParams(location.search);
+        expect(params.has('result')).to.be.false;
+        expect(params.get('connect')).to.equal('calendar');
+        expect(params.getAll('keep')).to.deep.equal(['yes', 'two']);
+        expect(location.hash).to.equal('#section');
+        expect(history.state).to.deep.equal({ visit: 1 });
+        expect(history.length).to.equal(length);
+      });
+    }
+
+    it('resumes saved personal setup before consuming its result', async () => {
+      sessionStorage.setItem('preloop.tools.mcpSetup', 'personal:calendar');
+      history.replaceState(
+        {},
+        '',
+        '/console/tools?connect=calendar&result=failed'
+      );
+      const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      const params = new URLSearchParams(location.search);
+      expect(params.get('setup_service')).to.equal('calendar');
+      expect(params.get('connect')).to.equal('calendar');
+      expect(params.has('result')).to.be.false;
+      expect(sessionStorage.getItem('preloop.tools.mcpSetup')).to.be.null;
+      expect(panel(el)).to.be.undefined;
+    });
+
+    it('leaves unrelated and ambiguous outcomes alone', async () => {
+      for (const query of [
+        'result=failed',
+        'connect=calendar&result=unknown',
+        'connect=calendar&result=connected&result=failed',
+        'connect=calendar&result=failed&assign=other',
+      ]) {
+        history.replaceState({}, '', '/console/tools?' + query);
+        const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        await personalRow(el);
+        expect(
+          new URLSearchParams(location.search).getAll('result')
+        ).to.deep.equal(new URLSearchParams(query).getAll('result'));
+        el.remove();
+      }
+    });
+
+    it('leaves the personal result visible to an opener', async () => {
+      const opener = sinon.stub(window, 'opener').value({});
+      try {
+        history.replaceState(
+          {},
+          '',
+          '/console/tools?connect=calendar&result=failed'
+        );
+        await fixture<ToolsView>(html`<tools-view></tools-view>`);
+        expect(new URLSearchParams(location.search).get('result')).to.equal(
+          'failed'
+        );
+      } finally {
+        opener.restore();
+      }
+    });
+  });
+
   it('updates the directory and Your connections when an open sign-in expires', async () => {
     const server = {
       id: 'calendar',
@@ -475,20 +821,23 @@ describe('ToolsView (approvals + conditions)', () => {
     });
     try {
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-      await clock.tickAsync(100);
       const root = el.shadowRoot!;
       const summary = () =>
         root
           .querySelector('tools-editor-component')
           ?.shadowRoot?.querySelector('upstream-connections')?.shadowRoot;
+      const panel = () =>
+        root.querySelector('upstream-connections')?.shadowRoot;
+      await waitForConnection(() => !!panel()?.querySelector('[data-server]'));
       expect(summary()?.textContent).to.contain('Sign-in in progress');
+      expect(panel()?.textContent).to.contain('Sign-in in progress');
       server.member_connection_state = 'reconnect_required';
       server.member_sign_in_error = 'expired';
-      await clock.tickAsync(30100);
-      for (const row of [
-        summary(),
-        root.querySelector('upstream-connections')?.shadowRoot,
-      ]) {
+      await clock.tickAsync(30000);
+      await waitForConnection(
+        () => !!panel()?.textContent?.includes('Request expired')
+      );
+      for (const row of [summary(), panel()]) {
         expect(row?.textContent).to.contain('Request expired');
         expect(row?.textContent).to.contain('Retry');
       }
@@ -512,7 +861,13 @@ describe('ToolsView (approvals + conditions)', () => {
     localStorage.removeItem('preloop.tools.tab');
   });
 
-  for (const result of ['null', 'removed', 'refused', 'signed out']) {
+  for (const result of [
+    'null',
+    'removed',
+    'replaced',
+    'refused',
+    'signed out',
+  ]) {
     it(`drops an obsolete sign-in after the refresh is ${result}`, async () => {
       const row = {
         id: 'calendar',
@@ -532,7 +887,9 @@ describe('ToolsView (approvals + conditions)', () => {
             : Response.json(
                 result === 'removed'
                   ? []
-                  : [{ ...row, member_connection_state: null }]
+                  : result === 'replaced'
+                    ? [{ ...row, grant_revision: 'replacement' }]
+                    : [{ ...row, member_connection_state: null }]
               )
         );
       const clock = sinon.useFakeTimers({
@@ -540,17 +897,19 @@ describe('ToolsView (approvals + conditions)', () => {
       });
       try {
         const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
-        await clock.tickAsync(100);
-        expect((el as any).mcpServers[0].member_connection_state).to.equal(
+        await waitForConnection(() => !!el['mcpServers'].length);
+        expect(el['mcpServers'][0].member_connection_state).to.equal(
           'connecting'
         );
         if (result === 'signed out') {
           localStorage.removeItem('accessToken');
           window.dispatchEvent(new Event('auth-change'));
         }
-        await clock.tickAsync(30100);
-        expect((el as any).mcpServers[0]?.member_connection_state ?? null).to.be
-          .null;
+        await clock.tickAsync(30000);
+        await waitForConnection(
+          () => el['mcpServers'][0]?.member_connection_state == null
+        );
+        expect(el['mcpServers'][0]?.member_connection_state ?? null).to.be.null;
         await clock.tickAsync(60000);
         expect(servers.callCount).to.equal(result === 'signed out' ? 1 : 2);
       } finally {
