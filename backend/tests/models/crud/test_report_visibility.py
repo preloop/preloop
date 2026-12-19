@@ -1146,3 +1146,38 @@ def test_cached_breakdown_tracks_resource_visibility(
     assert after.estimated_cost == before.estimated_cost == 1.25
     assert not after.usage_by_session
     assert str(run.flow_id) not in after.model_dump_json()
+
+
+def test_search_lookahead_limits_history_to_ordered_candidates(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Hidden hits can exhaust a probe without filling the visible page."""
+    search = crud.crud_gateway_usage_search_document.search_account_documents
+    account_id = str(history["account"].id)
+    statements: list[str] = []
+
+    def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        page = search(db_session, account_id=account_id, include_total=False, limit=1)
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert page["has_more"] and page["total"] is None
+    assert [row["api_usage_id"] for row in page["items"]] == [str(history["first"].id)]
+    assert "gateway_candidates" in statements[0].split("LIMIT")[0]
+    last = search(
+        db_session, account_id=account_id, include_total=False, limit=1, offset=1
+    )
+    assert not last["has_more"]
+    assert [row["api_usage_id"] for row in last["items"]] == [str(history["second"].id)]
+    denied = search(
+        db_session,
+        account_id=account_id,
+        include_total=False,
+        limit=1,
+        session_scope=ModelSessionScope(allowed=False),
+    )
+    assert denied["items"] == [] and not denied["has_more"]
