@@ -305,6 +305,8 @@ export class ConsoleRunsPage extends LitElement {
   private readonly menu = new MenuState(this);
   private groups?: CursorChain<RunGroup>;
   private members?: CursorChain<RunRow>;
+  private renderedRows?: RunRow[];
+  private pendingDisclosure?: HTMLElement;
   private lifetime = new AbortController();
   private cleanup: Array<() => void> = [];
   private searchTimer?: number;
@@ -371,6 +373,14 @@ export class ConsoleRunsPage extends LitElement {
   }
   @state() private paneWidth = innerWidth;
 
+  private readonly cancelDisclosureFocus = (): void => {
+    if (!this.pendingDisclosure) return;
+    this.pendingDisclosure = undefined;
+    const doc = this.ownerDocument;
+    doc.removeEventListener('focusin', this.cancelDisclosureFocus, true);
+    doc.removeEventListener('pointerdown', this.cancelDisclosureFocus, true);
+  };
+
   private readonly measure = (): void => {
     if (this.frame || !this.isConnected || this.lifetime.signal.aborted) return;
     this.frame = requestAnimationFrame(() => {
@@ -396,21 +406,72 @@ export class ConsoleRunsPage extends LitElement {
         this.compact ? 104 : 66
       );
       if (groups || members) this.requestUpdate();
+      else if (this.pendingDisclosure) {
+        // Focusing before the new rows have settled makes the disclosure
+        // the scroll anchor while the window is still changing height.
+        const target = this.pendingDisclosure;
+        this.cancelDisclosureFocus();
+        if (
+          this.allowed &&
+          this.shadowRoot?.contains(target) &&
+          this.ownerDocument.hasFocus() &&
+          this.ownerDocument.activeElement === this.ownerDocument.body
+        )
+          target.focus({ preventScroll: true });
+      }
     });
   };
 
   protected override update(changed: PropertyValues): void {
+    const doc = this.ownerDocument;
     const focused = this.shadowRoot?.activeElement;
+    const row = focused?.matches(
+      'button.detail-toggle, details.run-details > summary'
+    )
+      ? focused.closest<HTMLElement>('.run-rows > [data-window]')
+      : null;
+    const member = row?.dataset.window;
     super.update(changed);
+
     // Lit can reinsert a pinned tbody when the window moves past it.
-    // Restore only the same surviving control if the move dropped focus.
     if (
       focused instanceof HTMLElement &&
-      this.ownerDocument.activeElement === this.ownerDocument.body &&
+      doc.activeElement === doc.body &&
       this.shadowRoot?.contains(focused) &&
       focused.closest('table.run-rows > tbody[data-window]')
     )
       focused.focus({ preventScroll: true });
+
+    // Only the opposite layout's disclosure in the same results can
+    // inherit focus. A remembered Back anchor may no longer be active.
+    const sameResults =
+      this.renderedRows === this.members?.rows &&
+      !changed.has('session') &&
+      !changed.has('state');
+    this.renderedRows = this.members?.rows;
+    if (
+      !sameResults ||
+      doc.activeElement !== doc.body ||
+      !this.isConnected ||
+      this.departing ||
+      this.restoring
+    ) {
+      this.cancelDisclosureFocus();
+      return;
+    }
+    if (!member || !focused || focused.isConnected) return;
+    const counterpart =
+      focused.localName === 'summary'
+        ? 'button.detail-toggle'
+        : 'details.run-details > summary';
+    const target = this.renderRoot.querySelector<HTMLElement>(
+      `.run-rows > [data-window="${CSS.escape(member)}"] ${counterpart}`
+    );
+    if (!target) return;
+    this.pendingDisclosure = target;
+    // A reader can move elsewhere and blur again before measurement.
+    doc.addEventListener('focusin', this.cancelDisclosureFocus, true);
+    doc.addEventListener('pointerdown', this.cancelDisclosureFocus, true);
   }
 
   protected updated(): void {
@@ -609,6 +670,7 @@ export class ConsoleRunsPage extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.cancelDisclosureFocus();
     if (this.allowed && !this.cache.disposed) {
       const entries = visits.get(this.cache) ?? new Map<string, Visit>();
       entries.set(this.visit, {
