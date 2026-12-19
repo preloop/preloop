@@ -5,7 +5,7 @@ import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
 import {
   classicInboxTarget,
-  consoleSwitchState,
+  isClassicConsoleKnown,
   isNewConsole,
   isNewHomePage,
 } from './utils/console-preferences';
@@ -535,15 +535,15 @@ function redirectAliases(): Route[] {
       // Redirect at once only when the person's choice is known to be the
       // old frame. On a cold load the case waits for the choice itself.
       action: (context: RouterLocation, commands: RouterCommands) =>
-        isNewConsole() || consoleSwitchState() === 'hidden'
-          ? undefined
-          : commands.redirect(
+        isClassicConsoleKnown()
+          ? commands.redirect(
               legacySessionReader(
                 String(context.params.sessionId),
                 context.search,
                 context.hash
               )
-            ),
+            )
+          : undefined,
     },
   ];
 }
