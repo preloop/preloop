@@ -1,5 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { invalidateUserProfileCache } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { MCPSetupDialog, mcpSetupCommand } from './mcp-setup-dialog';
 import './mcp-setup-dialog';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
@@ -48,6 +52,189 @@ describe('Connect an agent', () => {
     el.open = false;
     await el.updateComplete;
     expect(root.querySelector('preloop-deploy-wizard')).to.be.null;
+  });
+
+  describe('Custom agent endpoint preview', () => {
+    const permissions = ['manage_own_agents', 'manage_account'];
+
+    function publishReader(grants: string[]): void {
+      setConsoleSession({
+        enabled: true,
+        permissions: grants,
+        cache: new ConsoleReadCache({
+          person: 'member',
+          effectivePerson: 'member',
+          account: 'account',
+          scope: 'account',
+          accessRevision: grants.join(','),
+        }),
+      });
+    }
+
+    beforeEach(() => {
+      publishReader(permissions);
+      invalidateUserProfileCache();
+      sinon.stub(window, 'fetch').callsFake(async (url, init) => {
+        if ((init?.method ?? 'GET') !== 'GET')
+          throw new Error('Unexpected write');
+        if (String(url).endsWith('/auth/users/me'))
+          return Response.json({
+            id: 'member',
+            account_id: 'account',
+            permissions,
+          });
+        if (String(url).endsWith('/tool-sets/callers'))
+          return Response.json([
+            { id: 'other', kind: 'users', name: 'Other member' },
+          ]);
+        if (String(url).endsWith('/tool-sets'))
+          return Response.json([
+            {
+              id: 'active',
+              name: 'Documents',
+              slug: 'docs',
+              enabled: true,
+              include_builtins: true,
+              members: [],
+            },
+          ]);
+        if (String(url).endsWith('/tools/summary'))
+          return Response.json([{ source: 'builtin', name: 'list_documents' }]);
+        return Response.json([]);
+      });
+    });
+
+    afterEach(() => {
+      setConsoleSession(null);
+      invalidateUserProfileCache();
+    });
+
+    function select(root: ShadowRoot, label: string, value: string): void {
+      const field = root.querySelector<HTMLSelectElement>(
+        `sl-select[label="${label}"]`
+      )!;
+      field.value = value;
+      field.dispatchEvent(new Event('sl-change'));
+    }
+
+    async function openCustom(discovery: boolean): Promise<{
+      dialog: MCPSetupDialog;
+      wizard: HTMLElementTagNameMap['preloop-deploy-wizard'];
+    }> {
+      const dialog = await fixture<MCPSetupDialog>(
+        html`<mcp-setup-dialog
+          open
+          .initialDiscovery=${discovery}
+        ></mcp-setup-dialog>`
+      );
+      select(dialog.shadowRoot!, 'Agent', 'custom');
+      await dialog.updateComplete;
+      const wizard = dialog.shadowRoot!.querySelector('preloop-deploy-wizard')!;
+      await waitUntil(
+        () => !!wizard.shadowRoot?.querySelector('sl-option[value="active"]')
+      );
+      return { dialog, wizard };
+    }
+
+    it('requires a fresh discovery choice for each scope and keeps it on inline cancel', async () => {
+      const { wizard } = await openCustom(true);
+      const root = wizard.shadowRoot!;
+      const toggle = () =>
+        root.querySelector<HTMLInputElement>('.notice sl-switch')!;
+      const preview = (path: string, enabled: boolean): void => {
+        expect(root.querySelector('.notice code')?.textContent).to.equal(
+          location.origin + '/mcp/v1' + path + (enabled ? '/discovery' : '')
+        );
+        expect(toggle()).to.have.property('checked', enabled);
+      };
+      preview('', true);
+      select(root, 'Tool set', 'active');
+      await waitUntil(
+        () =>
+          !root.querySelector<HTMLButtonElement>('[data-create-set]')!.disabled
+      );
+      await wizard.updateComplete;
+      preview('/sets/docs', false);
+      toggle().focus();
+      await sendKeys({ press: 'Space' });
+      await wizard.updateComplete;
+      preview('/sets/docs', true);
+      root.querySelector<HTMLElement>('[data-create-set]')!.click();
+      await waitUntil(
+        () =>
+          !!root
+            .querySelector('tool-sets-panel')
+            ?.shadowRoot?.querySelector('footer')
+      );
+      const panel = root.querySelector('tool-sets-panel')!;
+      panel
+        .shadowRoot!.querySelector<HTMLElement>(
+          'footer sl-button:not([type="submit"])'
+        )!
+        .click();
+      await wizard.updateComplete;
+      expect(root.querySelector('tool-sets-panel')).to.be.null;
+      preview('/sets/docs', true);
+      select(root, 'Tool set', 'account');
+      await wizard.updateComplete;
+      preview('', false);
+    });
+
+    it('returns keyboard focus to Agent without changing the original discovery choice', async () => {
+      const { dialog, wizard } = await openCustom(false);
+      const root = wizard.shadowRoot!;
+      root.querySelector<HTMLElement>('.notice sl-switch')!.click();
+      await wizard.updateComplete;
+      expect(root.textContent).to.contain('/mcp/v1/discovery');
+      root.querySelector<HTMLElement>('.wizard-back')!.focus();
+      await sendKeys({ press: 'Enter' });
+      const client = dialog.shadowRoot!;
+      await waitUntil(
+        () => client.activeElement?.getAttribute('label') === 'Agent'
+      );
+      expect(client.activeElement).to.have.property('value', 'claude-code');
+      expect(client.querySelector('sl-switch')).to.have.property(
+        'checked',
+        false
+      );
+      expect(client.textContent).not.to.include('/discovery');
+    });
+
+    it('resets discovery on owner and usage changes', async () => {
+      const { wizard } = await openCustom(true);
+      const root = wizard.shadowRoot!;
+      const toggle = () =>
+        root.querySelector<HTMLInputElement>('.notice sl-switch');
+      select(root, 'Owner', 'other');
+      await wizard.updateComplete;
+      expect(toggle()).to.have.property('checked', false);
+      toggle()!.click();
+      await wizard.updateComplete;
+      expect(toggle()).to.have.property('checked', true);
+      select(root, 'What will this agent use?', 'models');
+      await wizard.updateComplete;
+      expect(toggle()).to.be.null;
+      select(root, 'What will this agent use?', 'both');
+      await wizard.updateComplete;
+      expect(toggle()).to.have.property('checked', false);
+    });
+
+    it('withdraws discovery when the same reader loses permission', async () => {
+      const { dialog, wizard } = await openCustom(false);
+      const root = wizard.shadowRoot!;
+      const toggle = root.querySelector<HTMLElement>('.notice sl-switch')!;
+      expect(toggle).to.have.property('checked', false);
+      toggle.click();
+      await wizard.updateComplete;
+      expect(root.textContent).to.contain('/mcp/v1/discovery');
+      publishReader(['manage_account']);
+      await dialog.updateComplete;
+      expect(dialog.isConnected).to.be.true;
+      expect(dialog.shadowRoot!.querySelector('[role="alert"]')).to.exist;
+      expect(
+        dialog.shadowRoot!.querySelector('preloop-deploy-wizard, sl-switch')
+      ).to.be.null;
+    });
   });
 
   it('uses the selected client and instance for direct MCP setup', () => {
