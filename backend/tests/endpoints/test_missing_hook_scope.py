@@ -1,4 +1,4 @@
-"""Offline registration consent tests. No database or provider connections."""
+"""Offline registration consent tests with read-only, in-memory role data."""
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -8,14 +8,18 @@ from uuid import UUID
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, create_engine, event, literal, select, union_all
+from sqlalchemy.orm import ORMExecuteState, Session
+from sqlalchemy.sql.selectable import CTE
 
 from preloop.api.endpoints import trackers
 from preloop.models import models
 
 
 @pytest.fixture
-def batch(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+def batch(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> SimpleNamespace:
     """Model the authorized CRUD projection and a provider with pending replies."""
     user = models.User(id=UUID(int=1), account_id=UUID(int=2), is_active=True)
     tracker = models.Tracker(
@@ -27,7 +31,60 @@ def batch(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         auth_type="token",
         last_updated=datetime(2026, 1, 1),
     )
-    db = Session()
+    db = Session(create_engine("sqlite://"))
+    request.addfinalizer(db.close)
+
+    def relation(model: type[models.Base], *records: dict[str, object]) -> CTE:
+        """Supply only input rows to the real CRUD queries, without stored tables."""
+        columns = model.__table__.columns
+        selects = [
+            select(*(literal(row.get(c.name)).label(c.name) for c in columns))
+            for row in records or ({},)
+        ]
+        data = union_all(*selects) if records else selects[0].where(False)
+        return data.cte(model.__tablename__)
+
+    # The other member and account also have tracker access. Their old
+    # consent must fail on identity, independently of the permission denial.
+    alternate = UUID(int=9)
+    members = {user.account_id: (user.id, alternate), alternate: (user.id,)}
+    role = UUID(int=5)
+    rights = {UUID(int=6): "view_trackers", UUID(int=7): "edit_trackers"}
+    permissions = relation(
+        models.Permission,
+        *({"id": key, "name": name, "is_active": True} for key, name in rights.items()),
+    )
+    links = relation(
+        models.RolePermission,
+        *({"id": key, "permission_id": key, "role_id": role} for key in rights),
+    )
+
+    @event.listens_for(db, "do_orm_execute")
+    def project(state: ORMExecuteState) -> None:
+        """Expose the current account's rows to the unchanged permission query."""
+        if not isinstance(state.statement, Select):
+            raise AssertionError("Only read-only fixture queries are supported")
+        account = user.account_id
+        local = {
+            "id": role,
+            "name": "tracker",
+            "is_system_role": False,
+            "account_id": account,
+        }
+        assignments = (
+            {"user_id": uid, "role_id": role} for uid in members.get(account, ())
+        )
+        state.statement = state.statement.add_cte(
+            relation(models.Account, {"id": account, "primary_user_id": None}),
+            relation(models.Role, local),
+            relation(models.UserRole, *assignments),
+            permissions,
+            links,
+            relation(models.Team),
+            relation(models.TeamRole),
+            relation(models.TeamMembership),
+        )
+
     rows = [
         trackers.MissingHookTarget(
             UUID(int=i),
