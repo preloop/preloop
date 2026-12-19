@@ -1035,7 +1035,10 @@ def price_gap_entries(
     """
     if not access.view_cost:
         return []
-    from preloop.services.price_gap_access import model_access
+    from preloop.services.price_gap_access import (
+        model_access,
+        price_overrides_available,
+    )
 
     # Name a model only when this person could open it on Models.
     seen = model_access(db, user)
@@ -1051,6 +1054,9 @@ def price_gap_entries(
         read = list(bounded(read, price_gap.GAP_LIMIT, coverage))
     gaps = price_gap.visible_gaps(
         db, account_id=user.account_id, user_id=user.id, gaps=read
+    )
+    overrides = any(gap.editable for gap in gaps) and price_overrides_available(
+        db, user
     )
     return [
         InboxEntry(
@@ -1075,7 +1081,7 @@ def price_gap_entries(
                 "providers": gap.providers,
                 "model_name": gap.model_name,
                 "current_alias": gap.current_alias,
-                "can_edit_model": gap.editable,
+                "can_edit_model": gap.editable and overrides,
                 # Past requests can carry a historical price only for the
                 # account's own model, named by id in every request, all
                 # sent through one named provider.

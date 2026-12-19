@@ -1,18 +1,22 @@
 """Unpriced-model gaps: diagnosis and per-person dismissal (issue #3273)."""
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import Mock
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import console_price_gaps
 from preloop.models import models
 from preloop.models.crud import console_inbox, crud_api_usage, crud_user, price_gap
-from preloop.services import price_gap_access
+from preloop.plugins import base
+from preloop.services import configuration_gating, price_gap_access
 from preloop.services.price_gap_access import ModelAccess, model_access
 
 EVERYTHING = console_inbox.InboxAccess(view_cost=True, manage_budgets=True)
@@ -832,9 +836,113 @@ def test_api_closed_gap_is_not_found(client: TestClient, db_session, test_user) 
     )
 
 
-def test_api_editor_follows_permission(
-    client: TestClient, db_session, test_user, monkeypatch
+def price_support(
+    monkeypatch: pytest.MonkeyPatch, eligible: UUID, flag: bool | None = True
+) -> list[str]:
+    """Simulate plugin flags and one eligible account, recording plan reads."""
+    flags = {} if flag is None else {"model_price_overrides": flag}
+    manager = base.PluginManager()
+    monkeypatch.setattr(manager, "get_enabled_features", lambda: {"features": flags})
+    monkeypatch.setattr(base, "_plugin_manager", manager)
+    reads: list[str] = []
+
+    def check(db: Session, account_id: str, capability: str) -> None:
+        if capability == "price_overrides":
+            reads.append(account_id)
+            if account_id != str(eligible):
+                raise HTTPException(402)
+
+    monkeypatch.setattr(configuration_gating, "_authorizer", check)
+    return reads
+
+
+@pytest.mark.parametrize(
+    "flag,eligible,missing,editor,reason",
+    [
+        (None, True, None, False, "overrides_unavailable"),
+        (False, True, None, False, "overrides_unavailable"),
+        (True, False, None, False, "overrides_unavailable"),
+        (True, True, None, True, None),
+        (True, True, "manage_budgets", True, "no_access"),
+        (True, True, "edit_ai_models", False, "no_access"),
+        (True, True, "view_ai_models", False, "no_model_record"),
+    ],
+)
+def test_price_editor_eligibility(
+    monkeypatch: pytest.MonkeyPatch,
+    flag: bool | None,
+    eligible: bool,
+    missing: str | None,
+    editor: bool,
+    reason: str | None,
 ) -> None:
+    """Both handoffs require an eligible account and a readable, editable row."""
+    from preloop.api.auth import permissions as auth
+    from preloop.utils import permissions
+
+    user = models.User(id=uuid4(), account_id=uuid4())
+    reads = price_support(monkeypatch, user.account_id if eligible else uuid4(), flag)
+    held = {"view_cost", "view_ai_models", "edit_ai_models", "manage_budgets"}
+    if missing:
+        held.remove(missing)
+    for module in (permissions, console_price_gaps):
+        monkeypatch.setattr(module, "members_have_full_access", lambda: flag is None)
+    for module in (auth, console_price_gaps):
+        monkeypatch.setattr(module, "get_user_permissions", lambda user, db: held)
+
+    own = models.AIModel(
+        id=uuid4(),
+        account_id=user.account_id,
+        name="Example",
+        meta_data={"gateway": {"model_alias": "current"}},
+    )
+    db = Mock(spec=Session)
+    db.query.return_value.filter.return_value = [own]
+    rows = [
+        price_gap.PriceGap(alias, 2, DAY, DAY, ["example"], [str(own.id)])
+        for alias in ("current", "previous")
+    ]
+    monkeypatch.setattr(price_gap, "read_gaps", lambda *a, **kw: deepcopy(rows))
+    monkeypatch.setattr(price_gap, "dismissals_for", lambda *a, **kw: {})
+    items = console_price_gaps.list_price_gaps(
+        db=db, user=user, alias=None, dismissed=None, include_dismissed=False
+    )["items"]
+    access = console_inbox.InboxAccess(
+        view_cost=True, manage_budgets="manage_budgets" in held
+    )
+    entries = console_inbox.price_gap_entries(db, user, access)
+    assert len(items) == len(entries) == 2
+    for item, entry in zip(items, entries, strict=True):
+        evidence = entry.evidence
+        assert (item["editor"]["available"], evidence["can_edit_model"]) == (
+            editor,
+            editor,
+        )
+        assert item["editor"]["ai_model_id"] == (str(own.id) if editor else None)
+        assert evidence["can_edit"] is access.manage_budgets
+        assert evidence["past_price_target"] is ("view_ai_models" in held)
+        assert (
+            item["ai_model_id"]
+            == evidence["ai_model_id"]
+            == (str(own.id) if "view_ai_models" in held else None)
+        )
+        assert item["requests"] == evidence["requests"] == 2
+        assert item["fingerprint"] == evidence["gap_fingerprint"]
+        assert item["dismissed"] is False
+    assert items[1]["historical"]["reason"] == reason
+    assert items[1]["historical"]["available"] is (reason is None)
+    # At most one plan read per batch, even for multiple eligible aliases.
+    assert len(reads) <= (2 if flag else 0)
+    assert all(account == str(user.account_id) for account in reads)
+
+
+def test_api_editor_follows_permission(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    price_support(monkeypatch, test_user.account_id)
     owned = model(db_session, test_user.account_id)
     unpriced(db_session, test_user, ai_model_id=owned.id)
     [item] = client.get(URL).json()["items"]
@@ -926,8 +1034,12 @@ def test_small_account_top_page_is_complete(
 
 
 def test_alias_read_answers_beyond_the_bound(
-    client: TestClient, db_session, test_user
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    price_support(monkeypatch, test_user.account_id)
     crowd(db_session, test_user)
     owned = model(db_session, test_user.account_id, alias=TAIL)
     unpriced(db_session, test_user, TAIL, ai_model_id=owned.id)
