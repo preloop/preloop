@@ -51,9 +51,13 @@ import {
 import type { AIModel, AIModelOverviewItem } from '../../../types';
 import {
   getConsoleSnapshotScope,
+  LEGACY_MODEL_USAGE_KEY,
+  MODEL_CATALOGUE_KEY,
+  MODEL_USAGE_KEY,
   readConsoleSnapshot,
   readMigratedSnapshot,
   removeConsoleSnapshot,
+  removeModelSnapshots,
   writeConsoleSnapshot,
   type ConsoleSnapshotScope,
 } from '../../../utils/console-snapshot';
@@ -123,10 +127,6 @@ import {
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
 import '../../../components/view-header';
-
-const MODEL_CATALOGUE_KEY = 'models:v1:catalogue';
-const LEGACY_MODEL_USAGE_KEY = 'models:v1:usage:30d';
-const MODEL_USAGE_KEY = 'models:v2:usage:30d';
 
 function modelCatalogueSnapshot(models: AIModel[]): AIModel[] {
   return models.slice(0, 50).map((model) => {
@@ -758,11 +758,7 @@ export class AIModelsView extends LitElement {
       this.priorFleetSpend = null;
       this.priorFleetSpendWindow = null;
       this.error = 'Could not load models. Access is unavailable.';
-      void scope.then((identity) => {
-        removeConsoleSnapshot(identity, MODEL_CATALOGUE_KEY);
-        removeConsoleSnapshot(identity, LEGACY_MODEL_USAGE_KEY);
-        removeConsoleSnapshot(identity, MODEL_USAGE_KEY);
-      });
+      void scope.then(removeModelSnapshots);
     };
     void scope.then((identity) => {
       if (!isCurrent() || accessDenied) return;
