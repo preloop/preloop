@@ -7,10 +7,19 @@ projecting its identity, even when another reference looks ordinary.
 
 from uuid import UUID
 
-from sqlalchemy import SQLColumnExpression, Uuid, and_, cast, func, or_, select
+from sqlalchemy import (
+    SQLColumnExpression,
+    Uuid,
+    and_,
+    cast,
+    func,
+    or_,
+    outerjoin,
+    select,
+)
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import aliased
-from sqlalchemy.sql import ColumnElement, Select
+from sqlalchemy.sql import ColumnElement, Join, Select
 
 from preloop.models import models
 from preloop.models.crud.agent_settings import execution_ids
@@ -84,24 +93,69 @@ def _direct(
     )
 
 
+def _has_reference(usage: type[models.ApiUsage]) -> ColumnElement[bool]:
+    """Skip only tuples on which all four terms of _direct are tautologies."""
+    return or_(
+        usage.api_key_id.is_not(None),
+        usage.flow_id.is_not(None),
+        usage.flow_execution_id.is_not(None),
+        usage.runtime_principal_type == "flow_execution",
+    )
+
+
+def _refused_sessions(
+    account_id: UUID | str, eligible: Select[tuple[UUID]]
+) -> Select[tuple[UUID | None]]:
+    """Find one veto per eligible node, including receipts from outside the report."""
+    usage = models.ApiUsage
+    # Keep every input to _direct together. Repeated links have the same
+    # verdict in this statement, even when their charges differ.
+    links = (
+        select(
+            usage.runtime_session_id,
+            usage.api_key_id,
+            usage.flow_id,
+            usage.flow_execution_id,
+            usage.runtime_principal_type,
+            usage.runtime_principal_id,
+        )
+        .where(
+            usage.account_id == account_id,
+            usage.runtime_session_id.in_(eligible),
+            _has_reference(usage),
+        )
+        .distinct()
+        .correlate(None)
+        .subquery()
+    )
+    history = aliased(usage, links)
+    return (
+        select(history.runtime_session_id)
+        .where(~_direct(account_id, history))
+        .distinct()
+        .correlate(None)
+    )
+
+
 def ordinary_sessions(
     account_id: UUID | str,
     candidates: Select[tuple[UUID | None]],
     *,
     per_request: bool = False,
     scope_history: bool = False,
+    report: bool = False,
 ) -> Select[tuple[UUID]]:
     """Resolve only candidate aliases and ancestors, including older evidence.
 
     UNION deduplicates common paths and terminates cycles. A binding must agree
     with both its thread and run. A missing or foreign ancestor fails closed.
     For a bounded selection, check each distinct node once and apply the
-    result to every origin that reaches it.
+    result to every origin that reaches it. Reports join all-age refusals
+    to the ancestry pairs before grouping by origin.
     """
     session, binding = models.RuntimeSession, models.SessionBinding
     thread, run, flow = models.FlowConversation, models.FlowExecution, models.Flow
     activity = models.RuntimeSessionActivity
-    history = aliased(models.ApiUsage)
     ids = candidates.subquery()
     origin = ids.c[0]
     tree = (
@@ -109,7 +163,7 @@ def ordinary_sessions(
         .distinct()
         .cte(recursive=True)
     )
-    tree = tree.union(
+    step = (
         select(
             tree.c.origin,
             func.unnest(array([session.parent_session_id, session.root_session_id])),
@@ -117,6 +171,15 @@ def ordinary_sessions(
         .join(session, session.id == tree.c.id)
         .where(session.account_id == account_id)
     )
+    if report:
+        # A leaf can only emit a NULL pair, discarded before grouping.
+        step = step.where(
+            or_(
+                session.parent_session_id.is_not(None),
+                session.root_session_id.is_not(None),
+            )
+        )
+    tree = tree.union(step)
     bound = (
         select(thread.id)
         .join(run, run.flow_id == thread.flow_id)
@@ -134,21 +197,9 @@ def ordinary_sessions(
     from .flow_visibility import ordinary_session_id
 
     ancestor_ids = None
-    if scope_history:
+    if scope_history or report:
         nodes = select(tree.c.id).where(tree.c.id.is_not(None)).distinct().cte()
         ancestor_ids = select(nodes.c.id)
-    conflict = (
-        select(history.id)
-        .where(
-            history.account_id == account_id,
-            history.runtime_session_id == session.id,
-            ~_direct(account_id, history),
-        )
-        .correlate(session)
-    )
-    if per_request or scope_history:
-        # Keep this a lookup by session, not a hash of the account's history.
-        conflict = conflict.offset(0)
     ordinary = and_(
         session.id.is_not(None),
         ordinary_session_id(session.id, account_id, ancestor_ids=ancestor_ids),
@@ -175,14 +226,6 @@ def ordinary_sessions(
         )
         .correlate(session)
         .exists(),
-        ~select(history.id)
-        .where(
-            history.account_id == account_id,
-            history.runtime_session_id == session.id,
-            ~_direct(account_id, history),
-        )
-        .correlate(session)
-        .exists(),
     )
     origins = (
         select(tree.c.origin)
@@ -190,16 +233,107 @@ def ordinary_sessions(
         .group_by(tree.c.origin)
         .correlate(None)
     )
-    if scope_history:
+    if not report:
+        history = aliased(models.ApiUsage)
+        conflict = (
+            select(history.id)
+            .where(
+                history.account_id == account_id,
+                history.runtime_session_id == session.id,
+                ~_direct(account_id, history),
+            )
+            .correlate(session)
+        )
+        if per_request or scope_history:
+            # Keep ordered and explicit probes scoped to one session.
+            conflict = conflict.offset(0)
+        ordinary = and_(ordinary, ~conflict.exists())
+    if scope_history or report:
         visible = (
             select(session.id)
             .where(session.account_id == account_id, ordinary)
             .correlate(None)
         )
-        return origins.having(func.bool_and(tree.c.id.in_(visible)))
+        if not report:
+            return origins.having(func.bool_and(tree.c.id.in_(visible)))
+
+        # Require positive evidence and no veto for each non-null node.
+        # Neither lookup depends on the number of paths reaching the node.
+        eligible = visible.cte()
+        refused = _refused_sessions(account_id, select(eligible.c.id)).subquery()
+        accepted = and_(
+            eligible.c.id.is_not(None), refused.c.runtime_session_id.is_(None)
+        )
+        return (
+            origins.outerjoin(eligible, eligible.c.id == tree.c.id)
+            .outerjoin(refused, refused.c.runtime_session_id == tree.c.id)
+            .having(func.bool_and(accepted))
+        )
     return origins.outerjoin(
         session, and_(session.id == tree.c.id, session.account_id == account_id)
     ).having(func.bool_and(ordinary))
+
+
+def report_sessions(
+    account_id: UUID | str, selection: ColumnElement[bool]
+) -> Select[tuple[UUID]]:
+    """Seed both ancestry paths from exactly the linked report population."""
+    usage = models.ApiUsage
+    candidates = select(usage.runtime_session_id).where(
+        usage.account_id == account_id, usage.runtime_session_id.is_not(None), selection
+    )
+    return ordinary_sessions(account_id, candidates, report=True)
+
+
+def report_usage(
+    account_id: UUID | str, selection: ColumnElement[bool]
+) -> tuple[Join, ColumnElement[bool]]:
+    """Return one row and a visibility flag per selected receipt.
+
+    Apply the same selection to the outer read. Every linked receipt is
+    already checked in its own session's history. Unlinked receipts can
+    only veto themselves. Both joins have unique keys.
+    """
+    usage = models.ApiUsage
+    refused = (
+        select(usage.id)
+        .where(
+            usage.account_id == account_id,
+            selection,
+            usage.runtime_session_id.is_(None),
+            _has_reference(usage),
+            ~_direct(account_id, usage),
+        )
+        .correlate(None)
+        .subquery()
+    )
+    sessions = report_sessions(account_id, selection).subquery()
+    receipts = outerjoin(usage, refused, refused.c.id == usage.id).outerjoin(
+        sessions, sessions.c.origin == usage.runtime_session_id
+    )
+    return receipts, and_(
+        refused.c.id.is_(None),
+        or_(usage.runtime_session_id.is_(None), sessions.c.origin.is_not(None)),
+    )
+
+
+def ordinary_interaction(account_id: UUID | str) -> ColumnElement[bool]:
+    """Apply the full visibility predicate to one candidate at a time.
+
+    An ordered interaction probe can stop at the lookahead row. Collecting
+    session ids from all usage before that probe defeats its index bounds.
+    """
+    usage = models.ApiUsage
+    candidate = select(usage.runtime_session_id).correlate(usage)
+    return and_(
+        _direct(account_id, usage),
+        or_(
+            usage.runtime_session_id.is_(None),
+            usage.runtime_session_id.in_(
+                ordinary_sessions(account_id, candidate, per_request=True)
+            ),
+        ),
+    )
 
 
 def ordinary_usage(

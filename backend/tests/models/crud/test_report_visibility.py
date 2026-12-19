@@ -2,12 +2,14 @@
 
 import csv
 import io
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
 import pytest
-from sqlalchemy import Select, select
+from sqlalchemy import Select, event, select
 from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
@@ -359,6 +361,217 @@ def test_customer_window_checks_keys_and_earlier_session_conflicts(
         str(history["first"].id),
     ]
     assert not page.has_more and page.total == 2
+
+
+@contextmanager
+def _report_reads(db: Session, expected: int = 1) -> Iterator[None]:
+    """Count every cursor execution, including any extra setup or lookup."""
+    statements: list[str] = []
+
+    def record(
+        conn: Any, cursor: Any, statement: str, params: Any, context: Any, many: bool
+    ) -> None:
+        statements.append(statement.split(None, 1)[0].upper())
+
+    connection = db.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        yield
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert len(statements) == expected
+    assert set(statements) <= {"SELECT", "WITH"}
+
+
+def test_complete_report_receipt_visibility(
+    db_session: Session,
+    create_account: Callable[..., models.Account],
+    create_user: Callable[..., models.User],
+) -> None:
+    """Filter charges by principal or member while checking all linked history."""
+    from preloop.models.crud.weekly_report_data import usage_snapshot
+
+    db = db_session
+    account = create_account()
+    member = create_user(account=account, hashed_password=None).id
+    other = create_user(account=account, hashed_password=None).id
+    foreign = create_account().id
+    account_id = account.id
+    flow = _run(db, account_id, "Example", 10).flow_id
+
+    def session(name: str, **edges: UUID) -> UUID:
+        """Create an inert node and keep its ID across fixture commits."""
+        return _session(
+            db,
+            account_id=account_id,
+            session_source_type="custom",
+            session_source_id=name,
+            started_at=START,
+            **edges,
+        ).id
+
+    clean = session("clean")
+    parent = session("parent")
+    root = session("root")
+    via_parent = session("left", parent_session_id=parent, root_session_id=clean)
+    via_root = session("right", parent_session_id=clean, root_session_id=root)
+    writer = session("writer", parent_session_id=clean, root_session_id=clean)
+    ordinary, marked = [
+        CRUDBase(models.ApiKey)
+        .create(
+            db,
+            obj_in=dict(
+                account_id=account_id,
+                name=name,
+                is_active=False,
+                context_data={"builtin_agent": protected},
+            ),
+        )
+        .id
+        for name, protected in (("Ordinary", False), ("Marked", True))
+    ]
+
+    # These older links differ only by key. The later veto lacks a principal ID.
+    for key in (ordinary, marked):
+        _usage(
+            db,
+            account_id,
+            120,
+            user_id=other,
+            runtime_session_id=parent,
+            api_key_id=key,
+            runtime_principal_id="outside",
+        )
+    _usage(
+        db,
+        account_id,
+        -60,
+        runtime_session_id=root,
+        runtime_principal_type="flow_execution",
+    )
+    # A conflict in another account cannot veto a shared reference here.
+    _usage(db, foreign, 2, runtime_session_id=clean, api_key_id=marked)
+
+    selected: dict[str, Any] = dict(
+        user_id=member,
+        flow_id=flow,
+        runtime_principal_type="custom",
+        runtime_principal_id="selected",
+        runtime_principal_name="Selected",
+    )
+
+    def charge(cost: float, **overrides: Any) -> models.ApiUsage:
+        """Store a distinct receipt even when the references repeat."""
+        return _usage(db, account_id, 1, estimated_cost=cost, **(selected | overrides))
+
+    charge(4, runtime_session_id=via_parent)
+    charge(8, runtime_session_id=via_root)
+    for _ in range(2):
+        charge(1, runtime_session_id=writer, cache_read_tokens=1)
+    charge(16, api_key_id=marked)
+    charge(0.5, api_key_id=ordinary)
+    charge(2, flow_id=None, runtime_session_id=clean)
+    charge(0.25, flow_id=None)
+    charge(7, user_id=other)
+    # This member's other principal must not supply the name for positive writes.
+    zero = charge(
+        5,
+        runtime_session_id=writer,
+        runtime_principal_id="second",
+        runtime_principal_name="Zero",
+    )
+    crud.crud_api_usage.update(db, db_obj=zero, obj_in={"cache_creation_tokens": 0})
+    charge(32, runtime_session_id=clean, meta_data={"purpose": "governance_review"})
+
+    usage = crud.crud_api_usage
+    window: dict[str, Any] = dict(
+        account_id=str(account_id),
+        start_date=START,
+        end_date=END,
+        limit=None,
+    )
+    with _report_reads(db):
+        flows = usage.get_gateway_usage_by_flow(
+            db, **window, runtime_principal_id="selected"
+        )
+    assert flows == [
+        dict(
+            flow_id=str(flow),
+            flow_name="Example",
+            request_count=4,
+            estimated_cost=9.5,
+            prompt_tokens=32,
+            completion_tokens=8,
+            total_tokens=40,
+            cache_read_tokens=2,
+            cache_write_tokens=8,
+            uncached_input_tokens=22,
+        ),
+        dict(
+            flow_id=None,
+            flow_name=None,
+            request_count=2,
+            estimated_cost=2.25,
+            prompt_tokens=16,
+            completion_tokens=4,
+            total_tokens=20,
+            cache_read_tokens=0,
+            cache_write_tokens=4,
+            uncached_input_tokens=12,
+        ),
+    ]
+
+    with _report_reads(db):
+        writers = usage.list_top_sessions_by_cache_write(
+            db, account_id=account_id, start=START, end=END
+        )
+    assert writers == [
+        dict(
+            runtime_session_id=str(writer),
+            runtime_principal_name="Selected",
+            cache_write_tokens=4,
+        ),
+        dict(
+            runtime_session_id=str(clean),
+            runtime_principal_name="Selected",
+            cache_write_tokens=2,
+        ),
+    ]
+
+    with _report_reads(db):
+        agents = usage.get_gateway_usage_by_agent(db, **window, user_id=str(member))
+    assert [(row["name"], row["request_count"]) for row in agents] == [
+        ("Selected", 5),
+        ("Zero", 1),
+        (None, 3),
+    ]
+    assert agents[-1] == dict(
+        identity="",
+        name=None,
+        agent_id=None,
+        request_count=3,
+        other_count=0,
+        total_count=9,
+    )
+
+    # One read each for the ledger, models, named flows and known agents.
+    with _report_reads(db, expected=4):
+        snapshot = usage_snapshot(
+            db, account_id=account_id, start=START, end=END, user_id=member
+        )
+    assert snapshot["request_count"] == 9
+    assert snapshot["total_gateway_cost_usd"] == 37.75
+    assert snapshot["agents"] == agents[:-1]
+    assert snapshot["flows"] == [
+        dict(
+            identity=str(flow),
+            name="Example",
+            flow_id=str(flow),
+            flow_name="Example",
+            request_count=4,
+            estimated_cost=7.5,
+        )
+    ]
 
 
 def test_cost_visibility_candidates_follow_filters(
