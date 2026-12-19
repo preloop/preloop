@@ -64,6 +64,7 @@ from preloop.utils.verification_selection import (
     VERIFICATION_PRODUCER,
     VERIFIER_VERSION,
 )
+from tests.permission_helpers import grant_permission
 
 os.environ["PRELOOP_DISABLE_TELEMETRY"] = "true"
 
@@ -1304,6 +1305,8 @@ class TestDispatchAndApprovals:
         )
         db_session.add(other)
         db_session.flush()
+        grant_permission(db_session, test_user, "decide_approvals")
+        grant_permission(db_session, other, "decide_approvals")
         workflow.approver_user_ids = [test_user.id, other.id]
         db_session.flush()
         from fastapi import HTTPException
