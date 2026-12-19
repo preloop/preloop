@@ -1,6 +1,7 @@
 """Console inventory, coverage and selection contract."""
 
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -18,6 +19,79 @@ from preloop.services.upstream_mcp_oauth import OAuthError
 
 ROOT = "/api/v1/mcp-servers"
 INVENTORY = ROOT + "/inventory"
+
+
+def test_shared_sign_in_owner_capability(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Only a currently authorized local owner gets the bounded retry hint."""
+    from preloop.models.crud import tool_inventory
+
+    other = crud_account.create(db_session, obj_in={})
+    connections = CRUDBase(models.UpstreamMCPOAuthConnection)
+    for name, account, owner, mode in [
+        ("A", test_user.account_id, test_user.id, "shared"),
+        ("B", test_user.account_id, None, "shared"),
+        ("C", test_user.account_id, test_user.id, "per_member"),
+        ("D", other.id, test_user.id, "shared"),
+    ]:
+        server = crud_mcp_server.create(
+            db_session,
+            obj_in=dict(
+                account_id=account,
+                owner_user_id=owner,
+                name=name,
+                url="https://example.com/mcp",
+                status="error",
+                last_error=(
+                    "Sign-in not completed. Dynamic registration (DCR) "
+                    "rejected the callback URL."
+                ),
+                auth_type="oauth",
+                connection_mode=mode,
+            ),
+        )
+        connections.create(
+            db_session,
+            obj_in=dict(
+                server_id=server.id,
+                account_id=account,
+                state="disconnected",
+                config_digest="synthetic",
+            ),
+        )
+
+    with (
+        patch.object(tool_inventory, "extra_visible_ids", return_value=[server.id]),
+        patch(
+            "preloop.utils.permissions.user_holds_permission", return_value=True
+        ) as grant,
+    ):
+        page = tool_inventory.inventory(db_session, test_user, limit=2)
+        rest = tool_inventory.inventory(
+            db_session, test_user, cursor=page["nextCursor"]
+        )
+        rows = page["items"] + rest["items"]
+        assert rows[0]["sign_in_issue"] == "callback"
+        assert [row["can_retry_own_sign_in"] for row in rows] == [
+            True,
+            False,
+            False,
+            False,
+        ]
+        assert all("owner_user_id" not in row and "_owned" not in row for row in rows)
+        grant.assert_called_once_with(db_session, test_user, "manage_own_mcp_servers")
+        peer = models.User(id=uuid4(), account_id=test_user.account_id)
+        detail = tool_inventory.inventory(db_session, peer, server_id=rows[0]["id"])
+        assert detail["items"][0]["can_retry_own_sign_in"] is False
+        grant.return_value = False
+        detail = tool_inventory.inventory(
+            db_session, test_user, server_id=rows[0]["id"]
+        )
+        assert detail["items"][0]["can_retry_own_sign_in"] is False
+        assert "can_retry_own_sign_in" not in tool_inventory.inventory(
+            db_session, test_user, count=True
+        )
 
 
 def test_discovery_sign_in_summary(

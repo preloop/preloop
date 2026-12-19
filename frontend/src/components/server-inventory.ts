@@ -53,6 +53,7 @@ import {
   Directory,
   filter,
   focusTitle,
+  hasOwnerSignInAccess,
   inventory,
   invalidateTools,
   request,
@@ -1081,7 +1082,19 @@ export class ServerInventory extends LitElement {
   private discoveryNotice(row: ServerSummary): unknown {
     const issue = signInIssue(row);
     if (!issue) return nothing;
-    const canRetry = this.canChange(row, 'edit_mcp_servers');
+    const pager = (this.source ?? this.list)?.pager;
+    const canRetry =
+      this.canChange(row, 'edit_mcp_servers') ||
+      (row.can_retry_own_sign_in === true &&
+        !!row.id &&
+        (!this.server || row.id === this.server) &&
+        row.connection_mode === 'shared' &&
+        !row.read_only &&
+        pager?.countConfirmed &&
+        !pager.loading &&
+        !pager.pageFailed &&
+        hasOwnerSignInAccess(this.session) &&
+        this.signInCurrent());
     return html`<div class="full links">
       <span>Discovery · ${issue}</span>
       ${

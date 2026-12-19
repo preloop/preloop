@@ -14,6 +14,7 @@ import { assignmentBlocker, type MemberAccess } from '../services/tool-sets';
 import type { ToolWithRules } from './tools-editor-component';
 import { pageTitle } from '../utils/page-title';
 import {
+  knownState,
   safeSetupError,
   signInFailure,
   setupFailureParams,
@@ -29,6 +30,7 @@ import type { McpConnectionSetup } from './mcp-connection-setup';
 import { type MCPServer } from './mcp-server-card';
 import {
   DirectoryError,
+  hasOwnerSignInAccess,
   invalidateTools,
   request,
   tabs,
@@ -146,6 +148,11 @@ export class ConnectionSetupPage extends LitElement {
             next.status !== row.status ||
             next.connection_mode !== row.connection_mode ||
             next.is_shared !== row.is_shared ||
+            next.read_only !== row.read_only ||
+            next.account_id !== row.account_id ||
+            next.owner_user_id !== row.owner_user_id ||
+            (row.connection_mode === 'shared' &&
+              next.connection_state !== row.connection_state) ||
             next.auth_type !== row.auth_type ||
             next.name !== row.name
           )
@@ -350,6 +357,34 @@ export class ConnectionSetupPage extends LitElement {
     go('/console/tools');
   };
 
+  private hasDiscoveryPermission(permission: string): boolean {
+    return (
+      !!this.user &&
+      this.can(permission) &&
+      hasPermission(this.user.permissions, permission)
+    );
+  }
+
+  private canSignInAsOwner(server: MCPServer, user: UserProfile): boolean {
+    const { account, effectivePerson, person } = this.session.cache.scope;
+    return (
+      server.connection_mode === 'shared' &&
+      server.auth_type === 'oauth' &&
+      (server.status === 'active' || server.status === 'error') &&
+      knownState(server.connection_state) &&
+      server.connection_state !== 'connected' &&
+      (server.connection_state !== 'connecting' || server.status === 'error') &&
+      server.account_id === account &&
+      server.owner_user_id === user.id &&
+      user.id === effectivePerson &&
+      (user.person_id || user.id) === person &&
+      user.account_id === account &&
+      typeof this.access?.can_manage === 'boolean' &&
+      hasOwnerSignInAccess(this.session, user) &&
+      this.signInCurrent()
+    );
+  }
+
   private canChangeDiscovery(id: string, permission: string): boolean {
     const server = this.servers.find((s) => s.id === id);
     return !!(
@@ -360,13 +395,14 @@ export class ConnectionSetupPage extends LitElement {
       !this.denied &&
       !this.failed &&
       this.user &&
-      this.can(permission) &&
-      hasPermission(this.user.permissions, permission) &&
       this.params.get('setup_service') === id &&
       server &&
       !server.is_shared &&
       !server.read_only &&
       server.status !== 'disabled' &&
+      (this.hasDiscoveryPermission(permission) ||
+        (permission === 'edit_mcp_servers' &&
+          this.canSignInAsOwner(server, this.user))) &&
       (server.connection_mode !== 'per_member' ||
         this.access?.can_manage === true)
     );
@@ -483,6 +519,14 @@ export class ConnectionSetupPage extends LitElement {
                   .servers=${this.servers}
                   .tools=${this.tools}
                   .serverId=${service?.id ?? ''}
+                  .discoveryActions=${{
+                    signIn: this.canChangeDiscovery(
+                      service?.id ?? '',
+                      'edit_mcp_servers'
+                    ),
+                    edit: this.hasDiscoveryPermission('edit_mcp_servers'),
+                    scan: this.hasDiscoveryPermission('manage_mcp_servers'),
+                  }}
                   .canRegister=${this.session.enabled && this.can('manage_own_agents')}
                   .memberAccess=${this.session.enabled ? this.access : undefined}
                   .inventoryReady=${this.ready}

@@ -134,6 +134,7 @@ def _routes(
             s.tool_prefix,
             s.auth_type,
             (s.account_id != user.account_id).label("shared"),
+            (s.owner_user_id == user.id).label("_owned"),
         )
         .outerjoin(
             discovery,
@@ -375,6 +376,8 @@ def inventory(
     columns["name"] = func.lower(rows.c.name).cast(String)
     result = page(db, rows, sort=sort, cursor=cursor, limit=limit, columns=columns)
     if not tools:
+        from preloop.utils.permissions import user_holds_permission
+
         # Project only the visible page. Counts and tool routes need no grants.
         states = upstream_connections.member_states(
             db,
@@ -387,7 +390,22 @@ def inventory(
                 and row["status"] != "disabled"
             ],
         )
+        # Check the grant once, only on pages with a recoverable owned server.
+        interactive = (
+            user.id is not None and getattr(user, "_auth_api_key", None) is None
+        )
+        manage_own: bool | None = None
         for row in result["items"]:
+            eligible = (
+                row.pop("_owned") is True
+                and interactive
+                and not row["shared"]
+                and row["connection_mode"] == "shared"
+                and row["sign_in_issue"] is not None
+            )
+            if eligible and manage_own is None:
+                manage_own = user_holds_permission(db, user, "manage_own_mcp_servers")
+            row["can_retry_own_sign_in"] = eligible and manage_own is True
             personal = states.get(row["id"])
             row["personal_state"] = personal.state if personal else None
             row["personal_sign_in_error"] = personal.sign_in_error if personal else None
