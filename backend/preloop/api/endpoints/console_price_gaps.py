@@ -23,9 +23,7 @@ from preloop.models.gateway_usage import (
     PRICE_GAP_ITEM_ID_MAX_LENGTH,
 )
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
-from preloop.plugins.base import get_plugin_manager
-from preloop.services.configuration_gating import configuration_capabilities
-from preloop.services.price_gap_access import model_access
+from preloop.services.price_gap_access import model_access, price_overrides_available
 from preloop.utils.permissions import members_have_full_access
 
 router = APIRouter()
@@ -52,19 +50,16 @@ def _rights(db: Session, user: models.User) -> dict[str, bool]:
     def can(action: str) -> bool:
         return (held is None or action in held) and authorize(context, action).allowed
 
-    features = get_plugin_manager().get_enabled_features()["features"]
-    overrides = features.get("model_price_overrides") is True and bool(
-        configuration_capabilities(db, str(user.account_id)).get("custom_model_prices")
-    )
     return {
         "view_cost": can("view_cost"),
         "edit_ai_models": can("edit_ai_models"),
         "manage_budgets": can("manage_budgets"),
-        "overrides": overrides,
+        "overrides": price_overrides_available(db, user),
     }
 
 
 def _project(gap: price_gap.PriceGap, rights: dict[str, bool]) -> dict[str, Any]:
+    editor_available = gap.editable and rights["overrides"]
     return {
         "id": gap.item_id,
         "model_alias": gap.alias,
@@ -82,8 +77,8 @@ def _project(gap: price_gap.PriceGap, rights: dict[str, bool]) -> dict[str, Any]
         "current_alias": gap.current_alias,
         "fingerprint": gap.fingerprint,
         "editor": {
-            "available": gap.editable,
-            "ai_model_id": gap.ai_model_id if gap.editable else None,
+            "available": editor_available,
+            "ai_model_id": gap.ai_model_id if editor_available else None,
         },
         "historical": price_gap.historical_pricing(
             gap,
