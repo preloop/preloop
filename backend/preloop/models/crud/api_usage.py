@@ -2612,26 +2612,28 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         scalar session resolution prevents even legacy duplicate associations
         from multiplying requests. No flow association creates an extra row.
         """
-        # Resolve attribution once per stored identity/session combination.
-        # Keep names in the grouping so the final max name is unchanged.
+        window = and_(
+            ApiUsage.account_id == account_id,
+            ApiUsage.user_id == user_id if user_id is not None else true(),
+            ApiUsage.action_type == literal_column("'model_gateway'"),
+            exclude_customer_overhead_condition(),
+            ApiUsage.timestamp >= start_date,
+            ApiUsage.timestamp < end_date,
+        )
+        receipts, visible = spend_visibility.report_usage(account_id, window)
+        # Keep hidden requests in the population, grouped separately.
         stored_identity = (
-            ordinary_usage(account_id).label("identifiable"),
-            ApiUsage.account_id,
             ApiUsage.runtime_session_id,
+            ApiUsage.account_id,
             ApiUsage.runtime_principal_type,
             ApiUsage.runtime_principal_id,
             ApiUsage.runtime_principal_name,
+            visible.label("identifiable"),
         )
         usage = (
             db.query(*stored_identity, func.count().label("request_count"))
-            .filter(
-                ApiUsage.account_id == account_id,
-                ApiUsage.user_id == user_id if user_id is not None else true(),
-                ApiUsage.action_type == literal_column("'model_gateway'"),
-                exclude_customer_overhead_condition(),
-                ApiUsage.timestamp >= start_date,
-                ApiUsage.timestamp < end_date,
-            )
+            .select_from(receipts)
+            .filter(window)
             .group_by(*stored_identity)
             .subquery()
         )
@@ -2937,42 +2939,45 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         returns the busiest flows and is appropriate for top-flow lists.
         """
 
-        base_query = (
-            db.query(
-                ApiUsage.flow_id,
-                Flow.name.label("flow_name"),
-                func.count(ApiUsage.id).label("request_count"),
-                func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label(
-                    "prompt_tokens"
-                ),
-                func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
-                    "completion_tokens"
-                ),
-                func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-                func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                    "estimated_cost"
-                ),
-                *cache_split_columns(),
-            )
-            .outerjoin(Flow, ApiUsage.flow_id == Flow.id)
-            .filter(
-                gateway_action_condition(),
-                ordinary_usage(account_id),
-                ApiUsage.account_id == account_id,
-                exclude_customer_overhead_condition(),
-            )
-        )
-        if start_date:
-            base_query = base_query.filter(ApiUsage.timestamp >= start_date)
-        if end_date:
-            base_query = base_query.filter(ApiUsage.timestamp < end_date)
-        if runtime_principal_id:
-            base_query = base_query.filter(
-                ApiUsage.runtime_principal_id == runtime_principal_id
-            )
+        from .spend_visibility import ordinary_usage as identifiable_usage
 
+        # Restrict candidate sessions to the same customer window. Their
+        # ancestors and conflicting evidence still use unrestricted history.
+        window = [
+            gateway_action_condition(),
+            ApiUsage.account_id == account_id,
+            exclude_customer_overhead_condition(),
+        ]
+        if start_date:
+            window.append(ApiUsage.timestamp >= start_date)
+        if end_date:
+            window.append(ApiUsage.timestamp < end_date)
+        if runtime_principal_id:
+            window.append(ApiUsage.runtime_principal_id == runtime_principal_id)
+
+        base_query = db.query(
+            ApiUsage.flow_id,
+            Flow.name.label("flow_name"),
+            func.count(ApiUsage.id).label("request_count"),
+            func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("prompt_tokens"),
+            func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
+                "completion_tokens"
+            ),
+            func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
+            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
+                "estimated_cost"
+            ),
+            *cache_split_columns(),
+        )
+        if limit is None:
+            receipts, visible = spend_visibility.report_usage(account_id, and_(*window))
+            base_query = base_query.select_from(receipts)
+        else:
+            visible = identifiable_usage(account_id, and_(*window), lookup_key=True)
         rows = (
-            base_query.group_by(ApiUsage.flow_id, Flow.name)
+            base_query.outerjoin(Flow, ApiUsage.flow_id == Flow.id)
+            .filter(*window, visible)
+            .group_by(ApiUsage.flow_id, Flow.name)
             .order_by(func.count(ApiUsage.id).desc())
             .limit(limit)
             .all()
@@ -5267,6 +5272,16 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             Dicts with ``runtime_session_id``, ``runtime_principal_name``,
             and ``cache_write_tokens``, highest write first.
         """
+        window = and_(
+            ApiUsage.action_type == "model_gateway",
+            ApiUsage.account_id == account_id,
+            ApiUsage.runtime_session_id.isnot(None),
+            ApiUsage.cache_creation_tokens > 0,
+            exclude_customer_overhead_condition(),
+            ApiUsage.timestamp >= start,
+            ApiUsage.timestamp < end,
+        )
+        sessions = spend_visibility.report_sessions(account_id, window).subquery()
         rows = (
             db.query(
                 ApiUsage.runtime_session_id,
@@ -5277,16 +5292,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     "cache_write_tokens"
                 ),
             )
-            .filter(
-                ApiUsage.action_type == "model_gateway",
-                ApiUsage.account_id == account_id,
-                ApiUsage.runtime_session_id.isnot(None),
-                ordinary_usage(account_id),
-                ApiUsage.cache_creation_tokens > 0,
-                exclude_customer_overhead_condition(),
-                ApiUsage.timestamp >= start,
-                ApiUsage.timestamp < end,
-            )
+            .join(sessions, sessions.c.origin == ApiUsage.runtime_session_id)
+            .filter(window)
             .group_by(ApiUsage.runtime_session_id)
             .order_by(func.sum(ApiUsage.cache_creation_tokens).desc())
             .limit(limit)
