@@ -731,6 +731,7 @@ def get_model_directory(
             end_date=until,
             ai_model_ids=ids,
             include_zero_priced_count=False,
+            require_complete_cost=True,
             limit=None,
         )
 
