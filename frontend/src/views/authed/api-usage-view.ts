@@ -18,6 +18,7 @@ import { parseUTCDate } from '../../utils/date';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { billingAttribution } from '../../utils/billing-attribution';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import type { TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -497,13 +498,71 @@ export class ApiUsageView extends LitElement {
         flex-direction: column;
       }
 
-      /* Token figures (in, out, cache hit and miss) need their own wide
-         track; in a 120px one they ran over the Cost column. */
-      .model-breakdown .breakdown-header,
-      .model-breakdown .breakdown-row {
-        grid-template-columns:
-          minmax(160px, 2fr) 80px minmax(220px, 1.4fr)
-          90px;
+      .model-breakdown {
+        container-type: inline-size;
+      }
+
+      .model-breakdown td.numeric {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .model-breakdown token-figures {
+        width: fit-content;
+        margin-inline-start: auto;
+      }
+
+      /* Keep the cost beside its model when the four columns no longer fit. */
+      @container (max-width: 36rem) {
+        .model-breakdown :is(table, thead, tbody) {
+          display: block;
+        }
+
+        .model-breakdown thead tr {
+          display: flex;
+          justify-content: space-between;
+        }
+
+        .model-breakdown th {
+          border: 0;
+        }
+
+        .model-breakdown .sort-button {
+          padding-inline: var(--sl-spacing-2x-small);
+          min-height: 44px;
+        }
+
+        .model-breakdown tr[data-row] {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: var(--sl-spacing-2x-small);
+          padding-block: var(--sl-spacing-small);
+        }
+
+        .model-breakdown td {
+          padding: 0;
+          border: 0;
+          overflow-wrap: anywhere;
+        }
+
+        .model-breakdown .model-name {
+          grid-row: 1 / 4;
+        }
+
+        .model-breakdown .model-cost {
+          grid-area: 1 / 2;
+        }
+
+        .model-breakdown td[data-label]::before {
+          content: attr(data-label) ' ';
+          color: var(--sl-color-neutral-600);
+          font-size: var(--sl-font-size-small);
+        }
+
+        .model-breakdown .model-name sl-button {
+          --sl-input-height-small: 44px;
+          margin-top: var(--sl-spacing-2x-small);
+        }
       }
 
       /* The flow card sits in the narrow column: tokens get the room of a
@@ -649,11 +708,6 @@ export class ApiUsageView extends LitElement {
       }
 
       @media (max-width: 720px) {
-        .model-breakdown .breakdown-row,
-        .model-breakdown .breakdown-header {
-          grid-template-columns: 1fr;
-        }
-
         .daily-row {
           grid-template-columns: 1fr;
         }
@@ -1564,8 +1618,8 @@ export class ApiUsageView extends LitElement {
     `;
   }
 
-  private renderModelBreakdown(models: GatewayUsageByModel[]) {
-    if (models.length === 0) {
+  private renderModelBreakdown(models?: GatewayUsageByModel[]) {
+    if (!models?.length) {
       return html`
         <div class="empty-state">
           <sl-icon name="cpu"></sl-icon>
@@ -1585,11 +1639,36 @@ export class ApiUsageView extends LitElement {
     ></data-table>`;
   }
 
+  private renderModelCost(model: GatewayUsageByModel): TemplateResult | string {
+    const amount = model.estimated_cost;
+    const unpriced = model.unpriced_request_count ?? 0;
+    if (model.request_count === 0) return 'No requests';
+
+    // The summary also returns zero for an empty sum. Only the separate
+    // zero count confirms a measured zero, even when some requests failed.
+    const measuredZero = (model.zero_priced_request_count ?? 0) > 0;
+    if (!Number.isFinite(amount) || (amount === 0 && !measuredZero)) {
+      return unpriced > 0 ? 'Unpriced' : 'Unknown';
+    }
+
+    return html`<span title=${formatUsdExact(amount)}
+        >${formatUsd(amount)}</span
+      >
+      ${
+        unpriced > 0
+          ? html`<div class="breakdown-secondary">
+              Partial · ${this.formatNumber(unpriced)} unpriced
+            </div>`
+          : nothing
+      }`;
+  }
+
   private modelColumns(): Array<ListColumn<GatewayUsageByModel>> {
     return [
       {
         id: 'model',
         header: 'Model',
+        cellClass: 'model-name',
         hideable: false,
         firstSort: 'asc',
         value: (model) => model.model_alias || '',
@@ -1609,6 +1688,7 @@ export class ApiUsageView extends LitElement {
       {
         id: 'requests',
         header: 'Requests',
+        cellLabel: 'Requests',
         numeric: true,
         sort: 'number',
         value: (model) => model.request_count,
@@ -1624,18 +1704,17 @@ export class ApiUsageView extends LitElement {
           html`<token-figures
             .usage=${model.token_usage}
             expanded
+            wrap
           ></token-figures>`,
       },
       {
         id: 'cost',
         header: 'Cost',
+        cellClass: 'model-cost',
         numeric: true,
         sort: 'number',
         value: (model) => model.estimated_cost,
-        cell: (model) =>
-          html`<span title=${formatUsdExact(model.estimated_cost)}
-            >${formatUsd(model.estimated_cost)}</span
-          >`,
+        cell: (model) => this.renderModelCost(model),
       },
     ];
   }
