@@ -84,8 +84,11 @@ import { analyticsWindow } from '../../utils/usage-nudges';
 import '../../components/capability-extension';
 import '../../components/collapsible-section';
 import { isNewConsole } from '../../utils/console-preferences';
-import './gateway-console';
-import type { GatewayConsole } from './gateway-console';
+import {
+  type GatewayConsole,
+  usageCsvColumns,
+  usageCsvLookup,
+} from './gateway-console';
 import {
   formatTimeRangeWindow,
   normalizeTimeRangeKey,
@@ -278,6 +281,21 @@ export class ApiUsageView extends LitElement {
 
       .toolbar time-range-select {
         --time-range-select-width: 140px;
+      }
+
+      .csv-guide {
+        flex-basis: 100%;
+        font-size: var(--sl-font-size-small);
+        overflow-wrap: anywhere;
+      }
+
+      .csv-guide p {
+        max-width: var(--console-reading-width);
+      }
+
+      .csv-guide summary {
+        cursor: pointer;
+        color: var(--console-link-color);
       }
 
       /* The window the numbers cover, restated beside the control that chose
@@ -2162,7 +2180,7 @@ export class ApiUsageView extends LitElement {
           data-export-usage
           ?loading=${this.exportingUsage}
           @click=${this.exportUsage}
-          title="Export all gateway requests in this date range, without message content"
+          title="Export account usage without message content"
           >Export usage</sl-button
         >
         ${this.renderSpendLink()}
@@ -2178,6 +2196,26 @@ export class ApiUsageView extends LitElement {
         >
           <sl-icon name="search" slot="prefix"></sl-icon>
         </sl-input>
+        ${
+          this.verified
+            ? html`<details class="csv-guide">
+                <summary>Find a refused request in the usage CSV</summary>
+                <p>
+                  Export up to 10,000 account requests within your available
+                  history.
+                  ${
+                    this.selectedRange === 'all' && !this.period
+                      ? 'All time defaults to the last 30 days for export.'
+                      : 'The selected date range applies.'
+                  }
+                  Search and table filters do not apply. Message content and key
+                  material are never included.
+                </p>
+                <p>Captured interaction search excludes private reviews.</p>
+                ${usageCsvLookup} ${usageCsvColumns}
+              </details>`
+            : nothing
+        }
       </div>
 
       ${
