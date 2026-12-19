@@ -5165,20 +5165,25 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         compute_seconds: int,
         kind: str = PARK_KIND_HUMAN,
         commit: bool = True,
-    ) -> None:
+    ) -> bool:
         """Record that the runtime is released and the run is genuinely parked.
 
         ``compute_seconds`` is the agent wall clock this park chain has spent
         so far. Time spent waiting (for a human, or for a child) is never
         added to it, which is what makes the flow's timeout budget pause
         while parked.
+
+        Returns:
+            True if this update matched exactly one execution and any requested
+            commit succeeded. With ``commit=False`` the caller owns the transaction.
         """
-        db.query(models.FlowExecution).filter(
+        query = db.query(models.FlowExecution).filter(
             models.FlowExecution.id == execution_id,
             models.FlowExecution.status.notin_(tuple(self.TERMINAL_EXECUTION_STATUSES)),
             models.FlowExecution.stop_requested_at.is_(None),
             models.FlowExecution.parked_at.is_(None),
-        ).update(
+        )
+        count = query.update(
             {
                 models.FlowExecution.status: self.parked_status_for_kind(kind),
                 models.FlowExecution.parked_at: datetime.now(timezone.utc),
@@ -5188,6 +5193,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         )
         if commit:
             db.commit()
+        return count == 1
 
     def claim_parked_for_resume(
         self, db: Session, *, execution_id: Any, approval_request_id: Any
