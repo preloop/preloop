@@ -59,6 +59,8 @@ def test_flow_list_usage(
         user, other = other, user
     if not access.startswith("oss"):
         monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    else:
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     assert has_permission(user, "view_flows", db_session)
     assert has_permission(user, "view_cost", db_session) == (access != "viewer")
     if access.endswith("veto"):
