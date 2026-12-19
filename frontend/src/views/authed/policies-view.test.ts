@@ -61,6 +61,7 @@ describe('PoliciesView', () => {
         const method = (init?.method || 'GET').toUpperCase();
 
         if (url.endsWith('/auth/users/me')) return json({ permissions: null });
+        if (url.includes('/policies/proposals')) return json([]);
         if (url.includes('/api/v1/tools/registry')) {
           if (opts.registryFailure) return json({}, 403);
           if (method === 'POST') {
@@ -485,6 +486,62 @@ describe('PoliciesView', () => {
     const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
     expect(urls.some((url) => url.endsWith('/approval-workflows'))).to.be.false;
     expect(element.shadowRoot!.textContent).to.include('Propose rule');
+  });
+
+  it('moves focus from Describe a change to the Classic heading on withdrawal', async () => {
+    const read = ['view_policies', 'view_tools'];
+    const manage = [...read, 'manage_policies'];
+    const view = await mountWithProfile(manage, { rbac: true });
+    const root = view.shadowRoot!;
+    const heading = root.querySelector('view-header')!.shadowRoot!;
+    const trigger =
+      root.querySelector<HTMLElementTagNameMap['sl-button']>(
+        '#generate-policy'
+      )!;
+    heading.querySelector('h1')!.focus();
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(trigger);
+
+    view['applyPermissions'](read);
+    await view.updateComplete;
+    await trigger.updateComplete;
+    expect(trigger.disabled).to.be.true;
+    expect(heading.activeElement?.localName).to.equal('h1');
+    await sendKeys({ press: 'Tab' });
+    const proposal = root.activeElement;
+    expect(proposal?.textContent?.trim()).to.equal('Propose rule');
+
+    view['applyPermissions'](manage);
+    await view.updateComplete;
+    await trigger.updateComplete;
+    expect(trigger.disabled).to.be.false;
+    expect(root.activeElement).to.equal(proposal);
+  });
+
+  it('respects the latest grants and focus before disabling Describe a change', async () => {
+    const read = ['view_policies', 'view_tools'];
+    const manage = [...read, 'manage_policies'];
+    const view = await mountWithProfile(manage, { rbac: true });
+    const root = view.shadowRoot!;
+    const trigger =
+      root.querySelector<HTMLElementTagNameMap['sl-button']>(
+        '#generate-policy'
+      )!;
+    trigger.focus();
+    view['applyPermissions'](read);
+    view['applyPermissions'](manage);
+    await view.updateComplete;
+    expect(root.activeElement).to.equal(trigger);
+
+    view['applyPermissions'](read);
+    const search = root.querySelector<HTMLElement>(
+      '[data-testid=rule-search]'
+    )!;
+    search.focus();
+    await view.updateComplete;
+    await trigger.updateComplete;
+    expect(trigger.disabled).to.be.true;
+    expect(root.activeElement).to.equal(search);
   });
 
   it('hides the governance tab without the governance_review capability', async () => {
