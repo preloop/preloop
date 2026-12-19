@@ -143,6 +143,40 @@ describe('Routing receipt display', () => {
       .find((term) => term.textContent === label)
       ?.nextElementSibling?.textContent?.trim();
 
+  it('reports only a recorded storage boolean on each prepared request', async () => {
+    const el = await fixture<ExecutionRoutingReceipt>(
+      html`<execution-routing-receipt></execution-routing-receipt>`
+    );
+    el['receipt'] = {
+      ...page,
+      total: 7,
+      requests: [
+        { ...route, store: false, transport_attempts: 0 },
+        { ...route, store: true, strict: false },
+        { ...route, store: null },
+        route,
+        ...['false', 1, { store: true }].map((store) => ({
+          ...route,
+          store: store as unknown as boolean,
+        })),
+      ],
+    };
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const values = Array.from(root.querySelectorAll('dt'))
+      .filter((term) => term.textContent === 'Response storage requested')
+      .map((term) => term.nextElementSibling?.textContent?.trim());
+    expect(values).to.deep.equal([
+      'Off',
+      'On',
+      ...Array(5).fill('Not recorded'),
+    ]);
+    expect(value(root, 'Transport attempts')).to.equal('0');
+    expect(root.textContent!.replace(/\s+/g, ' ')).to.include(
+      'does not confirm provider receipt or retention'
+    );
+  });
+
   for (const frame of ['Classic', 'New']) {
     it(`separates strict dispatch counts from retries and receipt in ${frame}`, async () => {
       if (frame === 'New') {
@@ -214,6 +248,7 @@ describe('Routing receipt display', () => {
     }
     el['receipt'] = { ...page, requests: [{ ...legacy, strict: null }] };
     await el.updateComplete;
+    expect(value(root, 'Response storage requested')).to.equal('Not recorded');
     expect(value(root, 'Upstream request ID')).to.equal('upstream-1');
     expect(value(root, 'Transport attempts')).to.be.undefined;
     const id = 'a'.repeat(32);

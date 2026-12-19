@@ -56,19 +56,47 @@ const RESULTS: readonly { value: TrafficResult | ''; label: string }[] = [
 
 /** Columns of the usage export, as the server writes them (no content). */
 export const EXPORT_COLUMNS = [
-  'Request id',
+  'Usage row ID',
   'Time',
-  'Model',
+  'Model alias',
   'Provider',
   'Upstream provider',
-  'Upstream request id',
+  'Upstream request ID',
   'Status',
   'Input tokens',
   'Output tokens',
   'Total tokens',
   'Estimated cost',
-  'Upstream limits',
+  'Upstream parameters',
+  'Gateway request ID',
+  'Private review',
+  'Credential reference',
+  'Transport attempts',
 ];
+
+/** Both export controls download the same account CSV. */
+export const usageCsvColumns = html`<p>
+  <strong>CSV columns</strong> · ${EXPORT_COLUMNS.join(', ')}. Older exports may
+  omit the last four columns.
+</p>`;
+
+export const usageCsvLookup = html`
+  <p>
+    Match the <code>X-Preloop-Gateway-Request-Id</code> response header to
+    <code>gateway_request_id</code> in the CSV. The usage row has its own
+    <code>id</code>. The provider’s ID is <code>upstream_request_id</code>.
+  </p>
+  <p>
+    HTTP 403 with <code>private_review=True</code> and
+    <code>transport_attempts=0</code> means the gateway refused the request
+    before dispatch. Blank values are unknown.
+  </p>
+  <p>
+    In <code>upstream_parameters</code>, the JSON boolean <code>store</code>
+    records whether storage was requested. A missing flag is unknown. Neither
+    value confirms provider receipt or retention.
+  </p>
+`;
 
 export interface TrafficFilters {
   range: TrafficRange;
@@ -266,6 +294,13 @@ export class GatewayConsole extends LitElement {
       .meta {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
+      }
+      sl-dialog details {
+        overflow-wrap: anywhere;
+      }
+      sl-dialog summary {
+        cursor: pointer;
+        color: var(--console-link-color);
       }
       a {
         color: var(--sl-color-primary-600);
@@ -725,7 +760,7 @@ export class GatewayConsole extends LitElement {
       <input
         type="search"
         aria-label="Search gateway traffic"
-        placeholder="Search gateway traffic"
+        placeholder="Usage row ID or name"
         .value=${this.filters.query}
         @input=${(event: Event) => {
           const value = (event.target as HTMLInputElement).value;
@@ -835,12 +870,10 @@ export class GatewayConsole extends LitElement {
     const back = location.pathname + location.search;
     // A request's own model id is not proof the person may open or price
     // that record; the server resolves the exact target or explains why.
+    const alias = row.model_alias?.trim() ? row.model_alias : null;
     const fix =
-      row.unpriced && row.model_alias
-        ? html`<price-gap-fix
-            .alias=${row.model_alias}
-            .back=${back}
-          ></price-gap-fix>`
+      row.unpriced && alias
+        ? html`<price-gap-fix .alias=${alias} .back=${back}></price-gap-fix>`
         : null;
     const cost =
       row.status_code === 429
@@ -851,7 +884,7 @@ export class GatewayConsole extends LitElement {
             ? html`<span class="muted">—</span>`
             : html`${formatUsd(row.estimated_cost)}
                 <span class="muted">est.</span>`;
-    const model = row.model_alias ?? 'Unknown model';
+    const model = alias ?? 'Unknown model';
     const source = row.unpriced
       ? 'No rate'
       : (RATE_SOURCES[row.rate_source ?? ''] ?? row.rate_source ?? '—');
@@ -875,16 +908,20 @@ export class GatewayConsole extends LitElement {
       </td>
       <td>${usageChip(chip.label, chip.variant)}</td>
       <td class="col-model">
-        <button
-          class="link"
-          title="Only this model"
-          @click=${() => {
-            this.setFilters({ model: row.model_alias ?? '' });
-            this.loadPage();
-          }}
-        >
-          <span>${model}</span>
-        </button>
+        ${
+          alias
+            ? html`<button
+                class="link"
+                title="Only this model"
+                @click=${() => {
+                  this.setFilters({ model: alias });
+                  this.loadPage();
+                }}
+              >
+                <span>${alias}</span>
+              </button>`
+            : model
+        }
       </td>
       <td class="col-time muted" title=${row.timestamp}>
         ${relative(row.timestamp)}
@@ -1045,8 +1082,8 @@ export class GatewayConsole extends LitElement {
         Choose a shorter range for larger exports.
       </p>
       <p class="meta">
-        ${start} to ${end} UTC. Columns: ${EXPORT_COLUMNS.join(', ')}. Message
-        content and key material are never included.
+        ${start} to ${end} UTC. Message content and key material are never
+        included.
       </p>
       ${
         this.filtersNarrow()
@@ -1056,6 +1093,13 @@ export class GatewayConsole extends LitElement {
             </p>`
           : nothing
       }
+      <div class="meta">
+        ${usageCsvColumns}
+        <details>
+          <summary>Find a refused request in the CSV</summary>
+          ${usageCsvLookup}
+        </details>
+      </div>
       ${this.exportDone ? html`<p role="status">${this.exportDone}</p>` : nothing}
       ${this.exportError ? html`<p role="alert">${this.exportError}</p>` : nothing}
       <sl-button slot="footer" @click=${() => (this.exportOpen = false)}

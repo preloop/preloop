@@ -10,6 +10,7 @@ interface RequestRoute {
   model_alias: string | null;
   requested_model: string | null;
   model: string | null;
+  store?: boolean | null;
   provider: string | null;
   upstream_provider: string | null;
   upstream_request_id: string | null;
@@ -216,6 +217,7 @@ export class ExecutionRoutingReceipt extends LitElement {
           : unknown,
       ],
       ['Upstream request ID', request.upstream_request_id],
+      ['Response storage requested', toggle(request.store)],
       ['Strict review privacy', toggle(request.strict)],
       [
         'Fallback policy',
@@ -283,11 +285,13 @@ export class ExecutionRoutingReceipt extends LitElement {
                 <p>
                   ${page.client_retries} client retries ·
                   ${page.upstream_retries} recorded upstream retries. Retries
-                  and provider changes alone cannot confirm a fallback.
+                  and provider changes alone cannot confirm a fallback. Response
+                  storage reflects the prepared request’s
+                  <code>store</code> flag.
                   ${
                     page.requests.some((request) => request.strict === true)
-                      ? 'Transport attempts count dispatches. A dispatch does not confirm provider receipt.'
-                      : nothing
+                      ? 'Transport attempts count dispatches. A dispatch does not confirm provider receipt or retention.'
+                      : 'The flag does not confirm provider receipt or retention.'
                   }
                 </p>
                 <ol>

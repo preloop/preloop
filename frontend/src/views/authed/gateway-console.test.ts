@@ -1,4 +1,5 @@
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
+import { render } from 'lit';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
@@ -605,7 +606,7 @@ describe('gateway-console', () => {
     )!;
     const words = dialog.textContent!.replace(/\s+/g, ' ');
     expect(words).to.contain('10,000 account requests');
-    expect(words).to.contain('Columns: Request id, Time, Model');
+    expect(words).to.contain('Usage row ID, Time, Model alias');
     expect(words).to.contain(
       'Message content and key material are never included.'
     );
@@ -671,6 +672,67 @@ describe('gateway-console', () => {
     await waitUntil(() =>
       text(denied).includes('An admin can grant the required access.')
     );
+  });
+});
+
+describe('Gateway traffic metadata', () => {
+  it('distinguishes usage, gateway and upstream IDs in the account CSV', () => {
+    const element = document.createElement('gateway-console');
+    element['filters'] = readTrafficFilters('?result=failed');
+    const root = document.createElement('div');
+    render(element.render(), root);
+    const text = root
+      .querySelector('sl-dialog')!
+      .textContent!.replace(/\s+/g, ' ');
+    expect(text).to.include(
+      'Usage row ID, Time, Model alias, Provider, Upstream provider, ' +
+        'Upstream request ID, Status, Input tokens, Output tokens, Total tokens, ' +
+        'Estimated cost, Upstream parameters, Gateway request ID, ' +
+        'Private review, Credential reference, Transport attempts'
+    );
+    expect(text)
+      .to.include('X-Preloop-Gateway-Request-Id')
+      .and.include('gateway_request_id')
+      .and.include('upstream_request_id')
+      .and.include('private_review=True')
+      .and.include('transport_attempts=0')
+      .and.include('before dispatch')
+      .and.include('upstream_parameters')
+      .and.include('store')
+      .and.include('missing flag is unknown')
+      .and.include('Older exports')
+      .and.include('filters do not apply');
+  });
+
+  it('shows a failed request without offering a filter for a missing alias', () => {
+    const element = document.createElement('gateway-console');
+    const root = document.createElement('tbody');
+    for (const model_alias of [null, '', '  ']) {
+      render(
+        element['renderRow'](
+          row({
+            status_code: 403,
+            ai_model_id: null,
+            model_alias,
+            provider_name: null,
+            rate_source: null,
+            estimated_cost: null,
+          })
+        ),
+        root
+      );
+      expect(root.textContent)
+        .to.include('Failed')
+        .and.include('Unknown model');
+      expect(root.querySelector('a, button, price-gap-fix')).to.be.null;
+      expect(root.querySelector('.col-cost')?.textContent?.trim()).to.equal(
+        '—'
+      );
+    }
+    render(element['renderRow'](row({ estimated_cost: null })), root);
+    expect(
+      root.querySelector('button[title="Only this model"]')?.textContent
+    ).to.include('example-model');
   });
 });
 
