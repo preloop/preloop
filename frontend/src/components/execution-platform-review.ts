@@ -219,7 +219,7 @@ export class ExecutionPlatformReview extends LitElement {
     const summary = publicationSummary(record);
     return html`
       <section class="output-section" data-platform-review>
-        <h2 class="section-title">Posted on the pull request</h2>
+        <h2 class="section-title">Pull request publication</h2>
         <div class="head">
           ${this.renderChip(summary.variant, summary.label, record.status)}
           ${
