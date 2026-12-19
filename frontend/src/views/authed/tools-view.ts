@@ -145,7 +145,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
-import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
@@ -518,6 +518,81 @@ export class ToolsView extends LitElement {
   private get visibleServers(): MCPServer[] {
     if (!this.limited) return this.mcpServers;
     const ids = new Set(this._mcpTools().map((tool) => tool.source_id));
+    return this.mcpServers.filter((server) => ids.has(server.id));
+  }
+  @state() private selectionLost = false;
+  @state() private toolsDenied = false;
+  @state() private setupError = '';
+  private releaseApi?: () => void;
+
+  private get setupBlocked(): boolean {
+    return this.toolsDenied || !!this.clientBlocker;
+  }
+
+  private openSetupDialog(): void {
+    if (!this.setupBlocked) this.showSetupDialog = true;
+  }
+
+  private focusConnectAgent(): void {
+    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
+  }
+
+  private restoreSetupFocus(event: Event): void {
+    // Shoelace remembers the shadow host instead of the Classic toolbar button.
+    if (
+      event.composedPath()[0] instanceof SlDialog &&
+      !isNewConsole() &&
+      !this.showSetupDialog &&
+      !this.setupBlocked &&
+      document.activeElement === document.body
+    )
+      this.focusConnectAgent();
+  }
+
+  private async reviewToolSet(): Promise<void> {
+    if (!this.memberAccess) return this.loadData();
+    this.selectionLost = false;
+    await this.updateComplete;
+    this.focusConnectAgent();
+  }
+  private panelRevision = 0;
+
+  private clearSelection(): void {
+    this.selectionLost = true;
+    this.selectedToolSet = null;
+    this.panelRevision++;
+  }
+
+  private get clientBlocker(): string {
+    if (this.toolsContextLoading || this.refreshing)
+      return 'Checking tool set access…';
+    if (this.setupError) return this.setupError;
+    if (this.selectionLost)
+      return 'Tool set access changed. Choose a tool set again before connecting.';
+    if (!this.currentUser?.id || this.currentUser.enroll_only)
+      return 'Could not verify this membership.';
+    return (
+      selectedSetBlocker(this.selectedToolSet) ||
+      assignmentBlocker(this.memberAccess)
+    );
+  }
+
+  private clientServers(): MCPServer[] {
+    if (!this.showSetupDialog || this.clientBlocker) return [];
+    const set = this.selectedToolSet;
+    const ids = new Set(
+      this.tools
+        .filter(
+          (tool) =>
+            tool.is_enabled &&
+            !tool.missing_tool &&
+            !tool.shadowed &&
+            tool.is_supported !== false &&
+            (!this.assignments.length || tool.in_tool_sets === true) &&
+            (!set || includesSetupTool(set, tool))
+        )
+        .map((tool) => tool.source_id)
+    );
     return this.mcpServers.filter((server) => ids.has(server.id));
   }
   private get permissions() {
@@ -5639,6 +5714,7 @@ export class ToolsView extends LitElement {
             .assignedSets=${this.assignments.map((a) => a.name)}
             ?open=${this.showSetupDialog}
             @close=${() => (this.showSetupDialog = false)}
+            @sl-after-hide=${this.restoreSetupFocus}
           ></mcp-setup-dialog>
         </div>
         <div class="side-column"></div>
