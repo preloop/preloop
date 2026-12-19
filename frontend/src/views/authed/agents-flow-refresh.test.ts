@@ -99,7 +99,21 @@ describe('Classic Agents Flow refresh', () => {
     summary = async () =>
       Response.json([
         { id: 'hidden', name: 'No history access', execution_stats: null },
+        { id: 'omitted', name: 'Shared flow', execution_stats: {} },
         { id: 'idle', name: 'Idle flow', execution_stats: { total_execs: 0 } },
+        {
+          id: 'undated',
+          name: 'Undated flow',
+          execution_stats: { total_execs: 7 },
+        },
+        {
+          id: 'dated',
+          name: 'Dated flow',
+          execution_stats: {
+            total_execs: 2,
+            last_seen_at: '2025-01-03T02:00:00Z',
+          },
+        },
       ]);
     await view['loadAgents']();
     const root = view.shadowRoot!;
@@ -107,8 +121,13 @@ describe('Classic Agents Flow refresh', () => {
       view.agentTable.setSorting([{ id: 'requests', desc }]);
       await view.updateComplete;
       expect(view.agentTable.rows.map((row) => row.requests)).to.deep.equal(
-        desc ? [3, 0, null] : [0, 3, null]
+        desc ? [7, 3, 2, 0, null, null] : [0, 2, 3, 7, null, null]
       );
+      view.agentTable.setSorting([{ id: 'last_seen', desc }]);
+      await view.updateComplete;
+      expect(
+        view.agentTable.rows.slice(0, 2).map((row) => row.id)
+      ).to.deep.equal(desc ? ['dated', 'idle'] : ['idle', 'dated']);
     }
     expect(
       root
@@ -123,22 +142,44 @@ describe('Classic Agents Flow refresh', () => {
         cards: '.agent-card',
         canvas: '.agent-node',
       }[mode];
-      const count = (name: string): Element => {
+      const metric = (name: string, lastSeen = false): Element => {
         const node = Array.from(root.querySelectorAll(selector)).find((el) =>
           el.textContent?.includes(name)
         )!;
-        if (mode === 'list') return node.querySelector('td.numeric')!;
-        const label = mode === 'cards' ? 'Executions' : 'Execs';
+        if (mode === 'list')
+          return node.querySelector(
+            lastSeen ? '.last-seen-cell' : 'td.numeric'
+          )!;
+        const label = lastSeen
+          ? 'Last seen'
+          : mode === 'cards'
+            ? 'Executions'
+            : 'Execs';
         return Array.from(node.querySelectorAll('span')).find(
-          (el) => el.textContent?.trim() === label
+          (el) => el.textContent?.trim().toLowerCase() === label.toLowerCase()
         )!.nextElementSibling!;
       };
-      const unavailable = count('No history access');
+      const unavailable = metric('No history access');
       expect(unavailable.textContent).to.contain('Execution count unavailable');
       expect(
         unavailable.querySelector('[aria-hidden="true"]')?.textContent
       ).to.equal('—');
-      expect(count('Idle flow').textContent?.trim()).to.equal('0');
+      expect(metric('Idle flow').textContent?.trim()).to.match(/^0\b/);
+      for (const name of [
+        'No history access',
+        'Shared flow',
+        'Undated flow',
+        'Managed workspace',
+      ]) {
+        const seen = metric(name, true);
+        expect(seen.textContent).to.contain('Last seen unavailable');
+        expect(seen.textContent).not.to.contain('Never');
+        expect(
+          seen.querySelector('[aria-hidden="true"]')?.textContent
+        ).to.equal('—');
+      }
+      expect(metric('Idle flow', true).textContent?.trim()).to.equal('Never');
+      expect(metric('Dated flow', true).textContent).to.contain('2025');
     }
   });
 
