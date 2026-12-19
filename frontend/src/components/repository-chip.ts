@@ -58,6 +58,18 @@ export class RepositoryChip extends LitElement {
       white-space: nowrap;
     }
 
+    :host([wrap]) .chip {
+      flex-wrap: wrap;
+      border-radius: var(--sl-border-radius-medium);
+    }
+
+    :host([wrap]) .remote,
+    :host([wrap]) .relative {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      overflow: visible;
+    }
+
     .separator {
       color: var(--console-meta-color);
     }

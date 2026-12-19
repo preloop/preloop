@@ -8,6 +8,7 @@ import {
 import { currentConsoleSession } from '../console-session';
 import { confirmDialog } from './confirm-dialog';
 import './approval-intent-setting';
+import type { IntentViewer } from './approval-intent-setting';
 import {
   listChatConnections,
   listSlackChannels,
@@ -100,6 +101,7 @@ interface Team {
 @customElement('approval-workflow-dialog')
 export class ApprovalWorkflowDialog extends LitElement {
   @property({ type: Boolean }) open = false;
+  @property({ attribute: false }) viewer?: IntentViewer | null;
   @property({ type: Boolean, reflect: true }) reviewed = false;
   @property({ type: Number }) dependencies: number | null = 0;
   @state() private route?: Destination;
@@ -1315,7 +1317,7 @@ DENY if:
             ></sl-textarea>
           </div>
 
-          ${this.open ? html`<approval-intent-setting></approval-intent-setting>` : null}
+          ${this.open ? html`<approval-intent-setting .viewer=${this.viewer}></approval-intent-setting>` : null}
           <div class="form-row workflow-type-row">
             <div class="form-field">
               <label class="form-label">Type</label>

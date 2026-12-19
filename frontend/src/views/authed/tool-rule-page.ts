@@ -84,7 +84,10 @@ import {
 } from '../../components/tool-match-preview';
 import '../../components/policy-simulator';
 import '../../components/rule-call-preview';
-import '../../components/approval-intent-setting';
+import {
+  approvalIntentViewer,
+  type IntentViewer,
+} from '../../components/approval-intent-setting';
 import '../../components/approval-code';
 import { requestOutline } from '../../components/approval-request-content';
 import {
@@ -183,6 +186,7 @@ export class ToolRulePage extends LitElement {
   @state() private workflows: ApprovalWorkflow[] = [];
   private workflowsUnavailable = false;
   @state() private createWorkflow = false;
+  @state() private intentViewer?: IntentViewer | null;
   @state() private features: Record<string, boolean | string[]> = {};
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
@@ -220,6 +224,7 @@ export class ToolRulePage extends LitElement {
   }
 
   private bindReview(): void {
+    this.intentViewer = null;
     this.review?.dispose();
     this.releaseScope?.();
     if (this.scoped) {
@@ -257,6 +262,10 @@ export class ToolRulePage extends LitElement {
     void Promise.all([getUserProfile(), getFeatures()])
       .then(([profile, result]) => {
         if (!this.current(version)) return;
+        this.intentViewer = approvalIntentViewer(
+          profile,
+          result.features?.rbac
+        );
         this.canWorkflows = hasPermission(
           profile.permissions,
           'manage_approval_workflows'
@@ -266,7 +275,8 @@ export class ToolRulePage extends LitElement {
           hasPermission(profile.permissions, 'view_policies');
       })
       .catch(() => {
-        /* An optional simulation cannot block scoped edits. */
+        // A failed permission read must not leave the setting loading forever.
+        if (this.current(version)) this.intentViewer = undefined;
       });
     this.canTools = true;
     this.inventory = [tool];
@@ -591,6 +601,10 @@ export class ToolRulePage extends LitElement {
         this.retire();
         return;
       }
+      this.intentViewer = approvalIntentViewer(
+        profile,
+        features?.features?.rbac
+      );
       this.identity = editorIdentity(profile);
       this.canSimulate =
         features?.features?.policy_simulation === true &&
@@ -2380,7 +2394,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               ${!this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval workflow or a different decision.</p>` : nothing}
               ${this.sharedWorkflow ? html`<p class="help">Other conditions also use this rule’s workflow. Keep the original destination.</p>` : nothing}
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
-              ${!this.model && !this.proposing ? html`<approval-intent-setting></approval-intent-setting>` : nothing}
+              ${!this.model && !this.proposing && this.intentViewer !== undefined ? html`<approval-intent-setting .viewer=${this.intentViewer}></approval-intent-setting>` : nothing}
               ${
                 this.canWorkflows && !this.proposing
                   ? html`<button class="link" @click=${this.openWorkflow}>
@@ -2786,6 +2800,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           !this.proposing && this.canWorkflows && this.createWorkflow
             ? html`<approval-workflow-dialog
                 open
+                .viewer=${this.intentViewer}
                 .existingPolicies=${this.workflows}
                 .features=${this.features}
                 @saved=${this.workflowCreated}
