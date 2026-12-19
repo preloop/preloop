@@ -1,8 +1,16 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
-import { invalidateApiCaches } from '../../api';
-import { setConsoleSession } from '../../console-session';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { setConsoleReader, setConsoleSession } from '../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { Router } from '../../router';
 import { OUTCOME_CARDS } from '../../utils/plan-catalogue';
@@ -244,6 +252,189 @@ describe('Start: What should Preloop do first?', () => {
       expect(sent.some((row) => row.method !== 'GET')).to.be.false;
     } finally {
       setConsoleSession(null);
+    }
+  });
+
+  describe('permission revision', () => {
+    let cache: ConsoleReadCache;
+    let view: StartView;
+    const saved = (choice: string) => ({
+      choice,
+      chosen_at: '2026-01-01T00:00:00Z',
+      chosen_by_you: true,
+    });
+
+    async function accept(
+      account = 'account',
+      permissions = ['manage_account']
+    ): Promise<ConsoleReadCache> {
+      fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).resolves(
+        json({
+          id: 'member',
+          person_id: 'reader',
+          account_id: account,
+          permissions,
+        })
+      );
+      const profile = await getUserProfile();
+      setConsoleReader(profile);
+      cache = new ConsoleReadCache({
+        account,
+        person: 'reader',
+        effectivePerson: 'member',
+        scope: 'test',
+        accessRevision: permissions.join(','),
+      });
+      setConsoleSession({
+        enabled: true,
+        permissions: profile.permissions ?? null,
+        cache,
+      });
+      return cache;
+    }
+
+    function withdraw(): (next?: ConsoleReadCache) => void {
+      let finish!: (next?: ConsoleReadCache) => void;
+      cache.permissionCheck = new Promise((resolve) => (finish = resolve));
+      setConsoleSession(null);
+      invalidateUserProfileCache();
+      return finish;
+    }
+
+    beforeEach(async () => {
+      setNewConsoleForTest(true);
+      await accept();
+      read = outcomes({ landing: 'briefing', choices: [saved('review')] });
+      view = await mount();
+      cards(view)[0].click();
+    });
+
+    afterEach(() => {
+      setConsoleSession(null);
+      setConsoleReader(null);
+      resetConsolePreferencesForTest();
+      expect(go.called).to.be.false;
+      expect(sent.every((row) => row.method === 'GET')).to.be.true;
+    });
+
+    async function holdPlan(): Promise<(response: Response) => void> {
+      const finish = withdraw();
+      await view.updateComplete;
+      expect(cards(view)).to.be.empty;
+      let release!: (response: Response) => void;
+      fetchStub
+        .withArgs(sinon.match(/console\/outcomes$/))
+        .callsFake(
+          () => new Promise<Response>((resolve) => (release = resolve))
+        );
+      await accept();
+      expect(release).to.be.undefined;
+      finish(cache);
+      await waitUntil(() => !!release);
+      expect(continueButton(view)).to.be.null;
+      return release;
+    }
+
+    it('waits for the accepted reader and fresh choices, keeping only unsaved picks', async () => {
+      const oldCard = cards(view)[0];
+      cards(view)[2].click();
+      const release = await holdPlan();
+      release(
+        json(
+          outcomes({
+            revision: 'b'.repeat(64),
+            landing: 'briefing',
+            choices: [saved('review'), saved('govern')],
+          })
+        )
+      );
+      await waitUntil(() => cards(view).length === 5);
+      oldCard.click();
+      await view.updateComplete;
+      expect(
+        cards(view)
+          .filter((c) => c.ariaPressed === 'true')
+          .map((c) => c.dataset.choice)
+      ).to.deep.equal(['approve']);
+      expect(root(view).querySelectorAll('.chip')).to.have.length(2);
+      expect(continueButton(view)!.disabled).to.be.false;
+      cache.dispose();
+      await view.updateComplete;
+      expect(cards(view)).to.be.empty;
+    });
+
+    for (const change of ['cache', 'login']) {
+      it(`ignores a delayed plan after the replacement ${change} changes`, async () => {
+        const release = await holdPlan();
+        if (change === 'cache') setConsoleSession(null);
+        else localStorage.setItem('accessToken', 'other-test-only');
+        release(json(outcomes()));
+        await nextFrame();
+        expect(cards(view)).to.be.empty;
+        expect(continueButton(view)).to.be.null;
+      });
+    }
+
+    it('starts fresh when the same reader has different grants', async () => {
+      const finish = withdraw();
+      finish(await accept('account', ['manage_account', 'view_flows']));
+      await waitUntil(() => cards(view).length === 5);
+      expect(continueButton(view)!.disabled).to.be.true;
+      expect(root(view).querySelector('.chip')).to.exist;
+    });
+
+    it('shows the member restriction when plan editing is withdrawn', async () => {
+      const finish = withdraw();
+      read = outcomes({ can_edit: false, landing: 'member' });
+      finish(await accept());
+      await waitUntil(() => root(view).querySelector('.denied'));
+      expect(cards(view)).to.be.empty;
+      expect(continueButton(view)).to.be.null;
+    });
+
+    for (const failure of ['unavailable', 'incomplete']) {
+      it(`offers a clean reload when the fresh plan is ${failure}`, async () => {
+        const finish = withdraw();
+        const plans = fetchStub
+          .withArgs(sinon.match(/console\/outcomes$/))
+          .resolves(
+            failure === 'unavailable'
+              ? json({}, 500)
+              : json(outcomes({ choices: null }))
+          );
+        finish(await accept());
+        await waitUntil(() => root(view).textContent!.includes('Reload Start'));
+        expect(cards(view)).to.be.empty;
+        plans.resolves(json(read));
+        root(view).querySelector<HTMLElement>('sl-button')!.click();
+        await waitUntil(() => cards(view).length === 5);
+        expect(continueButton(view)!.disabled).to.be.true;
+        expect(root(view).querySelector('.chip')).to.exist;
+      });
+    }
+
+    for (const change of [
+      'login',
+      'account',
+      'denial',
+      'supersession',
+      'invalidation',
+    ]) {
+      it(`rejects a stale handoff after ${change}`, async () => {
+        const finish = withdraw();
+        if (change === 'login' || change === 'account') setConsoleReader(null);
+        if (change === 'login')
+          localStorage.setItem('accessToken', 'other-test-only');
+        const next = await accept(change === 'account' ? 'other' : 'account');
+        if (change === 'supersession') await accept();
+        if (change === 'invalidation') invalidateApiCaches();
+        const before = fetchStub.callCount;
+        finish(change === 'denial' ? undefined : next);
+        await nextFrame();
+        expect(fetchStub.callCount).to.equal(before);
+        expect(cards(view)).to.be.empty;
+        expect(root(view).textContent).to.contain('Your access changed.');
+      });
     }
   });
 
