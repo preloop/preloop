@@ -290,6 +290,7 @@ export class AddAIModelModal extends LitElement {
   private _saveRevision = 0;
   @state() private _modelSuggestions: string[] = [];
   @state() private _isOtherModel = false;
+  @state() private _manualFallbackTouched = false;
   @state() protected _isFetchingModels = false;
   @state() private _modelsFetchError: string | null = null;
   /** Where the current suggestions came from: null until a fetch completes. */
@@ -462,6 +463,7 @@ export class AddAIModelModal extends LitElement {
     }
     this._modelSuggestions = [];
     this._isOtherModel = false;
+    this._manualFallbackTouched = false;
     this._additionalModelIds = [];
     this._removedExtras = '';
     this._reviewedModels = undefined;
@@ -845,6 +847,7 @@ export class AddAIModelModal extends LitElement {
 
     this._modelSuggestions = [];
     this._isOtherModel = false;
+    this._manualFallbackTouched = false;
     this._additionalModelIds = [];
     this._removedExtras = '';
     this._modelsFetchError = null;
@@ -920,6 +923,7 @@ export class AddAIModelModal extends LitElement {
     }
     this._modelSuggestions = [];
     this._isOtherModel = false;
+    this._manualFallbackTouched = false;
     this._additionalModelIds = [];
     this._removedExtras = '';
     this._modelsFetchError = null;
@@ -1040,6 +1044,7 @@ export class AddAIModelModal extends LitElement {
       )
         return;
       this._setModelSuggestions(result.models);
+      if (this._modelSuggestions.length) this._manualFallbackTouched = false;
       this._modelsWarnings = result.warnings || [];
       this._modelsSource = result.source;
       this._modelsFallbackReason =
@@ -1104,6 +1109,11 @@ export class AddAIModelModal extends LitElement {
   }
 
   private _handleCustomModelInput(e: Event) {
+    // Refresh clears the error that revealed this input. Keep it editable
+    // without selecting Other if the next listing includes the typed ID.
+    if (this._modelsFetchError && !this._modelSuggestions.length) {
+      this._manualFallbackTouched = true;
+    }
     this._currentModel = {
       ...this._currentModel,
       model_identifier: (e.target as SlInput).value,
@@ -2139,6 +2149,7 @@ export class AddAIModelModal extends LitElement {
             `
           : (this.guided && !this._isAzure) ||
               this._modelsFetchError ||
+              this._manualFallbackTouched ||
               this._isBedrock ||
               this._isOtherModel
             ? html`
