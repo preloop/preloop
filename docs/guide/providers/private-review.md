@@ -7,13 +7,16 @@ flow or certify zero data retention.
 
 ## Check the route before sending content
 
+Preflight reads configuration without running inference. The pin binds
+the acting user or managed agent and the credential. Flow execution
+credentials are excluded.
+
+### Preflight for a user or managed agent
+
 With the **same Preloop credential** the reviewer will use, run
 `preloop models private-review-preflight openai/your-alias`. Alternatively,
 send an authenticated `GET /openai/v1/private-review?model=openai%2Fyour-alias`.
-This reads configuration without running inference. User and durable
-managed-agent credentials are supported when authorized for the model.
-The pin binds the acting user or managed agent and the credential. Flow
-execution credentials are excluded.
+The user or durable managed agent must have access to the model.
 
 Check the exact alias, upstream model, provider, endpoint and non-secret
 credential reference against your approved configuration. Check that
@@ -89,20 +92,49 @@ route after a transient error.
 
 ## Check the evidence
 
-First submit synthetic text. Match the response header
-`X-Preloop-Gateway-Request-Id` to `gateway_request_id` in the account usage
-CSV. Check `private_review`, `credential_reference`, the model and provider,
-and the `store` boolean in `upstream_parameters`. Missing values are unknown.
-Each gateway request ID groups one client request. Its `transport_attempts`
-counts upstream HTTP dispatch attempts, including retries after an OAuth
-refresh. An attempt can fail before reaching the provider. The count excludes
-OAuth token exchanges and calls made outside this endpoint.
+Use synthetic text for your first check. A standalone private request has
+no Flow execution receipt. Use the account usage export to check it.
 
-Authenticated private Responses refusals for invalid pins, unsupported
-tools and changed bindings return a gateway request ID. Look for HTTP 403
-and zero attempts for a refusal before dispatch. The rejected input, pin and
-unverified route are omitted. Preflight, authentication failures and malformed
-HTTP requests are outside this usage export.
+### Find a request in the Gateway traffic CSV
+
+1. In the account that made the request, open **Spend** (**Cost** in the
+   classic console) → **Gateway traffic**. Choose the date range and select
+   **Export usage**. You need `view_cost` permission. The CSV covers the
+   account's available history in that range, regardless of table filters.
+   Choose a shorter range if the export exceeds 10,000 requests.
+2. Match the response header `X-Preloop-Gateway-Request-Id` exactly to
+   `gateway_request_id` in the CSV. Each client resend has its own gateway
+   ID. The usage row `id` and the provider's `upstream_request_id` are
+   separate identifiers. Without the header or a matching row, the evidence
+   is incomplete.
+3. Look for `private_review` set to `True`. Compare `credential_reference`,
+   `model_alias` and `provider_name` with the preflight when available.
+   A blank field or a column missing from an older export means unknown.
+
+### 403 refusals and zero attempts
+
+An authenticated private request with an invalid pin, unsupported tools or
+a changed binding can return a gateway request ID with HTTP 403. On the
+matching row, `status_code` 403 with `transport_attempts` of `0` means the
+gateway refused the request before dispatch. A blank count means unknown.
+A 403 alone does not establish zero attempts.
+The refusal record omits the rejected input, pin and any unverified route.
+Preflight, authentication failures and malformed HTTP requests are outside
+this export.
+
+Each upstream HTTP dispatch counts as an attempt, including a retry after
+an OAuth refresh. Token exchanges and calls outside this endpoint are
+excluded. An attempt can fail before reaching the provider.
+
+### Response storage
+
+The optional `store` field in the `upstream_parameters` JSON describes the
+request the gateway prepared. Private review requires `false` (storage off).
+A value of `true` requests storage. If the field is missing or isn't a
+boolean, the setting is unknown. Neither value proves the provider received
+the request or confirms its retention, training or logging practices.
+
+### What Preloop records
 
 Preloop suppresses gateway content previews, interaction indexing and
 automatic session summaries for these requests. Usage metadata, audit records

@@ -1768,6 +1768,23 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       "Use OpenRouter to reach a model through a choice of hosting providers. A model's publisher and the host serving a request can be different organizations.",
   },
   {
+    title: 'Private review through Codex Responses',
+    section: 'Models and providers',
+    url: 'https://docs.preloop.ai/guide/providers/private-review/',
+    headings: [
+      'Check the route before sending content',
+      'Preflight for a user or managed agent',
+      'Pin the reviewer',
+      'Check the evidence',
+      'Find a request in the Gateway traffic CSV',
+      '403 refusals and zero attempts',
+      'Response storage',
+      'What Preloop records',
+    ],
+    excerpt:
+      'Use this route for a reviewer that submits text without tools. It supports a single account-owned, gateway-enabled openai-codex model with subscription OAuth and the direct ChatGPT Codex endpoint. It does not configure…',
+  },
+  {
     title: 'Amazon Bedrock',
     section: 'Models and providers',
     url: 'https://docs.preloop.ai/guide/providers/bedrock/',
@@ -2147,6 +2164,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     url: 'https://docs.preloop.ai/guide/flows/pull-request-review/',
     headings: [
       'GitHub review triggers and progress',
+      'Custom criteria and managed reactions',
+      'Title and description edits',
       'Issue coverage',
       '1. Finding the reference',
       '2. Reading the issue',
