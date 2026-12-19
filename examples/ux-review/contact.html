@@ -72,6 +72,16 @@
       } else {
         statusBox.textContent = "Message not sent. Your text is still here.";
       }
+      if (pending.earlierUncertain) {
+        statusBox.textContent =
+          "The original may have arrived. " +
+          (pending.uncertain
+            ? "We also lost confirmation for the edit."
+            : "The edit was not sent.") +
+          (edited
+            ? " Sending this edit will create a new message."
+            : " Your text is still here.");
+      }
     }
     text.addEventListener("input", describeRetry);
     form.onsubmit = async (event) => {
@@ -84,6 +94,7 @@
         pending = {
           id: crypto.randomUUID(),
           text: text.value,
+          earlierUncertain: pending?.earlierUncertain || pending?.uncertain,
           uncertain: false,
         };
       try {

@@ -29,12 +29,12 @@ heard or understood. Keep the synthetic fixture separate from real forms.
 
 ## Reproduce the lost confirmation
 
-All 14 journeys use keyboard events from page load. Tab through the empty
+All 16 journeys use keyboard events from page load. Tab through the empty
 form and press Enter. Browser validation should return focus to the message.
 Type the message, Tab to the button and press Enter. After an unsuccessful
 attempt, check that the text survives and focus stays on Retry.
 
-Both widths exercise these scenarios. The last three use the clear form.
+Both widths exercise these scenarios. The last four use the clear form.
 The inbox accepts the first message and then drops its response. The form
 cannot tell whether the message arrived.
 
@@ -45,6 +45,7 @@ cannot tell whether the message arrived.
 | `lost-unprotected` | Retry unchanged, inbox ignores ID | 2, same ID | 2 identical messages |
 | `lost-protected` | Retry unchanged, inbox deduplicates by ID | 2, same ID | 1 message |
 | `lost-edit` | Shift+Tab, edit, Tab, choose **Send as new message** | 2, different IDs | Original and edited messages |
+| `lost-edit-retry` | Edit, send, then retry the edit after a 503 | 3, last two share ID | Original and edited messages |
 
 Compare `requests` with `inbox` in each run. The duplicate is deliberate.
 The two unchanged retries end with the same thank-you. Only the inbox proves

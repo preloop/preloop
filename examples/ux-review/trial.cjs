@@ -15,7 +15,8 @@ async function journey(browser, width, variant, scenario) {
   const name = [variant, width, scenario].join("-");
   const lost = scenario.startsWith("lost");
   const protectedRetry = lost && scenario !== "lost-unprotected";
-  const edited = scenario === "lost-edit";
+  const edited = scenario.startsWith("lost-edit");
+  const editRetry = scenario === "lost-edit-retry";
   const retry = scenario !== "direct";
   const context = await browser.newContext({
     viewport: { width, height: 800 },
@@ -35,7 +36,10 @@ async function journey(browser, width, variant, scenario) {
       text: req.postData(),
     };
     requests.push(submission);
-    if (requests.length === 1 && scenario === "retry")
+    if (
+      (requests.length === 1 && scenario === "retry") ||
+      (requests.length === 2 && editRetry)
+    )
       return route.fulfill({ status: 503, body: "Unavailable" });
     // The protected inbox acknowledges a replay without delivering it again.
     const prior =
@@ -128,11 +132,25 @@ async function journey(browser, width, variant, scenario) {
       }
       await key.press("Enter");
     }
+    if (editRetry) {
+      await page.getByRole("button", { name: "Retry", exact: true }).waitFor();
+      await capture("edit-failed");
+      assert.equal(requests.length, 2);
+      assert.equal(inbox.length, 1);
+      assert.equal(await text.inputValue(), message + suffix);
+      assert.match(
+        await page.getByRole("status").innerText(),
+        /original may have arrived/,
+      );
+      assert.ok(await button.evaluate((el) => el === document.activeElement));
+      await key.press("Enter");
+    }
     await page.waitForFunction(
       () => document.querySelector("textarea").value === "",
     );
     await capture("sent");
-    assert.equal(requests.length, retry ? 2 : 1);
+    assert.equal(requests.length, editRetry ? 3 : retry ? 2 : 1);
+    if (editRetry) assert.deepEqual(requests[2], requests[1]);
     assert.ok(requests.every((item) => item.id));
     assert.equal(requests[0].text, message);
     assert.equal(requests.at(-1).text, edited ? message + suffix : message);
@@ -192,7 +210,12 @@ async function journey(browser, width, variant, scenario) {
       for (const variant of ["silent", "clear"]) {
         const scenarios = ["direct", "retry"];
         if (variant === "clear")
-          scenarios.push("lost-unprotected", "lost-protected", "lost-edit");
+          scenarios.push(
+            "lost-unprotected",
+            "lost-protected",
+            "lost-edit",
+            "lost-edit-retry",
+          );
         for (const scenario of scenarios)
           report.runs.push(await journey(browser, width, variant, scenario));
       }
