@@ -95,9 +95,61 @@ describe('Classic Agents Flow refresh', () => {
     invalidateApiCaches();
   });
 
+  it('distinguishes unavailable Flow history from zero in every presentation', async () => {
+    summary = async () =>
+      Response.json([
+        { id: 'hidden', name: 'No history access', execution_stats: null },
+        { id: 'idle', name: 'Idle flow', execution_stats: { total_execs: 0 } },
+      ]);
+    await view['loadAgents']();
+    const root = view.shadowRoot!;
+    for (const desc of [false, true]) {
+      view.agentTable.setSorting([{ id: 'requests', desc }]);
+      await view.updateComplete;
+      expect(view.agentTable.rows.map((row) => row.requests)).to.deep.equal(
+        desc ? [3, 0, null] : [0, 3, null]
+      );
+    }
+    expect(
+      root
+        .querySelector('tr[data-selection-id="hidden"] a')
+        ?.getAttribute('href')
+    ).to.equal('/console/flows/hidden');
+    for (const mode of ['list', 'cards', 'canvas'] as const) {
+      view['currentView'] = mode;
+      await view.updateComplete;
+      const selector = {
+        list: 'tr[data-row]',
+        cards: '.agent-card',
+        canvas: '.agent-node',
+      }[mode];
+      const count = (name: string): Element => {
+        const node = Array.from(root.querySelectorAll(selector)).find((el) =>
+          el.textContent?.includes(name)
+        )!;
+        if (mode === 'list') return node.querySelector('td.numeric')!;
+        const label = mode === 'cards' ? 'Executions' : 'Execs';
+        return Array.from(node.querySelectorAll('span')).find(
+          (el) => el.textContent?.trim() === label
+        )!.nextElementSibling!;
+      };
+      const unavailable = count('No history access');
+      expect(unavailable.textContent).to.contain('Execution count unavailable');
+      expect(
+        unavailable.querySelector('[aria-hidden="true"]')?.textContent
+      ).to.equal('—');
+      expect(count('Idle flow').textContent?.trim()).to.equal('0');
+    }
+  });
+
   it('retires refused Flows before Agents finishes and skips their exit animation', async () => {
     const scope = await getConsoleSnapshotScope();
-    const keys = ['flows-summary-v1:month', 'flows-summary-v1:week'];
+    const keys = [
+      'flows-summary-v1:month',
+      'flows-summary-v2:month',
+      'flows-summary-v1:week',
+      'flows-summary-v2:week',
+    ];
     for (const key of keys) {
       writeConsoleSnapshot(scope, key, { rows: [flow(1.75)], total: 1 });
       expect(readConsoleSnapshot(scope, key)).to.exist;
@@ -139,7 +191,7 @@ describe('Classic Agents Flow refresh', () => {
 
   it('clears saved ranges even while the current profile is revalidating', async () => {
     const scope = await getConsoleSnapshotScope();
-    const key = 'flows-summary-v1:day';
+    const key = 'flows-summary-v2:day';
     writeConsoleSnapshot(scope, key, { rows: [flow(1.75)], total: 1 });
     expect(readConsoleSnapshot(scope, key)).to.exist;
     let release!: () => void;
@@ -209,7 +261,7 @@ describe('Classic Agents Flow refresh', () => {
       invalidateApiCaches('refresh');
       await waitUntil(() => page().includes(`$${amount}.00`));
       const scope = await getConsoleSnapshotScope();
-      const key = 'flows-summary-v1:day';
+      const key = 'flows-summary-v2:day';
       const snapshot = { rows: [flow(amount)], total: 1 };
       writeConsoleSnapshot(scope, key, snapshot);
       release(late);

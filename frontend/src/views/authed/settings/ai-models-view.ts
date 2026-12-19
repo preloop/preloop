@@ -52,7 +52,8 @@ import type { AIModel, AIModelOverviewItem } from '../../../types';
 import {
   getConsoleSnapshotScope,
   readConsoleSnapshot,
-  removeConsoleSnapshots,
+  readMigratedSnapshot,
+  removeConsoleSnapshot,
   writeConsoleSnapshot,
   type ConsoleSnapshotScope,
 } from '../../../utils/console-snapshot';
@@ -123,9 +124,9 @@ import consoleStyles from '../../../styles/console-styles.css?inline';
 import { consoleDialogStyles } from '../../../styles/console-dialog';
 import '../../../components/view-header';
 
-const MODEL_CACHE_PREFIX = 'models:v1:';
-const MODEL_CATALOGUE_KEY = MODEL_CACHE_PREFIX + 'catalogue';
-const MODEL_USAGE_KEY = MODEL_CACHE_PREFIX + 'usage:30d';
+const MODEL_CATALOGUE_KEY = 'models:v1:catalogue';
+const LEGACY_MODEL_USAGE_KEY = 'models:v1:usage:30d';
+const MODEL_USAGE_KEY = 'models:v2:usage:30d';
 
 function modelCatalogueSnapshot(models: AIModel[]): AIModel[] {
   return models.slice(0, 50).map((model) => {
@@ -757,9 +758,11 @@ export class AIModelsView extends LitElement {
       this.priorFleetSpend = null;
       this.priorFleetSpendWindow = null;
       this.error = 'Could not load models. Access is unavailable.';
-      void scope.then((identity) =>
-        removeConsoleSnapshots(identity, MODEL_CACHE_PREFIX)
-      );
+      void scope.then((identity) => {
+        removeConsoleSnapshot(identity, MODEL_CATALOGUE_KEY);
+        removeConsoleSnapshot(identity, LEGACY_MODEL_USAGE_KEY);
+        removeConsoleSnapshot(identity, MODEL_USAGE_KEY);
+      });
     };
     void scope.then((identity) => {
       if (!isCurrent() || accessDenied) return;
@@ -775,13 +778,18 @@ export class AIModelsView extends LitElement {
         }
       }
       if (!usageAnswered && !this.usageReady) {
-        const usage = readConsoleSnapshot<AIModelOverviewItem[]>(
+        const usage = readMigratedSnapshot<AIModelOverviewItem[]>(
           identity,
-          MODEL_USAGE_KEY
+          MODEL_USAGE_KEY,
+          LEGACY_MODEL_USAGE_KEY,
+          (rows) =>
+            Array.isArray(rows) && rows.every((row) => row?.ai_model_id)
+              ? rows.map(withoutModelSpend)
+              : null
         );
-        if (Array.isArray(usage)) {
+        if (usage) {
           this.modelOverview = new Map(
-            usage.map((row) => [row.ai_model_id, withoutModelSpend(row)])
+            usage.map((row) => [row.ai_model_id, row])
           );
           this.usageFromSnapshot = true;
           this.usageReady = true;
@@ -858,8 +866,9 @@ export class AIModelsView extends LitElement {
           this.priorFleetSpend = null;
         }
         void scope.then((identity) => {
-          if (isCurrent() && !accessDenied)
-            writeConsoleSnapshot(identity, MODEL_USAGE_KEY, counters);
+          if (!isCurrent() || accessDenied) return;
+          removeConsoleSnapshot(identity, LEGACY_MODEL_USAGE_KEY);
+          writeConsoleSnapshot(identity, MODEL_USAGE_KEY, counters);
         });
       })
       .catch((error: unknown) => {

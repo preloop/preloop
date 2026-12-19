@@ -1,8 +1,9 @@
 import { invalidateApiCaches } from '../../../api';
 import {
-  resetConsolePreferencesForTest,
-  setNewConsoleForTest,
-} from '../../../utils/console-preferences';
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  writeConsoleSnapshot,
+} from '../../../utils/console-snapshot';
 import { formatUsd } from '../../../utils/money';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -193,6 +194,47 @@ describe('AIModelsView', () => {
     expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
   });
 
+  it('imports counters only and retires both usage formats on denial', async () => {
+    const scope = await getConsoleSnapshotScope(['view_ai_models']);
+    const old = 'models:v1:usage:30d';
+    const current = 'models:v2:usage:30d';
+    const previous = [
+      { ai_model_id: 'model-1', estimated_cost: 9, total_requests: 7 },
+    ];
+    writeConsoleSnapshot(scope, old, previous);
+    let release!: () => void;
+    overviewGate = new Promise((resolve) => (release = resolve));
+    let refuse!: () => void;
+    const denied = new Promise<void>((resolve) => (refuse = resolve));
+    fetchStub.withArgs(sinon.match(/ai-models\?/)).callsFake(async () => {
+      await denied;
+      return Response.json({}, { status: 403 });
+    });
+    const el = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => el['usageFromSnapshot']);
+    try {
+      expect(el['fleetRequestCount']).to.equal(7);
+      expect(el['fleetSpend']).to.be.null;
+      expect(readConsoleSnapshot(scope, old)).to.be.null;
+      expect(readConsoleSnapshot(scope, current)).to.deep.equal([
+        { ...previous[0], estimated_cost: null },
+      ]);
+      writeConsoleSnapshot(scope, old, previous);
+      refuse();
+      await waitUntil(() => !!el['error']);
+      expect(el['modelOverview'].size).to.equal(0);
+    } finally {
+      refuse();
+      release();
+    }
+    await waitUntil(() => !el['refreshInFlight']);
+    expect(el['modelOverview'].size).to.equal(0);
+    for (const key of [old, current, 'models:v1:catalogue'])
+      expect(readConsoleSnapshot(scope, key)).to.be.null;
+  });
+
   it('forgets saved spend and the prior window after an independent veto', async () => {
     permissions = ['view_ai_models', 'view_cost'];
     const el = await fixture<AIModelsView>(
@@ -201,7 +243,7 @@ describe('AIModelsView', () => {
     await waitUntil(() => el['priorFleetSpend'] === 1.25);
     expect(el['fleetSpend']).to.equal(12.34);
     const key = Object.keys(localStorage).find((key) =>
-      key.endsWith('models:v1:usage:30d')
+      key.endsWith('models:v2:usage:30d')
     )!;
     expect(localStorage.getItem(key)).not.to.contain('12.34');
     withheld = true;
@@ -254,7 +296,7 @@ describe('AIModelsView', () => {
     );
     await waitUntil(() =>
       Object.keys(localStorage).some((key) =>
-        key.endsWith('models:v1:usage:30d')
+        key.endsWith('models:v2:usage:30d')
       )
     );
     first.remove();
