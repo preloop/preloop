@@ -32,11 +32,10 @@ import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import {
-  FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
-  removeConsoleSnapshots,
+  removeFlowSnapshots,
   writeConsoleSnapshot,
 } from '../../utils/console-snapshot';
 import { clearOnboardingStep } from '../../utils/cli-install';
@@ -277,6 +276,18 @@ export interface AgentListRow {
   lastSeen: string | null;
   /** The original API item, so row actions keep working on the real object. */
   source: any;
+}
+
+function flowExecutions(flow: Flow): number | null {
+  return flow.execution_stats?.total_execs ?? null;
+}
+
+function unavailableExecutions() {
+  const label = 'Execution count unavailable';
+  return html`<span title=${label}>
+    <span aria-hidden="true">—</span
+    ><span class="visually-hidden">${label}</span>
+  </span>`;
 }
 
 /** Flow sums include measured zero even when other receipts lack a price. */
@@ -2151,7 +2162,7 @@ export class AgentsView extends LitElement {
       // A verified scope can retire saved ranges during a profile refresh.
       // On first load wait for the scope of this read and recheck its generation.
       const scope = previousScope ?? (await access).scope;
-      if (isCurrent()) removeConsoleSnapshots(scope, FLOW_SNAPSHOT_PREFIX);
+      if (isCurrent()) removeFlowSnapshots(scope);
       return [];
     };
 
@@ -4484,7 +4495,7 @@ export class AgentsView extends LitElement {
           modelTitle: item.ai_model_id ? item.ai_model_id : '',
           modelId: item.ai_model_id || null,
           modelGated: Boolean(item.ai_model_id),
-          requests: stats.total_execs || 0,
+          requests: flowExecutions(item),
           tokenUsage:
             spend.kind === 'withheld' ? null : stats.token_usage || null,
           spend,
@@ -4669,11 +4680,14 @@ export class AgentsView extends LitElement {
         // agents are listed, not the window their numbers cover (U-16).
         headerTitle: 'Requests, all time',
         headerLabel: 'Requests, all time',
-        value: (row) => row.requests ?? Number.NEGATIVE_INFINITY,
+        value: (row) => row.requests ?? undefined,
+        sortUndefined: 'last',
         searchText: () => '',
         cell: (row) =>
           row.requests == null
-            ? '—'
+            ? row.isFlow
+              ? unavailableExecutions()
+              : '—'
             : html`<span title=${formatCountExact(row.requests)}
                 >${formatCount(row.requests)}</span
               >`,
@@ -4854,7 +4868,7 @@ export class AgentsView extends LitElement {
       ? flowNode?.description || ''
       : agent?.session_source_id;
     const totalRequests = isFlow
-      ? flowNode?.execution_stats?.total_execs || 0
+      ? flowExecutions(flowNode)
       : agent && agentUsageRead(agent)
         ? agent.total_requests
         : null;
@@ -5138,7 +5152,7 @@ export class AgentsView extends LitElement {
           <div class="metric-row">
             <span class="label">${isFlow ? 'Executions' : 'Requests'}</span>
             <span class="value numeric"
-              >${totalRequests?.toLocaleString() ?? '—'}</span
+              >${totalRequests?.toLocaleString() ?? (isFlow ? unavailableExecutions() : '—')}</span
             >
           </div>
 
@@ -5324,9 +5338,6 @@ export class AgentsView extends LitElement {
                   const agent = isFlow ? null : (item as ManagedAgentSummary);
                   const flowName = isFlow ? item.name : '';
                   const flowNode = isFlow ? (item as any) : null;
-                  const totalExecs = isFlow
-                    ? item.execution_stats?.total_execs || 0
-                    : 0;
                   const totalSpend = isFlow
                     ? flowSpendOf(item, this.costVisible())
                     : agentSpendOf(agent, this.costVisible());
@@ -5665,7 +5676,8 @@ export class AgentsView extends LitElement {
                                     ? agentUsageRead(agent)
                                       ? agent.total_requests
                                       : '—'
-                                    : totalExecs
+                                    : (flowExecutions(item) ??
+                                      unavailableExecutions())
                                 }</strong
                               >
                             </div>

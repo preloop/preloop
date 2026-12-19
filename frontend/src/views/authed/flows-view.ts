@@ -48,10 +48,11 @@ import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 import {
   FLOW_SNAPSHOT_PREFIX,
+  LEGACY_FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
-  readConsoleSnapshot,
+  readMigratedSnapshot,
   removeConsoleSnapshot,
-  removeConsoleSnapshots,
+  removeFlowSnapshots,
   writeConsoleSnapshot,
   type ConsoleSnapshotScope,
 } from '../../utils/console-snapshot';
@@ -211,8 +212,18 @@ interface FlowSnapshot {
   total: number;
 }
 
-function flowSnapshotKey(range: FlowRange): string {
-  return FLOW_SNAPSHOT_PREFIX + range;
+function savedFlowList(snapshot: FlowSnapshot): FlowSnapshot | null {
+  if (
+    !Array.isArray(snapshot.rows) ||
+    !snapshot.rows.length ||
+    !snapshot.rows.every(
+      (row) => typeof row?.id === 'string' && typeof row.name === 'string'
+    ) ||
+    !Number.isSafeInteger(snapshot.total) ||
+    snapshot.total < snapshot.rows.length
+  )
+    return null;
+  return { rows: flowSnapshot(snapshot.rows), total: snapshot.total };
 }
 
 /** Never replay spend or volumes from storage, even from an older snapshot. */
@@ -1641,18 +1652,14 @@ export class FlowsView extends LitElement {
   ): void {
     void scope.then((identity) => {
       if (!isCurrent() || this.flowRowsRange === range) return;
-      const snapshot = readConsoleSnapshot<FlowSnapshot>(
+      const snapshot = readMigratedSnapshot(
         identity,
-        flowSnapshotKey(range)
+        FLOW_SNAPSHOT_PREFIX + range,
+        LEGACY_FLOW_SNAPSHOT_PREFIX + range,
+        savedFlowList
       );
-      if (
-        !Array.isArray(snapshot?.rows) ||
-        !snapshot.rows.length ||
-        !Number.isSafeInteger(snapshot.total) ||
-        snapshot.total < snapshot.rows.length
-      )
-        return;
-      this.flows = flowSnapshot(snapshot.rows);
+      if (!snapshot) return;
+      this.flows = snapshot.rows;
       this.flowRowsRange = range;
       this.flowSnapshotTotal = snapshot.total;
       this.isLoading = false;
@@ -1673,12 +1680,14 @@ export class FlowsView extends LitElement {
     const rows = this.flows;
     void scope.then((identity) => {
       if (!isCurrent()) return;
+      // A sibling can write again while this read is in flight.
+      removeConsoleSnapshot(identity, LEGACY_FLOW_SNAPSHOT_PREFIX + range);
       if (rows.length)
-        writeConsoleSnapshot(identity, flowSnapshotKey(range), {
+        writeConsoleSnapshot(identity, FLOW_SNAPSHOT_PREFIX + range, {
           rows: flowSnapshot(rows),
           total: rows.length,
         });
-      else removeConsoleSnapshot(identity, flowSnapshotKey(range));
+      else removeConsoleSnapshot(identity, FLOW_SNAPSHOT_PREFIX + range);
     });
   }
 
@@ -1687,9 +1696,7 @@ export class FlowsView extends LitElement {
   ): void {
     // Older stats requests predate the successful write and must not restore it.
     ++this.statsLoadGeneration;
-    void scope.then((identity) =>
-      removeConsoleSnapshots(identity, FLOW_SNAPSHOT_PREFIX)
-    );
+    void scope.then(removeFlowSnapshots);
   }
 
   private clearRefusedFlowSnapshot(
@@ -1701,9 +1708,7 @@ export class FlowsView extends LitElement {
     this.flows = [];
     this.flowRowsRange = null;
     this.flowSnapshotTotal = null;
-    void scope.then((identity) =>
-      removeConsoleSnapshots(identity, FLOW_SNAPSHOT_PREFIX)
-    );
+    void scope.then(removeFlowSnapshots);
     return true;
   }
 

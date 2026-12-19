@@ -231,7 +231,7 @@ describe('FlowsView', () => {
       { id: 'runs', desc: true },
       { id: 'tokens', desc: false },
     ]);
-    const saved = readConsoleSnapshot(scope, 'flows-summary-v1:month');
+    const saved = readConsoleSnapshot(scope, 'flows-summary-v2:month');
     expect(saved).to.exist;
     hold = true;
     const pending = view['refreshSummaryStats']();
@@ -345,10 +345,10 @@ describe('FlowsView', () => {
     );
     const scope = await getConsoleSnapshotScope(['view_flows']);
     await waitUntil(
-      () => !!readConsoleSnapshot(scope, 'flows-summary-v1:month')
+      () => !!readConsoleSnapshot(scope, 'flows-summary-v2:month')
     );
     expect(
-      JSON.stringify(readConsoleSnapshot(scope, 'flows-summary-v1:month'))
+      JSON.stringify(readConsoleSnapshot(scope, 'flows-summary-v2:month'))
     ).to.not.contain('do not persist this');
     first.remove();
 
@@ -381,7 +381,7 @@ describe('FlowsView', () => {
       second.shadowRoot?.textContent?.includes('Could not load your flows')
     );
     expect(second.shadowRoot?.textContent).to.not.contain('Saved flow');
-    expect(readConsoleSnapshot(scope, 'flows-summary-v1:month')).to.equal(null);
+    expect(readConsoleSnapshot(scope, 'flows-summary-v2:month')).to.equal(null);
   });
 
   it('asks for tracker names with the summary, not after it', async () => {
