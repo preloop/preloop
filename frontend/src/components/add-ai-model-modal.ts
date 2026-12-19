@@ -33,6 +33,12 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 
 type ServiceKind = 'llm' | 'stt' | 'tts';
 
+interface ModelSelection {
+  primary: string;
+  selection: readonly string[];
+  extras: readonly string[];
+}
+
 interface ProviderOption {
   value: string;
   label: string;
@@ -297,6 +303,8 @@ export class AddAIModelModal extends LitElement {
    * provider key entered on this form. Create-mode only.
    */
   @state() protected _additionalModelIds: string[] = [];
+  @state() private _removedExtras = '';
+  protected _reviewedModels?: ModelSelection;
   /** When true, register this model for Preloop gateway routing (requires upstream API key). */
   @state() protected _preloopGatewayEnabled = true;
 
@@ -454,6 +462,8 @@ export class AddAIModelModal extends LitElement {
     this._modelSuggestions = [];
     this._isOtherModel = false;
     this._additionalModelIds = [];
+    this._removedExtras = '';
+    this._reviewedModels = undefined;
     this._formError = null;
     this._isSubmitting = false;
     this._apiKeyTouched = false;
@@ -522,8 +532,7 @@ export class AddAIModelModal extends LitElement {
   private _clearModelDiscovery() {
     this._invalidateModelDiscovery();
     this._bedrockDiscoveryRevision += 1;
-    this._modelSuggestions = [];
-    this._additionalModelIds = [];
+    this._setModelSuggestions([]);
     this._modelsWarnings = [];
     this._modelsSource = null;
     this._modelsFallbackReason = null;
@@ -724,20 +733,30 @@ export class AddAIModelModal extends LitElement {
     // A DOM read can catch a missed input event. Only an actual change
     // invalidates the listing and the extra models selected from it.
     let bedrockChanged = false;
+    let listingChanged = false;
+    let extras: string[] | undefined;
+    let manual = false;
     const inputs = this.shadowRoot?.querySelectorAll('[data-field]') ?? [];
     for (const input of inputs) {
       const field = input.getAttribute('data-field');
-      const val = (input as any).value as string;
+      const val = (input as SlInput | SlSelect).value;
+      if (field === 'additional_models') {
+        extras = Array.isArray(val) ? val : [];
+        continue;
+      }
+      if (typeof val !== 'string') continue;
       if (field === 'name') this._currentModel.name = val || undefined;
       else if (field === 'model_alias') {
         // Review also syncs the form. Keep an untouched suggestion linked to
         // the model ID if the person goes Back and chooses another model.
         if (val !== (this._gatewayAlias ?? (input as SlInput).placeholder))
           this._gatewayAlias = val;
-      } else if (field === 'api_endpoint' && val)
-        this._currentModel.api_endpoint = val;
-      else if (field === 'api_key' && val) this._currentModel.api_key = val;
-      else if (field === 'bedrock_api_key') {
+      } else if (field === 'provider_name') {
+        listingChanged ||= this._currentModel.provider_name !== val;
+      } else if (field === 'api_endpoint' || field === 'api_key') {
+        listingChanged ||= (this._currentModel[field] || '') !== val;
+        if (val) this._currentModel[field] = val;
+      } else if (field === 'bedrock_api_key') {
         bedrockChanged ||= this._bedrockApiKey !== val;
         this._bedrockApiKey = val || '';
       } else if (field === 'bedrock_access_key_id') {
@@ -758,17 +777,27 @@ export class AddAIModelModal extends LitElement {
         this._azureBaseModel = val || '';
       } else if (field === 'azure_client_id') {
         this._azureClientId = val || '';
-      } else if (field === 'model_identifier')
+      } else if (field === 'model_selection') {
+        if (val !== 'other' || !this._isOtherModel) {
+          this._isOtherModel = val === 'other';
+          this._currentModel.model_identifier = this._isOtherModel ? '' : val;
+        }
+      } else if (field === 'model_identifier') {
         this._currentModel.model_identifier = val || undefined;
+        manual = true;
+      }
     }
     if (this._isBedrock && bedrockChanged) this._syncBedrockApiKey();
     const serviceKindSelect = this.shadowRoot?.querySelector(
       'sl-select[data-field="model_kind"]'
     ) as SlSelect | null;
     if (serviceKindSelect?.value) {
+      listingChanged ||= this._selectedServiceKind !== serviceKindSelect.value;
       this._currentModel.model_kind = serviceKindSelect.value as
         'llm' | 'stt' | 'tts';
     }
+    if (listingChanged) this._clearModelDiscovery();
+    this._reconcileAdditionalModels(manual ? [] : extras);
   }
 
   protected _handleClose() {
@@ -815,6 +844,7 @@ export class AddAIModelModal extends LitElement {
     this._modelSuggestions = [];
     this._isOtherModel = false;
     this._additionalModelIds = [];
+    this._removedExtras = '';
     this._modelsFetchError = null;
     this._modelsSource = null;
     this._modelsFallbackReason = null;
@@ -888,6 +918,7 @@ export class AddAIModelModal extends LitElement {
     this._modelSuggestions = [];
     this._isOtherModel = false;
     this._additionalModelIds = [];
+    this._removedExtras = '';
     this._modelsFetchError = null;
     this._modelsSource = null;
     this._modelsFallbackReason = null;
@@ -920,6 +951,7 @@ export class AddAIModelModal extends LitElement {
   private async _fetchModelsForCurrentProvider() {
     this._invalidateModelDiscovery();
     if (!this._currentModel.provider_name) {
+      this._setModelSuggestions([]);
       this._modelsFetchError = 'Select a provider first';
       return;
     }
@@ -949,6 +981,7 @@ export class AddAIModelModal extends LitElement {
       } else if (hasStoredKey) {
         awsAuth = { region: this._bedrockRegion.trim() };
       } else {
+        this._setModelSuggestions([]);
         this._modelsFetchError =
           'Enter the AWS Bedrock API key or IAM keys and region first, then fetch models';
         return;
@@ -968,6 +1001,7 @@ export class AddAIModelModal extends LitElement {
       ENDPOINT_LISTED_PROVIDERS.includes(provider) &&
       !apiEndpoint
     ) {
+      this._setModelSuggestions([]);
       this._modelsFetchError =
         'Enter the API endpoint first, then fetch models';
       return;
@@ -1001,13 +1035,8 @@ export class AddAIModelModal extends LitElement {
           bedrockDiscoveryRevision !== this._bedrockDiscoveryRevision)
       )
         return;
-      this._modelSuggestions = result.models;
+      this._setModelSuggestions(result.models);
       this._modelsWarnings = result.warnings || [];
-      if (this._isBedrock && this._currentModel.model_identifier) {
-        this._isOtherModel = !result.models.includes(
-          this._currentModel.model_identifier
-        );
-      }
       this._modelsSource = result.source;
       this._modelsFallbackReason =
         result.source === 'fallback' ? result.error || null : null;
@@ -1029,7 +1058,7 @@ export class AddAIModelModal extends LitElement {
       )
         return;
       if (!this.guided) console.error('Failed to fetch models:', error);
-      this._modelSuggestions = [];
+      this._setModelSuggestions([]);
       this._modelsSource = null;
       this._modelsFallbackReason = null;
       this._modelsWarnings = [];
@@ -1046,6 +1075,17 @@ export class AddAIModelModal extends LitElement {
     }
   }
 
+  private _setModelSuggestions(models: string[]): void {
+    this._modelSuggestions = [
+      ...new Set(models.map((id) => id.trim()).filter(Boolean)),
+    ];
+    const primary = this._currentModel.model_identifier?.trim();
+    if (primary && !this._isAzure) {
+      this._isOtherModel = !this._modelSuggestions.includes(primary);
+    }
+    this._reconcileAdditionalModels();
+  }
+
   private _handleModelNameChange(e: Event) {
     const selectedValue = (e.target as SlSelect).value as string;
     if (selectedValue === 'other') {
@@ -1055,22 +1095,22 @@ export class AddAIModelModal extends LitElement {
       this._isOtherModel = false;
       this._currentModel.model_identifier = selectedValue;
     }
-    if (this.guided) this.requestUpdate();
-    // The primary model must never also appear in the extras list, or we would
-    // try to create it twice.
-    this._additionalModelIds = this._additionalModelIds.filter(
-      (id) => id !== this._currentModel.model_identifier
-    );
+    this._reconcileAdditionalModels();
+    this.requestUpdate();
   }
 
   private _handleCustomModelInput(e: Event) {
-    this._currentModel.model_identifier = (e.target as SlInput).value;
-    if (this.guided) this.requestUpdate();
+    this._currentModel = {
+      ...this._currentModel,
+      model_identifier: (e.target as SlInput).value,
+    };
+    this._reconcileAdditionalModels([]);
   }
 
   private _handleAdditionalModelsChange(e: Event) {
     const value = (e.target as SlSelect).value;
-    this._additionalModelIds = Array.isArray(value) ? [...value] : [];
+    this._removedExtras = '';
+    this._reconcileAdditionalModels(Array.isArray(value) ? value : []);
   }
 
   /**
@@ -1078,8 +1118,77 @@ export class AddAIModelModal extends LitElement {
    * the one already chosen as primary.
    */
   private get _additionalModelChoices(): string[] {
-    const primary = this._currentModel.model_identifier;
+    const primary = this._currentModel.model_identifier?.trim();
+    if (
+      this._isEditing ||
+      this._isOtherModel ||
+      !primary ||
+      !this._modelSuggestions.includes(primary)
+    )
+      return [];
     return this._modelSuggestions.filter((id) => id !== primary);
+  }
+
+  private _reconcileAdditionalModels(ids = this._additionalModelIds): void {
+    if (!ids.length && !this._additionalModelIds.length) return;
+    const choices = new Set(this._additionalModelChoices);
+    const selected = [...new Set(ids.map((id) => id.trim()))].filter((id) =>
+      choices.has(id)
+    );
+    const previous = this._additionalModelIds;
+    if (
+      previous.length === selected.length &&
+      previous.every((id, i) => id === selected[i])
+    )
+      return;
+    const removed = previous.filter((id) => !choices.has(id));
+    if (removed.length) this._removedExtras = removed.join(', ');
+    this._additionalModelIds = selected;
+  }
+
+  /** Capture the visible choices before Classic saves or the guide leaves Model. */
+  protected _reviewModels(): ModelSelection {
+    const picker = this.shadowRoot?.querySelector<SlSelect>(
+      '[data-field="additional_models"]'
+    );
+    const visible = new Set(
+      picker && !picker.hidden && Array.isArray(picker.value)
+        ? picker.value
+        : []
+    );
+    this._reconcileAdditionalModels(
+      this._additionalModelIds.filter((id) => visible.has(id))
+    );
+    const selection = this._additionalModelIds;
+    return {
+      primary: this._currentModel.model_identifier?.trim() || '',
+      selection,
+      extras: [...selection],
+    };
+  }
+
+  /** A reopened dialog owns a new selection, even for the same IDs. */
+  private _ownsSelection(plan: ModelSelection): boolean {
+    return (
+      plan.selection === this._additionalModelIds &&
+      plan.primary === this._currentModel.model_identifier?.trim() &&
+      plan.extras.length === plan.selection.length &&
+      plan.extras.every((id, i) => id === plan.selection[i])
+    );
+  }
+
+  private _additionalModelsWarning(
+    added: string[],
+    incomplete: readonly string[],
+    reason: 'skipped' | 'unconfirmed'
+  ): string {
+    const ids = incomplete.join(', ');
+    const detail =
+      reason === 'skipped'
+        ? `Did not attempt ${ids} because the sign-in could not be reused.`
+        : `Could not confirm ${ids}. Check Models before adding again.`;
+    this._formError = `Added ${added.join(', ')}. ${detail}`;
+    return this._formError;
   }
 
   /**
@@ -1092,26 +1201,32 @@ export class AddAIModelModal extends LitElement {
    */
   private async _createAdditionalModels(
     primary: AIModel,
-    selection: readonly string[]
+    plan: ModelSelection
   ): Promise<{
     additionalModels: AIModel[];
     additionalModelsWarning?: string;
   }> {
     const secretId = primary.credentials_secret_id;
-    if (
-      !selection.length ||
-      !secretId ||
-      selection !== this._additionalModelIds
-    )
+    if (!plan.extras.length || !this._ownsSelection(plan))
       return { additionalModels: [] };
+    if (!secretId) {
+      return {
+        additionalModels: [],
+        additionalModelsWarning: this._additionalModelsWarning(
+          [primary.model_identifier],
+          plan.extras,
+          'skipped'
+        ),
+      };
+    }
 
     const created: AIModel[] = [];
     const failed: string[] = [];
     const taken = new Set(this.takenGatewayAliases);
     taken.add(gatewayAliasForModel(primary));
 
-    for (const modelId of selection) {
-      if (selection !== this._additionalModelIds) break;
+    for (const modelId of plan.extras) {
+      if (!this._ownsSelection(plan)) break;
       try {
         const extra = await createAIModel({
           name: modelId,
@@ -1133,12 +1248,15 @@ export class AddAIModelModal extends LitElement {
       }
     }
 
-    if (failed.length && selection === this._additionalModelIds) {
+    if (failed.length && this._ownsSelection(plan)) {
       const added = [primary, ...created].map(
         (model) => model.model_identifier
       );
-      const warning = `Added ${added.join(', ')}. Could not add ${failed.join(', ')}. Add those models separately.`;
-      this._formError = warning;
+      const warning = this._additionalModelsWarning(
+        added,
+        failed,
+        'unconfirmed'
+      );
       return { additionalModels: created, additionalModelsWarning: warning };
     }
     return { additionalModels: created };
@@ -1328,8 +1446,14 @@ export class AddAIModelModal extends LitElement {
           })
         );
       } else {
-        // A reopened dialog owns a new selection, even for the same IDs.
-        const selection = this._additionalModelIds;
+        const selection = this.guided
+          ? this._reviewedModels
+          : this._reviewModels();
+        if (!selection || !this._ownsSelection(selection)) {
+          this._formError =
+            'The model selection changed. Go back and review it again.';
+          return;
+        }
         const created = await createAIModel(payload, this.connectionId);
         const extras = await this._createAdditionalModels(created, selection);
         this.dispatchEvent(
@@ -1598,6 +1722,7 @@ export class AddAIModelModal extends LitElement {
 
       <sl-select
         label="Provider"
+        data-field="provider_name"
         .value=${this._currentModel.provider_name || ''}
         @sl-change=${this._handleProviderChange}
         ?disabled=${this._isSubmitting}
@@ -1940,6 +2065,7 @@ export class AddAIModelModal extends LitElement {
           ? html`
               <sl-select
                 class="full-width"
+                data-field="model_selection"
                 label=${this._isBedrock ? 'Model ID or inference profile ID / ARN' : 'Model Name / ID'}
                 .value=${
                   this._isOtherModel
@@ -1972,13 +2098,13 @@ export class AddAIModelModal extends LitElement {
                 `
               )}
               ${when(
-                !this._isEditing &&
-                  !this._isOtherModel &&
-                  this._additionalModelChoices.length > 0,
+                this._additionalModelChoices.length > 0,
                 () => html`
                   <sl-select
                     class="full-width"
                     label="Also add (optional)"
+                    data-field="additional_models"
+                    max-options-visible="0"
                     multiple
                     clearable
                     .value=${this._additionalModelIds}
@@ -2019,7 +2145,15 @@ export class AddAIModelModal extends LitElement {
               `
             : ''
       }
-      ${this._renderProviderRouting()}`;
+      ${when(
+        this._removedExtras,
+        () => html`
+          <div class="full-width" role="status" style="overflow-wrap: anywhere">
+            Removed from Also add · ${this._removedExtras}
+          </div>
+        `
+      )}
+      ${this._renderGatewayAlias()} ${this._renderProviderRouting()}`;
   }
   render() {
     if (!this.open) return html``;
