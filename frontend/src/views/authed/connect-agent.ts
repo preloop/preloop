@@ -420,6 +420,10 @@ export class ConnectAgent extends LitElement {
     return this.checks[this.provider];
   }
   private close = (): void => {
+    // The parent focuses the opener synchronously. After a disabled select
+    // blurs to body, the still-active trap would pull focus back to Close.
+    if (this.step === 0 && !this.managed)
+      this.renderRoot.querySelector('sl-dialog')?.modal.deactivate();
     this.discovery = this.managed = false;
     this.dispatchEvent(new Event('setup-close'));
   };
@@ -687,6 +691,46 @@ export class ConnectAgent extends LitElement {
     if (button?.isConnected) button.focus();
   }
 
+  private async changeToolSet(event: Event): Promise<void> {
+    const field = event.currentTarget as HTMLSelectElement;
+    const dialog = field.closest('sl-dialog');
+    this.discovery = false;
+    this.endpoint = field.value;
+    if (!field.matches(':focus')) {
+      await this.read();
+      return;
+    }
+
+    // Disabling the select during the check can blur it. A new focus
+    // destination wins even if it also blurs before the reply arrives.
+    const pending = new AbortController();
+    const signal = AbortSignal.any([this.life.signal, pending.signal]);
+    const cancel = (): void => pending.abort();
+    const listen = { capture: true, signal };
+    // Focus moves within a shadow root need not reach the document.
+    document.addEventListener('focusin', cancel, listen);
+    this.renderRoot.addEventListener('focusin', cancel, listen);
+    window.addEventListener('blur', cancel, { signal });
+    try {
+      const options = await this.read();
+      if (!options) return;
+      await this.updateComplete;
+      if (
+        !signal.aborted &&
+        this.live &&
+        this.options === options &&
+        field.isConnected &&
+        !field.disabled &&
+        dialog?.open &&
+        dialog.modal.isActive() &&
+        document.activeElement === document.body
+      )
+        field.focus();
+    } finally {
+      pending.abort();
+    }
+  }
+
   private connection(options?: Setup): unknown {
     return html`<p>
         Connect for tools only. Your model traffic stays where it is.
@@ -719,11 +763,7 @@ export class ConnectAgent extends LitElement {
           ? html`<label
                 >Tool set<select
                   ?disabled=${!!options.bound || this.busy}
-                  @change=${(e: Event) => {
-                    this.discovery = false;
-                    this.endpoint = input(e);
-                    void this.read();
-                  }}
+                  @change=${this.changeToolSet}
                 >
                   ${!options.bound ? html`<option value="">Current inherited access</option>` : nothing}
                   ${options.sets.map((s) => html`<option value=${s.id} ?selected=${(options.bound || this.endpoint) === s.id}>${s.name}</option>`)}
