@@ -79,6 +79,7 @@ def describe(
         "fallback": False,
         "gateway_content_previews": False,
         "automatic_summaries": False,
+        "operator_notes": False,
         "zdr_verified": False,
     }
     identity = [

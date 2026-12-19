@@ -3611,6 +3611,48 @@ export class AIModelDetailView extends LitElement {
     `;
   }
 
+  private renderPrivateReview() {
+    const model = this.model;
+    const alias = this.gatewayModelAlias;
+    if (
+      model?.provider_name !== 'openai-codex' ||
+      model.is_shared ||
+      model.is_built_in ||
+      model.credential_type !== 'oauth_openai_codex' ||
+      model.route?.credential_source !== 'account' ||
+      model.api_endpoint !== 'https://chatgpt.com/backend-api/codex' ||
+      !this.gatewayEnabled ||
+      !alias
+    )
+      return nothing;
+
+    // Only interpolate a single plain CLI argument in copyable shell text.
+    const arg = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(alias) ? alias : 'ALIAS';
+    const command = `preloop models private-review-preflight ${arg} --credential-file /absolute/path/to/permission_hook.json`;
+    return html`<details data-private-review>
+      <summary>Private Review</summary>
+      <p>
+        Review supplied text without starting Codex. First check the route
+        without sending code. Use a managed-agent credential bound to this model
+        and replace the example path with its permission file.
+      </p>
+      <code class="validation-output">${command}</code>
+      ${arg !== alias ? html`<p>Replace ALIAS with the gateway alias as one quoted argument.</p>` : nothing}
+      <p>
+        Check the endpoint, model and credential reference before using the pin.
+        Each CLI review needs explicit approval. The gateway requests
+        <code>store: false</code>. Provider retention and training policies
+        still apply.
+      </p>
+      <a
+        href="https://github.com/preloop/preloop/blob/main/docs/guide/providers/private-review.md"
+        target="_blank"
+        rel="noopener noreferrer"
+        >Private Review setup and limits</a
+      >
+    </details>`;
+  }
+
   private renderModelRoute() {
     const route = this.model?.route;
     if (!route) return nothing;
@@ -3666,6 +3708,7 @@ export class AIModelDetailView extends LitElement {
             `
           : nothing
       }
+      ${this.renderPrivateReview()}
     </div>`;
   }
 

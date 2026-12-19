@@ -53,6 +53,7 @@ def bound(
     facts = service.private_review_preflight(ALIAS)
     assert str(model.credentials_secret_id) not in repr(facts)
     assert facts["store"] is facts["fallback"] is facts["zdr_verified"] is False
+    assert facts["operator_notes"] is False
     service.private_review_pin = facts["pin"]
     return service, model
 
@@ -177,6 +178,7 @@ def test_pinned_codex_http(
         patch.object(service, "_check_budget", return_value=None) as budget,
         patch.object(service, "_record_gateway_request"),
         patch.object(service, "_emit_gateway_request_started"),
+        patch("preloop.services.operator_notes.deliver_gateway_notes") as notes,
         patch.object(service, "_create_openai_codex_response_ws") as ws,
         patch("preloop.services.openai_gateway.get_secret_service") as secret,
         patch.object(
@@ -221,6 +223,7 @@ def test_pinned_codex_http(
         )
         assert response.headers["Cache-Control"] == "no-store"
         budget.assert_called_once()
+        notes.assert_not_called()
         ws.assert_not_called()
         assert (
             dispatch.call_count == service._private_dispatches == (2 if refresh else 1)
