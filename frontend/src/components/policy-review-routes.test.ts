@@ -2,6 +2,7 @@ import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { emulateMedia, sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
+import { invalidateApiCaches } from '../api';
 import {
   inboxBadge,
   readInboxCounts,
@@ -77,6 +78,7 @@ describe('Policy review links', () => {
   }
 
   beforeEach(async () => {
+    invalidateApiCaches();
     await loadShoelaceTokens();
     localStorage.setItem('accessToken', 'synthetic');
     signIn();
