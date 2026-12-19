@@ -33,7 +33,7 @@ describe('execution list refresh', () => {
   let page: () => Response | Promise<Response>;
   let summary: () => Response | Promise<Response>;
   let account: () => Response | Promise<Response>;
-  let permissions: string[] | undefined;
+  let permissions: string[];
   let reads: URL[];
   let writes: string[];
   let subscriptions: Set<unknown>;
@@ -73,7 +73,8 @@ describe('execution list refresh', () => {
     localStorage.clear();
     localStorage.setItem('accessToken', 'inert');
     history.replaceState({}, '', path);
-    permissions = undefined;
+    permissions = ['view_flows'];
+    invalidateUserProfileCache();
     reads = [];
     writes = [];
     subscriptions = new Set();
@@ -93,7 +94,7 @@ describe('execution list refresh', () => {
         writes.push(url.pathname);
         throw new Error('Unexpected write');
       }
-      if (permissions && url.pathname.endsWith('/auth/users/me'))
+      if (url.pathname.endsWith('/auth/users/me'))
         return Response.json({
           id: 'member',
           account_id: 'first',
@@ -125,7 +126,7 @@ describe('execution list refresh', () => {
     await waitUntil(() => !!root.querySelector('resource-actions'));
   }
 
-  function expectCleared(): void {
+  function expectCleared(retry = true): void {
     expect(view.filteredExecutions).to.deep.equal([]);
     expect(view.paginatedExecutions).to.deep.equal([]);
     expect(
@@ -138,7 +139,29 @@ describe('execution list refresh', () => {
     expect(root.textContent).not.to.include(name);
     expect(root.textContent).not.to.include('75 executions');
     expect(subscriptions.size).to.equal(0);
-    expect(root.querySelector('.retry-button')).to.exist;
+    expect(!!root.querySelector('.retry-button')).to.equal(retry);
+  }
+
+  for (const reason of ['scope change', 'delayed refusal']) {
+    it(`leaves the destination URL alone on a ${reason} before disconnect`, async () => {
+      await mount();
+      let finish!: (result: Response) => void;
+      page = () => new Promise((resolve) => (finish = resolve));
+      const pending = view.loadExecutions();
+      await waitUntil(() => !!finish);
+      const destination =
+        '/console/tools?q=read&page=3&status=enabled&size=50&at=row&range=all#tools';
+      history.pushState({ visit: 'tools' }, '', destination);
+      if (reason === 'scope change') invalidateApiCaches();
+      finish(response(403));
+      await pending;
+      await view.updateComplete;
+      expectCleared(reason === 'delayed refusal');
+      expect(location.pathname + location.search + location.hash).to.equal(
+        destination
+      );
+      expect(history.state).to.deep.equal({ visit: 'tools' });
+    });
   }
 
   for (const status of [401, 403]) {
@@ -209,7 +232,7 @@ describe('execution list refresh', () => {
     await view.loadExecutions();
     await view.updateComplete;
     expect(localStorage.getItem('accessToken')).to.be.null;
-    expectCleared();
+    expectCleared(false);
   });
 
   it('clears rows if the client has lost its session before Refresh', async () => {
@@ -217,8 +240,26 @@ describe('execution list refresh', () => {
     localStorage.removeItem('accessToken');
     await view.loadExecutions();
     await view.updateComplete;
-    expectCleared();
+    expectCleared(false);
     expect(reads).to.have.length(1);
+  });
+
+  it('blocks retry without the role, then checks the restored role before reading', async () => {
+    session('first');
+    await mount();
+    page = () => response(403);
+    await view.loadExecutions();
+    permissions = [];
+    page = () => rows('Current');
+    await view.loadExecutions();
+    await view.updateComplete;
+    expectCleared();
+    expect(reads).to.have.length(2);
+    permissions = ['view_flows'];
+    await view.loadExecutions();
+    await waitUntil(() => !!root.querySelector('.row-link'));
+    expect(root.textContent).to.include('Current');
+    expect(reads).to.have.length(3);
   });
 
   it('can reset a refused filter without replaying the old selection', async () => {
@@ -243,7 +284,6 @@ describe('execution list refresh', () => {
   }
 
   it('keeps retry disabled without execute access', async () => {
-    permissions = ['view_flows'];
     page = () => rows(name, 'FAILED');
     await mount();
     await waitUntil(() => !!root.querySelector('.flow-filter sl-option'));
@@ -251,7 +291,7 @@ describe('execution list refresh', () => {
     await menu.updateComplete;
     expect(menuItem('retry')?.hasAttribute('disabled')).to.equal(true);
     const retry = menu.actions.find((item) => item.id === 'retry')!;
-    expect(retry.tooltip).to.include('permission to execute flows');
+    expect(retry.tooltip).to.include('You need Execute Flows to do this.');
     retry.onClick!();
     await view.updateComplete;
     expect(document.querySelector('confirm-dialog')).to.be.null;
@@ -261,7 +301,7 @@ describe('execution list refresh', () => {
 
   for (const action of ['cancel', 'retry']) {
     it(`dismisses the list's ${action} prompt on a filtered refusal`, async () => {
-      permissions = ['view_flows', 'execute_flows'];
+      permissions.push('execute_flows');
       page = () => rows(name, action === 'cancel' ? 'RUNNING' : 'FAILED');
       await mount();
       // The page can render before the flow details needed for retry.
@@ -350,7 +390,7 @@ describe('execution list refresh', () => {
       await pending;
       clock.tick(1000);
       await view.updateComplete;
-      expectCleared();
+      expectCleared(source === 'denial');
       expect(reads).to.have.length(source === 'denial' ? 3 : 2);
       expect(localStorage.getItem(FLOW_EXECUTION_FILTERS_KEY)).to.be.null;
       if (source !== 'denial') {

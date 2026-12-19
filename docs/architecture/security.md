@@ -474,8 +474,9 @@ Enforcement lives in `preloop.services.authentication_policy`
 Core also refuses non-SSO sessions whose `nsg` claim is behind the
 membership's non-SSO generation, with or without a policy plugin.
 
-Lost device: an operator runs `python scripts/reset_passkey_only.py --email
-<address> --reason <text>` in the API container. It clears the setting, ends
+For a lost device, an operator runs
+`python scripts/reset_passkey_only.py --email <address> --reason <text>`
+in the API container. It clears the setting, ends
 the user's non-SSO sessions and writes `auth.passkey_only.reset`. There is no
 self-service recovery by email, which would reduce the account to one factor.
 Audit events `auth.passkey_only.enabled`, `.disabled`, `.login_refused` and

@@ -7,6 +7,8 @@ from typing import Any, Optional, Sequence
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
+    Float,
     Integer,
     Text,
     and_,
@@ -21,6 +23,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,6 +41,8 @@ RuntimeSession = models.RuntimeSession
 RuntimeSessionActivity = models.RuntimeSessionActivity
 
 MAX_AGENT_CONTROL_MESSAGE_SUMMARY_LEN = 2000
+# Bound the memory used by a worker materializing captured request bodies.
+MAX_ANALYSIS_BYTES = 32 * 1024 * 1024
 
 # One governed tool call now records ``succeeded``/``refused``/``failed``.
 # ``success`` is kept in the success set so rows written before the outcome
@@ -135,6 +140,28 @@ def _utc_timestamp(value: datetime) -> datetime:
         value.replace(tzinfo=timezone.utc)
         if value.tzinfo is None
         else value.astimezone(timezone.utc)
+    )
+
+
+#: Activity rows that carry conversation text, prompt or reply.
+CONVERSATION_MESSAGE_TYPES = ("transcript_message", "agent_control_message")
+
+
+def prompt_boundary() -> Any:
+    """User-authored boundaries shared by session counts and turn pages."""
+    row = models.RuntimeSessionActivity
+    return or_(
+        row.activity_type == "user_prompt",
+        and_(
+            row.activity_type == "transcript_message",
+            row.metadata_["role"].astext == "user",
+        ),
+        and_(
+            row.activity_type == "agent_control_message",
+            row.metadata_["kind"].astext == "operator_command",
+            row.metadata_["role"].astext.is_distinct_from("assistant"),
+            row.metadata_["source"].astext.is_distinct_from("agent_control_progress"),
+        ),
     )
 
 
@@ -1463,6 +1490,580 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .count()
         )
         return max(0, newer - limit // 2)
+
+    def optimization_window(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        runtime_session_id: UUID,
+        start_date: datetime | None,
+        watermark: int | None,
+        first: int,
+        through: int | None,
+        sources: Sequence[str],
+        payloads: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve retained requests against the same prompt intervals as Live.
+
+        The reader revision excludes late arrivals, including backdated calls.
+        Apply the source predicate *after* numbering the turns. On passive reads
+        return aggregates only. Load request bodies only for an explicit action.
+        """
+        event = models.RuntimeSessionActivity
+        scope = [
+            event.account_id == account_id,
+            event.runtime_session_id == runtime_session_id,
+        ]
+        if watermark is not None:
+            scope.append(event.reader_revision <= watermark)
+        if start_date is not None:
+            scope.append(event.timestamp >= start_date)
+        gateway = event.activity_type == "model_gateway_call"
+        prompts, calls, end = db.execute(
+            select(
+                func.count().filter(prompt_boundary()),
+                func.count().filter(gateway),
+                func.coalesce(func.max(event.reader_revision), 0),
+            ).where(*scope)
+        ).one()
+        total = prompts or calls
+        last = total if through is None else through
+        if last > total:
+            raise ValueError(
+                "This session has no recorded turns yet."
+                if not total
+                else f"This session has {total} turn{'' if total == 1 else 's'}."
+            )
+        if total and first > last:
+            raise ValueError("From must not be after Through.")
+        boundary = prompt_boundary() if prompts else gateway
+        order = self._timeline_order()
+        numbered = (
+            select(
+                event.id,
+                event.timestamp,
+                event.reader_revision,
+                func.count().filter(boundary).over(order_by=order).label("turn"),
+                case((boundary, 0), else_=1).label("position"),
+            )
+            .where(*scope, event.reader_revision <= end, or_(boundary, gateway))
+            .subquery()
+        )
+        intervals = (
+            select(
+                numbered,
+                func.first_value(numbered.c.id)
+                .over(
+                    partition_by=numbered.c.turn,
+                    order_by=(numbered.c.position, numbered.c.timestamp, numbered.c.id),
+                )
+                .label("turn_id"),
+            )
+            .where(numbered.c.turn.between(first, last))
+            .subquery()
+        )
+        meta = event.metadata_
+        request = meta["request"]
+        conditions = [
+            gateway,
+            func.jsonb_typeof(request) == "object",
+            request != {},
+            meta["capture_policy"]["content_capture_enabled"].astext.is_distinct_from(
+                "false"
+            ),
+            meta["body_compaction"]["content_omitted_for_size"].astext.is_distinct_from(
+                "true"
+            ),
+        ]
+        if len(sources) < 5:
+            kinds = {"agent": "assistant", "tool": "tool"}
+            matches = [
+                request[field].contains([{"role": kinds.get(source, source)}])
+                for field in ("messages", "input")
+                for source in sources
+            ]
+            if "system" in sources:
+                matches.extend(
+                    [request.has_key("system"), request.has_key("instructions")]
+                )
+            if "user" in sources:
+                matches.extend(
+                    [
+                        request.has_key("prompt"),
+                        func.jsonb_typeof(request["input"]) == "string",
+                    ]
+                )
+            if "agent" in sources:
+                matches.append(func.jsonb_typeof(meta["response"]) == "object")
+            if "tool" in sources:
+                matches.extend(
+                    [
+                        request.has_key("tools"),
+                        request.has_key("functions"),
+                        request["messages"].contains([{"role": "function"}]),
+                        request["input"].contains([{"role": "function"}]),
+                    ]
+                )
+            conditions.append(or_(*matches))
+        join = event.id == intervals.c.id
+        aggregate = (
+            select(
+                func.count(),
+                func.count(func.distinct(intervals.c.turn)),
+                func.coalesce(func.sum(self.metadata_size_expression()), 0),
+                func.md5(
+                    func.string_agg(
+                        func.concat(
+                            event.id,
+                            "/",
+                            event.reader_revision,
+                            "/",
+                            intervals.c.turn_id,
+                        ),
+                        aggregate_order_by(cast(",", Text), event.id),
+                    )
+                ),
+            )
+            .join_from(event, intervals, join)
+            .where(*conditions)
+        )
+        count, turns, size, digest = db.execute(aggregate).one()
+        too_large = size > MAX_ANALYSIS_BYTES
+        fits_through = None
+        if too_large and not payloads:
+            # The furthest Through that keeps the selected content under the
+            # limit: one turn before the first whose running total passes it.
+            per_turn = (
+                select(
+                    intervals.c.turn.label("turn"),
+                    func.sum(self.metadata_size_expression()).label("size"),
+                )
+                .join_from(event, intervals, join)
+                .where(*conditions)
+                .group_by(intervals.c.turn)
+                .subquery()
+            )
+            running = select(
+                per_turn.c.turn,
+                func.sum(per_turn.c.size)
+                .over(order_by=per_turn.c.turn)
+                .label("running"),
+            ).subquery()
+            over = db.execute(
+                select(func.min(running.c.turn)).where(
+                    running.c.running > MAX_ANALYSIS_BYTES
+                )
+            ).scalar()
+            fits_through = (over if over is not None else last + 1) - 1
+        result = dict(
+            total=total,
+            watermark=end,
+            through=last,
+            requests=count,
+            turns=turns,
+            digest=digest,
+            too_large=too_large,
+            fits_through=fits_through,
+        )
+        if payloads:
+            if result["too_large"]:
+                raise ValueError("Choose a smaller range of recorded turns.")
+            result["rows"] = db.execute(
+                select(
+                    event.id,
+                    event.timestamp,
+                    event.metadata_,
+                    intervals.c.turn_id,
+                    intervals.c.turn,
+                    event.reader_revision,
+                )
+                .join_from(event, intervals, join)
+                .where(*conditions)
+                .order_by(event.timestamp, event.id)
+            ).all()
+            if len(result["rows"]) != count:
+                raise ValueError("The recorded turns changed. Review again.")
+        return result
+
+    def turn_window(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        runtime_session_id: UUID,
+        limit: int,
+        before: str | None,
+        after: str | None,
+        around: str | None,
+        changed_since: int | None,
+        count_only: bool,
+        costs: bool,
+    ) -> dict[str, Any]:
+        """Seek by event key and aggregate only the requested prompt intervals.
+
+        User prompts delimit turns. Gateway-only sessions use the same fallback
+        as the activity timeline. A change revision is independent of event time,
+        so a late receipt invalidates the interval containing its timestamp.
+
+        Control history is never dropped. Messages recorded before the first
+        prompt open one leading turn, and a session with neither prompts nor
+        model calls pages its conversation messages one per row.
+        """
+        event = models.RuntimeSessionActivity
+        scope = (
+            event.account_id == account_id,
+            event.runtime_session_id == runtime_session_id,
+        )
+        conversation = event.activity_type.in_(CONVERSATION_MESSAGE_TYPES)
+        prompts, calls, messages, watermark = db.execute(
+            select(
+                func.count().filter(prompt_boundary()),
+                func.count().filter(event.activity_type == "model_gateway_call"),
+                func.count().filter(conversation),
+                func.coalesce(func.max(event.reader_revision), 0),
+            ).where(*scope)
+        ).one()
+        order = self._timeline_order()
+        key = tuple_(*order)
+        boundary: Any
+        total = prompts or calls or messages
+        if prompts:
+            boundary = prompt_boundary()
+            lead = self._leading_message(db, scope, order)
+            if lead is not None:
+                boundary = or_(boundary, event.id == lead)
+                total += 1
+        elif calls:
+            boundary = event.activity_type == "model_gateway_call"
+        else:
+            boundary = conversation
+        result: dict[str, Any] = {
+            "total": total,
+            "watermark": watermark,
+            "items": [],
+        }
+        if count_only:
+            return result
+        base = select(
+            event.timestamp,
+            order[1].label("external_id"),
+            order[2].label("message_index"),
+            event.id,
+        ).where(*scope, boundary)
+        descending = [col.desc() for col in order]
+        query = base
+        forward = after is not None
+        if before or after or around:
+            focus = self.get_timeline_focus(
+                db,
+                account_id=account_id,
+                runtime_session_id=runtime_session_id,
+                target=before or after or around or "",
+            )
+            if focus is None:
+                raise LookupError("Turn not found")
+            # A link can name an event within a turn (including a gateway usage id).
+            anchor = db.execute(
+                base.where(
+                    key
+                    <= tuple_(
+                        focus.timestamp,
+                        focus.external_id,
+                        focus.message_index,
+                        focus.id,
+                    )
+                )
+                .order_by(*descending)
+                .limit(1)
+            ).first()
+            if anchor is None:
+                raise LookupError("Turn not found")
+            if around:
+                left = db.execute(
+                    base.where(key <= tuple_(*anchor))
+                    .order_by(*descending)
+                    .limit(limit // 2 + 1)
+                ).all()
+                query = base.where(key >= tuple_(*left[-1]))
+                forward = True
+            else:
+                query = base.where(
+                    key > tuple_(*anchor) if after else key < tuple_(*anchor)
+                )
+        if changed_since is not None:
+            if watermark == changed_since:
+                return result
+            if watermark < changed_since:
+                return {**result, "reset": True}
+            # Seek backwards once per changed event, without reading payloads.
+            changes = (
+                select(
+                    event.timestamp,
+                    order[1].label("external_id"),
+                    order[2].label("message_index"),
+                    event.id,
+                )
+                .where(*scope, event.reader_revision > changed_since)
+                .subquery()
+            )
+            parent = (
+                base.with_only_columns(event.id)
+                .where(key <= tuple_(*changes.c))
+                .correlate(changes)
+                .order_by(*descending)
+                .limit(1)
+                .scalar_subquery()
+            )
+            query = base.where(event.id.in_(select(parent).select_from(changes)))
+        selected = list(
+            db.execute(
+                query.order_by(*(order if forward else descending)).limit(limit + 1)
+            )
+        )
+        more = len(selected) > limit
+        if more:
+            selected.pop()
+        if not forward:
+            selected.reverse()
+        if not selected:
+            return result
+        if changed_since is not None and more:
+            return {**result, "reset": True}
+        if changed_since is None:
+            if (not forward and more) or (
+                forward
+                and db.scalar(select(base.where(key < tuple_(*selected[0])).exists()))
+            ):
+                result["next_before"] = str(selected[0].id)
+            if (forward and more) or (not forward and before):
+                result["next_after"] = str(selected[-1].id)
+        result["items"] = self._turn_facts(
+            db,
+            scope,
+            base,
+            order,
+            selected,
+            costs=costs,
+        )
+        return result
+
+    def _leading_message(
+        self, db: Session, scope: tuple[Any, ...], order: tuple[Any, ...]
+    ) -> UUID | None:
+        """The first conversation message recorded before the first prompt.
+
+        Two keyset probes, each one row: the first prompt, then the first
+        message strictly before it. ``None`` when the session opens on a
+        prompt, so ordinary sessions keep exactly their prompt turns.
+        """
+        event = models.RuntimeSessionActivity
+        key = tuple_(*order)
+        first = db.execute(
+            select(*order).where(*scope, prompt_boundary()).order_by(*order).limit(1)
+        ).first()
+        if first is None:
+            return None
+        return db.scalar(
+            select(event.id)
+            .where(
+                *scope,
+                event.activity_type.in_(CONVERSATION_MESSAGE_TYPES),
+                key < tuple_(*first),
+            )
+            .order_by(*order)
+            .limit(1)
+        )
+
+    def _turn_facts(
+        self,
+        db: Session,
+        scope: tuple[Any, ...],
+        base: Any,
+        order: tuple[Any, ...],
+        selected: list[Any],
+        *,
+        costs: bool,
+    ) -> list[Any]:
+        """Bound each returned turn to two previews and eight tool decisions."""
+        from preloop.schemas.session_reader import ToolMarker, Turn
+        from preloop.services.session_search_index import redact_text
+
+        event = models.RuntimeSessionActivity
+        doc = models.SessionSearchDocument
+        ids = [row.id for row in selected]
+        turns = {row.id: Turn(id=row.id, timestamp=row.timestamp) for row in selected}
+        # A lateral keyset probe supplies the exclusive upper boundary, even
+        # for a sparse changed-turn page with non-adjacent prompts.
+        starts = base.where(event.id.in_(ids)).subquery()
+        key = tuple_(*order)
+        ends = (
+            base.where(key > tuple_(*starts.c))
+            .correlate(starts)
+            .order_by(*order)
+            .limit(1)
+            .lateral()
+        )
+        bounds = (
+            select(
+                starts,
+                ends.c.timestamp.label("end_ts"),
+                ends.c.external_id.label("end_ext"),
+                ends.c.message_index.label("end_pos"),
+                ends.c.id.label("end_id"),
+            )
+            .select_from(starts)
+            .outerjoin(ends, true())
+            .subquery()
+        )
+        b = bounds.c
+        within = and_(
+            *scope,
+            event.timestamp >= b.timestamp,
+            key >= tuple_(b.timestamp, b.external_id, b.message_index, b.id),
+            or_(
+                b.end_id.is_(None),
+                key < tuple_(b.end_ts, b.end_ext, b.end_pos, b.end_id),
+            ),
+        )
+        gateway = event.activity_type == "model_gateway_call"
+        role = case(
+            (event.activity_type == "tool_call", "tool"),
+            (gateway, "model"),
+            # A reply that opens a turn (leading or control-only history)
+            # stays a reply; only a person's message reads as the prompt.
+            (
+                and_(
+                    event.activity_type.in_(CONVERSATION_MESSAGE_TYPES),
+                    event.metadata_["role"].astext == "assistant",
+                ),
+                "answer",
+            ),
+            (event.id == b.id, "prompt"),
+        )
+        meta = event.metadata_
+        tokens = meta["total_tokens"].astext
+        cost = meta["estimated_cost"].astext
+        priced = and_(gateway, cost.op("~")(r"^[0-9]{1,15}(\.[0-9]{1,18})?$"))
+        unit = case((priced, func.upper(func.coalesce(meta["currency"].astext, "USD"))))
+        ranked = (
+            select(
+                b.id.label("turn_id"),
+                event.id,
+                role.label("role"),
+                func.row_number()
+                .over(partition_by=(b.id, role), order_by=[col.desc() for col in order])
+                .label("ordinal"),
+                func.count().over(partition_by=(b.id, role)).label("marker_count"),
+                func.sum(
+                    case(
+                        (
+                            and_(gateway, tokens.op("~")("^[0-9]{1,15}$")),
+                            cast(tokens, BigInteger),
+                        )
+                    )
+                )
+                .over(partition_by=b.id)
+                .label("tokens"),
+                func.sum(case((priced, cast(cost, Float))))
+                .over(partition_by=b.id)
+                .label("cost"),
+                func.min(unit).over(partition_by=b.id).label("low"),
+                func.max(unit).over(partition_by=b.id).label("high"),
+                func.count()
+                .filter(gateway, priced.is_not(True))
+                .over(partition_by=b.id)
+                .label("unpriced"),
+            )
+            .select_from(bounds)
+            .join(event, within)
+            .where(role.is_not(None))
+            .subquery()
+        )
+        r = ranked.c
+        withheld = (
+            select(doc.id)
+            .where(
+                doc.account_id == event.account_id,
+                doc.runtime_session_id == event.runtime_session_id,
+                doc.source_id == cast(event.id, Text),
+                doc.redaction_state.in_(("withheld", "metadata_only")),
+            )
+            .correlate(event)
+            .exists()
+        )
+        facts = (
+            select(
+                ranked,
+                event.status,
+                func.left(event.tool_name, 80).label("name"),
+                case(
+                    (
+                        and_(r.role.in_(("prompt", "answer")), ~withheld),
+                        func.left(event.summary, 513),
+                    )
+                ).label("preview"),
+                case(
+                    (
+                        r.role == "model",
+                        func.left(
+                            func.coalesce(
+                                meta["model_alias"].astext, meta["model"].astext
+                            ),
+                            128,
+                        ),
+                    )
+                ).label("model"),
+                case((r.role == "tool", func.left(meta["decision"].astext, 32))).label(
+                    "decision"
+                ),
+            )
+            .join(event, event.id == r.id)
+            .where(r.ordinal <= case((r.role == "tool", 8), else_=1))
+            .order_by(r.ordinal.desc())
+        )
+        for item in db.execute(facts):
+            turn = turns[item.turn_id]
+            if item.role == "tool":
+                turn.tool_count = item.marker_count
+                turn.truncated |= item.marker_count > 8
+                choice = item.decision or item.status
+                decision = {
+                    "allow": "allowed",
+                    "approved": "allowed",
+                    "allowed": "allowed",
+                    "hold": "held",
+                    "held": "held",
+                    "pending_approval": "held",
+                    "deny": "denied",
+                    "refused": "denied",
+                    "denied": "denied",
+                    "blocked": "denied",
+                }.get(choice, "unknown")
+                turn.tools.append(
+                    ToolMarker.model_validate(
+                        {"id": item.id, "name": item.name, "decision": decision}
+                    )
+                )
+            elif item.role == "model":
+                turn.model = item.model
+                turn.total_tokens = (
+                    int(item.tokens) if item.tokens is not None else None
+                )
+                if costs:
+                    turn.unpriced_requests = item.unpriced
+                    turn.currency = (
+                        (item.low or "USD") if item.low == item.high else "MIXED"
+                    )
+                    turn.estimated_cost = item.cost if item.low == item.high else None
+            elif item.preview:
+                preview = redact_text(item.preview)[0][:512]
+                turn.truncated |= len(item.preview) > 512
+                if item.role == "prompt":
+                    turn.prompt = preview
+                else:
+                    turn.answer = preview
+        return list(turns.values())
 
     def list_timeline_turn_page(
         self,

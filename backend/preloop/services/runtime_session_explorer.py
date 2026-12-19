@@ -300,8 +300,8 @@ class RuntimeSessionExplorerService:
             self.db,
             account_id=str(account.id),
             session_ids=[item.id for item in items],
-            owner_user_id=owner_user_id,
             since=history.cutoff,
+            owner_user_id=owner_user_id,
         )
         own = {item.id for item in items}
         ids = [session_id for session_id in ids if session_id not in own]
@@ -1473,6 +1473,7 @@ class RuntimeSessionExplorerService:
             total_requests=row["total_requests"],
             usage_source=row.get("usage_source", "gateway"),
             cost_is_known=row.get("cost_is_known", True),
+            cost_withheld=row.get("cost_withheld", False),
             successful_requests=row["successful_requests"],
             failed_requests=row["failed_requests"],
             token_usage=GatewayTokenUsage.from_row(row),

@@ -192,6 +192,41 @@ class TestExtractResourceKey:
 class TestMatchesTriggerConfig:
     """Tests for _matches_trigger_config method."""
 
+    def test_gitlab_console_create_and_edit(
+        self, flow_trigger_service: FlowTriggerService, sample_flow: MagicMock
+    ) -> None:
+        """Match flat creation and reviewed edits with preserved sibling filters."""
+        matches = flow_trigger_service.matches_trigger_config
+        payload = {
+            "project": {"id": 456},
+            "labels": ["ready"],
+            "draft": False,
+            "extra": {"match": True},
+        }
+        event = {"source": "gitlab", "payload": payload}
+        sample_flow.trigger_config = {"gitlab_project_id": [123, 456]}
+        assert matches(sample_flow, event)
+        sample_flow.trigger_config = {
+            "labels_all": ["ready"],
+            "filter_conditions": {
+                "draft": False,
+                "extra": {"match": True},
+                "gitlab_project_id": [234, 567],
+            },
+        }
+        assert not matches(sample_flow, event)
+        payload["project"] = {"id": 567}
+        assert matches(sample_flow, event)
+        payload["draft"] = True
+        assert not matches(sample_flow, event)
+        sample_flow.trigger_config = {"gitlab_project_id": 456}
+        assert not matches(sample_flow, event)
+        payload["project"] = {"id": 456}
+        assert matches(sample_flow, event)
+        sample_flow.trigger_config = None
+        payload["project"] = {"id": 123}
+        assert matches(sample_flow, event)
+
     @pytest.mark.parametrize("configured", [123, [456, 123]])
     def test_gitlab_project_id(
         self,

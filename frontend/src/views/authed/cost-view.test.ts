@@ -5,6 +5,7 @@ import {
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import '../../components/view-header.ts';
 import './cost-view.ts';
 import { CostView, ceilToMinute, sortColumnsToList } from './cost-view';
@@ -2381,6 +2382,27 @@ describe('CostView', () => {
         expect(url.searchParams.get('back')).to.equal(
           '/console/spend?range=last-7&tab=models#panel-pricing'
         );
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+
+    it('keeps one header gap above the budgets body in the new frame', async () => {
+      const previous = location.href;
+      await loadShoelaceTokens();
+      history.replaceState({}, '', '/console/spend/budgets');
+      setNewConsoleForTest(true);
+      try {
+        const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+        const header = element.shadowRoot!.querySelector('view-header')!;
+        await header.updateComplete;
+        const own = parseFloat(getComputedStyle(header).marginBottom) || 0;
+        const column =
+          parseFloat(getComputedStyle(header.parentElement!).rowGap) || 0;
+        // The header and the column must not both add a gap.
+        expect(own + column).to.be.greaterThan(0);
+        expect(own + column).to.be.at.most(24);
       } finally {
         resetConsolePreferencesForTest();
         history.replaceState({}, '', previous);

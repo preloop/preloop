@@ -1,5 +1,12 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import './access-grants-view';
+import { invalidateApiCaches } from '../../../api';
+import { ConsoleReadCache } from '../../../console-read-cache';
+import { setConsoleSession } from '../../../console-session';
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../../utils/console-preferences';
 import type { AccessGrantsView } from './access-grants-view';
 import {
   mockApi,
@@ -47,8 +54,175 @@ describe('access-grants-view', () => {
   beforeEach(() => signInForTest());
   afterEach(() => {
     api?.restore();
+    setConsoleSession(null);
+    resetConsolePreferencesForTest();
+    invalidateApiCaches();
     localStorage.clear();
     resetConfirmDialogForTests();
+  });
+
+  function newFrame(): void {
+    setNewConsoleForTest(true);
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'm',
+        account: 'acc-root',
+        scope: 'account',
+        accessRevision: '1',
+      }),
+    });
+  }
+  const ordinary = {
+    path: '/api/v1/access-directory',
+    body: {
+      items: [],
+      can_manage: true,
+      next_cursor: null,
+      matched: 0,
+      total: 0,
+    },
+  };
+
+  it('keeps ordinary assignments available without requesting hierarchy data when off', async () => {
+    newFrame();
+    api = mockApi({ routes: [ordinary] });
+    const el = await fixture<AccessGrantsView>(
+      html`<access-grants-view></access-grants-view>`
+    );
+    await waitUntil(
+      () =>
+        api.callsTo(ordinary.path).length === 2 &&
+        api.callsTo('/api/v1/features').length > 0
+    );
+    expect(el.shadowRoot!.querySelector('access-directory')).to.exist;
+    expect(el.shadowRoot!.querySelector('#subaccounts')).not.to.exist;
+    expect(api.callsTo(GRANTS)).to.be.empty;
+  });
+
+  for (const denied of [GRANTS, SUBS]) {
+    it(`withholds grant controls and the empty state when ${denied} is denied`, async () => {
+      newFrame();
+      api = mockApi({
+        capabilities: ['account_hierarchy'],
+        routes: [
+          ordinary,
+          { path: denied, status: 403, body: { detail: 'Permission denied' } },
+          ...baseRoutes([]),
+        ],
+      });
+      const el = await fixture<AccessGrantsView>(
+        html`<access-grants-view></access-grants-view>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('#subaccounts [role=alert]'));
+      expect(
+        root.querySelectorAll('form, .empty-state, console-windowed-list')
+      ).to.have.length(0);
+      expect(root.querySelector('[role=alert]')?.textContent).to.contain(
+        'direct access'
+      );
+      expect(root.querySelector('access-directory')).to.exist;
+      expect(api.callsTo('/api/v1/users')).to.be.empty;
+      expect(api.callsTo('/api/v1/teams')).to.be.empty;
+      expect(api.callsTo(GRANTS, 'POST')).to.be.empty;
+    });
+  }
+
+  it('offers a retry instead of an empty list until the grant read succeeds', async () => {
+    newFrame();
+    const read = { path: GRANTS, status: 503, body: { items: [] } };
+    api = mockApi({
+      capabilities: ['account_hierarchy'],
+      routes: [ordinary, read, ...baseRoutes([])],
+    });
+    const el = await fixture<AccessGrantsView>(
+      html`<access-grants-view></access-grants-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelectorAll('form, .empty-state')).to.have.length(0);
+    read.status = 200;
+    root.querySelector<HTMLElement>('#subaccounts sl-button')!.click();
+    await waitUntil(() => root.querySelector('.empty-state'));
+    expect(root.querySelector('form')).to.exist;
+    expect(root.querySelector('[role=alert]')).not.to.exist;
+    expect(api.callsTo(GRANTS)).to.have.length(2);
+  });
+
+  it('removes a previously loaded form if the grant review is denied', async () => {
+    newFrame();
+    const read = { path: GRANTS, status: 200, body: { items: [] } };
+    api = mockApi({
+      capabilities: ['account_hierarchy'],
+      routes: [ordinary, read, ...baseRoutes([])],
+    });
+    const el = await fixture<AccessGrantsView>(
+      html`<access-grants-view></access-grants-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('form'));
+    Object.assign(el, { target: 'all', subjectKey: 'team:team-1' });
+    await el.updateComplete;
+    root.querySelector('form')!.requestSubmit();
+    read.status = 403;
+    await answerConfirmDialog(true);
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelectorAll('form, .empty-state')).to.have.length(0);
+    expect(api.callsTo(GRANTS, 'POST')).to.be.empty;
+  });
+
+  it('starts on selected accounts and reloads changed grants without writing', async () => {
+    newFrame();
+    let changed = false;
+    api = mockApi({
+      capabilities: ['account_hierarchy'],
+      routes: [
+        ordinary,
+        {
+          path: GRANTS,
+          body: () => ({
+            items: changed
+              ? [
+                  {
+                    id: 'new',
+                    subject_type: 'team',
+                    subject_id: 'team-1',
+                    level: 'admin',
+                    target: 'all',
+                  },
+                ]
+              : [],
+          }),
+        },
+        ...baseRoutes([]),
+      ],
+    });
+    const el = await fixture<AccessGrantsView>(
+      html`<access-grants-view></access-grants-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.querySelector('#target'));
+    expect(root.querySelector('sl-radio-group')?.value).to.equal('selected');
+    Object.assign(el, {
+      target: 'all',
+      subjectKey: 'team:team-1',
+      level: 'read',
+    });
+    await el.updateComplete;
+    root.querySelector('form')!.requestSubmit();
+    changed = true;
+    expect(await answerConfirmDialog(true)).to.contain('future ones');
+    await waitUntil(() =>
+      root.querySelector('.error')?.textContent?.includes('Access changed')
+    );
+    expect(api.callsTo(GRANTS, 'POST')).to.be.empty;
+    expect(root.querySelector('console-windowed-list')).to.exist;
+    setConsoleSession(null);
+    await el.updateComplete;
+    expect(root.querySelector('#subaccounts')).not.to.exist;
   });
 
   it('previews listed and future accounts, then only the selection without writing', async () => {

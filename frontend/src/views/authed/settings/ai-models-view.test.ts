@@ -1,8 +1,9 @@
 import { invalidateApiCaches } from '../../../api';
 import {
-  resetConsolePreferencesForTest,
-  setNewConsoleForTest,
-} from '../../../utils/console-preferences';
+  getConsoleSnapshotScope,
+  readConsoleSnapshot,
+  writeConsoleSnapshot,
+} from '../../../utils/console-snapshot';
 import { formatUsd } from '../../../utils/money';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -18,6 +19,10 @@ import type { AIModel } from '../../../types';
 import type { AddAIModelModal } from '../../../components/add-ai-model-modal';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../../utils/test-bulk-bar';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 
 describe('AIModelsView', () => {
   let fetchStub: sinon.SinonStub;
@@ -189,6 +194,47 @@ describe('AIModelsView', () => {
     expect(el.shadowRoot!.innerHTML).not.to.contain('$12.34');
   });
 
+  it('imports counters only and retires both usage formats on denial', async () => {
+    const scope = await getConsoleSnapshotScope(['view_ai_models']);
+    const old = 'models:v1:usage:30d';
+    const current = 'models:v2:usage:30d';
+    const previous = [
+      { ai_model_id: 'model-1', estimated_cost: 9, total_requests: 7 },
+    ];
+    writeConsoleSnapshot(scope, old, previous);
+    let release!: () => void;
+    overviewGate = new Promise((resolve) => (release = resolve));
+    let refuse!: () => void;
+    const denied = new Promise<void>((resolve) => (refuse = resolve));
+    fetchStub.withArgs(sinon.match(/ai-models\?/)).callsFake(async () => {
+      await denied;
+      return Response.json({}, { status: 403 });
+    });
+    const el = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => el['usageFromSnapshot']);
+    try {
+      expect(el['fleetRequestCount']).to.equal(7);
+      expect(el['fleetSpend']).to.be.null;
+      expect(readConsoleSnapshot(scope, old)).to.be.null;
+      expect(readConsoleSnapshot(scope, current)).to.deep.equal([
+        { ...previous[0], estimated_cost: null },
+      ]);
+      writeConsoleSnapshot(scope, old, previous);
+      refuse();
+      await waitUntil(() => !!el['error']);
+      expect(el['modelOverview'].size).to.equal(0);
+    } finally {
+      refuse();
+      release();
+    }
+    await waitUntil(() => !el['refreshInFlight']);
+    expect(el['modelOverview'].size).to.equal(0);
+    for (const key of [old, current, 'models:v1:catalogue'])
+      expect(readConsoleSnapshot(scope, key)).to.be.null;
+  });
+
   it('forgets saved spend and the prior window after an independent veto', async () => {
     permissions = ['view_ai_models', 'view_cost'];
     const el = await fixture<AIModelsView>(
@@ -197,7 +243,7 @@ describe('AIModelsView', () => {
     await waitUntil(() => el['priorFleetSpend'] === 1.25);
     expect(el['fleetSpend']).to.equal(12.34);
     const key = Object.keys(localStorage).find((key) =>
-      key.endsWith('models:v1:usage:30d')
+      key.endsWith('models:v2:usage:30d')
     )!;
     expect(localStorage.getItem(key)).not.to.contain('12.34');
     withheld = true;
@@ -250,7 +296,7 @@ describe('AIModelsView', () => {
     );
     await waitUntil(() =>
       Object.keys(localStorage).some((key) =>
-        key.endsWith('models:v1:usage:30d')
+        key.endsWith('models:v2:usage:30d')
       )
     );
     first.remove();
@@ -615,50 +661,49 @@ describe('AIModelsView', () => {
     expect(filterModels(models, '', '', 'enabled')).to.deep.equal([]);
   });
 
-  for (const choice of [null, false, true]) {
-    it(`only restores the URL search in the new console (choice ${choice})`, async () => {
-      const start = location.href;
+  for (const choice of ['unset', 'off']) {
+    it(`keeps Classic rows, actions and local search with q and the switch ${choice}`, async () => {
+      const original = location.href;
+      if (choice === 'off') setNewConsoleForTest(false);
       try {
-        if (choice !== null) setNewConsoleForTest(choice);
-        const path = choice ? '/console/models' : '/console/ai-models';
-        history.replaceState({}, '', path + '?q=absent#list');
+        history.replaceState(null, '', '/console/ai-models?q=absent#models');
         const element = await fixture<AIModelsView>(
           html`<ai-models-view></ai-models-view>`
         );
-        await waitUntil(() => element.modelTable.rows.length > 0);
         element.onAfterEnter();
+        await waitUntil(() => !element['isLoading']);
         await element.updateComplete;
         const root = element.shadowRoot!;
-        const toolbar = root.querySelector('list-toolbar')!;
-        expect(toolbar.search).to.equal(choice ? 'absent' : '');
-        expect(!!root.querySelector('.model-row')).to.equal(!choice);
-        if (!choice) {
-          expect(
-            root.querySelector(
-              'a.model-link[href="/console/ai-models/model-1"]'
-            )
-          ).to.exist;
-          expect(root.querySelector('.model-row resource-actions')).to.exist;
-        }
-        toolbar.dispatchEvent(
-          new CustomEvent('search-change', { detail: { value: 'primary' } })
-        );
-        await element.updateComplete;
-        expect(location.search + location.hash).to.equal(
-          choice ? '?q=primary#list' : '?q=absent#list'
-        );
+        expect(
+          root.querySelector('.model-link')?.getAttribute('href')
+        ).to.equal('/console/ai-models/model-1');
+        const menu = root.querySelector('.model-row resource-actions');
+        expect(
+          Array.from(
+            menu!.shadowRoot!.querySelectorAll('sl-menu-item'),
+            (item) => item.textContent?.trim()
+          )
+        ).to.deep.equal(['View', 'Edit', 'Delete']);
+
+        const search = async (value: string): Promise<void> => {
+          root
+            .querySelector('list-toolbar')!
+            .dispatchEvent(
+              new CustomEvent('search-change', { detail: { value } })
+            );
+          await element.updateComplete;
+        };
+        await search('absent');
+        expect(root.textContent).to.include('No models match');
+        await search('Primary');
         element.onAfterEnter();
         await element.updateComplete;
-        expect(toolbar.search).to.equal('primary');
-        const href = root.querySelector('a.model-link')!.getAttribute('href')!;
-        expect(href.split('?')[0]).to.equal(path + '/model-1');
-        if (choice)
-          expect(
-            new URL(href, location.origin).searchParams.get('back')
-          ).to.equal(path + '?q=primary#list');
+        expect(root.querySelectorAll('.model-row')).to.have.length(1);
+        expect(element['search']).to.equal('Primary');
+        expect(location.search + location.hash).to.equal('?q=absent#models');
       } finally {
+        history.replaceState(null, '', original);
         resetConsolePreferencesForTest();
-        history.replaceState({}, '', start);
       }
     });
   }
@@ -1113,6 +1158,7 @@ describe('AIModelsView attention dismissals', () => {
   let subscribeStub: sinon.SinonStub;
   let dismissalsResponse: any[];
   let dismissalsSupported: boolean;
+  let overviewGate: Promise<void> | undefined;
   let dismissalWrites: { url: string; method: string; body: any }[];
   let overviewRequests: string[];
   let fallbackRefused = false;
@@ -1179,6 +1225,7 @@ describe('AIModelsView attention dismissals', () => {
     localStorage.removeItem('preloop.models.view_mode');
     localStorage.setItem('accessToken', 'test-access-token');
     dismissalsResponse = [];
+    overviewGate = undefined;
     dismissalsSupported = true;
     dismissalWrites = [];
     overviewRequests = [];
@@ -1263,6 +1310,7 @@ describe('AIModelsView attention dismissals', () => {
 
         if (url.startsWith('/api/v1/ai-models/overview')) {
           overviewRequests.push(url);
+          if (overviewGate) await overviewGate;
           return json({
             period_start: '2026-08-15T00:00:00Z',
             period_end: '2026-09-14T23:59:59Z',
@@ -1291,13 +1339,19 @@ describe('AIModelsView attention dismissals', () => {
     localStorage.clear();
   });
 
-  const mount = async (): Promise<AIModelsView> => {
-    const element = (await fixture(
+  const mount = async (
+    onCatalogue?: (view: AIModelsView) => void
+  ): Promise<AIModelsView> => {
+    const element = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`
-    )) as AIModelsView;
+    );
+    if (onCatalogue) {
+      await waitUntil(() => element.modelTable.rows.length > 0);
+      onCatalogue(element);
+    }
     await waitUntil(
-      () => !(element as any).isLoading,
-      'AI models view did not finish loading'
+      () => !element['isLoading'] && !element['refreshInFlight'],
+      'Model catalogue, usage and dismissals did not finish loading'
     );
     await element.updateComplete;
     return element;
@@ -1332,7 +1386,14 @@ describe('AIModelsView attention dismissals', () => {
       },
     ];
 
-    const element = await mount();
+    let release!: () => void;
+    overviewGate = new Promise((resolve) => (release = resolve));
+    const element = await mount((view) => {
+      // The catalogue can finish before the usage facts needed by the badge.
+      expect(view.modelTable.rows).to.have.length(1);
+      expect(healthBadge(view)).to.be.null;
+      release();
+    });
 
     expect((element as any).modelsNeedingAttentionCount).to.equal(0);
     const badge = healthBadge(element);

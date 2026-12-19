@@ -6,7 +6,9 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Optional
 
 from sqlalchemy import (
+    BigInteger,
     DateTime,
+    FetchedValue,
     ForeignKey,
     Index,
     Integer,
@@ -154,6 +156,12 @@ class RuntimeSessionActivity(Base):
     # insert or update of ``metadata``; NULL on rows written before the column
     # existed until the gateway activity maintenance pass fills them in.
     metadata_bytes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reader_revision: Mapped[int] = mapped_column(
+        BigInteger,
+        server_default="0",
+        server_onupdate=FetchedValue(),
+        deferred=True,
+    )
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

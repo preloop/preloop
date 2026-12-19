@@ -11,11 +11,15 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 export interface ConfirmDialogOptions {
   title: string;
   message: string;
-  /** Dismiss this question when its owner goes away. */
-  signal?: AbortSignal;
   /** Extra muted line under the message, for consequences worth spelling out. */
   detail?: string;
   content?: HTMLElement;
+  /** Nested shadow DOM hides the actual trigger from document.activeElement. */
+  returnFocusOnCancel?: HTMLElement;
+  /** Drop a scoped question when its page or signed-in identity goes away. */
+  signal?: AbortSignal;
+  /** Use the new console's narrow sheet and touch targets. */
+  consoleForm?: boolean;
   confirmLabel?: string;
   cancelLabel?: string;
   rememberKey?: string;
@@ -36,11 +40,8 @@ export class ConfirmDialog extends LitElement {
   @state() private remember = false;
   @state() private isOpen = false;
 
+  private returnFocusOnCancel?: HTMLElement;
   private readonly remembered = new Set<string>();
-  private readonly dismiss = (): void => {
-    this.cancel();
-    this.options = null;
-  };
   private readonly clearRemembered = () => {
     this.remembered.clear();
     if (this.options?.rememberKey && this.isOpen) this.cancel();
@@ -53,7 +54,6 @@ export class ConfirmDialog extends LitElement {
 
   disconnectedCallback(): void {
     window.removeEventListener('auth-change', this.clearRemembered);
-    this.options?.signal?.removeEventListener('abort', this.dismiss);
     this.clearRemembered();
     super.disconnectedCallback();
   }
@@ -77,9 +77,41 @@ export class ConfirmDialog extends LitElement {
       :host {
         display: block;
       }
+      sl-dialog[data-console-form] {
+        --sl-input-height-medium: 32px;
+        overflow-wrap: anywhere;
+      }
+      sl-dialog[data-console-form] .message,
+      sl-dialog[data-console-form] .detail {
+        line-height: 1.5;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-dialog[data-console-form] {
+          --sl-input-height-medium: 44px;
+        }
+        sl-dialog[data-console-form] sl-button::part(base),
+        sl-dialog[data-console-form]::part(close-button__base) {
+          min-height: 44px;
+          min-width: 44px;
+          align-items: center;
+        }
+      }
       .message {
         color: var(--sl-color-neutral-800);
         white-space: pre-line;
+      }
+      [data-inbox-review] {
+        overflow-wrap: anywhere;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        [data-inbox-review] ~ sl-button {
+          --sl-input-height-medium: 44px;
+        }
+        sl-dialog:has(> [data-inbox-review])::part(close-button__base) {
+          min-height: 44px;
+          min-width: 44px;
+          justify-content: center;
+        }
       }
       .detail {
         margin-top: var(--sl-spacing-small);
@@ -99,9 +131,9 @@ export class ConfirmDialog extends LitElement {
     // A second ask while one is pending cancels the first rather than
     // stranding its caller in a promise that never settles.
     this.settle(false);
-    this.options?.signal?.removeEventListener('abort', this.dismiss);
-    this.options = options;
-    options.signal?.addEventListener('abort', this.dismiss, { once: true });
+    const { returnFocusOnCancel, signal, ...question } = options;
+    this.returnFocusOnCancel = returnFocusOnCancel;
+    this.options = question;
     this.settled = false;
     const promise = new Promise<boolean>((resolve) => {
       this.resolver = resolve;
@@ -117,6 +149,16 @@ export class ConfirmDialog extends LitElement {
         if (this.resolver === resolver && !this.settled) this.isOpen = true;
       });
     }
+    if (signal) {
+      const abort = () => {
+        if (this.options !== question) return;
+        this.cancel();
+        this.options = null;
+        this.returnFocusOnCancel = undefined;
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      void promise.then(() => signal.removeEventListener('abort', abort));
+    }
     return promise;
   }
 
@@ -127,6 +169,7 @@ export class ConfirmDialog extends LitElement {
   }
 
   private confirm(): void {
+    this.returnFocusOnCancel = undefined;
     if (this.remember && this.options?.rememberKey)
       this.remembered.add(this.options.rememberKey);
     this.settled = true;
@@ -178,6 +221,7 @@ export class ConfirmDialog extends LitElement {
     const variant = options.variant || 'primary';
     return html`
       <sl-dialog
+        ?data-console-form=${options.consoleForm}
         label=${options.title}
         role=${this.isOpen ? (variant === 'danger' ? 'alertdialog' : 'dialog') : nothing}
         aria-modal=${this.isOpen ? 'true' : nothing}
@@ -196,6 +240,11 @@ export class ConfirmDialog extends LitElement {
           this.isOpen = false;
           // Dismissed with Escape, the overlay or the close button.
           if (!this.settled) this.settle(false);
+          const trigger = this.returnFocusOnCancel;
+          this.returnFocusOnCancel = undefined;
+          if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+          if (options.consoleForm && this.options === options)
+            this.options = null;
         }}
       >
         <span slot="label" id="confirm-dialog-title">${options.title}</span>

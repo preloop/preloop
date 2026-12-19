@@ -408,6 +408,18 @@ describe('console placement', () => {
     outlet.replaceChildren();
     resetConsolePreferencesForTest();
   });
+  it('keeps the delivery definition inside the new frame and separate from reports', async () => {
+    setNewConsoleForTest(false);
+    await router.render('/console/delivery');
+    expect(outlet.querySelector('dashboard-view')).to.exist;
+    setNewConsoleForTest(true);
+    await router.render('/console/delivery');
+    expect(outlet.querySelector('delivery-definition-view')).to.exist;
+    expect(navOwner('/console/delivery')).to.equal('home');
+    await router.render('/console/reports/delivery');
+    expect(outlet.querySelector('delivery-reports-view')).to.exist;
+  });
+
   it('opens Settings on Personal for a member and Account only with matching access', async () => {
     permissions = [];
     await router.render('/console/settings?tab=sso#signin');
@@ -576,14 +588,14 @@ describe('console placement', () => {
       const page = consolePage(path, '', admin);
       expect(page.tabs.map((item) => item.label)).to.deep.equal([
         'Members',
-        'Roles',
         'Teams',
+        'Roles',
         'Access',
       ]);
       expect(page.current).to.equal('Access');
       expect(navOwner(path)).to.equal('people');
     }
-    // A reader who cannot manage users cannot read the grants: no tab.
+    // Members can review their own access without listing hierarchy grants.
     const reader = consolePage(
       '/console/people',
       '',
@@ -591,15 +603,15 @@ describe('console placement', () => {
     );
     expect(reader.tabs.map((item) => item.label)).to.deep.equal([
       'Members',
-      'Roles',
       'Teams',
+      'Roles',
+      'Access',
     ]);
-    // Without the capability there is no Access page at all.
     const plain = consolePage('/console/people', '', {
       ...admin,
       capability: () => false,
     });
-    expect(plain.tabs.map((item) => item.label)).to.not.include('Access');
+    expect(plain.tabs.map((item) => item.label)).to.include('Access');
   });
 
   it('files CI identities and a hidden Plan link under their tabs', () => {
@@ -648,7 +660,7 @@ describe('console placement', () => {
     }
   });
 
-  it('drops every optional alias on reload without its plugin', async () => {
+  it('keeps self-service access but drops plugin-only aliases on reload', async () => {
     await router.setRoutes(
       [
         {
@@ -664,9 +676,14 @@ describe('console placement', () => {
       await router.render(target);
       const tag =
         outlet.querySelector('console-shell')?.firstElementChild?.localName;
-      if (capability === 'fleet_coverage')
+      if (path === 'people/access')
+        expect(tag, target).to.equal('access-grants-view');
+      else if (capability === 'fleet_coverage')
         expect(tag, target).to.equal('dashboard-view');
-      else if (path === 'governance' || path === 'reports/weekly-review')
+      else if (
+        path === 'governance' ||
+        path.startsWith('reports/weekly-review')
+      )
         expect(tag, target).to.equal('policies-view');
       else expect(tag, target).to.equal('not-found-view');
     }
@@ -687,7 +704,17 @@ describe('console placement', () => {
   for (const enabled of [false, true]) {
     it(`walks both path sets in the ${enabled ? 'new' : 'old'} frame`, async () => {
       setNewConsoleForTest(enabled);
-      for (const [oldPath, newPath, component, owner, tab] of cases) {
+      for (const [oldPath, newPath, legacyComponent, owner, tab] of cases) {
+        // The new frame opens a named session as its case, in Live.
+        const component =
+          !enabled && oldPath === 'settings/roles'
+            ? 'classic-roles-view'
+            : enabled &&
+                (oldPath.startsWith('agents/a/talk') ||
+                  oldPath.startsWith('flow-conversations/c/talk') ||
+                  oldPath.startsWith('runtime-sessions/s'))
+              ? 'session-case-view'
+              : legacyComponent;
         for (const target of new Set([oldPath, newPath])) {
           await router.render(
             '/console/' +
@@ -722,6 +749,22 @@ describe('console placement', () => {
             expect(loc.searchParams.get('window')).to.equal('1');
             expect(loc.searchParams.get('turn')).to.equal('2');
           }
+          if (component === 'session-case-view') {
+            // The path wins over ?sessionId=; no mode means Live.
+            // A hosted thread's case is its canonical thread alias.
+            expect(loc.pathname).to.equal(
+              oldPath.startsWith('flow-conversations/')
+                ? '/console/sessions/thread-c'
+                : '/console/sessions/s'
+            );
+            expect(loc.searchParams.get('mode') ?? 'live').to.equal('live');
+            if (oldPath.startsWith('runtime-sessions/s')) {
+              expect(loc.searchParams.get('window')).to.equal('1');
+              expect(loc.searchParams.get('turn')).to.equal('2');
+              if (target === oldPath)
+                expect(loc.searchParams.has('sessionId')).to.equal(false);
+            } else expect(loc.searchParams.get('compose')).to.equal('1');
+          }
           if (oldPath === 'cost/by-issue' || oldPath === 'cost/work-items')
             expect(loc.searchParams.get('tab')).to.equal(
               oldPath === 'cost/by-issue' ? 'issues' : 'work-items'
@@ -730,7 +773,11 @@ describe('console placement', () => {
             '/console/' + target,
             location.origin
           ).searchParams) {
-            if (key !== 'sessionId')
+            // The case moves the pinned session into its path.
+            if (
+              key !== 'sessionId' &&
+              !(component === 'session-case-view' && key === 'session')
+            )
               expect(loc.searchParams.get(key), target).to.equal(value);
           }
           if (component === 'extension-detail-view')

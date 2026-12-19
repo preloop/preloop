@@ -21,6 +21,16 @@ export interface FlowActionResource {
    * shown disabled with the reason instead of failing on click.
    */
   ci_only?: boolean;
+  /**
+   * When the flow was retired: nothing starts it, manual runs included, and
+   * its history stays. Restore returns it paused.
+   */
+  retired_at?: string | null;
+}
+
+/** A retired flow is only ever restored; every start path refuses it. */
+export function isRetiredFlow(flow: Pick<FlowActionResource, 'retired_at'>) {
+  return !!flow.retired_at;
 }
 
 /** Why Run now is disabled on a read-only review flow; matches the API 409. */
@@ -36,6 +46,9 @@ export interface FlowActionContext extends ActionContext {
   onRun?: (flow: FlowActionResource) => void;
   onToggleEnabled?: (flow: FlowActionResource) => void;
   onDelete?: (flow: FlowActionResource) => void;
+  /** Offered only where retirement is wired (the new console). */
+  onRetire?: (flow: FlowActionResource) => void;
+  onRestore?: (flow: FlowActionResource) => void;
   /** The flow page edits in place; the list links to the page in edit mode. */
   onEdit?: (flow: FlowActionResource) => void;
 }
@@ -84,17 +97,21 @@ export function flowActions(
         variant: 'primary',
         loading: busy,
         disabled: busy,
-        available: (item) => item.is_enabled && !item.ci_only,
+        available: (item) =>
+          item.is_enabled && !item.ci_only && !isRetiredFlow(item),
         visibleWhenUnavailable: true,
-        unavailableTooltip: flow.ci_only
-          ? ciOnlyRunTooltip(flow.id)
-          : 'Resume the flow before running it',
+        unavailableTooltip: isRetiredFlow(flow)
+          ? 'Restore the flow before running it'
+          : flow.ci_only
+            ? ciOnlyRunTooltip(flow.id)
+            : 'Resume the flow before running it',
         onClick: ctx.onRun ? () => ctx.onRun!(flow) : undefined,
       },
       {
         id: 'edit',
         label: 'Edit',
         icon: 'pencil',
+        available: (item) => !isRetiredFlow(item),
         href: ctx.onEdit ? undefined : `${flowDetailUrl(flow)}?edit=true`,
         onClick: ctx.onEdit ? () => ctx.onEdit!(flow) : undefined,
       },
@@ -106,7 +123,7 @@ export function flowActions(
         icon: 'pause-circle',
         variant: 'default',
         loading: busy,
-        available: (item) => item.is_enabled,
+        available: (item) => item.is_enabled && !isRetiredFlow(item),
         onClick: ctx.onToggleEnabled
           ? () => ctx.onToggleEnabled!(flow)
           : undefined,
@@ -117,10 +134,31 @@ export function flowActions(
         icon: 'play-circle',
         variant: 'success',
         loading: busy,
-        available: (item) => !item.is_enabled,
+        available: (item) => !item.is_enabled && !isRetiredFlow(item),
         onClick: ctx.onToggleEnabled
           ? () => ctx.onToggleEnabled!(flow)
           : undefined,
+      },
+      // Retire keeps history and can be undone, so it sits above Delete,
+      // which stays last.
+      {
+        id: 'retire',
+        label: 'Retire',
+        icon: 'archive',
+        variant: 'default',
+        loading: busy,
+        separated: true,
+        available: (item) => !isRetiredFlow(item),
+        onClick: ctx.onRetire ? () => ctx.onRetire!(flow) : undefined,
+      },
+      {
+        id: 'restore',
+        label: 'Restore',
+        icon: 'arrow-counterclockwise',
+        variant: 'default',
+        loading: busy,
+        available: (item) => isRetiredFlow(item),
+        onClick: ctx.onRestore ? () => ctx.onRestore!(flow) : undefined,
       },
       {
         id: 'delete',

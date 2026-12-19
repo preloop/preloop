@@ -248,7 +248,7 @@ test('the route table reader finds the console router', () => {
   // finds a fraction of the routes after a refactor of lit-app.ts;
   // no_claim=that every route is listed (spot checks only).
   const patterns = routes.map((route) => route.pattern);
-  expect(patterns.length).toBeGreaterThanOrEqual(158);
+  expect(patterns.length).toBeGreaterThanOrEqual(164);
   for (const expected of [
     '/login',
     '/console',
@@ -264,6 +264,8 @@ test('the route table reader finds the console router', () => {
     '/console/runtime-sessions/:sessionId',
     '/console/sessions/:sessionId',
     '/console/sessions/worker-results',
+    '/console/reports/weekly-review/findings/:findingId',
+    '/console/reports/delivery/:reportId',
   ]) {
     expect(patterns).toContain(expected);
   }

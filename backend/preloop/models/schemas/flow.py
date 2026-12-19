@@ -2460,6 +2460,8 @@ class FlowResponse(FlowBase):
     # User who created the flow (its owner for subscription opt-in checks).
     # Null when no owner was recorded.
     created_by_user_id: Optional[UUID] = None
+    #: Set when the flow is retired; every start path refuses it.
+    retired_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime
     revision: int = Field(

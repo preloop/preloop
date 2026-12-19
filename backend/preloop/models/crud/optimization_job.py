@@ -60,12 +60,38 @@ class CRUDOptimizationJob(CRUDBase[OptimizationJob]):
             .first()
         )
 
+    def latest_scoped(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID,
+        runtime_session_id: str,
+        viewer_key: str,
+        statuses: tuple[str, ...],
+        scope_key: str | None = None,
+        start_date: datetime | None = None,
+    ) -> OptimizationJob | None:
+        """Find the newest authorized job, optionally for an exact frozen scope."""
+        query = db.query(self.model).filter(
+            self.model.account_id == account_id,
+            self.model.runtime_session_id == runtime_session_id,
+            self.model.viewer_key == viewer_key,
+            self.model.status.in_(statuses),
+        )
+        if scope_key is not None:
+            query = query.filter(self.model.scope_key == scope_key)
+        if start_date:
+            query = query.filter(self.model.created_at >= start_date)
+        return query.order_by(self.model.created_at.desc()).first()
+
     def get_active_for_session(
         self,
         db: Session,
         *,
         account_id: Union[uuid.UUID, str],
         runtime_session_id: Union[uuid.UUID, str],
+        viewer_key: str = "",
+        scope_key: str = "",
     ) -> Optional[OptimizationJob]:
         """Return the pending/running job for one session, if any.
 
@@ -83,6 +109,8 @@ class CRUDOptimizationJob(CRUDBase[OptimizationJob]):
                 self.model.account_id == account_id,
                 ordinary_session_id(self.model.runtime_session_id, account_id),
                 self.model.runtime_session_id == runtime_session_id,
+                self.model.viewer_key == viewer_key,
+                self.model.scope_key == scope_key,
                 self.model.status.in_(ACTIVE_JOB_STATUSES),
             )
             .order_by(self.model.created_at.desc())
@@ -95,10 +123,13 @@ class CRUDOptimizationJob(CRUDBase[OptimizationJob]):
         *,
         account_id: Union[uuid.UUID, str],
         runtime_session_id: Union[uuid.UUID, str],
+        viewer_key: str = "",
+        scope_key: str = "",
+        selection: dict[str, Any] | None = None,
     ) -> OptimizationJob:
         """Create a pending job, converging on the active one under races.
 
-        The partial unique index on active (account, session) pairs makes a
+        The partial unique index on active selections makes a
         concurrent double-submit an :class:`IntegrityError`; in that case the
         already-active job is returned so both callers poll the same run.
 
@@ -114,6 +145,9 @@ class CRUDOptimizationJob(CRUDBase[OptimizationJob]):
             account_id=account_id,
             runtime_session_id=runtime_session_id,
             status=OptimizationJobStatus.PENDING,
+            viewer_key=viewer_key,
+            scope_key=scope_key,
+            selection=selection,
         )
         db.add(job)
         try:
@@ -124,12 +158,30 @@ class CRUDOptimizationJob(CRUDBase[OptimizationJob]):
                 db,
                 account_id=account_id,
                 runtime_session_id=runtime_session_id,
+                viewer_key=viewer_key,
+                scope_key=scope_key,
             )
             if existing is None:
                 raise
             return existing
         db.refresh(job)
         return job
+
+    def claim_verification(
+        self, db: Session, *, job_id: uuid.UUID, revision: int
+    ) -> bool:
+        """Consume this consent once, even on concurrent retries across workers."""
+        updated = (
+            db.query(self.model)
+            .filter(
+                self.model.id == job_id,
+                self.model.status == OptimizationJobStatus.SUCCEEDED,
+                self.model.verification_revision == revision,
+            )
+            .update({"verification_revision": revision + 1}, synchronize_session=False)
+        )
+        db.commit()
+        return bool(updated)
 
     def transition(
         self,

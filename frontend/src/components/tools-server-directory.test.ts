@@ -1,7 +1,12 @@
 import sinon from 'sinon';
 import { Router } from '../router';
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
-import { emulateMedia, sendKeys, setViewport } from '@web/test-runner-commands';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  emulateMedia,
+  sendKeys,
+  sendMouse,
+  setViewport,
+} from '@web/test-runner-commands';
 import shoelaceLight from '@shoelace-style/shoelace/dist/themes/light.css?inline';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import './tools-editor-component';
@@ -83,6 +88,58 @@ describe('Tools server directory', () => {
       go.restore();
     }
   });
+
+  for (const width of [390, 820, 1280, 1440]) {
+    it(`keeps the preset clickable after scrolling to Actions at ${width}px`, async () => {
+      await setViewport({ width: 390, height: 844 });
+      const pane = await fixture<HTMLDivElement>(html`
+        <div style="height: 800px; overflow: auto">
+          <div style="height: 900px"></div>
+          <tools-editor-component
+            .serverDirectory=${true}
+            .mcpServers=${[{ id: 'docs', name: 'Documents', status: 'active' }]}
+            .tools=${[{ name: 'list', source: 'mcp', source_id: 'docs', is_enabled: true }]}
+            .readPresetServers=${new Set(['docs'])}
+          ></tools-editor-component>
+        </div>
+      `);
+      const editor = pane.querySelector('tools-editor-component')!;
+      const root = editor.shadowRoot!;
+      const menu = root.querySelector('sl-dropdown')!;
+      const review = sinon.spy();
+      editor.addEventListener('read-preset', review);
+      pane.scrollTop = pane.scrollHeight;
+      await menu.show();
+      if (width !== 390) {
+        await setViewport({ width, height: 844 });
+        await waitUntil(
+          () =>
+            editor.style.getPropertyValue('--server-columns') ===
+            (width === 820 ? '2' : '3')
+        );
+        await nextFrame();
+      }
+      const trigger = menu
+        .querySelector('[slot=trigger]')!
+        .getBoundingClientRect();
+      const preset = menu.querySelector('[data-action="read-preset"]')!;
+      const rect = preset.getBoundingClientRect();
+      expect(rect.top).to.be.at.least(0);
+      expect(rect.bottom).to.be.at.most(innerHeight);
+      expect(rect.left).to.be.at.least(0);
+      expect(rect.right).to.be.at.most(innerWidth);
+      expect(trigger.left + trigger.width / 2).to.be.within(
+        rect.left,
+        rect.right
+      );
+      const x = Math.round(rect.left + rect.width / 2);
+      const y = Math.round(rect.top + rect.height / 2);
+      expect(root.elementFromPoint(x, y)).to.equal(preset);
+      await sendMouse({ type: 'click', position: [x, y] });
+      expect(review.calledOnce).to.be.true;
+      expect(review.firstCall.args[0].detail).to.equal('docs');
+    });
+  }
 
   it('hit-tests the open menu above the following row’s action button', async () => {
     const root = await directory();

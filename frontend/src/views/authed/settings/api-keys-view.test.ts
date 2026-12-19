@@ -7,6 +7,14 @@ import { unifiedWebSocketManager } from '../../../services/unified-websocket-man
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../../utils/test-bulk-bar';
 
+function stubKeyRequests(): sinon.SinonStub {
+  const request = sinon.stub(window, 'fetch');
+  request
+    .withArgs('/api/v1/tool-sets')
+    .callsFake(async () => new Response('[]'));
+  return request;
+}
+
 describe('ApiKeysView', () => {
   let fetchStub: sinon.SinonStub;
   let wsStub: sinon.SinonStub;
@@ -16,7 +24,7 @@ describe('ApiKeysView', () => {
     localStorage.setItem('accessToken', 'test-access-token');
     localStorage.setItem('refreshToken', 'test-refresh-token');
 
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
@@ -188,7 +196,7 @@ describe('ApiKeysView', () => {
 
   it('pages through the server total and fetches the next page', async () => {
     fetchStub.restore();
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (/\/auth\/api-keys\?/.test(url)) {
@@ -237,7 +245,7 @@ describe('ApiKeysView', () => {
 
   it('steps back a page when the last key on a later page is gone', async () => {
     fetchStub.restore();
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     // 25 keys remain after the only key on page 2 was revoked.
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -383,7 +391,7 @@ describe('ApiKeysView', () => {
 
   it('keeps recently active chips primary so they do not look idle', async () => {
     fetchStub.restore();
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (
@@ -469,7 +477,7 @@ describe('ApiKeysView', () => {
 
   it('hides revoked and expired keys behind a footer and reveals them on Show all', async () => {
     fetchStub.restore();
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (
@@ -562,7 +570,7 @@ describe('ApiKeysView', () => {
 
   it('offers Revoke only on keys that can still be used', async () => {
     fetchStub.restore();
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (
@@ -628,7 +636,7 @@ describe('ApiKeysView', () => {
 
   it('revokes every selected key from the bulk bar after listing them', async () => {
     fetchStub.restore();
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
@@ -862,7 +870,7 @@ describe('ApiKeysView', () => {
 
   it('renders Agent badge when managed_agent_id is present', async () => {
     fetchStub.restore();
-    fetchStub = sinon.stub(window, 'fetch');
+    fetchStub = stubKeyRequests();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (

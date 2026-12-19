@@ -14,6 +14,7 @@ from sqlalchemy.types import Boolean, DateTime, Float, Integer, String
 from preloop.models.gateway_usage import (
     AGENT_GATEWAY_INDEX_PREDICATE,
     CUSTOMER_GATEWAY_PREDICATE,
+    MODEL_ALIAS_MAX_LENGTH,
 )
 
 from .base import Base
@@ -144,7 +145,9 @@ class ApiUsage(Base):
         nullable=True,
         index=True,
     )
-    model_alias: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    model_alias: Mapped[Optional[str]] = mapped_column(
+        String(MODEL_ALIAS_MAX_LENGTH), nullable=True
+    )
     provider_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     upstream_request_id: Mapped[Optional[str]] = mapped_column(
         String(255), nullable=True

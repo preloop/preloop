@@ -35,6 +35,8 @@ class FlowSummaryResponse(BaseModel):
     tools_customized: bool
     preset_update_available: bool
     schedule_state: dict[str, Any] | None = None
+    #: Set when the flow is retired; retired flows are listed only on request.
+    retired_at: datetime | None = None
     execution_stats: dict[str, Any] | None = None
     #: True for a read-only review flow, which only its restricted CI
     #: identity may start; a person's trigger is refused with 409.

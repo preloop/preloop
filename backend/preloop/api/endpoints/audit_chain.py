@@ -45,6 +45,8 @@ from preloop.schemas.audit_chain import (
     SigningKeyRotateRead,
 )
 from preloop.services import audit_chain, record_signing
+from preloop.models.crud import audit_events
+from preloop.services.record_expiry import require_console, utc
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.api.heavy_routes import heavy_route
 
@@ -242,4 +244,22 @@ def rotate_signing_key(
     return {
         "retired": record_signing.public_key_summary(retired) if retired else None,
         "active": record_signing.public_key_summary(active),
+    }
+
+
+@router.get("/chain/last-verification", dependencies=[Depends(require_console)])
+@require_permission(VIEW_PERMISSION)
+def last_verification(
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, str | int | None]:
+    """Return the last checked interval without implying later rows were checked."""
+    row = audit_events.last_check(db, current_user.account_id)
+    if not row or not row.details:
+        return {}
+    return {
+        "checked_at": utc(row.timestamp).isoformat(),
+        "start_seq": row.details.get("start_seq"),
+        "end_seq": row.details.get("end_seq"),
+        "checked_rows": row.details.get("checked_rows"),
     }

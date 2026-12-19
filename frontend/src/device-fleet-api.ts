@@ -1,5 +1,7 @@
 import { consoleHref } from './console-route-aliases';
 import { REST_API_PREFIX } from './api-path';
+import { currentConsoleSession } from './console-session';
+import { DEVICE_COVERAGE_RESOURCES } from './discovery-progress-api';
 import { fetchWithAuth, getFeatures, getUserProfile } from './api';
 import type { UserProfile } from './api';
 
@@ -225,7 +227,13 @@ async function request<T>(
               : 'Device fleet could not be loaded. Retry to refresh it.')
     );
   }
+  if (body !== undefined) forgetCoverage();
   return response.json();
+}
+
+/** A roster or settings change alters the expected and reporting comparison. */
+function forgetCoverage(): void {
+  currentConsoleSession()?.cache.invalidate(...DEVICE_COVERAGE_RESOURCES);
 }
 
 /**
@@ -300,6 +308,7 @@ export async function replaceFleetRosterCsv(
         'Roster replacement could not be confirmed. Refresh the roster before retrying.'
     );
   }
+  forgetCoverage();
   return response.json();
 }
 

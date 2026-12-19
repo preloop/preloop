@@ -358,9 +358,15 @@ async def _decide_with_token(
             status_code=404, detail="Approval request not found or invalid token"
         )
 
+    token_bearer_id = None
     if request is not None and "authorization" in request.headers:
 
-        def check_bearer() -> None:
+        def check_bearer() -> uuid.UUID:
+            """The optional bearer must independently authorize this decision."""
+            from preloop.api.endpoints.approval_requests import (
+                check_global_approval_permission,
+            )
+
             scheme, _, bearer = request.headers["authorization"].partition(" ")
             if scheme.lower() != "bearer" or not bearer:
                 raise HTTPException(401, "Expected a bearer credential")
@@ -368,8 +374,12 @@ async def _decide_with_token(
             if user.account_id != approval_request.account_id:
                 raise HTTPException(403, "Credential belongs to a different account")
             require_decision_credential(db_sync, user, approval_request)
+            check_global_approval_permission(
+                "decide_approvals", current_user=user, db=db_sync, request=request
+            )
+            return user.id
 
-        await run_db_off_loop(check_bearer)
+        token_bearer_id = await run_db_off_loop(check_bearer)
 
     # Check if already resolved
     if approval_request.status in ["approved", "declined", "cancelled", "expired"]:
@@ -396,7 +406,7 @@ async def _decide_with_token(
     # Process decision using approval service (async)
     async with get_async_db_session() as db_async:
         approval_service = ApprovalService(
-            db_async, ""
+            db_async, "", token_bearer_id=token_bearer_id
         )  # base_url not needed for this operation
 
         try:

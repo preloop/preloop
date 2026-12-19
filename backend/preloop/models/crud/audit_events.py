@@ -1,0 +1,575 @@
+"""Shared predicates for the timeline, exact counts and frozen evidence."""
+
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    Float,
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    false,
+    literal,
+    or_,
+    select,
+    tuple_,
+    union_all,
+)
+from sqlalchemy.orm import Session, aliased
+
+from preloop.models import models
+from preloop.models.crud.action_receipt import undo_id
+
+Log = models.AuditLog
+Approval = models.ApprovalRequest
+Vote = models.ApprovalEvent
+
+
+def _text(name: str) -> Any:
+    """Match the json expression used by the audit lookup indexes."""
+    return Log.details[name].astext
+
+
+def _group() -> Any:
+    """A completed mutation is always its own line, even in a shared plan."""
+    return case(
+        (Log.change_id.is_not(None), "change:" + cast(Log.change_id, String)),
+        else_=func.coalesce(
+            "call:" + func.nullif(_text("correlation_id"), ""),
+            "approval:" + func.nullif(_text("approval_id"), ""),
+            "event:" + cast(Log.id, String),
+        ),
+    )
+
+
+def _legacy_correlation(account_id: UUID, approval_id: Any) -> Any:
+    """Older lifecycle children only point to the approval creation event."""
+    parent = aliased(Log)
+    return (
+        select(parent.details["correlation_id"].astext)
+        .where(
+            parent.account_id == account_id,
+            parent.action == "approval_created",
+            parent.details["approval_id"].astext == approval_id,
+            parent.details["correlation_id"].astext != "",
+        )
+        .order_by(parent.timestamp.desc(), parent.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+def _approval_group() -> Any:
+    return func.coalesce(
+        "call:" + func.nullif(Approval.correlation_id, ""),
+        "approval:" + cast(Approval.id, String),
+    )
+
+
+def _decisions(account_id: UUID) -> Any:
+    """Use a recorded voter or resolver, never the person who requested the call."""
+    actor = aliased(models.User)
+    return (
+        select(
+            Vote.approval_request_id.label("approval_id"),
+            actor.id.label("decider_id"),
+            func.coalesce(actor.full_name, actor.username).label("decider"),
+        )
+        .join(actor, and_(actor.id == Vote.actor_id, actor.account_id == account_id))
+        .where(
+            Vote.account_id == account_id,
+            Vote.event_type.in_(
+                ("vote_received", "approval_complete", "approved", "declined")
+            ),
+        )
+        .distinct(Vote.approval_request_id)
+        .order_by(Vote.approval_request_id, Vote.timestamp.desc(), Vote.id.desc())
+        .subquery()
+    )
+
+
+def _contains(column: Any, value: str) -> Any:
+    return cast(column, String).icontains(value, autoescape=True)
+
+
+def _events(account_id: UUID, filters: dict[str, Any], group: str | None = None) -> Any:
+    """Return one normalized key per matching audit row or decision."""
+    actor = models.User
+    vote = _decisions(account_id)
+    aid = _text("approval_id")
+    corr = _text("correlation_id")
+    key = _group()
+    # Resolve a lifecycle child carrying only an approval id to its tool call.
+    linked = case(
+        (
+            and_(
+                Log.change_id.is_(None),
+                aid.is_not(None),
+                func.nullif(corr, "").is_(None),
+            ),
+            func.coalesce(
+                "call:" + func.nullif(Approval.correlation_id, ""),
+                "call:" + _legacy_correlation(account_id, aid),
+                key,
+            ),
+        ),
+        else_=key,
+    )
+    agent = func.coalesce(
+        _text("managed_agent_name"), _text("agent_name"), Approval.managed_agent_name
+    )
+    person = func.coalesce(actor.full_name, actor.username)
+    # Both identifier forms use a single equijoin, including for counts.
+    links = union_all(
+        select(
+            ("approval:" + cast(Approval.id, String)).label("key"), Approval.id
+        ).where(Approval.account_id == account_id),
+        select(("call:" + Approval.correlation_id).label("key"), Approval.id)
+        .where(Approval.account_id == account_id, Approval.correlation_id != "")
+        .distinct(Approval.correlation_id)
+        .order_by(
+            Approval.correlation_id, Approval.requested_at.desc(), Approval.id.desc()
+        ),
+    ).subquery()
+    lookup = func.coalesce("approval:" + aid, "call:" + corr)
+    outcome = func.coalesce(
+        _text("outcome"),
+        _text("policy_action"),
+        _text("decision"),
+        case(
+            (Log.action == "approval_approved", "approved"),
+            (Log.action == "approval_denied", "declined"),
+            (Log.action == "approval_expired", "expired"),
+            (Log.action == "policy_require_approval", "require_approval"),
+            (Log.action == "policy_deny", "deny"),
+            (Log.status.in_(("denied", "blocked")), "deny"),
+            (Log.status.in_(("failure", "error")), "failed"),
+            (Log.action == "tool_call", "allow"),
+            else_=Log.status,
+        ),
+    )
+    query = select(
+        Log.id,
+        Log.timestamp.label("stamp"),
+        linked.label("group_id"),
+        literal(False).label("approval"),
+        case((Log.action == "tool_call", 0), else_=1).label("priority"),
+        outcome.label("outcome"),
+        cast(Approval.status, String).label("decision"),
+        Log.status.label("status"),
+    )
+    query = (
+        query.select_from(Log)
+        .where(Log.account_id == account_id)
+        .outerjoin(links, links.c.key == lookup)
+        .outerjoin(
+            Approval, and_(Approval.account_id == account_id, Approval.id == links.c.id)
+        )
+    )
+    if filters.get("q") or filters.get("actor"):
+        query = query.outerjoin(
+            actor, and_(actor.id == Log.user_id, actor.account_id == account_id)
+        )
+    if filters.get("q") or filters.get("decider"):
+        query = query.outerjoin(vote, vote.c.approval_id == Approval.id)
+    decision_stamp = (
+        Approval.requested_at if filters.get("period") else Approval.resolved_at
+    )
+    decisions = (
+        select(
+            Approval.id,
+            decision_stamp.label("stamp"),
+            _approval_group().label("group_id"),
+            literal(True).label("approval"),
+            literal(2).label("priority"),
+            cast(Approval.status, String).label("outcome"),
+            cast(Approval.status, String).label("decision"),
+            cast(Approval.status, String).label("status"),
+        )
+        .outerjoin(vote, vote.c.approval_id == Approval.id)
+        .where(Approval.account_id == account_id, decision_stamp.is_not(None))
+    )
+    if job_id := filters.get("exclude_job"):
+        query = query.where(
+            ~and_(Log.action == "evidence_export_created", Log.resource_id == job_id)
+        )
+    if reference := filters.get("reference"):
+        query = query.where(cast(Log.id, String) == reference)
+        decisions = decisions.where(cast(Approval.id, String) == reference)
+    if group := group or filters.get("group_id"):
+        if group.startswith("event:") or group.startswith("change:"):
+            try:
+                identifier = UUID(group.split(":", 1)[1])
+            except ValueError:
+                query = query.where(false())
+            else:
+                column = Log.id if group.startswith("event:") else Log.change_id
+                query = query.where(column == identifier)
+        elif group.startswith("call:"):
+            query = query.where(
+                or_(
+                    corr == group[5:],
+                    and_(func.nullif(corr, "").is_(None), aid.is_not(None)),
+                )
+            )
+        query = query.where(linked == group)
+        decisions = decisions.where(_approval_group() == group)
+    for boundary, comparison in (("start", "__ge__"), ("end", "__lt__")):
+        if stamp := filters.get(boundary):
+            stamp = stamp.astimezone(UTC).replace(tzinfo=None)
+            query = query.where(getattr(Log.timestamp, comparison)(stamp))
+            decisions = decisions.where(getattr(decision_stamp, comparison)(stamp))
+    if q := filters.get("q"):
+        query = query.where(
+            or_(
+                *[
+                    _contains(col, q)
+                    for col in (
+                        Log.action,
+                        Log.resource_id,
+                        Log.resource_type,
+                        cast(Log.id, String),
+                        agent,
+                        person,
+                        vote.c.decider,
+                        Approval.status,
+                        corr,
+                        aid,
+                        _text("tool_name"),
+                    )
+                ]
+            )
+        )
+        decisions = decisions.where(
+            or_(
+                *[
+                    _contains(col, q)
+                    for col in (
+                        Approval.tool_name,
+                        Approval.managed_agent_name,
+                        Approval.status,
+                        vote.c.decider,
+                        cast(Approval.id, String),
+                    )
+                ]
+            )
+        )
+    for name, col in (
+        ("decision", cast(Approval.status, String)),
+        ("session_id", Approval.runtime_session_id),
+    ):
+        if value := filters.get(name):
+            query = query.where(
+                or_(col == value, _text("runtime_session_id") == str(value))
+                if name == "session_id"
+                else col == value
+            )
+            decisions = decisions.where(col == value)
+    if approval_id := filters.get("approval_id"):
+        query = query.where(
+            or_(
+                Approval.id == approval_id,
+                aid == str(approval_id),
+                and_(
+                    Log.resource_type.in_(("approval", "approval_request")),
+                    Log.resource_id == str(approval_id),
+                ),
+            )
+        )
+        decisions = decisions.where(Approval.id == approval_id)
+    if run_id := filters.get("flow_execution_id"):
+        run = str(run_id)
+        query = query.where(
+            or_(
+                Approval.execution_id == run,
+                _text("flow_execution_id") == run,
+                _text("execution_id") == run,
+                and_(
+                    Log.resource_type.in_(("flow_execution", "execution")),
+                    Log.resource_id == run,
+                ),
+            )
+        )
+        decisions = decisions.where(Approval.execution_id == run)
+    if decider := filters.get("decider"):
+        match = or_(
+            _contains(vote.c.decider, decider),
+            cast(vote.c.decider_id, String) == decider,
+        )
+        query, decisions = query.where(match), decisions.where(match)
+    if agent_filter := filters.get("agent"):
+        matches = or_(
+            _contains(Approval.managed_agent_name, agent_filter),
+            cast(Approval.managed_agent_id, String) == agent_filter,
+        )
+        query = query.where(
+            or_(
+                matches,
+                _contains(agent, agent_filter),
+                _text("agent_id") == agent_filter,
+                Log.acting_agent_id == agent_filter,
+            )
+        )
+        decisions = decisions.where(matches)
+    for name, col in (
+        ("user_id", Log.user_id),
+        ("conversation_id", Log.conversation_id),
+    ):
+        if value := filters.get(name):
+            query, decisions = query.where(col == value), decisions.where(false())
+    if who := filters.get("actor"):
+        query, decisions = query.where(_contains(person, who)), decisions.where(false())
+    if filters.get("via_agent"):
+        query, decisions = (
+            query.where(Log.acting_agent_id.is_not(None)),
+            decisions.where(false()),
+        )
+    if tool := filters.get("tool_name"):
+        query = query.where(_contains(Log.resource_id, tool))
+        decisions = decisions.where(_contains(Approval.tool_name, tool))
+    if tools := filters.get("tool"):
+        query = query.where(Log.resource_id.in_(tools))
+        decisions = decisions.where(Approval.tool_name.in_(tools))
+    if actions := filters.get("event_type"):
+        subtypes = [a.split(":", 1)[1] for a in actions if a.startswith("config:")]
+        query = query.where(
+            or_(
+                Log.action.in_(actions),
+                and_(
+                    Log.action == "configuration_change",
+                    _text("config_type").in_(subtypes),
+                ),
+            )
+        )
+        decisions = decisions.where(
+            cast(Approval.status, String).in_(
+                [
+                    {"approval_denied": "declined"}.get(a, a.removeprefix("approval_"))
+                    for a in actions
+                    if a.startswith("approval_")
+                ]
+            )
+        )
+    if states := filters.get("outcome"):
+        # A call can require approval, receive it, and then fail. Match the
+        # whole scoped lifecycle, even if a different child carries each state.
+        history = _events(
+            account_id, {k: filters.get(k) for k in ("start", "end")}, group
+        )
+        combine = or_ if filters.get("outcome_match") == "any" else and_
+        matching = (
+            select(history.c.group_id)
+            .group_by(history.c.group_id)
+            .having(
+                combine(
+                    *(
+                        func.bool_or(
+                            or_(
+                                history.c.outcome == state,
+                                history.c.decision == state,
+                                history.c.status == state,
+                            )
+                        )
+                        for state in set(states)
+                    )
+                )
+            )
+            .cte()
+        )
+        query = query.join(matching, matching.c.group_id == linked)
+        decisions = decisions.join(matching, matching.c.group_id == _approval_group())
+    cost = _text("estimated_cost")
+    amount = case((cost.op("~")(r"^[0-9]+([.][0-9]+)?$"), cast(cost, Float)), else_=0)
+    for name in ("min_cost", "max_cost"):
+        if (bound := filters.get(name)) is not None:
+            query = query.where(
+                amount >= bound if name == "min_cost" else amount <= bound
+            )
+            decisions = decisions.where(false())
+    return union_all(query, decisions).subquery()
+
+
+def read(
+    db: Session,
+    account_id: UUID,
+    filters: dict[str, Any],
+    *,
+    limit: int = 50,
+    before: tuple[datetime, UUID] | None = None,
+    group: str | None = None,
+    count: bool = False,
+    export: bool = False,
+) -> Any:
+    """Select identifiers before hydrating rows. A cursor never splits a group."""
+    events = _events(account_id, filters, group)
+    if count:
+        return db.scalar(
+            select(func.count(func.distinct(events.c.group_id))).select_from(events)
+        )
+    rows = events
+    if not group and not export:
+        rows = (
+            select(events)
+            .distinct(events.c.group_id)
+            .order_by(
+                events.c.group_id,
+                events.c.priority,
+                events.c.stamp.desc(),
+                events.c.id.desc(),
+            )
+            .subquery()
+        )
+    stmt = select(rows)
+    ascending = filters.get("order") == "oldest"
+    if before:
+        pair = tuple_(rows.c.stamp, rows.c.id)
+        stmt = stmt.where(pair > before if ascending else pair < before)
+    ordered = [
+        col.asc() if ascending else col.desc() for col in (rows.c.stamp, rows.c.id)
+    ]
+    page = db.execute(stmt.order_by(*ordered).limit(limit)).all()
+    return hydrate(db, account_id, list(page))
+
+
+def hydrate(db: Session, account_id: UUID, page: list[Any]) -> list[tuple[Any, ...]]:
+    """Batch actor and decider reads for the selected page only."""
+    if not page:
+        return []
+    ids = [r.id for r in page if not r.approval]
+    user = models.User
+    logs = {
+        row.id: (row, name)
+        for row, name in db.execute(
+            select(Log, func.coalesce(user.full_name, user.username))
+            .outerjoin(
+                user, and_(user.id == Log.user_id, user.account_id == account_id)
+            )
+            .where(Log.account_id == account_id, Log.id.in_(ids))
+        )
+    }
+    # An Undo can be outside the filters, date range or page of its change.
+    # Look up only the indexed receipt ids for this page, in a single batch.
+    originals = {
+        undo_id(log.change_id): log
+        for log, _ in logs.values()
+        if log.change_id and log.action == "management_change" and log.acting_agent_id
+    }
+    undone = set()
+    if originals:
+        for reversal in db.scalars(
+            select(Log).where(
+                Log.account_id == account_id,
+                Log.change_id.in_(originals.keys()),
+                Log.action == "management_undo",
+                Log.status == "success",
+            )
+        ):
+            if reversal.change_id is None:
+                continue
+            original = originals[reversal.change_id]
+            if (
+                reversal.user_id == original.user_id
+                and reversal.conversation_id == original.conversation_id
+                and (reversal.details or {}).get("undo_of") == str(original.change_id)
+                and (reversal.details or {}).get("undo_of_audit_id") == str(original.id)
+            ):
+                undone.add(original.id)
+    aids = {r.id for r in page if r.approval}
+    correlations = set()
+    for log, _ in logs.values():
+        details = log.details or {}
+        if corr := details.get("correlation_id"):
+            correlations.add(str(corr))
+        if aid := details.get("approval_id"):
+            try:
+                aids.add(UUID(str(aid)))
+            except ValueError:
+                pass
+    decisions: dict[Any, Any] = {}
+    if aids or correlations:
+        vote = _decisions(account_id)
+        for approval, decider, consent in db.execute(
+            select(Approval, vote.c.decider, models.OwnerConsent)
+            .outerjoin(
+                models.OwnerConsent,
+                models.OwnerConsent.approval_request_id == Approval.id,
+            )
+            .outerjoin(vote, vote.c.approval_id == Approval.id)
+            .where(
+                Approval.account_id == account_id,
+                or_(Approval.id.in_(aids), Approval.correlation_id.in_(correlations)),
+            )
+            .order_by(Approval.requested_at, Approval.id)
+        ):
+            decisions[str(approval.id)] = (approval, decider, consent)
+            if approval.correlation_id:
+                decisions[approval.correlation_id] = (approval, decider, consent)
+    result = []
+    for r in page:
+        row, name = logs.get(r.id, (None, None))
+        details = row.details or {} if row else {}
+        lookup = (
+            str(r.id)
+            if r.approval
+            else details.get("approval_id") or details.get("correlation_id")
+        )
+        approval, decider, consent = decisions.get(str(lookup), (None, None, None))
+        if row or approval:
+            result.append((r, row, name, approval, decider, consent, r.id in undone))
+    return result
+
+
+def locate(
+    db: Session, account_id: UUID, reference: str
+) -> tuple[str, datetime] | None:
+    """Look up a child, approval or correlation directly, independent of filters."""
+    try:
+        uid = UUID(reference)
+    except ValueError:
+        uid = None
+    row = db.execute(
+        select(_group(), Log.timestamp, _text("approval_id"))
+        .where(
+            Log.account_id == account_id,
+            Log.id == uid if uid else _text("correlation_id") == reference,
+        )
+        .limit(1)
+    ).first()
+    if not row:
+        row = db.execute(
+            select(_group(), Log.timestamp, _text("approval_id"))
+            .where(Log.account_id == account_id, _text("correlation_id") == reference)
+            .limit(1)
+        ).first()
+    aid = row[2] if row and row[0].startswith("approval:") else reference
+    if not row or row[0].startswith("approval:"):
+        found = db.execute(
+            select(_approval_group(), Approval.resolved_at).where(
+                Approval.account_id == account_id, cast(Approval.id, String) == aid
+            )
+        ).first()
+        if row and (not found or found[0].startswith("approval:")):
+            corr = db.scalar(select(_legacy_correlation(account_id, aid)))
+            if corr:
+                return "call:" + corr, row[1]
+        if found and (row or found[1]):
+            return found[0], row[1] if row else found[1]
+    return (row[0], row[1]) if row else None
+
+
+def last_check(db: Session, account_id: UUID) -> models.AuditLog | None:
+    """Only a successful check of a nonempty interval counts."""
+    return db.scalar(
+        select(Log)
+        .where(
+            Log.account_id == account_id,
+            Log.action == "audit_chain_verified",
+            _text("chain_status") == "ok",
+            _text("checkpoint_failures") == "0",
+        )
+        .order_by(Log.timestamp.desc(), Log.id.desc())
+        .limit(1)
+    )

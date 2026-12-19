@@ -1,3 +1,12 @@
+/** Translate an Inbox tab to the equivalent classic approval filter. */
+export function approvalStatusParam(params: URLSearchParams): string | null {
+  const tab = params.get('state') ?? params.get('tab');
+  const status = params.get('status');
+  if (tab === 'waiting') return 'pending';
+  if (tab === 'decided' && !status) return 'decided';
+  return status;
+}
+
 /** Replace list filters without losing deep links, unrelated parameters, or hash. */
 export function replaceListFilters(
   filters: Record<string, string | string[] | null>

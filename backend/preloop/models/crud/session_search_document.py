@@ -50,7 +50,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from preloop.services.artifact_access import (
     audited_search,
-    search_document_conditions as artifact_conditions,
+    search_document_conditions,
 )
 
 from preloop.config import settings
@@ -73,6 +73,7 @@ from ..models.session_search_document import (
 )
 from .base import CRUDBase
 from .gateway_usage_search_document import _CHARGE_LINE
+from .session_supervision import _owned_sessions
 from preloop.models.crud.flow_visibility import ordinary_session_id
 
 #: Text search configuration. This has to be the configuration the corpus is
@@ -204,14 +205,6 @@ MATCH_REASONS = (MATCH_REASON_KEYWORD, MATCH_REASON_SEMANTIC, MATCH_REASON_BOTH)
 #: same way; ``docs/architecture/similar-sessions.md`` records what they mean.
 
 
-def search_document_conditions(db: Session, account_id: Any) -> list[Any]:
-    """Apply the runtime boundary to every search and similarity projection."""
-    return [
-        ordinary_session_id(SessionSearchDocument.runtime_session_id, account_id),
-        *artifact_conditions(db, account_id),
-    ]
-
-
 def _held_session_exists() -> Any:
     """True when the chunk's session is under legal hold.
 
@@ -274,13 +267,13 @@ class SessionSearchFilters:
 
     session_ids: Optional[List[Any]] = None
     session_principals: Optional[List[tuple[str, str]]] = None
+    owner_user_id: UUID | None = None
     session_source_types: Optional[List[str]] = None
     session_source_type: Optional[str] = None
     session_status: Optional[str] = None
     session_has_artifacts: Optional[str] = None
     session_workspace_id: Optional[str] = None
     withhold_gateway_cost: bool = False
-    owner_user_id: UUID | None = None
 
 
 def _gateway_text() -> Any:
@@ -1668,6 +1661,8 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         the lookup is account scoped for the same reason every other read
         here is: a session id from another account must resolve to nothing.
         """
+        from .agent_settings import private_aliases
+
         wanted = [value for value in session_ids if value is not None]
         if not wanted:
             return {}
@@ -1682,8 +1677,11 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
                 RuntimeSession.last_activity_at,
             ).where(
                 RuntimeSession.account_id == account_id,
-                ordinary_session_id(RuntimeSession.id, account_id),
                 RuntimeSession.id.in_(wanted),
+                *(
+                    RuntimeSession.id.notin_(hidden)
+                    for hidden in private_aliases(db, account_id)
+                ),
             )
         ).all()
         return {
@@ -1934,6 +1932,7 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         account_id: Any,
         probes: Sequence[ProbeChunk],
         exclude_session_id: Any,
+        owner_user_id: UUID | None = None,
         neighbours_per_probe: int = SIMILAR_NEIGHBOURS_PER_PROBE,
         min_similarity: float = MIN_SIMILAR_SIMILARITY,
         start_date: Optional[datetime] = None,
@@ -1969,6 +1968,12 @@ class CRUDSessionSearchDocument(CRUDBase[SessionSearchDocument]):
         floor = float(min_similarity)
 
         scope_conditions = search_document_conditions(db, account_id)
+        if owner_user_id is not None:
+            scope_conditions.append(
+                SessionSearchDocument.runtime_session_id.in_(
+                    _owned_sessions(str(account_id), owner_user_id)
+                )
+            )
         branches = []
         for probe in usable:
             distance = SessionSearchDocument.embedding.cosine_distance(

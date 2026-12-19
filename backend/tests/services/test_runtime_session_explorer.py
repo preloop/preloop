@@ -95,6 +95,15 @@ def test_summary_row_to_schema_maps_token_usage():
     assert summary.latest_model_alias == "gpt-5"
 
 
+def test_summary_keeps_an_upstream_cost_refusal() -> None:
+    """A later grant cannot restore a refused source amount."""
+    summary = RuntimeSessionExplorerService._summary_row_to_schema(
+        _make_summary_row(cost_withheld=True)
+    ).with_cost_visibility(can_view_cost=True)
+    assert summary.cost_withheld and not summary.cost_is_known
+    assert summary.estimated_cost is None
+
+
 def test_summary_row_to_schema_surfaces_the_legal_hold():
     """A held session has to read as held in the API response (#650)."""
     held = RuntimeSessionExplorerService._summary_row_to_schema(

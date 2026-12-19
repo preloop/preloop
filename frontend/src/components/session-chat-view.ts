@@ -112,6 +112,8 @@ const GESTURE_EVENTS = [
 /** A turn the operator sent that the server has not echoed back yet. */
 export interface PendingTalkMessage {
   id: string;
+  /** Client request id bound at Enter; a retry sends the same one. */
+  requestId?: string;
   text: string;
   /** Uploaded attachment ids this turn sends, kept so Retry resends them. */
   attachmentIds?: string[];

@@ -45,6 +45,9 @@ from preloop.models.crud import (
     crud_flow_execution_log,
     crud_user,
 )
+from preloop.api.endpoints.console_work import (
+    runner_router as _console_runner_router,
+)
 from preloop.models.crud.flow_runner import RunnerHasLeasesError, crud_flow_runner
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models.db.session import release_transaction
@@ -110,11 +113,15 @@ from preloop.schemas.ai_model import AIModelCreate, AIModelRead
 from preloop.schemas.discovered_extension import ExtensionKind
 from preloop.models.crud import crud_ai_model
 from preloop.services.runner_model_proxy import RunnerModelConnection
+from preloop.services.realtime_visibility import execution_scope
 
 FlowRunner = models.FlowRunner
 User = models.User
 
 router = APIRouter()
+# Runner grouping, retirement and impact (console work-02), before the
+# ``/runners/{runner_id}`` routes so ``/runners/groups`` is not an id.
+router.include_router(_console_runner_router)
 logger = logging.getLogger(__name__)
 
 # runner_id -> live websocket (this process only)
@@ -129,6 +136,7 @@ RUNNER_LOG_BROADCAST_TIMEOUT = 1.0
 #: revoked. The CLI treats any error frame as fatal and exits.
 RUNNER_DELETED_ERROR = "Runner was deleted"
 RUNNER_TOKEN_ROTATED_ERROR = "Runner token was rotated"
+RUNNER_RETIRED_ERROR = "Runner was retired"
 #: How long a delete or rotate waits for the goodbye frames to a live
 #: runner. A half-open socket can stall a send for minutes; past this the
 #: socket is already out of ``_live`` and ends on its next frame anyway.
@@ -727,6 +735,23 @@ def runner_fleet_summary(
     )
 
 
+def _check_expected_revision(row: FlowRunner, expected: Optional[int]) -> None:
+    """Refuse a change previewed against an older runner revision.
+
+    Raises:
+        HTTPException: 409 ``runner_changed`` when the revision moved.
+    """
+    if expected is not None and int(row.revision or 1) != expected:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "runner_changed",
+                "message": "This runner changed. Review the impact again.",
+                "revision": int(row.revision or 1),
+            },
+        )
+
+
 @router.patch("/runners/{runner_id}/consent", response_model=schemas.RunnerResponse)
 @require_permission("execute_flows")
 def update_runner_consent(
@@ -737,7 +762,7 @@ def update_runner_consent(
 ) -> schemas.RunnerResponse:
     """Let the runner owner decide when flows may execute on their machine."""
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if row is None:
@@ -751,8 +776,11 @@ def update_runner_consent(
         raise HTTPException(
             status_code=403, detail="Only the runner owner can change consent"
         )
+    _check_expected_revision(row, body.expected_revision)
     previous = row.flow_execution_consent
-    row = crud_flow_runner.update(db, db_obj=row, obj_in=body.model_dump())
+    row = crud_flow_runner.update(
+        db, db_obj=row, obj_in=body.model_dump(exclude={"expected_revision"})
+    )
     crud_audit_log.log_action(
         db,
         account_id=current_user.account_id,
@@ -780,12 +808,13 @@ def update_runner_scheduling(
 ) -> schemas.RunnerResponse:
     """Pause new leases or opt into jobs without tags."""
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if not row:
         raise HTTPException(status_code=404, detail="Runner not found")
-    updates = body.model_dump(exclude_none=True)
+    _check_expected_revision(row, body.expected_revision)
+    updates = body.model_dump(exclude_none=True, exclude={"expected_revision"})
     row = crud_flow_runner.update(db, db_obj=row, obj_in=updates)
     emit_runner_updated(row, db)
     return _to_response(row, db, current_user)
@@ -806,11 +835,12 @@ def update_runner_concurrency(
     not make someone's laptop run more than that process agreed to.
     """
     ensure_permission_in_oss(db, current_user, "execute_flows")
-    row = crud_flow_runner.get(
+    row = crud_flow_runner.lock_for_change(
         db, id=runner_id, account_id=str(current_user.account_id)
     )
     if not row:
         raise HTTPException(status_code=404, detail="Runner not found")
+    _check_expected_revision(row, body.expected_revision)
     row = crud_flow_runner.set_concurrency(db, runner=row, concurrency=body.concurrency)
     emit_runner_updated(row, db)
     return _to_response(row, db, current_user)
@@ -941,26 +971,16 @@ async def _publish_flow_update(execution_id: str, payload: Dict[str, Any]) -> No
         from preloop.sync.services.event_bus import get_nats_client
 
         from preloop.services.execution_realtime import stamp_execution_event_async
-        from preloop.services.realtime_visibility import execution_scope
 
-        scope = await execution_scope(execution_id)
-        if scope is None:
-            return
-        account_id, flow_id = scope
         payload = await stamp_execution_event_async(
-            {
-                **payload,
-                "execution_id": execution_id,
-                "flow_id": flow_id,
-                "account_id": account_id,
-            }
+            {**payload, "execution_id": execution_id}
         )
         nats_client = await get_nats_client()
         await nats_client.publish(
             f"flow-updates.{execution_id}", json.dumps(payload).encode("utf-8")
         )
     except Exception as exc:
-        logger.debug("runner log NATS publish skipped: %s", exc)
+        logger.debug("runner log NATS publish skipped: %s", type(exc).__name__)
 
 
 async def persist_runner_logs(
@@ -1010,11 +1030,19 @@ async def persist_runner_logs(
     await run_in_threadpool(crud_flow_execution_log.append_logs, db, entries)
 
     async def broadcast() -> None:
+        # Resolve once per committed batch. Older relays rely on the envelope
+        # for account isolation, even for an execution-specific subject.
+        scope = await execution_scope(execution_id)
+        if scope is None:
+            return
+        account_id, flow_id = scope
         for _, entry in entries:
             await _publish_flow_update(
                 str(execution_id),
                 {
                     "execution_id": str(execution_id),
+                    "account_id": str(account_id),
+                    "flow_id": str(flow_id),
                     "type": "agent_log_line",
                     "log_id": entry["_persistence_id"],
                     "payload": entry["payload"],
@@ -1056,6 +1084,9 @@ def _authenticate_runner(db: Session, runner_id: UUID, token: str) -> FlowRunner
         str(row.token_hash or ""), hash_runner_token(token)
     ):
         raise HTTPException(status_code=401, detail="Invalid runner credentials")
+    if crud_flow_runner.refuses_connection(row):
+        # Retired, and nothing assigned is left to finish (work_39).
+        raise HTTPException(status_code=403, detail=RUNNER_RETIRED_ERROR)
     return row
 
 
@@ -1346,6 +1377,12 @@ async def runner_ws(
                     {"type": "error", "error": RUNNER_TOKEN_ROTATED_ERROR}
                 )
                 break
+            if crud_flow_runner.refuses_connection(runner):
+                # Retired and its assigned work has finished: end the session.
+                await websocket.send_json(
+                    {"type": "error", "error": RUNNER_RETIRED_ERROR}
+                )
+                break
 
             if (runner.publication_capabilities or {}).get(
                 "connection_id"
@@ -1358,8 +1395,8 @@ async def runner_ws(
                 execution_id = _parse_runner_execution_id(raw.get("execution_id"))
                 controller = publication_for(execution_id)
                 try:
-                    reply = await controller.handle(raw)
-                    await websocket.send_json(reply)
+                    publication_reply = await controller.handle(raw)
+                    await websocket.send_json(publication_reply)
                 except (PublicationError, ValueError):
                     await close_publication(execution_id)
                     await websocket.send_json(

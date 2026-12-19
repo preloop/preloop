@@ -1,3 +1,5 @@
+import { Router } from '../../router';
+import { SessionsRoute } from './sessions-route';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
@@ -361,7 +363,14 @@ export class RuntimeSessionsView extends LitElement {
     const value = window.history.state?.sessionQuery;
     return typeof value === 'string' ? value : '';
   }
-  private onPopState = () => this.applyLocation();
+  private onPopState = () => {
+    if (
+      isNewConsole() &&
+      !new URLSearchParams(location.search).has('sessionId')
+    )
+      return;
+    this.applyLocation();
+  };
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -992,9 +1001,13 @@ export class RuntimeSessionsView extends LitElement {
     `,
   ];
 
-  connectedCallback() {
-    super.connectedCallback();
+  private readonly route = new SessionsRoute(
+    this,
+    () => this.startReader(),
+    () => this.stopReader()
+  );
 
+  private startReader(): void {
     if (!this.initialized) {
       if (this.selectedRange !== 'custom') {
         this.applyPresetDates(this.selectedRange);
@@ -1020,8 +1033,9 @@ export class RuntimeSessionsView extends LitElement {
     }
   }
 
-  disconnectedCallback(): void {
-    super.disconnectedCallback();
+  private stopReader(): void {
+    this.initialized = false;
+    this.loadSequence++;
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
@@ -1036,7 +1050,7 @@ export class RuntimeSessionsView extends LitElement {
 
   /** Reused routes do not reconnect or emit popstate on in-page links. */
   onAfterEnter(): void {
-    this.applyLocation();
+    if (this.route.enter()) this.applyLocation();
   }
 
   /** Whether the page is answering a content query rather than listing. */
@@ -1733,7 +1747,7 @@ export class RuntimeSessionsView extends LitElement {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
     }
-    const target = `${url.pathname}${url.search}${url.hash}`;
+    const target = consoleHref(`${url.pathname}${url.search}${url.hash}`);
     if (options.push) {
       window.history.pushState(
         { ...historyStateForNavigation('push'), sessionQuery: query },
@@ -2088,6 +2102,10 @@ export class RuntimeSessionsView extends LitElement {
   private resultOrigin: HTMLElement | null = null;
 
   private backToList(restoreFocus = true): void {
+    if (isNewConsole()) {
+      Router.go('/console/sessions');
+      return;
+    }
     this.selectedSessionId = null;
     this.focusTurnId = null;
     this.focusArtifactId = null;
@@ -2208,7 +2226,7 @@ export class RuntimeSessionsView extends LitElement {
     if (turn) url.searchParams.set('turn', turn);
     else url.searchParams.delete('turn');
     url.searchParams.delete('artifact');
-    return `${url.pathname}${url.search}`;
+    return this.sessionLink(url);
   }
 
   private searchSessionHref(id: string): string {
@@ -2217,7 +2235,15 @@ export class RuntimeSessionsView extends LitElement {
     url.searchParams.delete('spawn_id');
     url.searchParams.delete('turn');
     url.searchParams.delete('artifact');
-    return `${url.pathname}${url.search}`;
+    return this.sessionLink(url);
+  }
+
+  private sessionLink(url: URL): string {
+    if (isNewConsole()) {
+      url.searchParams.delete('q');
+      url.searchParams.delete('searchRef');
+    }
+    return consoleHref(`${url.pathname}${url.search}`);
   }
 
   private openSearchSession(event: MouseEvent, id: string): void {
@@ -3843,6 +3869,8 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   render() {
+    const collection = this.route.render();
+    if (collection !== null) return collection;
     const filters = this.extraFilters;
     const selected =
       this.selectedSessionId &&

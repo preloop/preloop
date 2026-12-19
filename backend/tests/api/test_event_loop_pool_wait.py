@@ -78,6 +78,16 @@ CONSOLE_HOT_PATHS: tuple[tuple[str, str], ...] = (
     ("GET", "/api/v1/runtime-sessions/{runtime_session_id}/gateway-events"),
     ("GET", "/api/v1/runtime-sessions/{runtime_session_id}/interactions"),
     ("GET", "/api/v1/runtime-sessions/{runtime_session_id}/requests"),
+    ("GET", "/api/v1/work/installations/{installation_id}/projects"),
+    ("PATCH", "/api/v1/work/compliance/{issue_id}"),
+    ("POST", "/api/v1/auth/oauth-consent/allow"),
+    ("POST", "/api/v1/flows/executions/{execution_id}/repair"),
+    ("POST", "/api/v1/mcp-servers/check"),
+    ("POST", "/api/v1/mcp-servers/{server_id}/impact"),
+    ("POST", "/api/v1/work/link"),
+    ("POST", "/api/v1/work/resolve"),
+    ("POST", "/api/v1/work/trackers/{tracker_id}/hooks"),
+    ("POST", "/api/v1/work/trackers/{tracker_id}/hooks/{project_id}"),
     ("GET", "/api/v1/version"),
 )
 

@@ -577,6 +577,45 @@ def _validate_manual_trigger_payload(
         )
 
 
+#: The one sentence every start path answers for a retired flow.
+FLOW_RETIRED_MESSAGE = "This flow is retired."
+
+
+class FlowRetiredError(Exception):
+    """A start path was asked to run a retired flow; nothing was created."""
+
+    def __init__(self, message: str = FLOW_RETIRED_MESSAGE) -> None:
+        super().__init__(message)
+
+
+def is_retired(target: Any) -> bool:
+    """Whether a flow or runner carries a retirement time.
+
+    Only a real timestamp counts, so partial stand-ins without the column (and
+    rows loaded before the column existed) read as not retired.
+
+    Args:
+        target: A flow or runner row.
+
+    Returns:
+        True when ``retired_at`` is set.
+    """
+    return isinstance(getattr(target, "retired_at", None), datetime)
+
+
+def reject_retired_flow(flow: Any) -> None:
+    """Refuse to start a retired flow.
+
+    Args:
+        flow: The flow about to get an execution.
+
+    Raises:
+        FlowRetiredError: The flow is retired.
+    """
+    if is_retired(flow):
+        raise FlowRetiredError()
+
+
 class FlowDispatchError(Exception):
     """A flow execution row was durably committed, but the subsequent
     dispatch (NATS acquisition / worker hand-off) failed.
@@ -603,7 +642,14 @@ class FlowTriggerService:
     initiates the corresponding Flow Executions if needed.
     """
 
-    def __init__(self, db: Session, session_factory: sessionmaker | None = None):
+    def __init__(
+        self,
+        db: Session,
+        session_factory: sessionmaker | None = None,
+        *,
+        dispatch_from_worker: bool = False,
+    ) -> None:
+        self._dispatch_from_worker = dispatch_from_worker
         self.db = db
         self._session_factory = session_factory
         self._db_thread = threading.get_ident()
@@ -2018,19 +2064,29 @@ class FlowTriggerService:
                     return
                 await asyncio.sleep(ACCOUNT_CAP_NAK_DELAY_SECONDS)
 
-        if flow_execution_worker_enabled():
-            await dispatch_execute(execution_id)
-        else:
-            local_task = asyncio.create_task(_local_run())
-            _LOCAL_RUN_TASKS.add(local_task)
-            local_task.add_done_callback(
-                functools.partial(
-                    _supervise_local_run,
-                    execution_id=execution_id,
-                    session_factory=self._create_orchestrator_session,
+        async def dispatch() -> None:
+            """Publish or start the local task on the application loop."""
+            if flow_execution_worker_enabled():
+                await dispatch_execute(execution_id)
+            else:
+                local_task = asyncio.create_task(_local_run())
+                _LOCAL_RUN_TASKS.add(local_task)
+                local_task.add_done_callback(
+                    functools.partial(
+                        _supervise_local_run,
+                        execution_id=execution_id,
+                        session_factory=self._create_orchestrator_session,
+                    )
                 )
-            )
 
+        if self._dispatch_from_worker:
+            # A sync HTTP handler owns the session in a worker. Its temporary
+            # loop cannot run a background task or publish on the app connection.
+            from anyio import from_thread
+
+            from_thread.run(dispatch)
+        else:
+            await dispatch()
         return execution
 
     def _labels_to_match(
@@ -2841,6 +2897,9 @@ class FlowTriggerService:
                     # This flow's durable subscription owns follow-up routing.
                     # Independent reviewer and ordinary event flows still run.
                     continue
+                if is_retired(flow):
+                    logger.info("Skipping retired flow %s", flow.id)
+                    continue
                 if not flow.is_enabled:
                     self._record_azure_review_outcome(flow_event, "flow_paused", flow)
                     logger.warning(
@@ -3530,6 +3589,10 @@ class FlowTriggerService:
             )
             return "not_scheduled"
 
+        if is_retired(flow):
+            logger.info("Scheduled tick suppressed for retired flow %s", flow.id)
+            return "suppressed_retired"
+
         if not flow.is_enabled:
             logger.info(
                 f"Scheduled tick suppressed for disabled flow '{flow.name}' ({flow.id})"
@@ -3809,8 +3872,14 @@ class FlowTriggerService:
 
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
+        reject_retired_flow(flow)
 
         await self._authorize_flow_run(flow, authorization_context)
+
+        if getattr(flow, "builtin_agent", False) is True and not conversation_id:
+            raise PermissionError(
+                "Start the Preloop agent from its private conversation."
+            )
 
         from preloop.services.read_only_review import reject_human_read_only_trigger
 
@@ -3934,6 +4003,15 @@ class FlowTriggerService:
             )
             if conversation is None or conversation.flow_id != flow.id:
                 raise ValueError("Conversation does not belong to this flow")
+            if getattr(flow, "builtin_agent", False) is True:
+                if (
+                    not authorization_context
+                    or not authorization_context.user
+                    or authorization_context.user.id != conversation.owner_user_id
+                    or conversation.end_requested
+                    or conversation.state != "starting"
+                ):
+                    raise PermissionError("Conversation owner required.")
             turn = conversations.messages(
                 self.db, conversation.id, after=conversation.turns - 1, limit=1
             )[0]
@@ -4171,6 +4249,7 @@ class FlowTriggerService:
         flow = crud_flow.get(self.db, id=str(flow_id))
         if not flow:
             raise ValueError(f"Flow {flow_id} not found")
+        reject_retired_flow(flow)
 
         from preloop.services.issue_triage_controller import (
             TriageControllerError,

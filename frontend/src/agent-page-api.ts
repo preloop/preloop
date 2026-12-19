@@ -1,0 +1,181 @@
+/**
+ * Reads behind the new console's agent page: the range facts, the recent
+ * cases and the five newest sessions. Import from the new console only.
+ *
+ * Each read goes through the frame's scoped cache when there is one, keyed by
+ * agent, range and filter, so a revisit paints the last answer at once and
+ * refreshes behind it. Nothing here reads a transcript or takes control.
+ */
+import { fetchWithAuth } from './api';
+import { REST_API_PREFIX } from './api-path';
+import { currentConsoleSession } from './console-session';
+import type { SavedRead } from './console-read-cache';
+import {
+  querySessions,
+  type SessionPage,
+  type SessionState,
+} from './session-reader-api';
+
+export interface AgentRangeTotals {
+  sessions: number | null;
+  tool_calls: number | null;
+  held: number | null;
+  denied: number | null;
+  last_seen: string | null;
+}
+
+export interface AgentRecentCase {
+  id: string;
+  kind: 'approval';
+  tool_name: string;
+  server_name: string | null;
+  summary: string | null;
+  status: string;
+  approver: string | null;
+  approver_hidden: boolean;
+  decided_by_rule: boolean;
+  requested_at: string;
+  resolved_at: string | null;
+  href: string;
+}
+
+export interface AgentActivity {
+  totals: AgentRangeTotals;
+  cases: AgentRecentCase[];
+  cases_visible: boolean;
+  next_cursor: string | null;
+}
+
+export class AgentPageReadError extends Error {
+  constructor(public readonly status: number) {
+    super('Agent page request failed (' + status + ')');
+  }
+}
+
+export interface AgentRangeWindow {
+  /** Stable key of the range ("last-30", or "custom:<from>:<to>"). */
+  key: string;
+  start: string;
+  end?: string;
+}
+
+type Read<T> = { hit?: SavedRead<T>; refresh: Promise<T> };
+
+function cached<T>(
+  resource: string,
+  filters: Record<string, string | number | boolean>,
+  load: (signal?: AbortSignal) => Promise<T>,
+  signal?: AbortSignal
+): Read<T> {
+  const cache = currentConsoleSession()?.cache;
+  if (!cache || cache.disposed) return { refresh: load(signal) };
+  return cache.read<T>({ resource, filters }, (inner) => load(inner), signal);
+}
+
+/** Range facts and the first page of recent cases of one agent. */
+export function readAgentActivity(
+  agentId: string,
+  range: AgentRangeWindow,
+  options: { limit?: number; cursor?: string | null } = {},
+  signal?: AbortSignal
+): Read<AgentActivity> {
+  const params = new URLSearchParams({ start_date: range.start });
+  if (range.end) params.set('end_date', range.end);
+  params.set('limit', String(options.limit ?? 5));
+  if (options.cursor) params.set('cursor', options.cursor);
+  return cached<AgentActivity>(
+    'agent-activity',
+    {
+      agent: agentId,
+      range: range.key,
+      cursor: options.cursor ?? '',
+      limit: options.limit ?? 5,
+    },
+    async (inner) => {
+      const response = await fetchWithAuth(
+        REST_API_PREFIX +
+          '/agents/' +
+          encodeURIComponent(agentId) +
+          '/activity?' +
+          params,
+        { signal: inner, cache: 'no-store' }
+      );
+      if (!response.ok) throw new AgentPageReadError(response.status);
+      const value = (await response.json()) as Partial<AgentActivity> | null;
+      // A server without this read, or a proxy page, is a failed read.
+      if (
+        !value ||
+        typeof value.totals !== 'object' ||
+        value.totals === null ||
+        !Array.isArray(value.cases)
+      )
+        throw new AgentPageReadError(502);
+      return value as AgentActivity;
+    },
+    signal
+  );
+}
+
+/**
+ * The five newest visible sessions of one agent by activity, with the total
+ * from the same scoped count. The state filter limits only these rows and
+ * the All sessions link.
+ */
+export function readAgentSessions(
+  agentId: string,
+  range: AgentRangeWindow,
+  state: SessionState | null,
+  signal?: AbortSignal
+): Read<SessionPage> {
+  return cached<SessionPage>(
+    'agent-sessions',
+    { agent: agentId, range: range.key, state: state ?? 'all' },
+    (inner) =>
+      querySessions(
+        {
+          limit: 5,
+          filters: {
+            version: 2,
+            agent_id: agentId,
+            state,
+            start_date: range.start,
+            end_date: range.end ?? null,
+            sort: 'last_activity',
+          },
+        },
+        inner
+      ),
+    signal
+  );
+}
+
+/**
+ * The newest visible session of the agent whatever the Activity filter, so
+ * Talk always targets it even when the list shows ended sessions only.
+ */
+export function readNewestSession(
+  agentId: string,
+  signal?: AbortSignal
+): Read<SessionPage> {
+  return cached<SessionPage>(
+    'agent-newest-session',
+    { agent: agentId },
+    (inner) =>
+      querySessions(
+        {
+          limit: 1,
+          filters: { version: 2, agent_id: agentId, sort: 'last_activity' },
+        },
+        inner
+      ),
+    signal
+  );
+}
+
+/** Forget this agent's page reads after a change on the page. */
+export function invalidateAgentPage(): void {
+  const cache = currentConsoleSession()?.cache;
+  cache?.invalidate('agent-activity');
+  cache?.invalidate('agent-sessions');
+  cache?.invalidate('agent-newest-session');
+}

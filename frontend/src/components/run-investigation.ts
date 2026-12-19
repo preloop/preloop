@@ -166,7 +166,10 @@ export class RunInvestigation extends LitElement {
     try {
       const profile = await getUserProfile();
       if (generation !== this.generation || !profile) return;
-      this.permissions = profile.permissions;
+      this.permissions =
+        profile.permissions === null || Array.isArray(profile.permissions)
+          ? profile.permissions
+          : [];
       if (!hasPermission(this.permissions, 'view_runtime_sessions')) return;
       if (this.session) {
         const params = new URLSearchParams(location.search);
@@ -300,14 +303,15 @@ export class RunInvestigation extends LitElement {
     spend.set(row, null);
     try {
       const detail = await getAccountRuntimeSessionDetail(id);
-      // The row already passed the scoped list query. Spend belongs to the session.
-      if (detail.session.id !== id) throw new Error('Session mismatch');
       if (
+        this.hideCost ||
+        !this.costs.allowed ||
         this.spend !== spend ||
         !this.isConnected ||
         !(this.session ? this.session === row : this.rows.includes(row))
       )
         return;
+      if (detail.session.id !== id) throw new Error('Session mismatch');
       if (sessionCostWithheld(detail.session)) {
         this.refused.add(row);
         this.dispatchEvent(

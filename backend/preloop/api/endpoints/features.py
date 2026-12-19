@@ -118,6 +118,9 @@ def get_features(db: Session = Depends(get_db_session)) -> Dict[str, Any]:
 
     from preloop.config import settings
 
+    from preloop.services.builtin_conversation import instance_enabled
+
+    result["features"]["preloop_agent"] = instance_enabled()
     result["features"]["registration_altcha"] = (
         settings.registration_altcha_enabled
         and state.registration_open

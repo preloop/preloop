@@ -144,7 +144,7 @@ claude mcp add \
 ```
 
 !!! tip "One-command alternative"
-    On **Tools**, click **Connect an agent** and open **Full onboarding with the Preloop CLI**. It shows the install command and `preloop agents onboard <agent>`. The CLI detects Claude Code (and Codex, Gemini, OpenClaw, OpenCode and others), wires the MCP server through Preloop with the correct token, and lets you confirm each change. See [Onboard local agents with the CLI](quickstart-cli.md).
+    Choose **Tools → More → Connect an agent** in the New UI or **Tools → Connect an agent** in Classic. Open **Full onboarding with the Preloop CLI**. It shows the install command and `preloop agents onboard <agent>`. The CLI detects Claude Code (and Codex, Gemini, OpenClaw, OpenCode and others), wires the MCP server through Preloop with the correct token, and lets you confirm each change. See [Onboard local agents with the CLI](quickstart-cli.md).
 
 !!! tip "Claude Code in a container or sandbox"
     If Claude Code runs in a container and its settings file is read-only, the CLI prints the change for you to apply and verifies it afterwards. See [Sandboxed and containerised agents](clients/sandboxed-agents.md).

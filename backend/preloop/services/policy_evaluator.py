@@ -1109,7 +1109,7 @@ def _unmatched_policy_decision(
 
 
 def _defaults_workflow(
-    db: Session, account_id: Any, account_meta: dict[str, Any]
+    db: Session, account_id: Any, account_meta: dict[str, Any], *, record: bool = True
 ) -> Any:
     """Resolve the configured workflow by name in this account only."""
     from preloop.services.policy.defaults import (
@@ -1120,10 +1120,13 @@ def _defaults_workflow(
     defaults = parse_defaults(account_meta.get(POLICY_DEFAULTS_META_KEY))
     if not defaults.default_approval_workflow:
         return None
-    return crud_approval_workflow.get_by_name(
-        db,
-        account_id=str(account_id),
-        name=defaults.default_approval_workflow,
+    lookup = (
+        crud_approval_workflow.get_by_name
+        if record
+        else crud_approval_workflow.preview_reference
+    )
+    return lookup(
+        db, account_id=str(account_id), name=defaults.default_approval_workflow
     )
 
 
@@ -1213,6 +1216,7 @@ def evaluate_policy(
     mcp_server_id: Optional[uuid.UUID] = None,
     upstream_name: Optional[str] = None,
     server_label: Optional[str] = None,
+    preview_scoped: list[dict[str, Any]] | None = None,
     preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
     | None = None,
 ) -> PolicyDecision:
@@ -1239,6 +1243,7 @@ def evaluate_policy(
         resolve_tool_configuration: Look up a configuration by name when no ID is given.
         extra_bindings: Additional condition roots, such as sensitive-data findings.
         record: Emit audit records when True; disable for read-only simulation.
+        preview_scoped: Simulation-only replacement of the selected agent rules.
         preview_rules: Simulation-only configuration and ordered rules for a draft.
         trace: Optional list populated with condition results in evaluation order.
 
@@ -1253,7 +1258,7 @@ def evaluate_policy(
           decisions, else None. Persisted on the approval request so the
           approver can see WHICH rule fired and what its expression was.
     """
-    if record and preview_rules is not None:
+    if record and (preview_rules is not None or preview_scoped is not None):
         raise ValueError("Draft rules require read-only evaluation.")
     writes: list[Callable[[Session], None]] = []
     audit_token = _policy_audit_writes.set(writes)
@@ -1300,6 +1305,9 @@ def evaluate_policy(
                     subject_context=subject_context or {},
                 )
 
+        if preview_scoped is not None:
+            scoped_rules = preview_scoped
+
         # Get tool configuration
         if preview_rules is not None:
             tool_config = preview_rules[0]
@@ -1338,7 +1346,11 @@ def evaluate_policy(
         # Resolve the account's default approval workflow (if any) up front so it
         # can serve as the implicit fallback for ``require_approval`` rules that
         # don't pin a specific workflow.
-        default_workflow = crud_approval_workflow.get_default(db, account_id=account_id)
+        default_workflow = (
+            crud_approval_workflow.get_default(db, account_id=account_id)
+            if record
+            else crud_approval_workflow.preview_reference(db, account_id=account_id)
+        )
         default_workflow_id_for_account = (
             default_workflow.id if default_workflow else None
         )
@@ -1385,7 +1397,9 @@ def evaluate_policy(
         if scoped_decision is not None:
             return scoped_decision
 
-        if scoped_rules:
+        # Additive agent restrictions leave account checks in force on a miss.
+        # Legacy replacement lists retain their own default.
+        if scoped_rules and not all(r.get("inherit_on_miss") for r in scoped_rules):
             decision = PolicyDecision(
                 "allow",
                 None,
@@ -1432,7 +1446,7 @@ def evaluate_policy(
         if effective_source is None and tool_config is not None:
             effective_source = getattr(tool_config, "tool_source", None)
         workflow = (
-            _defaults_workflow(db, account_id, account_meta)
+            _defaults_workflow(db, account_id, account_meta, record=record)
             if effective_source in UNKNOWN_TOOLS_DEFAULT_SOURCES
             else None
         )
@@ -2160,7 +2174,9 @@ async def evaluate_policy_async(
         if scoped_decision is not None:
             return scoped_decision
 
-        if scoped_rules:
+        # Additive agent restrictions leave account checks in force on a miss.
+        # Legacy replacement lists retain their own default.
+        if scoped_rules and not all(r.get("inherit_on_miss") for r in scoped_rules):
             decision = PolicyDecision(
                 "allow",
                 None,

@@ -1,4 +1,7 @@
-"""Shared internal-purpose vocabulary and indexable agent-traffic predicate."""
+"""Shared gateway usage limits, internal purposes and traffic predicates."""
+
+MODEL_ALIAS_MAX_LENGTH = 255
+PRICE_GAP_ITEM_ID_MAX_LENGTH = len("price:") + MODEL_ALIAS_MAX_LENGTH
 
 GATEWAY_USAGE_PURPOSES = frozenset(
     {

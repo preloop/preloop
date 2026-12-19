@@ -103,6 +103,8 @@ export interface FlowScheduleState {
 
 export interface FlowExecutionStats {
   total_execs?: number;
+  first_execution_id?: string | null;
+  has_ci_health?: boolean;
   /** When the account governor (#2542) began holding this flow; null if not held. */
   held_since?: string | null;
   /** The governor rule holding this flow; null if not held. */
@@ -122,9 +124,8 @@ export interface FlowExecutionStats {
    */
   token_usage?: GatewayTokenUsage | null;
   /**
-   * Present only when the flows request named a window (`stats_since`), and
-   * then every field below is measured over that same window, so a list that
-   * says "in the last 30d" can say one thing.
+   * The list measures these fields over its requested window. Detail gives
+   * lifetime run and failure counts, excluding skipped triggers.
    */
   since?: string;
   runs?: number;
@@ -151,6 +152,8 @@ export interface Flow {
    * flow was loaded.
    */
   revision?: number;
+  /** Set once retired; restoring clears it and leaves the flow paused. */
+  retired_at?: string | null;
   name?: string;
   description?: string;
   icon?: string;
@@ -294,6 +297,8 @@ export interface AIModel {
   /** Subscription login expiry; admins and editors only, else null. */
   credentials_expires_at?: string | null;
   credentials_setup_token?: boolean | null;
+  endpoint_type?: 'direct' | 'runner';
+  runner_id?: string | null;
   api_endpoint?: string;
   model_identifier: string;
   alias?: string;
@@ -525,7 +530,10 @@ export interface GatewayUsageByModel {
    */
   unpriced_request_count?: number;
   zero_priced_request_count?: number;
-  /** A null counter indicates that model price coverage was not checked. */
+  /**
+   * Requests covered by a subscription. Null or absent when the server did
+   * not check price coverage, so the two counts above are not a claim.
+   */
   subscription_request_count?: number | null;
   failed_request_count?: number;
 }
@@ -623,6 +631,7 @@ export interface ToolUsageStatsResponse {
 }
 
 export interface GatewayUsageSearchResultItem {
+  unpriced?: boolean;
   api_usage_id: string;
   timestamp: string;
   status_code: number;
@@ -752,6 +761,7 @@ export interface RuntimeSessionSummary {
 }
 
 export interface AccountRuntimeSessionListResponse {
+  cost_withheld?: boolean;
   period_start: string;
   period_end: string;
   query: string | null;
@@ -936,10 +946,19 @@ export interface ManagedAgentSummary {
   failed_requests?: number;
   /** Tokens the agent spent, stated before cost in the agents list. */
   token_usage?: GatewayTokenUsage;
+  /**
+   * Spend of the priced requests. Null when `cost_withheld`, when usage was
+   * not read, or when every request with tokens is unpriced: unknown, not 0.
+   */
   estimated_cost: number | null;
-  cost_withheld?: boolean;
-  /** Absent on older servers, null when coverage was not checked or was withheld. */
+  /**
+   * Requests with tokens and no price, left out of `estimated_cost` (a
+   * partial figure when both are above 0). Null when coverage was not
+   * counted yet or cost is withheld; absent from older servers.
+   */
   cost_unpriced_requests?: number | null;
+  /** The server withheld spend because the reader lacks view_cost here. */
+  cost_withheld?: boolean;
   configured_model_alias: string | null;
   configured_model_id?: string | null;
   configured_models?: ManagedAgentModelBindingSummary[];
@@ -995,6 +1014,7 @@ export interface ManagedAgentSummary {
 }
 
 export interface AgentControlCommandRequest {
+  takeover_command_id?: string;
   working_directory?: string | null;
   message: string;
   metadata?: Record<string, unknown>;
@@ -1005,18 +1025,40 @@ export interface AgentControlCommandRequest {
   spawn_worktree?: boolean;
   /** Uploaded attachment ids sent with this prompt. */
   attachment_ids?: string[];
+  /** Chosen before sending; a retry under the same id is deduplicated. */
+  client_request_id?: string;
 }
 
 export interface AgentControlVoiceTranscriptRequest {
+  takeover_command_id?: string;
   working_directory?: string | null;
   transcript: string;
+  client_request_id?: string;
+  attachment_ids?: string[];
   metadata?: Record<string, unknown>;
   voice?: Record<string, unknown>;
   target_session_id?: string | null;
   start_new_session?: boolean;
 }
 
+export interface AgentControlReceipt {
+  command_id: string;
+  target_session_id: string | null;
+  action: 'send_message' | 'request_takeover' | 'release';
+  state:
+    | 'pending'
+    | 'queued'
+    | 'confirmed'
+    | 'failed'
+    | 'cancelled'
+    | 'expired'
+    | 'uncertain';
+}
+
 export interface AgentControlCommandResponse {
+  receipt?: AgentControlReceipt | null;
+  /** The server answered a retry with the first receipt. */
+  deduplicated?: boolean;
   id?: string;
   command_id?: string;
   status?: string;
@@ -1244,6 +1286,8 @@ export interface ManagedAgentUpdateRequest {
   reason?: string | null;
   /** Owner only: whether other members need approval to start a session. */
   others_may_start_sessions?: 'ask_me' | 'allow' | 'deny';
+  /** The reviewed access revision, checked again when the owner changes. */
+  access_revision?: string;
 }
 
 export interface SubjectGovernanceConfig {
@@ -2297,6 +2341,9 @@ type ModelUsage<T> = Omit<T, 'estimated_cost'> & {
 };
 
 export interface AIModelGatewayUsageSummaryResponse {
+  unpriced_requests?: number;
+  review_runs?: number | null;
+  cost_per_review?: number | null;
   ai_model_id: string;
   model_name: string;
   provider_name: string;
@@ -2762,6 +2809,11 @@ export interface UserInvitation {
   email: string;
   invited_by: string | null;
   role_ids: string | null;
+  team_ids?: string | null;
+  tool_set_id?: string | null;
+  workflow_id?: string | null;
+  scope_digest?: string | null;
+  no_tools?: boolean;
   status: 'pending' | 'accepted' | 'expired' | 'cancelled';
   expires_at: string;
   accepted_at: string | null;
@@ -2780,6 +2832,9 @@ export interface InvitationEmailDelivery {
 }
 
 export interface InvitationCreate {
+  tool_set_id?: string;
+  workflow_id?: string;
+  no_tools?: boolean;
   email: string;
   role_ids?: string[];
   team_ids?: string[];
@@ -3182,6 +3237,10 @@ export type KillSwitchScope = 'gateway' | 'tools' | 'flows';
 
 /** One currently-halted scope with its activation audit data. */
 export interface KillSwitchScopeState {
+  operation_id?: string | null;
+  checked_at?: string | null;
+  stop_requested?: number | null;
+  stop_confirmed?: number | null;
   scope: KillSwitchScope;
   activated_by_user_id: string | null;
   activated_by_username: string | null;
@@ -3196,6 +3255,9 @@ export interface KillSwitchScopeState {
  * activated it, when, and why, so the banner can attribute the halt.
  */
 export interface KillSwitchStatus {
+  account_id?: string;
+  account_name?: string | null;
+  checked_at?: string;
   active: boolean;
   scopes: KillSwitchScopeState[];
 }

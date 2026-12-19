@@ -1,7 +1,8 @@
+import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import './tool-description';
 import './tool-rule-ladder';
 import { formatUsd, formatUsdExact } from '../utils/money';
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
@@ -21,6 +22,8 @@ import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
 import type { GatewayUsageByTool, McpDefault } from '../types';
 import { consoleDialogStyles } from '../styles/console-dialog';
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import { ruleActionMeta } from '../utils/rule-actions';
 import { highlightParts, mcpDefaultText } from '../utils/tools-organisation';
 
@@ -52,6 +55,11 @@ export class ToolListItem extends LitElement {
   @property({ attribute: false }) accountAsksByDefault: boolean | null = null;
 
   @state() private _showJustificationDialog = false;
+  @state() private _savingJustification = false;
+  @state() private _justificationError = '';
+  private _justificationRevision = 0;
+  private _stopJustification?: () => void;
+  private _existingConfig?: string;
   /**
    * The settings menu mounts on first use. An sl-dropdown in every row made
    * rendering a long tool list grow with the square of its length (1,000
@@ -65,6 +73,23 @@ export class ToolListItem extends LitElement {
     css`
       :host {
         display: block;
+      }
+
+      sl-dialog p {
+        overflow-wrap: anywhere;
+        margin-top: 0;
+        color: var(--console-meta-color);
+      }
+      sl-dialog [role='alert'] {
+        margin-top: var(--sl-spacing-medium);
+        color: var(--sl-color-danger-600);
+      }
+      @media (pointer: coarse), (max-width: 767px) {
+        sl-dialog[data-console-form] sl-radio::part(base),
+        sl-dialog[data-console-form] sl-button::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
       }
 
       .tool-row {
@@ -550,45 +575,134 @@ export class ToolListItem extends LitElement {
     )?.focus();
   }
 
-  private _openJustificationDialog() {
-    if (this.readOnly || this.mode === 'scoped') return;
-    this._justificationMode = this.tool.justification_mode || 'inherit';
-    this._showJustificationDialog = true;
+  private get ruleReadOnly(): boolean {
+    const session = currentConsoleSession();
+    return (
+      this.readOnly ||
+      !!(
+        this.detailView &&
+        session?.enabled &&
+        !canReviewToolRule(session.permissions)
+      )
+    );
   }
 
-  private async _saveJustificationMode() {
-    if (this.readOnly || this.mode === 'scoped') return;
+  private get _canSetJustification(): boolean {
+    const session = currentConsoleSession();
+    return (
+      !this.readOnly &&
+      !this.sharedServer &&
+      this.mode === 'global' &&
+      !this._isNativeTool() &&
+      (session?.enabled
+        ? canConfigureTool(session.permissions)
+        : hasPermission(session?.permissions, 'manage_tools'))
+    );
+  }
+
+  protected willUpdate(changes: PropertyValues<this>): void {
+    if (!this._showJustificationDialog && !this._savingJustification) return;
+    const previous = changes.get('tool');
+    if (
+      !this._canSetJustification ||
+      (previous &&
+        (previous.source !== this.tool.source ||
+          previous.source_id !== this.tool.source_id ||
+          previous.name !== this.tool.name ||
+          previous.upstream_name !== this.tool.upstream_name ||
+          previous.config_id !== this.tool.config_id))
+    )
+      this._closeJustification();
+  }
+
+  disconnectedCallback(): void {
+    this._closeJustification();
+    super.disconnectedCallback();
+  }
+
+  private _closeJustification(): void {
+    this._stopJustification?.();
+    this._stopJustification = undefined;
+    this._justificationRevision++;
+    this._existingConfig = undefined;
+    this._savingJustification = false;
+    this._justificationError = '';
+    this._showJustificationDialog = false;
+  }
+
+  private _openJustificationDialog(): void {
+    if (!this._canSetJustification || this._showJustificationDialog) return;
+    this._justificationMode = this.tool.justification_mode || 'inherit';
+    this._showJustificationDialog = true;
+    this._stopJustification = currentConsoleSession()?.cache.onDispose(() =>
+      this._closeJustification()
+    );
+  }
+
+  private async _saveJustificationMode(): Promise<void> {
+    if (!this._canSetJustification || this._savingJustification) return;
+    const revision = this._justificationRevision;
+    const tool = this.tool;
+    const configId = tool.config_id || this._existingConfig;
+    const justification_mode =
+      this._justificationMode === 'inherit' ? null : this._justificationMode;
+    this._savingJustification = true;
+    this._justificationError = '';
     try {
       const { updateToolConfiguration, createToolConfiguration } =
         await import('../api');
-      let configId = this.tool.config_id;
-      if (!configId) {
-        await createToolConfiguration({
-          tool_name: this.tool.name,
-          upstream_name: this.tool.upstream_name,
-          mcp_server_id: this.tool.source_id,
-          account_id: '',
-          tool_source: this.tool.source || 'builtin',
-          is_enabled: this.tool.is_enabled !== false,
-          justification_mode:
-            this._justificationMode === 'inherit'
-              ? null
-              : this._justificationMode,
-        });
-      } else {
-        await updateToolConfiguration(configId, {
-          justification_mode:
-            this._justificationMode === 'inherit'
-              ? null
-              : this._justificationMode,
-        });
+      if (
+        revision !== this._justificationRevision ||
+        !this._canSetJustification
+      )
+        return;
+      const result = configId
+        ? await updateToolConfiguration(configId, { justification_mode })
+        : await createToolConfiguration({
+            tool_name: tool.name,
+            upstream_name: tool.upstream_name,
+            mcp_server_id: tool.source_id,
+            account_id: '',
+            tool_source: tool.source || 'builtin',
+            is_enabled: tool.is_enabled !== false,
+            justification_mode,
+          });
+      if (
+        revision !== this._justificationRevision ||
+        !this._canSetJustification
+      )
+        return;
+      if (
+        typeof result?.id !== 'string' ||
+        !result.id ||
+        (configId && result.id !== configId) ||
+        (result.tool_source && result.tool_source !== tool.source) ||
+        (tool.source === 'mcp' &&
+          result.mcp_server_id &&
+          result.mcp_server_id !== tool.source_id) ||
+        result.managed_agent_id
+      )
+        throw new Error('Unconfirmed tool');
+      // Create can return an existing configuration. Only an explicit retry
+      // may change that configuration, and only the requested field.
+      this._existingConfig = result.id;
+      if (result.justification_mode !== justification_mode) {
+        this._justificationError =
+          'The saved setting differs from your choice. Retry to save your choice for this tool.';
+        return;
       }
-      this._showJustificationDialog = false;
+      this.tool = { ...this.tool, config_id: result.id, justification_mode };
+      this._closeJustification();
       this.dispatchEvent(
         new CustomEvent('tool-updated', { bubbles: true, composed: true })
       );
-    } catch (error) {
-      console.error('Failed to save justification mode:', error);
+    } catch {
+      if (revision === this._justificationRevision)
+        this._justificationError =
+          'Could not confirm the setting for this tool. Check your access and retry.';
+    } finally {
+      if (revision === this._justificationRevision)
+        this._savingJustification = false;
     }
   }
 
@@ -665,7 +779,7 @@ export class ToolListItem extends LitElement {
             ? html`<tool-rule-ladder
                 .tool=${{ ...this.tool, access_rules: this.accessRules }}
                 .workflows=${this.policies}
-                .readOnly=${this.readOnly}
+                .readOnly=${this.ruleReadOnly}
                 .sharedServer=${this.sharedServer}
                 .mcpDefault=${this.mcpDefault}
                 .nativeDefault=${this.accountAsksByDefault}
@@ -870,7 +984,7 @@ export class ToolListItem extends LitElement {
           </div>
 
           ${
-            this._isNativeTool() || this.readOnly || this.mode === 'scoped'
+            !this._canSetJustification
               ? ''
               : html`
                   <div
@@ -923,24 +1037,38 @@ export class ToolListItem extends LitElement {
    * shadow roots in every row made a long tool list render in time that
    * grew with the square of its length.
    */
-  private _renderJustificationDialog() {
+  private _renderJustificationDialog(): unknown {
+    const modern = currentConsoleSession()?.enabled;
     return html`
       <sl-dialog
         label="Justification Settings"
         open
-        @sl-after-hide=${() => {
-          this._showJustificationDialog = false;
+        ?data-console-form=${modern}
+        @sl-request-close=${(event: Event) => {
+          if (this._savingJustification) event.preventDefault();
         }}
+        @sl-after-hide=${this._closeJustification}
       >
-        <p style="margin-top: 0; color: var(--sl-color-neutral-600);">
-          Configure whether agents must provide justification when calling this
-          tool. Justification is used for auditing and approval workflows.
-        </p>
+        ${
+          modern
+            ? html`<p>
+                This setting applies only to <strong>${this.tool.name}</strong>.
+                Choose <strong>Use account default</strong> to remove the
+                override.
+              </p>`
+            : html`<p>
+                Configure whether agents must provide justification when calling
+                this tool. Justification is used for auditing and approval
+                workflows.
+              </p>`
+        }
         <sl-radio-group
           label="Justification requirement"
-          value=${this._justificationMode}
+          .value=${this._justificationMode}
+          ?inert=${this._savingJustification}
           @sl-change=${(e: Event) => {
-            this._justificationMode = (e.target as any).value;
+            if (!this._savingJustification)
+              this._justificationMode = (e.target as HTMLInputElement).value;
           }}
         >
           <sl-radio value="inherit">Use account default</sl-radio>
@@ -948,12 +1076,14 @@ export class ToolListItem extends LitElement {
           <sl-radio value="optional">Optional</sl-radio>
           <sl-radio value="required">Required</sl-radio>
         </sl-radio-group>
+        ${this._justificationError ? html`<p role="alert">${this._justificationError}</p>` : nothing}
         <div slot="footer">
           <sl-button
             variant="primary"
-            @click=${() => this._saveJustificationMode()}
+            ?disabled=${this._savingJustification}
+            @click=${this._saveJustificationMode}
           >
-            Save
+            ${this._savingJustification ? 'Saving…' : this._justificationError ? 'Retry' : 'Save'}
           </sl-button>
         </div>
       </sl-dialog>

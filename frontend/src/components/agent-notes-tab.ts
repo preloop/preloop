@@ -92,6 +92,8 @@ export class AgentNotesTab extends LitElement {
   private loadedFor = '';
   /** The agent whose live sessions were read, apart from its notes. */
   private sessionsLoadedFor = '';
+  /** The read of compose targets in flight, so focus can wait for it. */
+  private targetsRead: Promise<void> = Promise.resolve();
   /**
    * Notes across every session: the tab's count. `total` narrows with the
    * session filter, and the host's badge must not.
@@ -287,16 +289,49 @@ export class AgentNotesTab extends LitElement {
       this.canSend &&
       this.sessionsLoadedFor !== this.agentId
     ) {
-      void this.loadSessions();
+      this.targetsRead = this.loadSessions();
     }
   }
 
-  /** Focus the box, for the header's "Note" action. */
-  focusComposer(): void {
-    const composer = this.renderRoot.querySelector('operator-note-composer');
-    const input =
-      composer?.shadowRoot?.querySelector<HTMLElement>('sl-textarea');
-    input?.focus();
+  /**
+   * Focus the box, for the header's "Note" action.
+   *
+   * The composer and its textarea render after this tab, and the person may
+   * leave Notes before they do. Wait for each layer and stop if the box is
+   * gone: focusing a textarea before its first render throws, because its
+   * inner input does not exist yet.
+   *
+   * Returns:
+   *   Whether the box received focus.
+   */
+  async focusComposer(): Promise<boolean> {
+    await this.updateComplete;
+    // The box stays disabled until the read of live sessions says where a
+    // note goes. Wait for it, then focus the box, or the target choice when
+    // the person must pick a session first.
+    await this.targetsRead;
+    await this.updateComplete;
+    const composer = this.renderRoot.querySelector<
+      HTMLElement & { updateComplete?: Promise<unknown> }
+    >('operator-note-composer');
+    if (!composer?.isConnected) return false;
+    await composer.updateComplete;
+    const input = composer.shadowRoot?.querySelector<
+      HTMLElement & { updateComplete?: Promise<unknown>; disabled?: boolean }
+    >('sl-textarea');
+    if (!input?.isConnected) return false;
+    await input.updateComplete;
+    if (!input.isConnected || !this.isConnected) return false;
+    const target = input.disabled
+      ? this.renderRoot.querySelector<
+          HTMLElement & { updateComplete?: Promise<unknown> }
+        >('[data-testid="note-target"]')
+      : input;
+    if (!target?.isConnected) return false;
+    await target.updateComplete;
+    if (!target.isConnected) return false;
+    target.focus();
+    return true;
   }
 
   private async load(reset: boolean): Promise<void> {

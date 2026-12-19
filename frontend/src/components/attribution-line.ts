@@ -217,6 +217,13 @@ export class AttributionLine extends LitElement {
       white-space: nowrap;
     }
 
+    :host([wrap]) .value {
+      max-width: none;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      overflow: visible;
+    }
+
     a.value {
       color: var(--console-link-color, var(--sl-color-primary-600));
       text-decoration: none;

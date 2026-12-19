@@ -18,6 +18,7 @@ import { parseUTCDate } from '../../utils/date';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { billingAttribution } from '../../utils/billing-attribution';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import type { TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
@@ -82,6 +83,12 @@ import {
 import { analyticsWindow } from '../../utils/usage-nudges';
 import '../../components/capability-extension';
 import '../../components/collapsible-section';
+import { isNewConsole } from '../../utils/console-preferences';
+import {
+  type GatewayConsole,
+  usageCsvColumns,
+  usageCsvLookup,
+} from './gateway-console';
 import {
   formatTimeRangeWindow,
   normalizeTimeRangeKey,
@@ -123,6 +130,8 @@ export const API_USAGE_BREAKDOWN_PAGE = 5;
 export class ApiUsageView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private exportingUsage = false;
+  /** Coverage headline of the new console, from Gateway traffic. */
+  @state() private trafficHeadline = '';
 
   @state()
   private summary: AccountGatewayUsageSummaryResponse | null = null;
@@ -240,6 +249,21 @@ export class ApiUsageView extends LitElement {
         gap: var(--sl-spacing-large);
       }
 
+      .page.console-page-body {
+        gap: var(--sl-spacing-medium);
+      }
+
+      .console-more > summary {
+        cursor: pointer;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-body);
+        padding: var(--sl-spacing-small) 0;
+      }
+
+      .console-more[open] > summary {
+        margin-bottom: var(--sl-spacing-medium);
+      }
+
       .summary-card,
       .breakdown-card {
         overflow: hidden;
@@ -257,6 +281,21 @@ export class ApiUsageView extends LitElement {
 
       .toolbar time-range-select {
         --time-range-select-width: 140px;
+      }
+
+      .csv-guide {
+        flex-basis: 100%;
+        font-size: var(--sl-font-size-small);
+        overflow-wrap: anywhere;
+      }
+
+      .csv-guide p {
+        max-width: var(--console-reading-width);
+      }
+
+      .csv-guide summary {
+        cursor: pointer;
+        color: var(--console-link-color);
       }
 
       /* The window the numbers cover, restated beside the control that chose
@@ -477,13 +516,71 @@ export class ApiUsageView extends LitElement {
         flex-direction: column;
       }
 
-      /* Token figures (in, out, cache hit and miss) need their own wide
-         track; in a 120px one they ran over the Cost column. */
-      .model-breakdown .breakdown-header,
-      .model-breakdown .breakdown-row {
-        grid-template-columns:
-          minmax(160px, 2fr) 80px minmax(220px, 1.4fr)
-          90px;
+      .model-breakdown {
+        container-type: inline-size;
+      }
+
+      .model-breakdown td.numeric {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .model-breakdown token-figures {
+        width: fit-content;
+        margin-inline-start: auto;
+      }
+
+      /* Keep the cost beside its model when the four columns no longer fit. */
+      @container (max-width: 36rem) {
+        .model-breakdown :is(table, thead, tbody) {
+          display: block;
+        }
+
+        .model-breakdown thead tr {
+          display: flex;
+          justify-content: space-between;
+        }
+
+        .model-breakdown th {
+          border: 0;
+        }
+
+        .model-breakdown .sort-button {
+          padding-inline: var(--sl-spacing-2x-small);
+          min-height: 44px;
+        }
+
+        .model-breakdown tr[data-row] {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: var(--sl-spacing-2x-small);
+          padding-block: var(--sl-spacing-small);
+        }
+
+        .model-breakdown td {
+          padding: 0;
+          border: 0;
+          overflow-wrap: anywhere;
+        }
+
+        .model-breakdown .model-name {
+          grid-row: 1 / 4;
+        }
+
+        .model-breakdown .model-cost {
+          grid-area: 1 / 2;
+        }
+
+        .model-breakdown td[data-label]::before {
+          content: attr(data-label) ' ';
+          color: var(--sl-color-neutral-600);
+          font-size: var(--sl-font-size-small);
+        }
+
+        .model-breakdown .model-name sl-button {
+          --sl-input-height-small: 44px;
+          margin-top: var(--sl-spacing-2x-small);
+        }
       }
 
       /* The flow card sits in the narrow column: tokens get the room of a
@@ -629,11 +726,6 @@ export class ApiUsageView extends LitElement {
       }
 
       @media (max-width: 720px) {
-        .model-breakdown .breakdown-row,
-        .model-breakdown .breakdown-header {
-          grid-template-columns: 1fr;
-        }
-
         .daily-row {
           grid-template-columns: 1fr;
         }
@@ -1544,8 +1636,8 @@ export class ApiUsageView extends LitElement {
     `;
   }
 
-  private renderModelBreakdown(models: GatewayUsageByModel[]) {
-    if (models.length === 0) {
+  private renderModelBreakdown(models?: GatewayUsageByModel[]) {
+    if (!models?.length) {
       return html`
         <div class="empty-state">
           <sl-icon name="cpu"></sl-icon>
@@ -1565,11 +1657,36 @@ export class ApiUsageView extends LitElement {
     ></data-table>`;
   }
 
+  private renderModelCost(model: GatewayUsageByModel): TemplateResult | string {
+    const amount = model.estimated_cost;
+    const unpriced = model.unpriced_request_count ?? 0;
+    if (model.request_count === 0) return 'No requests';
+
+    // The summary also returns zero for an empty sum. Only the separate
+    // zero count confirms a measured zero, even when some requests failed.
+    const measuredZero = (model.zero_priced_request_count ?? 0) > 0;
+    if (!Number.isFinite(amount) || (amount === 0 && !measuredZero)) {
+      return unpriced > 0 ? 'Unpriced' : 'Unknown';
+    }
+
+    return html`<span title=${formatUsdExact(amount)}
+        >${formatUsd(amount)}</span
+      >
+      ${
+        unpriced > 0
+          ? html`<div class="breakdown-secondary">
+              Partial · ${this.formatNumber(unpriced)} unpriced
+            </div>`
+          : nothing
+      }`;
+  }
+
   private modelColumns(): Array<ListColumn<GatewayUsageByModel>> {
     return [
       {
         id: 'model',
         header: 'Model',
+        cellClass: 'model-name',
         hideable: false,
         firstSort: 'asc',
         value: (model) => model.model_alias || '',
@@ -1589,6 +1706,7 @@ export class ApiUsageView extends LitElement {
       {
         id: 'requests',
         header: 'Requests',
+        cellLabel: 'Requests',
         numeric: true,
         sort: 'number',
         value: (model) => model.request_count,
@@ -1604,18 +1722,17 @@ export class ApiUsageView extends LitElement {
           html`<token-figures
             .usage=${model.token_usage}
             expanded
+            wrap
           ></token-figures>`,
       },
       {
         id: 'cost',
         header: 'Cost',
+        cellClass: 'model-cost',
         numeric: true,
         sort: 'number',
         value: (model) => model.estimated_cost,
-        cell: (model) =>
-          html`<span title=${formatUsdExact(model.estimated_cost)}
-            >${formatUsd(model.estimated_cost)}</span
-          >`,
+        cell: (model) => this.renderModelCost(model),
       },
     ];
   }
@@ -2048,236 +2165,284 @@ export class ApiUsageView extends LitElement {
   }
 
   render() {
+    const body = html`
+      <div class="toolbar">
+        <time-range-select
+          ariaLabel="Gateway usage range"
+          .value=${this.period ? 'custom' : this.selectedRange}
+          .options=${this.period ? [{ value: 'custom', label: 'Custom' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
+          @range-change=${this.handleRangeChange}
+        ></time-range-select>
+        ${this.verified ? customDates(this.investigate) : nothing}
+        <span class="range-window">${this.rangeWindowLabel()}</span>
+        <sl-button
+          ?disabled=${!this.verified}
+          data-export-usage
+          ?loading=${this.exportingUsage}
+          @click=${this.exportUsage}
+          title="Export account usage without message content"
+          >Export usage</sl-button
+        >
+        ${this.renderSpendLink()}
+        <sl-input
+          ?disabled=${!this.verified}
+          class="usage-search"
+          label="Search captured interactions"
+          placeholder="Search prompts, outputs, or metadata"
+          clearable
+          .value=${this.searchQuery}
+          @sl-input=${this.handleSearchQueryChange}
+          @sl-clear=${this.handleSearchQueryChange}
+        >
+          <sl-icon name="search" slot="prefix"></sl-icon>
+        </sl-input>
+        ${
+          this.verified
+            ? html`<details class="csv-guide">
+                <summary>Find a refused request in the usage CSV</summary>
+                <p>
+                  Export up to 10,000 account requests within your available
+                  history.
+                  ${
+                    this.selectedRange === 'all' && !this.period
+                      ? 'All time defaults to the last 30 days for export.'
+                      : 'The selected date range applies.'
+                  }
+                  Search and table filters do not apply. Message content and key
+                  material are never included.
+                </p>
+                <p>Captured interaction search excludes private reviews.</p>
+                ${usageCsvLookup} ${usageCsvColumns}
+              </details>`
+            : nothing
+        }
+      </div>
+
+      ${
+        this.error
+          ? html`
+              <sl-alert variant="danger" open>
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                ${this.error}
+              </sl-alert>
+            `
+          : ''
+      }
+      ${
+        this.verified
+          ? html`
+              ${
+                Object.keys(this.scope).length
+                  ? html`<div class="investigation">
+                      Requests only ·
+                      ${Object.entries(this.scope)
+                        .map(([key, value]) => key + ' ' + value)
+                        .join(' · ')}
+                      ${this.scope.agent ? ' · Exact runtime principal only. Session attribution may differ.' : ''}
+                      <sl-button size="small" @click=${() => this.setScope({})}
+                        >Clear filters</sl-button
+                      >
+                    </div>`
+                  : nothing
+              }
+              <sl-card
+                class="breakdown-card ${
+                  this.searchLoading ? 'is-updating' : ''
+                }"
+                aria-busy=${this.searchLoading ? 'true' : 'false'}
+              >
+                <div slot="header" class="section-header">
+                  <div class="section-title">
+                    <sl-icon name="search"></sl-icon>
+                    <span>Captured interactions</span>
+                  </div>
+                  <span class="section-subtitle">
+                    ${
+                      this.searchQuery.trim() || Object.keys(this.scope).length
+                        ? 'Up to 10 indexed matches · estimates only'
+                        : 'Up to 10 recent indexed requests'
+                    }
+                  </span>
+                </div>
+                ${
+                  this.searchQuery.trim() || Object.keys(this.scope).length
+                    ? this.renderSearchResults(this.searchResults)
+                    : html`<collapsible-section
+                        class="interactions-section"
+                        heading="recent interactions"
+                        storage-key="api-usage:interactions"
+                        >${this.renderSearchResults(
+                          this.searchResults
+                        )}</collapsible-section
+                      >`
+                }
+              </sl-card>
+            `
+          : nothing
+      }
+      ${
+        this.loading && !this.summary
+          ? html`
+              <sl-card>
+                <div
+                  class="loading-state"
+                  role="status"
+                  aria-live="polite"
+                  aria-busy="true"
+                >
+                  <sl-spinner></sl-spinner>
+                  <div>Loading gateway usage summary…</div>
+                </div>
+              </sl-card>
+            `
+          : this.summary
+            ? html`
+                <div
+                  class="results ${this.loading ? 'is-updating' : ''}"
+                  aria-busy=${this.loading ? 'true' : 'false'}
+                >
+                  ${this.renderSummary(this.summary)}
+                  <!-- The per-subaccount rollup sits below the KPIs so it
+                         never pushes them down the page (#1696). -->
+                  ${
+                    !this.period
+                      ? html`<capability-extension
+                          name="usage-rollup"
+                          .context=${{ range: this.selectedRange }}
+                        ></capability-extension>`
+                      : nothing
+                  }
+
+                  <sl-card class="breakdown-card">
+                    <div slot="header" class="section-header">
+                      <div class="section-title">
+                        <sl-icon name="collection"></sl-icon>
+                        <span>Recent runtime sessions</span>
+                      </div>
+                      <span class="section-subtitle">
+                        Recent gateway activity grouped by runtime session
+                      </span>
+                    </div>
+                    <collapsible-section
+                      class="sessions-section"
+                      heading="runtime session usage"
+                      storage-key="api-usage:sessions"
+                      >${this.renderSessionBreakdown()}</collapsible-section
+                    >
+                  </sl-card>
+
+                  <sl-card class="breakdown-card">
+                    <div slot="header" class="section-header">
+                      <div class="section-title">
+                        <sl-icon name="cpu"></sl-icon>
+                        <span>Usage by model</span>
+                      </div>
+                      <span class="section-subtitle">
+                        Top models by cost and volume
+                      </span>
+                    </div>
+                    ${this.renderModelBreakdown(this.summary.usage_by_model)}
+                  </sl-card>
+
+                  <div class="content-grid">
+                    <div class="stack">
+                      <sl-card class="breakdown-card">
+                        <div slot="header" class="section-header">
+                          <div class="section-title">
+                            <sl-icon name="bar-chart"></sl-icon>
+                            <span>Daily activity</span>
+                          </div>
+                          <span class="section-subtitle">
+                            Requests and spend over time
+                          </span>
+                        </div>
+                        <collapsible-section
+                          class="days-section"
+                          heading="daily activity"
+                          storage-key="api-usage:days"
+                          >${this.renderDailyUsage(
+                            this.summary.requests_by_day
+                          )}</collapsible-section
+                        >
+                      </sl-card>
+                    </div>
+
+                    <div class="stack">
+                      ${this.renderBudgetCard(this.summary)}
+                      ${
+                        this.rateLimitReport
+                          ? this.renderRateLimitCard(this.rateLimitReport)
+                          : ''
+                      }
+
+                      <sl-card class="breakdown-card">
+                        <div slot="header" class="section-header">
+                          <div class="section-title">
+                            <sl-icon name="diagram-3"></sl-icon>
+                            <span>Usage by flow</span>
+                          </div>
+                          <span class="section-subtitle">
+                            Flow-level gateway consumption
+                          </span>
+                        </div>
+                        <collapsible-section
+                          class="flows-section"
+                          heading="usage by flow"
+                          storage-key="api-usage:flows"
+                          >${this.renderFlowBreakdown(
+                            this.summary.usage_by_flow
+                          )}</collapsible-section
+                        >
+                      </sl-card>
+                    </div>
+                  </div>
+                </div>
+              `
+            : html`
+                <sl-card>
+                  <div class="empty-state">
+                    <sl-icon name="inbox"></sl-icon>
+                    <div>No gateway usage summary is available yet.</div>
+                  </div>
+                </sl-card>
+              `
+      }
+    `;
+    if (isNewConsole())
+      return html`<div class="page console-page-body">
+        <view-header
+          headerText="Gateway traffic"
+          description=${this.trafficHeadline || 'Model requests, results and cost.'}
+        >
+          <sl-button
+            slot="main-column"
+            variant="primary"
+            data-export-usage
+            @click=${() =>
+              this.renderRoot
+                .querySelector<GatewayConsole>('gateway-console')
+                ?.openExport()}
+            >Export usage</sl-button
+          >
+        </view-header>
+        <gateway-console
+          @traffic-headline=${(event: CustomEvent<string>) =>
+            (this.trafficHeadline = event.detail)}
+        ></gateway-console>
+        <details class="console-more">
+          <summary>
+            More: usage by model, sessions, daily activity, limits and flows
+          </summary>
+          ${body}
+        </details>
+      </div>`;
     return html`
       <div class="page">
         <view-header
           headerText="Gateway traffic"
           description="Gateway totals and CSV cover all requests in the period. Costs are estimates. Search filters only captured interactions."
         ></view-header>
-        <div class="toolbar">
-          <time-range-select
-            ariaLabel="Gateway usage range"
-            .value=${this.period ? 'custom' : this.selectedRange}
-            .options=${this.period ? [{ value: 'custom', label: 'Custom' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
-            @range-change=${this.handleRangeChange}
-          ></time-range-select>
-          ${this.verified ? customDates(this.investigate) : nothing}
-          <span class="range-window">${this.rangeWindowLabel()}</span>
-          <sl-button
-            ?disabled=${!this.verified}
-            data-export-usage
-            ?loading=${this.exportingUsage}
-            @click=${this.exportUsage}
-            title="Export all gateway requests in this date range, without message content"
-            >Export usage</sl-button
-          >
-          ${this.renderSpendLink()}
-          <sl-input
-            ?disabled=${!this.verified}
-            class="usage-search"
-            label="Search captured interactions"
-            placeholder="Search prompts, outputs, or metadata"
-            clearable
-            .value=${this.searchQuery}
-            @sl-input=${this.handleSearchQueryChange}
-            @sl-clear=${this.handleSearchQueryChange}
-          >
-            <sl-icon name="search" slot="prefix"></sl-icon>
-          </sl-input>
-        </div>
-
-        ${
-          this.error
-            ? html`
-                <sl-alert variant="danger" open>
-                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-                  ${this.error}
-                </sl-alert>
-              `
-            : ''
-        }
-        ${
-          this.verified
-            ? html`
-                ${
-                  Object.keys(this.scope).length
-                    ? html`<div class="investigation">
-                        Requests only ·
-                        ${Object.entries(this.scope)
-                          .map(([key, value]) => key + ' ' + value)
-                          .join(' · ')}
-                        ${this.scope.agent ? ' · Exact runtime principal only. Session attribution may differ.' : ''}
-                        <sl-button
-                          size="small"
-                          @click=${() => this.setScope({})}
-                          >Clear filters</sl-button
-                        >
-                      </div>`
-                    : nothing
-                }
-                <sl-card
-                  class="breakdown-card ${
-                    this.searchLoading ? 'is-updating' : ''
-                  }"
-                  aria-busy=${this.searchLoading ? 'true' : 'false'}
-                >
-                  <div slot="header" class="section-header">
-                    <div class="section-title">
-                      <sl-icon name="search"></sl-icon>
-                      <span>Captured interactions</span>
-                    </div>
-                    <span class="section-subtitle">
-                      ${
-                        this.searchQuery.trim() ||
-                        Object.keys(this.scope).length
-                          ? 'Up to 10 indexed matches · estimates only'
-                          : 'Up to 10 recent indexed requests'
-                      }
-                    </span>
-                  </div>
-                  ${
-                    this.searchQuery.trim() || Object.keys(this.scope).length
-                      ? this.renderSearchResults(this.searchResults)
-                      : html`<collapsible-section
-                          class="interactions-section"
-                          heading="recent interactions"
-                          storage-key="api-usage:interactions"
-                          >${this.renderSearchResults(
-                            this.searchResults
-                          )}</collapsible-section
-                        >`
-                  }
-                </sl-card>
-              `
-            : nothing
-        }
-        ${
-          this.loading && !this.summary
-            ? html`
-                <sl-card>
-                  <div
-                    class="loading-state"
-                    role="status"
-                    aria-live="polite"
-                    aria-busy="true"
-                  >
-                    <sl-spinner></sl-spinner>
-                    <div>Loading gateway usage summary…</div>
-                  </div>
-                </sl-card>
-              `
-            : this.summary
-              ? html`
-                  <div
-                    class="results ${this.loading ? 'is-updating' : ''}"
-                    aria-busy=${this.loading ? 'true' : 'false'}
-                  >
-                    ${this.renderSummary(this.summary)}
-                    <!-- The per-subaccount rollup sits below the KPIs so it
-                         never pushes them down the page (#1696). -->
-                    ${
-                      !this.period
-                        ? html`<capability-extension
-                            name="usage-rollup"
-                            .context=${{ range: this.selectedRange }}
-                          ></capability-extension>`
-                        : nothing
-                    }
-
-                    <sl-card class="breakdown-card">
-                      <div slot="header" class="section-header">
-                        <div class="section-title">
-                          <sl-icon name="collection"></sl-icon>
-                          <span>Recent runtime sessions</span>
-                        </div>
-                        <span class="section-subtitle">
-                          Recent gateway activity grouped by runtime session
-                        </span>
-                      </div>
-                      <collapsible-section
-                        class="sessions-section"
-                        heading="runtime session usage"
-                        storage-key="api-usage:sessions"
-                        >${this.renderSessionBreakdown()}</collapsible-section
-                      >
-                    </sl-card>
-
-                    <sl-card class="breakdown-card">
-                      <div slot="header" class="section-header">
-                        <div class="section-title">
-                          <sl-icon name="cpu"></sl-icon>
-                          <span>Usage by model</span>
-                        </div>
-                        <span class="section-subtitle">
-                          Top models by cost and volume
-                        </span>
-                      </div>
-                      ${this.renderModelBreakdown(this.summary.usage_by_model)}
-                    </sl-card>
-
-                    <div class="content-grid">
-                      <div class="stack">
-                        <sl-card class="breakdown-card">
-                          <div slot="header" class="section-header">
-                            <div class="section-title">
-                              <sl-icon name="bar-chart"></sl-icon>
-                              <span>Daily activity</span>
-                            </div>
-                            <span class="section-subtitle">
-                              Requests and spend over time
-                            </span>
-                          </div>
-                          <collapsible-section
-                            class="days-section"
-                            heading="daily activity"
-                            storage-key="api-usage:days"
-                            >${this.renderDailyUsage(
-                              this.summary.requests_by_day
-                            )}</collapsible-section
-                          >
-                        </sl-card>
-                      </div>
-
-                      <div class="stack">
-                        ${this.renderBudgetCard(this.summary)}
-                        ${
-                          this.rateLimitReport
-                            ? this.renderRateLimitCard(this.rateLimitReport)
-                            : ''
-                        }
-
-                        <sl-card class="breakdown-card">
-                          <div slot="header" class="section-header">
-                            <div class="section-title">
-                              <sl-icon name="diagram-3"></sl-icon>
-                              <span>Usage by flow</span>
-                            </div>
-                            <span class="section-subtitle">
-                              Flow-level gateway consumption
-                            </span>
-                          </div>
-                          <collapsible-section
-                            class="flows-section"
-                            heading="usage by flow"
-                            storage-key="api-usage:flows"
-                            >${this.renderFlowBreakdown(
-                              this.summary.usage_by_flow
-                            )}</collapsible-section
-                          >
-                        </sl-card>
-                      </div>
-                    </div>
-                  </div>
-                `
-              : html`
-                  <sl-card>
-                    <div class="empty-state">
-                      <sl-icon name="inbox"></sl-icon>
-                      <div>No gateway usage summary is available yet.</div>
-                    </div>
-                  </sl-card>
-                `
-        }
+        ${body}
       </div>
     `;
   }

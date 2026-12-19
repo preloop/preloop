@@ -128,10 +128,12 @@ def _eligible_keys(db: Session, account_id: UUID) -> Query[models.ApiKey]:
                 key.context_data,
                 key.tool_set_id,
                 key.scopes,
+                key.credential_type,
             )
         )
         .filter(
             key.account_id == account_id,
+            ~key.managed_agent_credential.has(),
             key.is_active.is_(True),
             or_(
                 key.expires_at.is_(None),
@@ -148,28 +150,32 @@ def _eligible_keys(db: Session, account_id: UUID) -> Query[models.ApiKey]:
     )
 
 
-def _agent_bound_key(key: models.ApiKey) -> bool:
-    """Match the managed principal used by dispatch and key detail."""
-    context = key.context_data or {}
-    runtime = context.get("runtime_principal")
-    return bool(
-        context.get("managed_agent_id")
-        or (isinstance(runtime, dict) and runtime.get("type") == "managed_agent")
-    )
-
-
 def _standalone_key(key: models.ApiKey) -> bool:
-    """Exclude bound, review and discovery-only keys from machine grants."""
-    from preloop.api.auth.key_scopes import (
-        is_read_only_review_api_key,
-        mcp_scope_allowed,
-    )
+    """Apply the same binding and call-scope checks to management and dispatch."""
+    from preloop.api.auth.key_scopes import is_single_purpose_api_key, mcp_scope_allowed
 
-    return (
-        not _agent_bound_key(key)
-        and not is_read_only_review_api_key(key)
-        and mcp_scope_allowed(key.scopes, "mcp:write")
-    )
+    context = key.context_data if key.context_data is not None else {}
+    if not isinstance(context, dict):
+        return False
+    runtime = context.get("runtime_principal")
+    if (
+        context.get("managed_agent_id")
+        or context.get("agent_access")
+        or context.get("credential_kind") == "managed_agent_durable"
+        or (isinstance(runtime, dict) and runtime.get("type") == "managed_agent")
+        or context.get("read_only_review") is True
+        or is_single_purpose_api_key(key)
+        or not mcp_scope_allowed(key.scopes, "mcp:write")
+    ):
+        return False
+    if "interactive_member_id" in context:
+        return bool(
+            _personal_key(key)
+            and not context.get("flow_execution_id")
+            and not context.get("runtime_session_id")
+            and key.credential_type == "legacy"
+        )
+    return True
 
 
 def _personal_key(key: models.ApiKey) -> bool:
@@ -205,12 +211,20 @@ def principal(
         if agent:
             return {"agent_id": agent.id}, agent.owner_user_id, False
     elif key_id is not None:
-        keys = _eligible_keys(db, server.account_id).filter_by(id=key_id)
-        key = (
-            (keys.with_for_update() if lock else keys).populate_existing().one_or_none()
-        )
-        if key and _standalone_key(key):
-            return {"api_key_id": key.id}, key.user_id, _personal_key(key)
+        return standalone_principal(db, server.account_id, key_id, lock=lock)
+    raise ConnectionUnavailableError(
+        "Machine principal unavailable.", "assignment_required"
+    )
+
+
+def standalone_principal(
+    db: Session, account_id: UUID, key_id: UUID, *, lock: bool = False
+) -> tuple[dict[str, UUID], UUID | None, bool]:
+    """Resolve an independent key against current account and credential metadata."""
+    keys = _eligible_keys(db, account_id).filter_by(id=key_id)
+    key = (keys.with_for_update() if lock else keys).populate_existing().one_or_none()
+    if key and _standalone_key(key):
+        return {"api_key_id": key.id}, key.user_id, _personal_key(key)
     raise ConnectionUnavailableError(
         "Machine principal unavailable.", "assignment_required"
     )
@@ -241,7 +255,11 @@ def service_assignment_id(
     db: Session, server: models.MCPServer, row: models.UpstreamConnection
 ) -> UUID | None:
     """Find the current dedicated binding under the server lifecycle lock."""
-    if row.user_id is not None or server.connection_mode != "per_member":
+    if (
+        row.user_id is not None
+        or server.connection_mode != "per_member"
+        or server.status == "disabled"
+    ):
         return None
     try:
         _, _, personal = principal(db, server, row.agent_id, row.api_key_id)
@@ -574,24 +592,29 @@ def _sign_in(row: Any) -> SignIn:
     """Distinguish expired attempts from revoked or rejected credentials."""
     if row.state != "reconnect_required":
         return SignIn(row.state)
+    from .upstream_mcp_oauth import authorization_error
+
+    if row.stored_state == "connecting":
+        return SignIn(row.state, "expired")
     return SignIn(
-        row.state, "expired" if row.stored_state == "connecting" else row.sign_in_error
+        row.state, authorization_error(row.sign_in_error) if row.sign_in_error else None
     )
 
 
 def member_states(
-    db: Session, servers: list[models.MCPServer], user_id: UUID
+    db: Session, user: models.User, server_ids: list[UUID]
 ) -> dict[UUID, SignIn]:
     """Read one member's display states for visible servers without loading secrets."""
-    states: dict[UUID, SignIn] = {
-        s.id: SignIn("disconnected")
-        for s in servers
-        if s.connection_mode == "per_member" and s.status != "disabled"
-    }
+    if (
+        not isinstance(user, models.User)
+        or getattr(user, "_auth_api_key", None) is not None
+    ):
+        return {}
+    states = dict.fromkeys(server_ids, SignIn("disconnected"))
     if states:
         connection = models.UpstreamConnection
         rows = db.query(connection.server_id, *_sign_in_fields()).filter(
-            connection.server_id.in_(states.keys()), connection.user_id == user_id
+            connection.server_id.in_(states.keys()), connection.user_id == user.id
         )
         states.update({row.server_id: _sign_in(row) for row in rows})
     return states
@@ -728,25 +751,29 @@ def assignments(
     ]
 
 
-def clear_keys(db: Session, key_ids: list[Any]) -> None:
+def clear_keys(db: Session, key_ids: list[Any], *, account_id: Any) -> None:
     """Remove grants in the same transaction as bulk revocation."""
     for model in (models.UpstreamAssignment, models.UpstreamConnection):
-        db.query(model).filter(model.api_key_id.in_(key_ids)).delete(
-            synchronize_session=False
-        )
+        db.query(model).filter(
+            model.api_key_id.in_(key_ids),
+            model.server_id.in_(
+                select(models.MCPServer.id).filter_by(account_id=account_id)
+            ),
+        ).delete(synchronize_session=False)
 
 
 @event.listens_for(Session, "after_flush")
 def _clear_revoked_keys(db: Session, flush_context: Any) -> None:
     """Cover single-key, runtime and offboarding revocations in their transaction."""
-    revoked = [
-        key.id
-        for key in db.dirty
-        if isinstance(key, models.ApiKey)
-        and False in inspect(key).attrs.is_active.history.added
-    ]
-    if revoked:
-        clear_keys(db, revoked)
+    revoked: dict[UUID, list[Any]] = {}
+    for key in db.dirty:
+        if (
+            isinstance(key, models.ApiKey)
+            and False in inspect(key).attrs.is_active.history.added
+        ):
+            revoked.setdefault(key.account_id, []).append(key.id)
+    for account_id, ids in revoked.items():
+        clear_keys(db, ids, account_id=account_id)
 
 
 def visible_agent(db: Session, user: models.User, agent_id: UUID) -> bool:
@@ -773,14 +800,19 @@ def machine_roster(
     """Apply the dispatch checks to metadata, including never-used callers."""
     from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT, filter_viewable
 
+    if user.account_id != server.account_id:
+        return []
     agents = db.query(models.ManagedAgent).filter_by(
         account_id=server.account_id, lifecycle_state="active"
     )
-    keys = _eligible_keys(db, server.account_id)
+    # A linked transport cannot become a standalone caller when its context
+    # goes stale or its agent is hidden from the operator.
+    keys = _eligible_keys(db, server.account_id).populate_existing()
     if principal_id:
         agents = agents.filter_by(id=principal_id)
         keys = keys.filter_by(id=principal_id)
     callers = []
+    flow_limits: dict[UUID, set[str]] = {}
     if kind != "key":
         for agent in filter_viewable(db, user, VISIBLE_MANAGED_AGENT, agents.all()):
             callers.append(
@@ -797,7 +829,17 @@ def machine_roster(
         for item in keys:
             if not _standalone_key(item):
                 continue
+            context = item.context_data or {}
             personal = _personal_key(item)
+            if include_bindings and context.get("allowed_mcp_tools") is not None:
+                from preloop.services.dynamic_fastmcp import (
+                    flow_allowed_tool_names,
+                    flow_tool_names,
+                )
+
+                flow_limits[item.id] = flow_allowed_tool_names(
+                    flow_tool_names(context["allowed_mcp_tools"])
+                )
             callers.append(
                 ("key", item.id, item.name, item.user_id, personal, item.tool_set_id)
             )
@@ -897,7 +939,11 @@ def machine_roster(
                 if row and not row.is_service_key and state == "confirmation_required"
                 else None,
                 **(
-                    {"tool_set_id": binding, "caller_user_id": owner}
+                    {
+                        "tool_set_id": binding,
+                        "caller_user_id": owner,
+                        "flow_tools": flow_limits.get(key_id) if key_id else None,
+                    }
                     if include_bindings
                     else {}
                 ),
@@ -924,6 +970,7 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
                 model.account_id,
                 model.connection_mode,
                 model.name,
+                model.tool_prefix,
                 model.grant_revision,
                 model.auth_type,
             )
@@ -933,20 +980,76 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
     )
     if not server or not filter_viewable(db, user, VISIBLE_MCP_SERVER, [server]):
         raise ConnectionUnavailableError("Server unavailable.")
-    tools = list(
-        db.scalars(select(models.MCPTool.name).filter_by(mcp_server_id=server_id))
+    prefix = f"{server.tool_prefix}_" if server.tool_prefix else ""
+    tool, config = models.MCPTool, models.ToolConfiguration
+    disabled = (
+        select(config.id)
+        .where(
+            config.account_id == server.account_id,
+            config.mcp_server_id == server_id,
+            config.tool_source == "mcp",
+            config.managed_agent_id.is_(None),
+            config.is_enabled.is_(False),
+            or_(
+                config.upstream_name == tool.name,
+                config.upstream_name.is_(None)
+                & (config.tool_name == prefix + tool.name),
+            ),
+        )
+        .exists()
     )
+    inventory = db.execute(
+        select(tool.name, tool.shadowed | disabled).where(
+            tool.mcp_server_id == server_id
+        )
+    ).all()
+    tools = {name for name, unavailable in inventory if not unavailable}
     callers: list[dict[str, Any]] = []
 
-    def reaches_server(surface: tool_sets.ToolSurface) -> bool:
+    def reaches_server(
+        surface: tool_sets.ToolSurface | None,
+        agent_id: UUID | None,
+        flow_tools: set[str] | None,
+    ) -> bool:
         """Use explicit selections until discovery supplies tools and read hints."""
-        if tools:
-            return any(surface.allows(server_id, name) for name in tools)
+        candidates = (
+            None
+            if flow_tools is None
+            else {
+                name.removeprefix(prefix)
+                for name in flow_tools
+                if name.startswith(prefix)
+            }
+        )
+        if inventory:
+            eligible = tools if candidates is None else tools & candidates
+            return (
+                bool(eligible)
+                if surface is None
+                else any(surface.allows(server_id, name) for name in eligible)
+            )
+        if surface is None:
+            return candidates is None or bool(candidates)
         # Missing inventory is not evidence that access is impossible. Intersect
         # named selections, treating a whole-server selection as a wildcard.
-        candidates: set[str] | None = None
         denied: set[str] = set()
-        for layer in (surface, *surface.inherited):
+        # A private ceiling includes only reads with a current positive hint.
+        # Before discovery, retain its reviewed names as possible impact only.
+        pending_reads: set[str] = set()
+        if agent_id:
+            selection = db.scalar(
+                select(models.AgentAccess.selection).filter_by(
+                    account_id=user.account_id, agent_id=agent_id
+                )
+            )
+            if selection:
+                pending_reads = {
+                    name for sid, name in selection["reads"] if UUID(sid) == server_id
+                }
+        layers = [surface]
+        while layers:
+            layer = layers.pop()
+            layers.extend(layer.inherited)
             if not layer.enabled:
                 return False
             denied.update(
@@ -957,6 +1060,8 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
             if (server_id, None) in layer.members:
                 continue
             names = {name for sid, name in layer.members if sid == server_id and name}
+            if layer is surface:
+                names.update(pending_reads)
             candidates = names if candidates is None else candidates & names
         return candidates is None or bool(candidates - denied)
 
@@ -967,15 +1072,17 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
         uid: UUID | None = None,
         binding: UUID | None = None,
         member_id: UUID | None = None,
+        flow_tools: set[str] | None = None,
     ) -> None:
         """Exclude callers whose assigned tool sets prevent reaching this server."""
+        agent_id = uid if kind == "agent" else None
         try:
             surface = tool_sets.resolve(
-                db, user.account_id, binding, None, user_id=member_id
+                db, user.account_id, binding, None, user_id=member_id, agent_id=agent_id
             )
         except LookupError:
             return
-        if surface and not reaches_server(surface):
+        if not reaches_server(surface, agent_id, flow_tools):
             return
         callers.append(
             dict(
@@ -1001,11 +1108,14 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
             machine["principal_id"],
             machine["tool_set_id"],
             machine["caller_user_id"],
+            machine["flow_tools"],
         )
-    for client in oauth_mcp_connection.list_connections(
-        db, account_id=user.account_id, user_id=None
-    ):
-        if client["user_id"] in states:
+    # The directory retains disconnected clients to preserve their ceilings.
+    clients = oauth_mcp_connection.connection_query(
+        account_id=user.account_id, user_id=None, include_status=True
+    )
+    for client in db.execute(clients).mappings():
+        if client["usable"] and client["user_id"] in states:
             include(
                 "client",
                 f"{client['client_name'] or 'OAuth client'} ({client['user_name']})",

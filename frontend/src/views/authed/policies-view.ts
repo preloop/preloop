@@ -1,3 +1,28 @@
+import { focusConsoleHeading } from '../../console-transition';
+import { pageTitle } from '../../utils/page-title';
+import { rulesTabs, toolsLayout } from '../../components/tools-route';
+import {
+  canonicalRulesAddress,
+  focusRulesPage,
+  rulesMore,
+} from '../../components/rule-navigation';
+import '../../components/rule-directory';
+import type { ConsoleShell } from './console-shell';
+import '../../components/discovery-rule-form';
+import './rule-panels';
+import {
+  hasFileDraft,
+  discardFileDraft,
+  confirmDiscardYaml,
+  staysInRules,
+} from './rule-file-draft';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
+  matchesConsoleReader,
+  type ConsoleSession,
+} from '../../console-session';
 import { consoleHref, consolePanel } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
 export {
@@ -6,6 +31,7 @@ export {
 } from '../../utils/model-rule-options';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { openRuleEditor } from '../../utils/rule-motion';
+import { canReviewToolRule } from '../../utils/rule-authority';
 import { Router } from '../../router';
 import {
   serverCoverage,
@@ -18,8 +44,16 @@ import { ConsoleStatus } from '../../controllers/console-status';
 import '../../components/approval-readiness';
 import { formatCallDuration } from '../../utils/duration';
 import { parseUTCDate } from '../../utils/date';
-import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { guard } from 'lit/directives/guard.js';
 import {
@@ -36,12 +70,13 @@ import {
   updateAccessRule,
   deleteAccessRule,
   getUserProfile,
+  currentUserProfile,
   listPolicyVersions,
   normalizePolicyDiff,
   normalizePolicyRollback,
 } from '../../api';
 import '../../components/capability-extension';
-import { hasCapability } from '../../capabilities';
+import { hasCapability, capabilitiesOf } from '../../capabilities';
 import type {
   AccessRule,
   ModelIORule,
@@ -51,7 +86,11 @@ import type {
 } from '../../api';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import type { RouterCommands, RouterLocation } from '../../router';
-import { canWriteToolRules, hasPermission } from '../../permissions';
+import {
+  canWriteToolRules,
+  hasPermission,
+  type UserPermissions,
+} from '../../permissions';
 import type { ApprovalWorkflow } from '../../components/tool-card';
 import '../../components/policy-generate-dialog';
 import '../../components/sensitive-data-panel';
@@ -178,6 +217,7 @@ export class PoliciesView extends LitElement {
   @state() private _tools: ToolRuleIndexRow[] = [];
   @state() private _expandedWorkflowRule = '';
   @state() private _approvalPolicies: ApprovalWorkflow[] = [];
+  @state() private _workflowLookupFailed = false;
   @state() private _loading = false;
   @state() private _error: string | null = null;
   @state() private _permissionDenied = false;
@@ -280,6 +320,28 @@ export class PoliciesView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      .coverage-header {
+        --target: 32px;
+        margin-block-end: var(--sl-spacing-medium);
+        @media (max-width: 767px), (pointer: coarse) {
+          --target: 44px;
+        }
+        ${toolsLayout}
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .coverage-header ~ .column-layout {
+          --sl-input-height-small: 44px;
+          --sl-input-font-size-small: var(--console-text-body);
+        }
+        .coverage-header ~ .column-layout :is(.server-row, summary),
+        .coverage-header ~ .column-layout sl-menu-item::part(base) {
+          min-height: 44px;
+        }
+        .coverage-header ~ .column-layout .rule-filters sl-button {
+          flex: auto;
+          min-width: 44px;
+        }
+      }
       sl-tab-group[page-tabs]::part(nav) {
         display: none;
       }
@@ -855,34 +917,41 @@ export class PoliciesView extends LitElement {
    * same discard question the flow form asks.
    */
   async onBeforeLeave(next: RouterLocation, commands: RouterCommands) {
-    if (!this._yamlDirty) return;
-    if (
-      isNewConsole() &&
-      next.route?.reuseAcrossAliases &&
-      next.route.component === this.localName
-    )
-      return;
+    const cache = this.rulesSession?.cache ?? currentConsoleSession()?.cache;
+    if (!this._yamlDirty && !hasFileDraft(cache)) return;
+    if (this._yamlDirty) {
+      if (
+        isNewConsole() &&
+        next.route?.reuseAcrossAliases &&
+        next.route.component === this.localName
+      )
+        return;
+    } else if (staysInRules(next)) return;
     if (!(await this._confirmDiscardYaml())) return commands.prevent();
+    discardFileDraft(cache);
     this._yamlDirty = false;
   }
 
   private _confirmDiscardYaml(): Promise<boolean> {
-    return confirmDialog({
-      title: 'Discard unsaved changes?',
-      message: 'Your policy YAML has unsaved changes.',
-      detail: 'Leave without saving these changes?',
-      confirmLabel: 'Discard changes',
-      variant: 'danger',
-    });
+    return confirmDiscardYaml();
   }
 
   private _beforeUnload = (event: BeforeUnloadEvent): void => {
-    if (!this._yamlDirty) return;
+    if (
+      !this._yamlDirty &&
+      !hasFileDraft(this.rulesSession?.cache ?? currentConsoleSession()?.cache)
+    )
+      return;
     event.preventDefault();
     event.returnValue = '';
   };
 
+  private shell: ConsoleShell | null = null;
+
   disconnectedCallback() {
+    this.shell?.removeEventListener('console-page-changed', this.renewReader);
+    this.shell = null;
+    this._dataRequest?.abort();
     window.removeEventListener('beforeunload', this._beforeUnload);
     window.removeEventListener('auth-change', this._onExportAuthChange);
     this._exportRequest?.abort();
@@ -890,14 +959,62 @@ export class PoliciesView extends LitElement {
     super.disconnectedCallback();
   }
 
+  @state() private rulesSession?: ConsoleSession;
+  @state() private rulesAddress = '';
+  @state() private resolvingRules = false;
+  private routeRules(params: URLSearchParams): boolean {
+    const session = currentConsoleSession();
+    if (!session?.enabled || !isNewConsole() || this._yamlDirty) return false;
+    const panel = this._linkedPanel(params);
+    const address = canonicalRulesAddress();
+    if (panel === 'rules') {
+      if (params.get('editor') === 'advanced') {
+        document.title = pageTitle('Model rules and server coverage');
+        // On a reused host, onAfterEnter switches out the panel below.
+        // Wait for that render instead of the previous panel's update.
+        this.requestUpdate();
+        void this.updateComplete.then(() => {
+          if (!this.rulesSession) focusRulesPage(this);
+        });
+        return false;
+      }
+      if (
+        params.has('from_approval') ||
+        params.has('fromCase') ||
+        params.has('rule')
+      ) {
+        Router.go('/console/rules/edit?' + params.toString() + location.hash);
+        return true;
+      }
+    }
+    this._activeTab =
+      panel === 'rules' && params.get('defaults') === '1' ? 'defaults' : panel;
+    this._exportRequest?.abort();
+    this._showGenerateDialog = false;
+    this.rulesAddress = address;
+    this.rulesSession = session;
+    this._loading = false;
+    return true;
+  }
   connectedCallback() {
     super.connectedCallback();
+    this.shell = this.closest<ConsoleShell>('console-shell');
+    this.shell?.addEventListener('console-page-changed', this.renewReader);
     window.addEventListener('beforeunload', this._beforeUnload);
     window.addEventListener('auth-change', this._onExportAuthChange);
     this._activeTab = this._linkedPanel(
       new URLSearchParams(window.location.search)
     );
-    void this._loadIfPermitted();
+    const start = (): void => {
+      if (!this.isConnected) return;
+      this.resolvingRules = false;
+      if (!this.routeRules(new URLSearchParams(location.search)))
+        void this._loadIfPermitted();
+    };
+    if (consoleSessionResolving()) {
+      this.resolvingRules = true;
+      void consoleSessionReady().then(start);
+    } else start();
   }
 
   /**
@@ -946,42 +1063,116 @@ export class PoliciesView extends LitElement {
     }
   }
 
-  /**
-   * A gated route must not fetch. The shell hides the outlet, but a routed
-   * view is a light-DOM child and stays connected, so the view checks the
-   * viewer's permissions itself before asking for tools, workflows or rules.
-   * An unreadable profile is not a denial: the API gates every call anyway.
-   */
-  private async _loadIfPermitted() {
-    // Set before the first await so the view reads as loading from its first
-    // render, as it did when connectedCallback fetched straight away.
+  /** The shell has reconciled this reader, including Classic without preferences. */
+  private shellPermissions(): UserPermissions {
+    if (!this.shell) return undefined;
+    if (!this.shell.canReadPolicies) return [];
+    const session = currentConsoleSession();
+    if (session) return session.permissions;
+    const profile = currentUserProfile();
+    return profile && matchesConsoleReader(profile)
+      ? profile.permissions
+      : undefined;
+  }
+
+  private applyPermissions(permissions: UserPermissions): void {
+    this._canReadPolicies = hasPermission(permissions, 'view_policies');
+    this._permissionDenied = !this._canReadPolicies;
+    this._canReadTools = hasPermission(permissions, 'view_tools');
+    this._canReadWorkflows = hasPermission(permissions, 'view_approvals');
+    this._canManageWorkflows = hasPermission(
+      permissions,
+      'manage_approval_workflows'
+    );
+    this._canManageTools = canWriteToolRules(permissions);
+    this._canManagePolicies = hasPermission(permissions, 'manage_policies');
+    this._canManageAccount = hasPermission(permissions, 'manage_account');
+  }
+
+  protected willUpdate(changed: PropertyValues): void {
+    // Check the final grants and focus before Shoelace disables its native button.
+    if (
+      changed.get('_canManagePolicies') === true &&
+      !this._canManagePolicies &&
+      this._canReadPolicies &&
+      !this._showGenerateDialog &&
+      this.shadowRoot?.activeElement?.matches('view-header #generate-policy')
+    ) {
+      this.focusPolicyHeading();
+    }
+  }
+
+  private focusPolicyHeading(): void {
+    const heading =
+      this.renderRoot.querySelector('h1') ??
+      this.renderRoot
+        .querySelector('view-header')
+        ?.shadowRoot?.querySelector('h1');
+    if (heading) focusConsoleHeading(heading);
+  }
+
+  /** A profile change can retire the reader without another route entry. */
+  private renewReader = (): void => {
+    if (this.resolvingRules || !this.shell) return;
+    if (this.rulesSession) {
+      const session = currentConsoleSession();
+      if (
+        this.rulesSession.cache.disposed &&
+        session?.enabled &&
+        this.shell.canReadPolicies
+      ) {
+        // Filters use replaceState, so the entry address can be stale.
+        this.rulesAddress = location.href;
+        this.rulesSession = session;
+      }
+      return;
+    }
+
+    const permissions = this.shellPermissions();
+    if (permissions === undefined) return;
+    const denied = this._permissionDenied;
+    const tools = this._canReadTools;
+    const workflows = this._canReadWorkflows;
+    const manager = this._canManagePolicies;
+    this.applyPermissions(permissions);
+    if (tools && !this._canReadTools) {
+      this._tools = [];
+      this._toolAccessRules = [];
+    }
+    if (workflows && !this._canReadWorkflows) this._approvalPolicies = [];
+    if (this._permissionDenied || (manager && !this._canManagePolicies)) {
+      this._exportRequest?.abort();
+      void this._closeGenerateDialog();
+    }
+    if (this._permissionDenied) {
+      this._dataRequest?.abort();
+      this._modelIORules = [];
+      this._loading = false;
+    } else if (
+      denied ||
+      tools !== this._canReadTools ||
+      workflows !== this._canReadWorkflows ||
+      (this._loading && manager !== this._canManagePolicies)
+    ) {
+      void this.loadData();
+    }
+  };
+
+  /** A gated route stays connected even when the shell hides its outlet. */
+  private async _loadIfPermitted(): Promise<void> {
     this._loading = true;
     try {
-      const profile = await getUserProfile();
-      if (!hasPermission(profile?.permissions, 'view_policies')) {
-        this._permissionDenied = true;
+      const permissions = this.shellPermissions();
+      if (permissions === undefined) {
+        const profile = await getUserProfile();
+        if (!this.isConnected || (this.shell && !matchesConsoleReader(profile)))
+          return;
+        this.applyPermissions(profile.permissions);
+      } else this.applyPermissions(permissions);
+      if (this._permissionDenied) {
         this._loading = false;
         return;
       }
-      this._canReadPolicies = true;
-      this._canReadTools = hasPermission(profile.permissions, 'view_tools');
-      this._canReadWorkflows = hasPermission(
-        profile.permissions,
-        'view_approvals'
-      );
-      this._canManageWorkflows = hasPermission(
-        profile?.permissions,
-        'manage_approval_workflows'
-      );
-      this._canManageTools = canWriteToolRules(profile.permissions);
-      this._canManagePolicies = hasPermission(
-        profile?.permissions,
-        'manage_policies'
-      );
-      this._canManageAccount = hasPermission(
-        profile?.permissions,
-        'manage_account'
-      );
     } catch {
       // Keep the list readable, but don't open editors without a permission check.
       this._canReadPolicies =
@@ -999,8 +1190,7 @@ export class PoliciesView extends LitElement {
       );
       return;
     }
-    await this.loadData();
-    if (!this._error) this._openRuleLink(params);
+    if (await this.loadData()) this._openRuleLink(params);
   }
 
   private _linkedPanel(params: URLSearchParams): string {
@@ -1019,8 +1209,19 @@ export class PoliciesView extends LitElement {
 
   /** A query-only panel change reuses both the view and its tab group. */
   onAfterEnter(location: RouterLocation): void {
-    if (this._permissionDenied) return;
+    if (
+      this._permissionDenied ||
+      this.resolvingRules ||
+      this.routeRules(location.searchParams)
+    )
+      return;
     const panel = this._linkedPanel(location.searchParams);
+    if (this.rulesSession) {
+      this.rulesSession = undefined;
+      this._activeTab = panel;
+      void this._loadIfPermitted();
+      return;
+    }
     if (this._loading) {
       this._activeTab = panel;
       return;
@@ -1070,14 +1271,15 @@ export class PoliciesView extends LitElement {
     rule?: ToolAccessRule | null,
     name?: string
   ): void {
+    const toolTarget = !!(rule || name);
     if (
       !this.proposing &&
-      (model ? !this._canManagePolicies : !this._canManageTools)
+      !(toolTarget ? this._canManageTools : this._canManagePolicies)
     ) {
       showToast(
-        model
-          ? 'You need permission to manage policies.'
-          : 'You need permission to manage tools.',
+        toolTarget
+          ? 'You need permission to manage tools.'
+          : 'You need permission to manage policies.',
         'warning'
       );
       return;
@@ -1090,28 +1292,49 @@ export class PoliciesView extends LitElement {
     const back = new URL(location.href);
     back.searchParams.delete('tool');
     back.searchParams.delete('rule');
+    const session = this.coverageSession;
+    const advanced =
+      session &&
+      (this.proposing || model || !canReviewToolRule(session.permissions));
     openRuleEditor(origin, tool, rule?.accessRuleId || undefined, {
       model: model?.id,
-      back: back.pathname + back.search,
+      editor: advanced ? (this.proposing ? 'proposal' : 'advanced') : undefined,
+      back: back.pathname + back.search + back.hash,
     });
   }
 
-  private async loadData() {
+  private _dataRequest?: AbortController;
+
+  private async loadData(): Promise<boolean> {
+    // A replacement reader must not join an in-flight GET from the old scope.
+    this._dataRequest?.abort();
+    const { signal } = (this._dataRequest = new AbortController());
     this._loading = true;
     this._error = null;
+    this._workflowLookupFailed = false;
 
+    const coverage = this.coverageSession;
     try {
       const [tools, policies, featuresResponse, modelIORules] =
         await Promise.all([
-          this._canReadTools ? getToolRules() : [],
-          this._canReadWorkflows ? getApprovalWorkflows() : [],
+          this._canReadTools ? getToolRules(signal) : [],
+          this._canReadWorkflows && this.canReadRouting
+            ? getApprovalWorkflows(undefined, signal).catch((error) => {
+                // Coverage can still show model rules. Classic defaults need
+                // the complete workflow list before the form is usable.
+                if (!coverage) throw error;
+                return null;
+              })
+            : [],
           getFeatures(),
-          listModelIORules(),
+          listModelIORules(signal),
           this._refreshCurrentExport(),
         ]);
 
+      if (signal.aborted) return false;
       this._tools = tools;
-      this._approvalPolicies = policies;
+      this._workflowLookupFailed = policies === null;
+      this._approvalPolicies = policies ?? [];
       this._features = featuresResponse.features || {};
       if (
         (this._activeTab === 'governance' &&
@@ -1179,11 +1402,14 @@ export class PoliciesView extends LitElement {
           },
         ];
       });
+      return true;
     } catch (err: any) {
+      if (signal.aborted) return false;
       this._reportError(err, 'Failed to load data');
       console.error('Error loading policies data:', err);
+      return false;
     } finally {
-      this._loading = false;
+      if (!signal.aborted) this._loading = false;
     }
   }
 
@@ -1205,9 +1431,11 @@ export class PoliciesView extends LitElement {
     this._exportRequest = request;
     const identity = getConsoleAuthIdentity();
     this._exportIdentity = identity;
+    const cache = currentConsoleSession()?.cache;
     const current = () =>
       this.isConnected &&
       !request.signal.aborted &&
+      !cache?.disposed &&
       identity === getConsoleAuthIdentity();
     let yaml = '';
     try {
@@ -1250,12 +1478,14 @@ export class PoliciesView extends LitElement {
    * so the model diffs against reality rather than a stale export.
    */
   private _openGenerateDialog = async () => {
-    if (this._showGenerateDialog) return;
+    if (this._showGenerateDialog || !this._canManagePolicies) return;
+    const cache = currentConsoleSession()?.cache;
     this._error = null;
     const request = new AbortController();
     const loaded = await this._refreshCurrentExport(request);
     if (
       loaded === null ||
+      cache?.disposed ||
       request.signal.aborted ||
       this._exportIdentity !== getConsoleAuthIdentity()
     )
@@ -1269,23 +1499,31 @@ export class PoliciesView extends LitElement {
     this._showGenerateDialog = true;
   };
 
-  private _closeGenerateDialog = async (event: Event): Promise<void> => {
+  private _closeGenerateDialog = async (event?: Event): Promise<void> => {
     if (!this._showGenerateDialog) return;
     this._showGenerateDialog = false;
     const identity = this._exportIdentity;
-    const dialog = event.currentTarget;
+    const dialog =
+      event?.currentTarget ??
+      this.renderRoot.querySelector('policy-generate-dialog');
+    const cache = currentConsoleSession()?.cache;
     // The file editor may hold unrelated unsaved work.
-    if (event.type === 'policy-saved') await this.loadData();
+    if (event?.type === 'policy-saved') await this.loadData();
     // Wait for the modal to release its focus trap.
     await new Promise(requestAnimationFrame);
     if (
       this.isConnected &&
       !this._showGenerateDialog &&
+      !cache?.disposed &&
       identity === getConsoleAuthIdentity() &&
       (!this.shadowRoot?.activeElement ||
         this.shadowRoot.activeElement === dialog)
     ) {
-      this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
+      if (this._canManagePolicies) {
+        this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
+      } else if (this._canReadPolicies) {
+        this.focusPolicyHeading();
+      }
     }
   };
 
@@ -2421,7 +2659,16 @@ export class PoliciesView extends LitElement {
     </button>`;
   }
 
-  private renderRulesTab() {
+  private get canReadRouting(): boolean {
+    const session = currentConsoleSession();
+    return (
+      !session?.enabled ||
+      !isNewConsole() ||
+      hasPermission(session.permissions, 'view_approvals')
+    );
+  }
+
+  private renderRulesTab(advanced = false) {
     const groups = serverCoverage(this._tools, this._savedToolFallback());
     const all = this.unifiedRules();
     const groupOf = (rule: (typeof all)[number]) =>
@@ -2446,15 +2693,19 @@ export class PoliciesView extends LitElement {
       ? all.filter((rule) => groupOf(rule) === 'other').length
       : 0;
     return html`
-      ${guard(
-        [
-          this._yamlDraft,
-          this._yamlUnavailable,
-          this._canManagePolicies,
-          this._approvalPolicies,
-        ],
-        () => this._renderDefaults()
-      )}
+      ${
+        advanced
+          ? nothing
+          : guard(
+              [
+                this._yamlDraft,
+                this._yamlUnavailable,
+                this._canManagePolicies,
+                this._approvalPolicies,
+              ],
+              () => this._renderDefaults()
+            )
+      }
       <div class="rule-search-row">
         <sl-input
           data-testid="rule-search"
@@ -2664,12 +2915,16 @@ export class PoliciesView extends LitElement {
                         </div>
                       </div>
                       ${rule.toolRule?.accessRule?.description ? html`<div class="access-rule-source">${rule.toolRule.accessRule.description}</div>` : nothing}
-                      ${this._renderRuleWorkflow(
-                        rule.key,
-                        rule.action,
-                        rule.toolRule?.workflowId,
-                        rule.modelRule?.approval_workflow
-                      )}
+                      ${
+                        this.canReadRouting
+                          ? this._renderRuleWorkflow(
+                              rule.key,
+                              rule.action,
+                              rule.toolRule?.workflowId,
+                              rule.modelRule?.approval_workflow
+                            )
+                          : nothing
+                      }
                       ${
                         rule.condition && rule.condition !== 'true'
                           ? html`<div class="access-rule-details">
@@ -3793,12 +4048,165 @@ defaults:
     );
   };
 
-  render() {
-    if (this._permissionDenied) {
-      return html`<permission-denied
-        required-permission="view_policies"
-      ></permission-denied>`;
-    }
+  private get coverageSession(): ConsoleSession | undefined {
+    const session = currentConsoleSession();
+    return session?.enabled &&
+      isNewConsole() &&
+      !this._yamlDirty &&
+      new URLSearchParams(location.search).get('editor') === 'advanced'
+      ? session
+      : undefined;
+  }
+
+  private coverageHeader(session: ConsoleSession): unknown {
+    const actions = html`
+      <sl-menu-item
+        ?disabled=${this._loading || (!this.proposing && !this._canManagePolicies)}
+        @click=${(event: Event) => this.openEditor(event.currentTarget as HTMLElement, null)}
+        >${this.proposing ? 'Propose rule' : 'Add rule'}</sl-menu-item
+      >
+      <sl-menu-item ?disabled=${this._isUploading} @click=${this._triggerImport}
+        >Import YAML</sl-menu-item
+      >
+      <sl-menu-item ?disabled=${this._isExporting} @click=${this.exportPolicies}
+        >Export YAML</sl-menu-item
+      >
+    `;
+    return html`<div class="coverage-header">
+      <div class="page">
+        <header>
+          <div>
+            <h1 tabindex="-1">Model rules and server coverage</h1>
+            <div class="state">
+              Check tool calls and model input and output.
+            </div>
+          </div>
+          <div class="actions">
+            ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
+            ${this._canManagePolicies ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
+          </div>
+        </header>
+        ${rulesTabs('Rules', session.permissions)}
+        ${this._workflowLookupFailed ? html`<p role="status">Approval workflows are unavailable. Reload to check routing.</p>` : nothing}
+      </div>
+    </div>`;
+  }
+
+  private classicTabs(): unknown {
+    return html`
+      <sl-tab-group
+        ?page-tabs=${isNewConsole()}
+        @sl-tab-show=${this._handleTabShow}
+      >
+        <sl-tab slot="nav" panel="rules" ?active=${this._activeTab === 'rules'}>
+          Rules
+        </sl-tab>
+        <sl-tab slot="nav" panel="files" ?active=${this._activeTab === 'files'}>
+          YAML
+        </sl-tab>
+        <sl-tab
+          slot="nav"
+          panel="sensitive-data"
+          ?active=${this._activeTab === 'sensitive-data'}
+        >
+          Sensitive data
+        </sl-tab>
+        ${
+          // Tag based access rules come from an extension plugin;
+          // the tab exists only where /features reports them.
+          hasCapability(this._features, 'abac_rules')
+            ? html`<sl-tab
+                slot="nav"
+                panel="access-rules"
+                ?active=${this._activeTab === 'access-rules'}
+              >
+                Access rules
+              </sl-tab>`
+            : ''
+        }
+        ${
+          // The governance review is an extension plugin too.
+          hasCapability(this._features, 'governance_review')
+            ? html`<sl-tab
+                slot="nav"
+                panel="governance"
+                ?active=${this._activeTab === 'governance'}
+              >
+                AI usage policy
+              </sl-tab>`
+            : ''
+        }
+
+        <sl-tab
+          slot="nav"
+          panel="tools-seen"
+          ?active=${this._activeTab === 'tools-seen'}
+          >Tools seen</sl-tab
+        >
+        <sl-tab-panel name="tools-seen"
+          >${this._activeTab === 'tools-seen' ? this._renderRegistry() : nothing}</sl-tab-panel
+        >
+        <sl-tab-panel name="rules">
+          ${this._activeTab === 'rules' ? this.renderRulesTab() : nothing}
+        </sl-tab-panel>
+        <sl-tab-panel name="files">
+          ${this._activeTab === 'files' ? this.renderPolicyFilesTab() : nothing}
+        </sl-tab-panel>
+        <sl-tab-panel name="sensitive-data">
+          ${
+            this._activeTab === 'sensitive-data' || this._sensitivePanelVisited
+              ? html`<sensitive-data-panel
+                  .policyYaml=${this._currentExportYaml}
+                  .agents=${this._sensitiveAgents}
+                  .tools=${[...new Set(this._tools.map((tool) => tool.name))]}
+                  .servers=${this._sensitiveServers}
+                  .optionsError=${this._sensitiveOptionsError}
+                  .saving=${this._isUploading}
+                  @sensitive-data-save=${this._handleSensitiveSave}
+                ></sensitive-data-panel>`
+              : nothing
+          }
+        </sl-tab-panel>
+        ${
+          hasCapability(this._features, 'abac_rules')
+            ? html`<sl-tab-panel name="access-rules">
+                ${
+                  this._activeTab === 'access-rules'
+                    ? html`<capability-extension
+                        name="access-rules"
+                        .context=${{
+                          resourceType: new URLSearchParams(
+                            window.location.search
+                          ).get('resource_type'),
+                          resourceId: new URLSearchParams(
+                            window.location.search
+                          ).get('resource_id'),
+                        }}
+                      ></capability-extension>`
+                    : ''
+                }
+              </sl-tab-panel>`
+            : ''
+        }
+        ${
+          hasCapability(this._features, 'governance_review')
+            ? html`<sl-tab-panel name="governance">
+                ${
+                  this._activeTab === 'governance'
+                    ? html`<governance-policy-panel
+                        .canManage=${this._canManagePolicies}
+                        .canManageAccount=${this._canManageAccount}
+                      ></governance-policy-panel>`
+                    : ''
+                }
+              </sl-tab-panel>`
+            : ''
+        }
+      </sl-tab-group>
+    `;
+  }
+
+  private classicHeader(): unknown {
     return html`
       <view-header
         headerText="Policies"
@@ -3858,7 +4266,43 @@ defaults:
               </div>`
         }
       </view-header>
+      ${isNewConsole() && new URLSearchParams(window.location.search).get('weekly') === 'unavailable' ? html`<p role="status">Weekly review is unavailable on this account. You can still check your rules here.</p>` : nothing}
+      ${isNewConsole() && this._features?.preloop_agent === true ? html`<sl-button variant="text" href="/console/rules/edit?builtin=preloop_agent">Preloop agent · Built-in rule</sl-button>` : nothing}
+    `;
+  }
 
+  render() {
+    if (this.resolvingRules)
+      return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    // A denied outlet hides its slot but leaves its child connected.
+    if (this.shell?.canReadPolicies === false) return nothing;
+    if (this.rulesSession && this._activeTab !== 'rules')
+      return html`<rule-panels
+        .session=${this.rulesSession}
+        .address=${this.rulesAddress}
+        .panel=${this._activeTab}
+      ></rule-panels>`;
+    if (
+      this.rulesSession &&
+      new URL(this.rulesAddress).searchParams.get('discovery') === '1'
+    )
+      return html`<discovery-rule-form
+        .session=${this.rulesSession}
+      ></discovery-rule-form>`;
+    if (this.rulesSession)
+      return html`<rule-directory
+        .session=${this.rulesSession}
+        .address=${this.rulesAddress}
+      ></rule-directory>`;
+    if (this._permissionDenied) {
+      return html`<permission-denied
+        required-permission="view_policies"
+      ></permission-denied>`;
+    }
+    const advanced = this.coverageSession;
+    if (advanced?.cache.disposed) return nothing;
+    return html`
+      ${advanced ? this.coverageHeader(advanced) : this.classicHeader()}
       <input
         aria-label="Import policy file"
         type="file"
@@ -3870,7 +4314,7 @@ defaults:
 
       <div class="column-layout extra-wide">
         <div class="main-column">
-          ${this._canManagePolicies ? html`<policy-proposals @policy-applied=${() => this.loadData()}></policy-proposals>` : nothing}
+          ${this._canManagePolicies ? keyed(currentConsoleSession()?.cache, html`<policy-proposals @policy-applied=${() => this.loadData()}></policy-proposals>`) : nothing}
           ${
             this._error
               ? html`
@@ -3883,134 +4327,15 @@ defaults:
           }
           ${
             this._loading
-              ? html`
-                  <div class="loading-container">
-                    <sl-spinner style="font-size: 2rem;"></sl-spinner>
-                  </div>
-                `
+              ? advanced
+                ? html`<sl-skeleton effect="none"></sl-skeleton>`
+                : html`
+                    <div class="loading-container">
+                      <sl-spinner style="font-size: 2rem;"></sl-spinner>
+                    </div>
+                  `
               : html`
-                  <sl-tab-group
-                    ?page-tabs=${isNewConsole()}
-                    @sl-tab-show=${this._handleTabShow}
-                  >
-                    <sl-tab
-                      slot="nav"
-                      panel="rules"
-                      ?active=${this._activeTab === 'rules'}
-                    >
-                      Rules
-                    </sl-tab>
-                    <sl-tab
-                      slot="nav"
-                      panel="files"
-                      ?active=${this._activeTab === 'files'}
-                    >
-                      YAML
-                    </sl-tab>
-                    <sl-tab
-                      slot="nav"
-                      panel="sensitive-data"
-                      ?active=${this._activeTab === 'sensitive-data'}
-                    >
-                      Sensitive data
-                    </sl-tab>
-                    ${
-                      // Tag based access rules come from an extension plugin;
-                      // the tab exists only where /features reports them.
-                      hasCapability(this._features, 'abac_rules')
-                        ? html`<sl-tab
-                            slot="nav"
-                            panel="access-rules"
-                            ?active=${this._activeTab === 'access-rules'}
-                          >
-                            Access rules
-                          </sl-tab>`
-                        : ''
-                    }
-                    ${
-                      // The governance review is an extension plugin too.
-                      hasCapability(this._features, 'governance_review')
-                        ? html`<sl-tab
-                            slot="nav"
-                            panel="governance"
-                            ?active=${this._activeTab === 'governance'}
-                          >
-                            AI usage policy
-                          </sl-tab>`
-                        : ''
-                    }
-
-                    <sl-tab
-                      slot="nav"
-                      panel="tools-seen"
-                      ?active=${this._activeTab === 'tools-seen'}
-                      >Tools seen</sl-tab
-                    >
-                    <sl-tab-panel name="tools-seen"
-                      >${this._activeTab === 'tools-seen' ? this._renderRegistry() : nothing}</sl-tab-panel
-                    >
-                    <sl-tab-panel name="rules">
-                      ${this._activeTab === 'rules' ? this.renderRulesTab() : nothing}
-                    </sl-tab-panel>
-                    <sl-tab-panel name="files">
-                      ${this._activeTab === 'files' ? this.renderPolicyFilesTab() : nothing}
-                    </sl-tab-panel>
-                    <sl-tab-panel name="sensitive-data">
-                      ${
-                        this._activeTab === 'sensitive-data' ||
-                        this._sensitivePanelVisited
-                          ? html`<sensitive-data-panel
-                              .policyYaml=${this._currentExportYaml}
-                              .agents=${this._sensitiveAgents}
-                              .tools=${[
-                                ...new Set(
-                                  this._tools.map((tool) => tool.name)
-                                ),
-                              ]}
-                              .servers=${this._sensitiveServers}
-                              .optionsError=${this._sensitiveOptionsError}
-                              .saving=${this._isUploading}
-                              @sensitive-data-save=${this._handleSensitiveSave}
-                            ></sensitive-data-panel>`
-                          : nothing
-                      }
-                    </sl-tab-panel>
-                    ${
-                      hasCapability(this._features, 'abac_rules')
-                        ? html`<sl-tab-panel name="access-rules">
-                            ${
-                              this._activeTab === 'access-rules'
-                                ? html`<capability-extension
-                                    name="access-rules"
-                                    .context=${{
-                                      resourceType: new URLSearchParams(
-                                        window.location.search
-                                      ).get('resource_type'),
-                                      resourceId: new URLSearchParams(
-                                        window.location.search
-                                      ).get('resource_id'),
-                                    }}
-                                  ></capability-extension>`
-                                : ''
-                            }
-                          </sl-tab-panel>`
-                        : ''
-                    }
-                    ${
-                      hasCapability(this._features, 'governance_review')
-                        ? html`<sl-tab-panel name="governance">
-                            ${
-                              this._activeTab === 'governance'
-                                ? html`<governance-policy-panel
-                                    .canManage=${this._canManagePolicies}
-                                    .canManageAccount=${this._canManageAccount}
-                                  ></governance-policy-panel>`
-                                : ''
-                            }
-                          </sl-tab-panel>`
-                        : ''
-                    }
-                  </sl-tab-group>
+                  ${advanced ? this.renderRulesTab(true) : this.classicTabs()}
                   ${
                     // Page level, not inside the YAML tab: the Sensitive data
                     // tab saves through the same diff dialog and a dialog in

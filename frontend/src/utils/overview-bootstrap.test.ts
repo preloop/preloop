@@ -1,6 +1,12 @@
 import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
+  getFlowExecutions,
+  getFlowExecutionsPage,
+  getPolicyNoticeSummary,
+} from '../api';
+import { loadPolicyNoticeData } from './attention-policy';
+import {
   beginOverviewLoad,
   beginOverviewShell,
   closeOverviewShell,
@@ -78,6 +84,94 @@ describe('Overview response stream', () => {
       )
     ).to.equal('AbortError');
     expect(await load.read('/api/v1/agents', 'tenant-b')).to.equal(null);
+  });
+
+  it('serves the exact Overview queries, including refusals, without ordinary GETs', async () => {
+    const previousUrl = location.href;
+    history.replaceState(null, '', '/console');
+    const notices =
+      '/api/v1/policies/notices/summary?days=7&include_blocks=true';
+    const runs = '/api/v1/flows/executions?part=page&limit=100';
+    const failed = '/api/v1/flows/executions?part=page&limit=25&status=FAILED';
+    const network = window.fetch as sinon.SinonStub;
+    network.resetHistory();
+    network.rejects(new Error('unexpected fallback'));
+    try {
+      send({ paths: [notices, runs, failed] });
+      send({
+        url: notices,
+        status: 200,
+        body: JSON.stringify({ rules: [], blocks: [{ rule_id: 'rule' }] }),
+        headers: {},
+      });
+      send({ url: runs, status: 200, body: '[{"id":"run"}]', headers: {} });
+      send({ url: failed, status: 403, body: '{}', headers: {} });
+      expect(await loadPolicyNoticeData()).to.eql({
+        notices: [],
+        blocks: [{ rule_id: 'rule' }],
+      });
+      expect(await getFlowExecutions({ part: 'page', limit: 100 })).to.eql([
+        { id: 'run' },
+      ]);
+      const refusal = await getFlowExecutions({
+        part: 'page',
+        limit: 25,
+        status: 'FAILED',
+      }).catch((error) => error);
+      expect(refusal.status).to.equal(403);
+      expect(network.called).to.be.false;
+
+      // Old clients and paginated readers still need their own responses.
+      network.onFirstCall().resolves(Response.json({ rules: [] }));
+      network.onSecondCall().resolves(
+        Response.json([{ id: 'other' }], {
+          headers: { 'X-Total-Count': '137' },
+        })
+      );
+      expect(await getPolicyNoticeSummary()).to.eql({ rules: [] });
+      expect(await getFlowExecutionsPage({ limit: 100 })).to.eql({
+        rows: [{ id: 'other' }],
+        total: 137,
+      });
+      expect(network.getCalls().map((call) => call.args[0])).to.eql([
+        '/api/v1/policies/notices/summary?days=7',
+        '/api/v1/flows/executions?limit=100',
+      ]);
+    } finally {
+      history.replaceState(null, '', previousUrl);
+    }
+  });
+
+  it('falls back once per changed key on an older manifest without relaxing filters', async () => {
+    const previousUrl = location.href;
+    history.replaceState(null, '', '/console');
+    const network = window.fetch as sinon.SinonStub;
+    network.resetHistory();
+    try {
+      const paths = [
+        '/api/v1/policies/notices/summary?days=7',
+        '/api/v1/flows/executions?limit=25&status=FAILED',
+        '/api/v1/flows/executions?limit=100',
+      ];
+      send({ paths });
+      for (const url of paths)
+        send({ url, status: 200, body: '[{"id":"unused"}]', headers: {} });
+      network.onFirstCall().resolves(new Response(null, { status: 403 }));
+      network.onSecondCall().resolves(Response.json([{ id: 'failure' }]));
+      network.onThirdCall().resolves(Response.json([]));
+      expect(await loadPolicyNoticeData()).to.eql({ notices: [], blocks: [] });
+      expect(
+        await getFlowExecutions({ part: 'page', status: 'FAILED', limit: 25 })
+      ).to.eql([{ id: 'failure' }]);
+      expect(await getFlowExecutions({ part: 'page', limit: 100 })).to.eql([]);
+      expect(network.getCalls().map((call) => call.args[0])).to.eql([
+        '/api/v1/policies/notices/summary?days=7&include_blocks=true',
+        '/api/v1/flows/executions?part=page&limit=25&status=FAILED',
+        '/api/v1/flows/executions?part=page&limit=100',
+      ]);
+    } finally {
+      history.replaceState(null, '', previousUrl);
+    }
   });
 
   it('invalidates snapshot responses after writes or authentication cache resets', async () => {

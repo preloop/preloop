@@ -1,0 +1,521 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { emulateMedia, sendKeys } from '@web/test-runner-commands';
+import sinon from 'sinon';
+import { invalidateApiCaches } from '../../api';
+import { currentConsoleSession } from '../../console-session';
+import { Router, type RouterLocation } from '../../router';
+import {
+  endTestSession,
+  startTestSession,
+} from '../../test-helpers/console-session';
+import './policies-view';
+import './tool-rule-page';
+import type { RuleDirectory } from '../../components/rule-directory';
+import type { PoliciesView } from './policies-view';
+import type { ToolRulePage } from './tool-rule-page';
+
+const original = location.href;
+const coverage = '/console/rules?editor=advanced';
+const permissions = [
+  'view_policies',
+  'view_tools',
+  'view_mcp_servers',
+  'view_approvals',
+];
+const manager = ['view_policies', 'manage_policies'];
+const flow = { id: 'ops', name: 'Operations', is_default: true };
+const rule = {
+  id: 'review',
+  action: 'require_approval',
+  approval_workflow_id: flow.id,
+  condition_type: 'simple',
+  condition_expression: 'true',
+  priority: 0,
+  is_enabled: true,
+};
+const tool = {
+  source: 'mcp',
+  source_id: 'store',
+  source_name: 'Inventory',
+  name: 'list_items',
+  config_id: 'items',
+  schema: { properties: {} },
+  is_enabled: true,
+  access_rules: [rule],
+};
+const model = {
+  id: 'output',
+  enabled: true,
+  target: 'model.response',
+  conditions: [
+    { action: 'deny', expression: 'true', condition_type: 'simple' },
+  ],
+};
+
+describe('Exact rule proposal routing', () => {
+  let go: sinon.SinonStub;
+  let replies: Record<string, unknown>;
+  let reads: string[];
+  let writes: { path: string; body: unknown }[];
+
+  function grants(values: string[]): void {
+    currentConsoleSession()!.permissions = values;
+    replies['/auth/users/me'] = {
+      id: 'reader',
+      account_id: 'account',
+      permissions: values,
+    };
+  }
+
+  beforeEach(async () => {
+    await emulateMedia({ reducedMotion: 'reduce' });
+    invalidateApiCaches();
+    startTestSession(true);
+    localStorage.setItem('accessToken', 'synthetic');
+    go = sinon.stub(Router, 'go').returns(false);
+    reads = [];
+    writes = [];
+    replies = {
+      '/features': { features: { rbac: true } },
+      '/tools/rules': [tool],
+      '/tools': [tool],
+      '/mcp-servers': [{ id: 'store', name: 'Inventory' }],
+      '/policies/model-io-rules': { rules: [model] },
+      '/approval-workflows': [flow],
+      '/account/governance-defaults': { defaults: {} },
+      '/policies/export': new Response('version: "1.0"\n'),
+      '/console/rules/index': { items: [], nextCursor: null },
+    };
+    grants(permissions);
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : String(input),
+        location.origin
+      );
+      const path = url.pathname.replace('/api/v1', '');
+      const method =
+        init?.method ?? (input instanceof Request ? input.method : 'GET');
+      if (method !== 'GET') {
+        writes.push({ path, body: JSON.parse(String(init?.body ?? '{}')) });
+        return path === '/policies/proposals'
+          ? Response.json(
+              { id: 'proposed', status: 'pending' },
+              { status: 201 }
+            )
+          : Response.json({}, { status: 403 });
+      }
+      reads.push(path + url.search);
+      if (url.searchParams.has('count'))
+        return Response.json({ matched: 0, total: 0 });
+      const data = (await replies[path]) ?? [];
+      return data instanceof Response ? data.clone() : Response.json(data);
+    });
+  });
+  afterEach(async () => {
+    sinon.restore();
+    endTestSession();
+    history.replaceState(null, '', original);
+    localStorage.removeItem('accessToken');
+    sessionStorage.clear();
+    invalidateApiCaches();
+    await emulateMedia({ reducedMotion: 'no-preference' });
+  });
+
+  async function rules(path: string): Promise<ShadowRoot> {
+    history.replaceState(null, '', path);
+    const page = await fixture<PoliciesView>(
+      html`<policies-view></policies-view>`
+    );
+    await waitUntil(() => !page['_loading']);
+    await page.updateComplete;
+    const directory =
+      page.shadowRoot!.querySelector<RuleDirectory>('rule-directory');
+    if (directory) {
+      await waitUntil(() => directory['features'].rbac !== undefined);
+      await directory.updateComplete;
+    }
+    return directory?.shadowRoot ?? page.shadowRoot!;
+  }
+
+  async function destination(): Promise<URL> {
+    await waitUntil(() => go.called);
+    const address = new URL(go.lastCall.args[0], location.origin);
+    go.resetHistory();
+    expect(address.pathname).to.equal('/console/rules/edit');
+    return address;
+  }
+
+  async function enter(
+    address: URL,
+    page?: ToolRulePage
+  ): Promise<ToolRulePage> {
+    history.replaceState(null, '', address);
+    const view =
+      page ??
+      (await fixture<ToolRulePage>(html`<tool-rule-page></tool-rule-page>`));
+    await view.onAfterEnter({
+      searchParams: address.searchParams,
+    } as RouterLocation);
+    await waitUntil(
+      () =>
+        view['ready'] ||
+        !!view['error'] ||
+        !!view.shadowRoot!.querySelector('write-rule')
+    );
+    await view.updateComplete;
+    return view;
+  }
+
+  it('carries the exact card through the steps and sends one reviewed replacement', async () => {
+    const back = coverage + '&server=store#rules';
+    const root = await rules(back);
+    const button = root.querySelector<HTMLElement>(
+      '.access-rule-card sl-button'
+    )!;
+    button.focus();
+    await sendKeys({ press: 'Enter' });
+    const address = await destination();
+    expect(Object.fromEntries(address.searchParams)).to.include({
+      source: 'store',
+      tool: 'list_items',
+      rule: 'review',
+      step: 'when',
+      editor: 'advanced',
+      back,
+    });
+    const page = await enter(address);
+    const editor = page.shadowRoot!;
+    expect(editor.querySelector('write-rule')).to.be.null;
+    for (const step of ['decision', 'check']) {
+      editor.querySelector<HTMLElement>('footer .primary')!.click();
+      const next = await destination();
+      expect(next.searchParams.get('step')).to.equal(step);
+      expect(next.searchParams.get('editor')).to.equal('advanced');
+      await enter(next, page);
+      await waitUntil(
+        () => !!editor.querySelector('h2[data-motion="' + step + '"]')
+      );
+    }
+    expect(writes).to.be.empty;
+    const description = editor.querySelector<HTMLTextAreaElement>('textarea')!;
+    description.value = 'Review item requests';
+    description.dispatchEvent(new Event('input'));
+    const submit = editor.querySelector<HTMLElement>('footer .primary')!;
+    submit.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => editor.textContent!.includes('Pending review'));
+    expect(writes.map((w) => w.path)).to.eql(['/policies/proposals']);
+    expect(writes[0].body).to.deep.include({
+      expected_targets: [{ server_id: 'store', config_id: 'items', rule }],
+      workflow_id: flow.id,
+    });
+    const { operations } = writes[0].body as {
+      operations: { rule: unknown }[];
+    };
+    expect(operations).to.have.length(1);
+    expect(operations[0]).to.include({
+      op: 'replace',
+      index: 0,
+      tool: tool.name,
+      server: tool.source_name,
+    });
+    expect(operations[0].rule).to.include({
+      description: description.value,
+      approval_workflow: flow.name,
+    });
+    expect(editor.querySelector('a.back')?.getAttribute('href')).to.equal(back);
+    expect(reads.some((p) => p.startsWith('/policies/proposals'))).to.be.false;
+  });
+
+  for (const access of [
+    permissions,
+    [...permissions, 'manage_tools'],
+    ['view_policies'],
+  ]) {
+    it(
+      'opens proposal creation from Rules with ' + access.join(', '),
+      async () => {
+        grants(access);
+        const root = await rules('/console/rules?q=items#list');
+        expect(root.textContent).not.to.contain('Write a rule');
+        expect(root.textContent).not.to.contain('Describe a change');
+        const action = root.querySelector<HTMLElement>(
+          'header [variant=primary]'
+        );
+        expect(action?.textContent?.trim()).to.equal('Propose rule');
+        action!.click();
+        const address = await destination();
+        expect(Object.fromEntries(address.searchParams)).to.include({
+          editor: 'advanced',
+          step: 'scope',
+          back: '/console/rules?q=items#list',
+        });
+        const page = await enter(address);
+        const choices =
+          page.shadowRoot!.querySelectorAll<HTMLButtonElement>(
+            '.options button'
+          );
+        expect(choices[0].disabled).to.equal(!access.includes('view_tools'));
+        expect(choices[1].disabled || choices[2].disabled).to.be.false;
+        expect(page.shadowRoot!.textContent).to.contain('proposal');
+        expect(writes).to.be.empty;
+      }
+    );
+  }
+
+  it('opens the current policy directly and returns focus without leaving Rules', async () => {
+    grants([...permissions, 'manage_tools', 'manage_policies']);
+    const root = await rules('/console/rules?q=items#list');
+    const trigger = root.querySelector<HTMLElement>('header #generate-policy')!;
+    expect(trigger?.textContent?.trim()).to.equal('Describe a change');
+    expect(trigger.closest('sl-dropdown')).to.be.null;
+    expect(
+      root.querySelector('header [variant=primary]')?.textContent
+    ).to.equal('Write a rule');
+    const advanced = root.querySelector(
+      'sl-menu-item[value="/console/rules/edit?editor=advanced"]'
+    );
+    expect(advanced?.textContent?.trim()).to.equal(
+      'Advanced conditions and past calls'
+    );
+    expect(reads).not.to.include('/policies/export?format=yaml');
+    for (const revision of ['first', 'second']) {
+      const yaml = 'version: "1.0"\nmetadata:\n  name: ' + revision;
+      replies['/policies/export'] = new Response(yaml);
+      trigger.focus();
+      await sendKeys({ press: 'Enter' });
+      const dialog = root.querySelector('policy-generate-dialog')!;
+      await waitUntil(
+        () => dialog.shadowRoot!.activeElement?.localName === 'sl-textarea'
+      );
+      expect(dialog.currentYaml).to.equal(yaml);
+      expect(dialog.workflows).to.eql([flow]);
+      expect(dialog.scopeTool).to.equal('');
+      await sendKeys({ press: 'Escape' });
+      await waitUntil(() => !dialog.open && root.activeElement === trigger);
+    }
+    expect(location.search + location.hash).to.equal('?q=items#list');
+    expect(go.called).to.be.false;
+    expect(writes).to.be.empty;
+  });
+
+  it('opens a policy-only draft without tool or workflow reads and retires it on revocation', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => !!root.querySelector('policy-generate-dialog')?.open);
+    expect(reads).not.to.include('/approval-workflows');
+    expect(reads.some((path) => path.startsWith('/tools'))).to.be.false;
+    currentConsoleSession()!.cache.dispose();
+    await waitUntil(() => !root.querySelector('policy-generate-dialog'));
+    expect(root.querySelector('#generate-policy')).to.be.null;
+    expect(writes).to.be.empty;
+  });
+
+  it('refuses a stale policy grant before reading the export', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    replies['/auth/users/me'] = {
+      id: 'reader',
+      account_id: 'account',
+      permissions: ['view_policies'],
+    };
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('#generate-policy')).to.be.null;
+    expect(reads).not.to.include('/policies/export?format=yaml');
+    expect(writes).to.be.empty;
+  });
+
+  it('withdraws the policy entry when the export is refused', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    replies['/policies/export'] = new Response('', { status: 403 });
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(root.querySelector('#generate-policy, policy-generate-dialog')).to.be
+      .null;
+    expect(writes).to.be.empty;
+  });
+
+  it('ignores a late export after the permission revision changes', async () => {
+    grants(manager);
+    const root = await rules('/console/rules');
+    let finish!: (response: Response) => void;
+    replies['/policies/export'] = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    root.querySelector<HTMLElement>('#generate-policy')!.click();
+    await waitUntil(() => reads.includes('/policies/export?format=yaml'));
+    currentConsoleSession()!.cache.dispose();
+    finish(new Response('version: "1.0"'));
+    await new Promise(requestAnimationFrame);
+    expect(root.querySelector('policy-generate-dialog')).to.be.null;
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps native creation and editing for an authorized writer', async () => {
+    grants([...permissions, 'manage_tools', 'manage_policies']);
+    const root = await rules(coverage + '&server=store');
+    for (const selector of [
+      '.coverage-header sl-menu-item',
+      '.access-rule-card sl-menu-item',
+    ]) {
+      root.querySelector<HTMLElement>(selector)!.click();
+      const { searchParams } = await destination();
+      expect(searchParams.has('editor')).to.be.false;
+      expect(searchParams.has('intent')).to.be.false;
+    }
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps readers read-only when proposals are unavailable', async () => {
+    replies['/features'] = { features: { rbac: false } };
+    const root = await rules('/console/rules');
+    expect(root.textContent).not.to.contain('Propose rule');
+    expect(root.textContent).not.to.contain('Write a rule');
+    expect(writes).to.be.empty;
+  });
+
+  it('refuses a proposal link if fresh permissions now allow direct edits', async () => {
+    grants(['view_policies']);
+    const root = await rules(coverage);
+    root.querySelector<HTMLElement>('.access-rule-card sl-button')!.click();
+    const address = await destination();
+    expect(address.searchParams.get('model')).to.equal('output');
+    grants(manager);
+    const page = await enter(address);
+    expect(!!page.shadowRoot!.querySelector('fieldset,write-rule')).to.be.false;
+    expect(page.shadowRoot!.textContent).not.to.include('Save rule');
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps a denied tool out of the editor and never redirects to a different target', async () => {
+    const root = await rules(coverage + '&server=store');
+    root.querySelector<HTMLElement>('.access-rule-card sl-button')!.click();
+    replies['/mcp-servers'] = new Response('', { status: 403 });
+    const page = await enter(await destination());
+    expect(page.shadowRoot!.textContent).to.contain('unavailable or read-only');
+    expect(!!page.shadowRoot!.querySelector('fieldset,write-rule')).to.be.false;
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps the manager queue independent and opens model creation without approval reads', async () => {
+    grants(manager);
+    const root = await rules('/console/rules?proposal=pending');
+    expect(root.querySelector('policy-proposals')).to.exist;
+    expect(reads).to.include('/policies/proposals?proposal=pending');
+    expect(
+      reads.some(
+        (path) =>
+          path.includes('/tools') || path.includes('/approval-workflows')
+      )
+    ).to.be.false;
+    (root.host.getRootNode() as ShadowRoot).host.remove();
+    const header = await rules(coverage);
+    header.querySelector<HTMLElement>('.coverage-header sl-menu-item')!.click();
+    const page = await enter(await destination());
+    expect(page.shadowRoot!.textContent).to.contain('Model requests');
+    expect(page.shadowRoot!.querySelector('write-rule')).to.be.null;
+    expect(reads).not.to.include('/approval-workflows');
+    expect(writes).to.be.empty;
+  });
+
+  for (const failed of [false, true]) {
+    it(
+      'keeps a non-approval model rule editable with workflow access ' +
+        (failed ? 'refused' : 'absent'),
+      async () => {
+        grants(failed ? [...manager, 'view_approvals'] : manager);
+        replies['/approval-workflows'] = new Response('', { status: 403 });
+        const root = await rules(coverage);
+        expect(root.querySelector('.access-rule-card')).to.exist;
+        root
+          .querySelector<HTMLElement>('.access-rule-card sl-menu-item')!
+          .click();
+        const page = await enter(await destination());
+        expect(page.shadowRoot!.querySelector('fieldset')).to.exist;
+        expect(page.shadowRoot!.textContent).not.to.contain('Propose change');
+        expect(reads.includes('/approval-workflows')).to.equal(failed);
+        expect(writes).to.be.empty;
+      }
+    );
+  }
+
+  it('rejects a stale model that acquired a workflow after opening', async () => {
+    grants(manager);
+    const page = await enter(
+      new URL('/console/rules/edit?model=output&step=check', location.origin)
+    );
+    const root = page.shadowRoot!;
+    replies['/policies/model-io-rules'] = {
+      rules: [
+        {
+          ...model,
+          approval_workflow: flow.name,
+          conditions: [{ action: 'require_approval', expression: 'true' }],
+        },
+      ],
+    };
+    root.querySelector<HTMLElement>('footer .primary')!.click();
+    await waitUntil(() => root.textContent!.includes('model rule changed'));
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps a required workflow read failure from enabling a direct edit', async () => {
+    grants([...manager, 'view_approvals']);
+    replies['/approval-workflows'] = new Response('', { status: 503 });
+    replies['/policies/model-io-rules'] = {
+      rules: [
+        {
+          ...model,
+          approval_workflow: flow.name,
+          conditions: [{ action: 'require_approval', expression: 'true' }],
+        },
+      ],
+    };
+    const page = await enter(
+      new URL('/console/rules/edit?model=output&step=check', location.origin)
+    );
+    expect(page.shadowRoot!.textContent).to.contain('verify the workflow');
+    expect(!!page.shadowRoot!.querySelector('fieldset,button')).to.be.false;
+    expect(writes).to.be.empty;
+  });
+
+  it('keeps a saved workflow when editing an unrelated field', async () => {
+    grants([...manager, 'view_approvals']);
+    replies['/policies/model-io-rules'] = {
+      rules: [{ ...model, approval_workflow: flow.name }],
+    };
+    const page = await enter(
+      new URL('/console/rules/edit?model=output&step=check', location.origin)
+    );
+    expect(page['modelRule'].approval_workflow).to.equal(flow.name);
+    expect(writes).to.be.empty;
+  });
+
+  it('cannot drop an unresolved workflow needed by a later model condition', async () => {
+    grants(['view_policies']);
+    replies['/policies/model-io-rules'] = {
+      rules: [
+        {
+          ...model,
+          approval_workflow: 'Operations',
+          conditions: [
+            ...model.conditions,
+            { action: 'require_approval', expression: 'false' },
+          ],
+        },
+      ],
+    };
+    const page = await enter(
+      new URL('/console/rules/edit?model=output&step=check', location.origin)
+    );
+    const root = page.shadowRoot!;
+    root.querySelector<HTMLElement>('footer .primary')!.click();
+    await waitUntil(() => go.called || !!writes.length);
+    expect(go.called).to.be.true;
+    expect(writes).to.be.empty;
+    expect(root.textContent).to.contain('workflow');
+  });
+});

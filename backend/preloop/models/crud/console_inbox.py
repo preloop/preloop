@@ -1,0 +1,1796 @@
+"""One routed queue for the console Inbox and the Needs you rows on Home.
+
+Every source is authorized and routed before it is sorted, counted or paged,
+so the Inbox, Home and the navigation badge read the same items and the same
+numbers. Approvals and questions page in SQL with a keyset; the grouped
+sources (discoveries, failures, limits) are bounded and merged in memory.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Iterable, Sequence
+from uuid import UUID
+
+from sqlalchemy import Text, and_, case, cast, func, literal, or_, select, tuple_
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Query, Session
+
+from preloop.models import models
+from preloop.models.crud import budget_notice, owner_consent, price_gap
+from preloop.models.crud.approval_request import crud_approval_request
+from preloop.models.crud.attention_dismissal import crud_attention_dismissal
+from preloop.models.crud.budget import (
+    budget_crossing,
+    get_period_end,
+    get_period_start,
+)
+from preloop.models.crud.console_inbox_notices import (
+    InboxCoverage,
+    agent_entries,
+    bounded,
+    notice_entries,
+)
+from preloop.models.crud.discovered_extension import crud_discovered_extension
+from preloop.models.models.budget import BudgetPeriod
+from preloop.models.schemas.approval_request import approval_question_context
+
+WAITING = "waiting"
+DECIDED = "decided"
+KINDS = (
+    "approvals",
+    "questions",
+    "access",
+    "discoveries",
+    "failures",
+    "limits",
+    "assignments",
+)
+# Urgency first: a held call blocks an agent now, a hard stop blocks spend.
+PRIORITY = {
+    "approvals": 0,
+    "questions": 0,
+    "limits_hard": 1,
+    "access": 2,
+    "discoveries": 3,
+    "failures": 4,
+    "limits": 5,
+    "assignments": 6,
+    "mine": 9,
+}
+FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
+# Grouped sources are one aggregate row per decision identity, flow and
+# cause, or budget, so counts stay exact well past large accounts; the bound
+# only guards a runaway account.
+GROUP_LIMIT = 5000
+FAILURE_WINDOW = timedelta(days=7)
+DECIDED_STATES = ("approved", "declined", "expired", "cancelled")
+URGENCY_PRIORITY = {"now": 0, "today": 0, "whenever": 1}
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+@dataclass
+class InboxEntry:
+    """One routed row with its stable sort key and caller projection."""
+
+    id: str
+    kind: str
+    priority: int
+    deadline: datetime | None
+    requested: datetime
+    revision: str
+    eligible: bool
+    title: str
+    detail: str
+    evidence: dict[str, Any] = field(default_factory=dict)
+    case_id: str | None = None
+    fingerprint: str | None = None
+    decided_at: datetime | None = None
+    state: str = WAITING
+    # A snooze hides later fingerprints of the same item until it ends.
+    snooze_any: bool = False
+
+    def key(self, state: str) -> tuple[Any, ...]:
+        """Return the stable order key for the tab this row belongs to."""
+        if state == DECIDED:
+            stamp = self.decided_at or self.requested
+            return (-_epoch(stamp), self.id)
+        return (
+            self.priority,
+            _epoch(self.deadline or FAR_FUTURE),
+            _epoch(self.requested),
+            self.id,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize for the API without credential material."""
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "priority": self.priority,
+            "deadline": _iso(self.deadline),
+            "requested_at": _iso(self.requested),
+            "decided_at": _iso(self.decided_at),
+            "revision": self.revision,
+            "eligible": self.eligible,
+            "title": self.title,
+            "detail": self.detail,
+            "evidence": self.evidence,
+            "case_id": self.case_id,
+            "fingerprint": self.fingerprint,
+            "state": self.state,
+        }
+
+
+@dataclass(frozen=True)
+class InboxAccess:
+    """The caller's rights per source, resolved once by the endpoint."""
+
+    view_approvals: bool = False
+    decide_approvals: bool = False
+    manage_agents: bool = False
+    view_agents: bool = False
+    manage_own_agents: bool = False
+    view_sessions: bool = False
+    view_flows: bool = False
+    view_projects: bool = False
+    view_cost: bool = False
+    manage_budgets: bool = False
+    view_policies: bool = False
+    private_approvals: bool = True
+    view_owner_consent: bool = False
+    decide_owner_consent: bool = False
+    view_mcp_findings: bool = False
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _naive(value: datetime) -> datetime:
+    """Approval timestamps are stored as naive UTC."""
+    aware = _aware(value)
+    assert aware is not None
+    return aware.astimezone(UTC).replace(tzinfo=None)
+
+
+def _epoch(value: datetime | None) -> int:
+    """Whole microseconds since the epoch, exact in both directions."""
+    aware = _aware(value)
+    return (aware - EPOCH) // timedelta(microseconds=1) if aware else 0
+
+
+def _from_epoch(value: int) -> datetime:
+    return EPOCH + timedelta(microseconds=int(value))
+
+
+def _iso(value: datetime | None) -> str | None:
+    aware = _aware(value)
+    return aware.isoformat() if aware else None
+
+
+def encode_cursor(key: Sequence[Any]) -> str:
+    """Encode an order key as an opaque URL-safe cursor."""
+    raw = json.dumps(list(key), separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str | None, state: str) -> tuple[Any, ...] | None:
+    """Decode a cursor, rejecting any shape that is not this tab's key.
+
+    Raises:
+        ValueError: When the cursor is malformed or belongs to another tab.
+    """
+    if not cursor:
+        return None
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        values = json.loads(base64.urlsafe_b64decode(padded.encode()))
+    except (ValueError, TypeError) as error:
+        raise ValueError("Invalid cursor") from error
+    size = 2 if state == DECIDED else 4
+    if not isinstance(values, list) or len(values) != size:
+        raise ValueError("Invalid cursor")
+    if not isinstance(values[-1], str):
+        raise ValueError("Invalid cursor")
+    if not all(type(v) is int for v in values[:-1]):
+        raise ValueError("Invalid cursor")
+    return tuple(values)
+
+
+# --------------------------------------------------------------------------
+# Approvals and questions
+# --------------------------------------------------------------------------
+
+
+def _team_ids(db: Session, user: models.User) -> list[UUID]:
+    """The person's teams on this account only."""
+    return list(
+        db.scalars(
+            select(models.TeamMembership.team_id)
+            .join(models.Team, models.Team.id == models.TeamMembership.team_id)
+            .where(
+                models.TeamMembership.user_id == user.id,
+                models.Team.account_id == user.account_id,
+            )
+        )
+    )
+
+
+def _routed(db: Session, user: models.User) -> Any:
+    """The SQL twin of ``crud_chat.eligible_approver`` for a page of requests.
+
+    Escalation adds recipients to a named route only after it has fired.
+    Desktop denial is always available to deciders. Approval additionally
+    requires a valid binding to another member's view.
+    """
+    workflow = models.ApprovalWorkflow
+    request = models.ApprovalRequest
+    ids = ARRAY(PG_UUID(as_uuid=True))
+    people = cast([user.id], ids)
+    teams = cast(_team_ids(db, user), ids)
+    unnamed = and_(
+        func.coalesce(func.cardinality(workflow.approver_user_ids), 0) == 0,
+        func.coalesce(func.cardinality(workflow.approver_team_ids), 0) == 0,
+    )
+    note_owner = workflow.approval_config["note_caller_user_id"].as_string()
+    workflow_route = (
+        select(workflow.id)
+        .where(
+            workflow.account_id == user.account_id,
+            workflow.id == request.approval_workflow_id,
+            or_(
+                request.tool_name != "send_note",
+                note_owner.is_(None),
+                note_owner == str(user.id),
+            ),
+            or_(
+                unnamed,
+                workflow.approver_user_ids.contains(people),
+                workflow.approver_team_ids.overlap(teams),
+                and_(
+                    request.escalation_triggered_at.is_not(None),
+                    or_(
+                        workflow.escalation_user_ids.contains(people),
+                        workflow.escalation_team_ids.overlap(teams),
+                    ),
+                ),
+            ),
+        )
+        .exists()
+    )
+    return or_(workflow_route, request.tool_name == "desktop_control")
+
+
+def _approval_access(
+    db: Session, user: models.User, access: InboxAccess
+) -> tuple[Any, Any, Any]:
+    """Build the same visibility, decision and requester flags for page and count."""
+    row = models.ApprovalRequest
+    private, owner = owner_consent.approval_scope(user.id)
+    visible = case(
+        (
+            private,
+            and_(
+                owner,
+                literal(access.private_approvals),
+                literal(access.view_owner_consent or access.view_approvals),
+            ),
+        ),
+        else_=literal(access.view_approvals),
+    )
+    routed = case(
+        (
+            private,
+            and_(
+                owner, literal(access.decide_owner_consent or access.decide_approvals)
+            ),
+        ),
+        else_=_routed(db, user) if access.decide_approvals else literal(False),
+    )
+    keys = select(models.ApiKey.id).where(
+        models.ApiKey.user_id == user.id, models.ApiKey.account_id == user.account_id
+    )
+    own_key = and_(row.api_key_id.is_not(None), row.api_key_id.in_(keys))
+    key = vars(user).get("_auth_api_key")
+    digest = vars(user).get("_auth_session_digest")
+    same = (
+        row.requester_session_digest.is_not_distinct_from(digest)
+        if digest
+        else literal(False)
+    )
+    started = (vars(user).get("_auth_context") or {}).get("auth_time")
+    if key is not None:
+        same = row.api_key_id.is_not_distinct_from(key.id)
+        started = key.created_at.replace(tzinfo=UTC).timestamp()
+    legacy = and_(
+        row.api_key_id.is_(None),
+        row.requester_session_digest.is_not_distinct_from(row.UNKNOWN_LEGACY_REQUESTER),
+        row.requested_at >= datetime.fromtimestamp(started, UTC).replace(tzinfo=None)
+        if isinstance(started, (float, int))
+        else literal(True),
+    )
+    # A verified browser session is distinct from a personal API key.
+    # A requester without that separate sign-in can only follow the request.
+    eligible = and_(
+        routed,
+        ~same,
+        ~legacy,
+        or_(row.rule_context["agent_plan"].as_string().is_(None), ~own_key),
+        literal(True) if digest or key is not None else ~own_key,
+    )
+    return visible, eligible, or_(own_key, same)
+
+
+def _desktop_approvable(user: models.User) -> Any:
+    """Match the server-owned desktop view without casting untrusted JSON to UUID."""
+    row = models.ApprovalRequest
+    binding = row.rule_context["desktop_control"]
+    view = models.DesktopView
+    return or_(
+        row.tool_name != "desktop_control",
+        select(view.id)
+        .where(
+            view.account_id == user.account_id,
+            view.user_id != user.id,
+            cast(view.id, Text) == binding["view_id"].as_string(),
+            cast(view.user_id, Text) == binding["requester_id"].as_string(),
+        )
+        .exists(),
+    )
+
+
+def _voted(user: models.User) -> Any:
+    return models.ApprovalRequest.responses.contains([{"user_id": str(user.id)}])
+
+
+def _is_question() -> Any:
+    """Questions and handed items, as the approvals list classifies them."""
+    model = models.ApprovalRequest
+    return or_(model.item_kind.is_not(None), model.tool_name == "ask_user")
+
+
+def waiting_recipient(db: Session, user: models.User, access: InboxAccess) -> Any:
+    """Apply the same member, private delivery and requester rules to the preview."""
+    visible, routed, _ = _approval_access(db, user, access)
+    return and_(visible, routed, _desktop_approvable(user))
+
+
+def _decision_time(expired: Any) -> Any:
+    """Use one effective timestamp for the range, ordering and cursor."""
+    model = models.ApprovalRequest
+    return func.coalesce(
+        model.resolved_at,
+        case((expired, model.expires_at)),
+        model.requested_at,
+    )
+
+
+def _history_filter(
+    query: Query[models.ApprovalRequest],
+    status: str | None,
+    tool: str | None,
+    expired: Any,
+) -> Query[models.ApprovalRequest]:
+    """Filter only an already routed history, including incomplete quorum votes."""
+    model = models.ApprovalRequest
+    if tool:
+        query = query.filter(model.tool_name == tool)
+    if status:
+        effective = case((expired, "expired"), else_=cast(model.status, Text))
+        query = query.filter(effective == status)
+    return query
+
+
+def _approvals_query(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    *,
+    state: str,
+    kind: str | None,
+    search: str | None,
+    since: datetime | None,
+    now: datetime,
+    history_status: str | None = None,
+    tool: str | None = None,
+) -> tuple[Query[models.ApprovalRequest], Any, Any] | None:
+    """Return authorized rows with the requester and effective expiry predicates."""
+    if not (access.view_approvals or access.view_owner_consent) or not user.is_active:
+        return None
+    model = models.ApprovalRequest
+    status = "pending" if state == WAITING else None
+    cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=user.account_id)
+    visible, routed, requester = _approval_access(db, user, access)
+    expired = crud_approval_request._stale_pending(_naive(now), cutoff)
+    query = crud_approval_request._account_query(
+        db,
+        visibility=visible,
+        account_id=str(user.account_id),
+        status=status,
+        search=search,
+        now=None,
+        halt_cutoff=cutoff if status else None,
+    )
+    mine = and_(requester, ~routed)
+    if state == WAITING:
+        query = query.filter(
+            or_(model.expires_at.is_(None), model.expires_at > _naive(now)),
+            or_(routed, requester),
+            or_(model.responses.is_(None), ~_voted(user)),
+        )
+    else:
+        decided = or_(
+            model.status.in_(DECIDED_STATES),
+            expired,
+        )
+        query = query.filter(or_(and_(decided, or_(routed, requester)), _voted(user)))
+        if since is not None:
+            query = query.filter(_decision_time(expired) >= _naive(since))
+        query = _history_filter(query, history_status, tool, expired)
+    if kind == "approvals":
+        query = query.filter(~_is_question())
+    elif kind == "questions":
+        query = query.filter(_is_question())
+    return query, mine, expired
+
+
+def _approval_vote(vote: dict[str, Any]) -> bool | None:
+    """Read both current decision receipts and older boolean votes."""
+    if vote.get("decision") in ("approved", "declined"):
+        return bool(vote["decision"] == "approved")
+    value = vote.get("approved")
+    return value if isinstance(value, bool) else None
+
+
+def _approval_entry(
+    row: models.ApprovalRequest,
+    user: models.User,
+    *,
+    own: bool,
+    can_approve: bool,
+    expired: bool,
+    state: str,
+    now: datetime,
+) -> InboxEntry:
+    """Project one request with complete arguments for the decision view."""
+    votes = [v for v in (row.responses or []) if isinstance(v, dict)]
+    mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
+    from preloop.services.sensitive_data.reference import (
+        is_reference_record,
+        strip_sealed_original,
+    )
+
+    arguments, sealed = strip_sealed_original(row.tool_args or {})
+    asked = approval_question_context(row.tool_name, arguments)
+    question = bool(row.item_kind) or row.tool_name == "ask_user"
+    kind = "questions" if question else "approvals"
+    expires = _aware(row.expires_at)
+    status = "expired" if expired else row.status
+    agent = row.managed_agent_name or "An agent"
+    summary = row.summary or f"{agent} asks to run {row.tool_name}"
+    workflow: models.ApprovalWorkflow | None = row.approval_workflow
+    if workflow is not None and workflow.account_id != user.account_id:
+        workflow = None
+    rule_context = row.rule_context or {}
+    priority = PRIORITY["mine"] if own else PRIORITY[kind]
+    if row.urgency in URGENCY_PRIORITY and not own:
+        priority += URGENCY_PRIORITY[row.urgency]
+    revision = (
+        f"{row.status}:{len(votes)}:{_epoch(row.resolved_at or row.requested_at)}"
+    )
+    evidence: dict[str, Any] = {
+        "request_id": str(row.id),
+        "agent": agent,
+        "tool": row.tool_name,
+        "server": row.server_name,
+        "arguments": arguments,
+        "can_approve": can_approve,
+        "reasoning": row.agent_reasoning,
+        "rule": rule_context.get("rule_description")
+        or rule_context.get("description")
+        or rule_context.get("rule_name"),
+        "compared": rule_context.get("matched_conditions")
+        or rule_context.get("conditions"),
+        "workflow": workflow.name if workflow is not None else None,
+        "timeout_decision": row.timeout_decision,
+        "require_reason": bool(getattr(workflow, "require_reason", False)),
+        "approvals_required": getattr(workflow, "approvals_required", None),
+        "votes": [
+            {
+                "user_id": v.get("user_id"),
+                "username": v.get("username"),
+                "approved": _approval_vote(v),
+                "at": v.get("timestamp") or v.get("at") or v.get("responded_at"),
+            }
+            for v in votes
+        ],
+        "my_vote": None if mine is None else _approval_vote(mine),
+        "status": status,
+        "item_kind": row.item_kind,
+        "question": (asked["question"] or row.summary) if question else None,
+        "options": asked["question_options"],
+        "allow_free_text": asked["allow_free_text"],
+        "question_schema": asked["question_schema"],
+        "question_items": asked["question_items"],
+        "has_answer_form": asked["has_answer_form"],
+        "comment": row.approver_comment,
+        "decided_by_ai": row.decided_by_ai,
+        "runtime_session_id": str(row.runtime_session_id)
+        if row.runtime_session_id
+        else None,
+        "execution_id": row.execution_id,
+        "own": own,
+    }
+    inspection = rule_context.get("sql_inspection") or rule_context.get(
+        "code_inspection"
+    )
+    evidence["arguments_complete"] = isinstance(row.tool_args, dict) and not (
+        sealed
+        or is_reference_record(arguments)
+        or rule_context.get("reference_only")
+        or rule_context.get("tool_args_redacted")
+    )
+    if isinstance(inspection, dict) and arguments and evidence["arguments_complete"]:
+        evidence["inspection"] = inspection
+    eligible = (
+        state == WAITING
+        and not own
+        and mine is None
+        and row.status == "pending"
+        and not expired
+    )
+    return InboxEntry(
+        id=f"approval:{row.id}",
+        kind=kind,
+        priority=priority,
+        deadline=expires,
+        requested=_aware(row.requested_at) or now,
+        revision=revision,
+        eligible=eligible,
+        title=summary,
+        detail=evidence["rule"] or (workflow.name if workflow is not None else ""),
+        evidence=evidence,
+        case_id=str(row.id),
+        decided_at=_aware(row.resolved_at)
+        or (_aware(row.expires_at) if expired else None),
+        state=state,
+    )
+
+
+def _approval_rows(
+    query: Query[models.ApprovalRequest],
+    mine: Any,
+    expired: Any,
+    user: models.User,
+    *,
+    state: str,
+    after: tuple[Any, ...] | None,
+    limit: int,
+) -> list[tuple[models.ApprovalRequest, bool, bool, bool]]:
+    """Page by the same composite key used to merge all the Inbox sources."""
+    model = models.ApprovalRequest
+    identifier = func.concat("approval:", cast(model.id, Text))
+    order: tuple[Any, ...]
+    if state == DECIDED:
+        query = _approval_after(query, state, after, expired)
+        order = (
+            _decision_time(expired).desc(),
+            identifier,
+        )
+    else:
+        priority = case(
+            (mine, PRIORITY["mine"]),
+            (model.urgency == "whenever", URGENCY_PRIORITY["whenever"]),
+            else_=PRIORITY["approvals"],
+        )
+        order = (
+            priority,
+            func.coalesce(model.expires_at, _naive(FAR_FUTURE)),
+            model.requested_at,
+            identifier,
+        )
+        if after is not None:
+            query = query.filter(
+                tuple_(*order)
+                > tuple_(
+                    after[0],
+                    _naive(_from_epoch(after[1])),
+                    _naive(_from_epoch(after[2])),
+                    after[3],
+                )
+            )
+    rows = (
+        query.add_columns(
+            mine.label("mine"), _desktop_approvable(user), expired.label("expired")
+        )
+        .order_by(*order)
+        .limit(limit)
+        .all()
+    )
+    return [
+        (row, bool(own), bool(approve), bool(stale))
+        for row, own, approve, stale in rows
+    ]
+
+
+# --------------------------------------------------------------------------
+# Grouped sources
+# --------------------------------------------------------------------------
+
+
+def _discovery_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Undecided or changed extensions, one row per decision identity."""
+    if not access.manage_agents:
+        return []
+    from . import discovery_rule
+
+    if discovery_rule.get(db, user.account_id) is not None:
+        return []
+    items, cursor = crud_discovered_extension.list_for_account(
+        db,
+        account_id=user.account_id,
+        group="identity",
+        verdict="needs_decision",
+        limit=GROUP_LIMIT,
+    )
+    if cursor and coverage is not None:
+        coverage.partial = True
+    entries = []
+    for item in items:
+        identity = (
+            f"{item['agent_kind']}:{item['extension_kind']}:{item['extension_id']}"
+        )
+        hashes = item.get("content_hashes") or []
+        revision = ",".join(
+            sorted(str(h.get("content_hash")) for h in hashes if isinstance(h, dict))
+        ) or str(item.get("effective_state"))
+        name = (item.get("details") or {}).get("name") or item["extension_id"]
+        changed = item.get("effective_state") == "content_changed"
+        verb = "changed" if changed else "loaded a new"
+        noun = item["extension_kind"]
+        devices = int(item.get("device_count") or 0)
+        seen = _aware(item.get("last_seen_at")) or now
+        entries.append(
+            InboxEntry(
+                id=f"discovery:{identity}",
+                kind="discoveries",
+                priority=PRIORITY["discoveries"],
+                deadline=None,
+                requested=_aware(item.get("first_seen_at")) or seen,
+                revision=revision,
+                eligible=True,
+                title=(
+                    f"{_agent_label(item['agent_kind'])} {verb} {noun}"
+                    if not changed
+                    else f"{name} changed outside its pin"
+                ),
+                detail=" · ".join(
+                    part
+                    for part in (
+                        name,
+                        f"{devices} device{'s' if devices != 1 else ''}",
+                    )
+                    if part
+                ),
+                evidence={
+                    "agent_kind": item["agent_kind"],
+                    "extension_kind": item["extension_kind"],
+                    "extension_id": item["extension_id"],
+                    "name": name,
+                    "versions": item.get("versions") or [],
+                    "sources": item.get("source_kinds") or [],
+                    "devices": devices,
+                    "device_refs": item.get("device_refs") or [],
+                    "people": item.get("people_count") or 0,
+                    "approval_state": item.get("approval_state"),
+                    "effective_state": item.get("effective_state"),
+                    "pin_count": item.get("pin_count") or 0,
+                    "content_hashes": hashes,
+                    "capabilities": item.get("capabilities") or [],
+                    "last_seen_at": _iso(seen),
+                },
+            )
+        )
+    for decision in _pending_agent_kinds(db, user, coverage):
+        entries.append(decision)
+    return entries
+
+
+def _agent_label(kind: str) -> str:
+    return kind.replace("_", " ").replace("-", " ").title()
+
+
+def _pending_agent_kinds(
+    db: Session, user: models.User, coverage: InboxCoverage | None
+) -> list[InboxEntry]:
+    """Agent types reported on devices that nobody has decided on yet."""
+    from preloop.models.crud.agent_approval import crud_agent_approval
+
+    decided = {
+        row.agent_kind: row
+        for row in crud_agent_approval.list_for_account(db, account_id=user.account_id)
+    }
+    model = models.DiscoveredExtension
+    rows = db.execute(
+        select(
+            model.agent_kind,
+            func.count(func.distinct(model.workstation_fingerprint)),
+            func.min(model.first_seen_at),
+            func.max(model.last_seen_at),
+        )
+        .where(model.account_id == user.account_id, model.present.is_(True))
+        .group_by(model.agent_kind)
+        .limit(GROUP_LIMIT + 1)
+    ).all()
+    entries = []
+    for kind, devices, first, last in bounded(rows, GROUP_LIMIT, coverage):
+        row = decided.get(kind)
+        if row is not None and row.approval_state != "unknown":
+            continue
+        entries.append(
+            InboxEntry(
+                id=f"agent:{kind}",
+                kind="discoveries",
+                priority=PRIORITY["discoveries"],
+                deadline=None,
+                requested=_aware(first) or datetime.now(UTC),
+                revision=f"agent:{kind}:{_epoch(last)}",
+                eligible=True,
+                title=f"{_agent_label(kind)} is waiting for a decision",
+                detail=f"{devices} device{'s' if devices != 1 else ''}",
+                evidence={
+                    "agent_kind": kind,
+                    "extension_kind": "agent",
+                    "devices": int(devices),
+                    "last_seen_at": _iso(last),
+                    "approval_state": "unknown",
+                },
+            )
+        )
+    return entries
+
+
+def _failure_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Failed runs of the last week grouped by flow and cause."""
+    if not access.view_flows:
+        return []
+    from preloop.plugins import account_hooks
+    from preloop.services.flow_failure_category import FAILURE_STATUSES
+    from preloop.services.member_scope import own_work_user_id
+
+    run, flow = models.FlowExecution, models.Flow
+    since = (now - FAILURE_WINDOW).replace(tzinfo=None)
+    cause: Any = func.coalesce(run.failure_category, "unknown")
+    started: Any = run.start_time
+    owner = own_work_user_id(db, user)
+    allowed = [flow.account_id == user.account_id]
+    if owner is not None:
+        allowed.append(flow.created_by_user_id == owner)
+    if account_hooks.get_authorizer() is not None:
+        from preloop.models.crud import crud_flow
+
+        candidates = crud_flow.get_multi(
+            db, account_id=str(user.account_id), limit=None, lightweight=True
+        )
+        visible = account_hooks.filter_viewable(
+            db, user, account_hooks.VISIBLE_FLOW, candidates
+        )
+        allowed.append(flow.id.in_([item.id for item in visible]))
+    rows = db.execute(
+        select(
+            run.flow_id,
+            flow.name,
+            cause,
+            func.count(run.id),
+            func.max(run.start_time),
+            func.min(run.start_time),
+        )
+        .join(flow, flow.id == run.flow_id)
+        .where(
+            *allowed,
+            run.status.in_(FAILURE_STATUSES),
+            started >= since,
+        )
+        .group_by(run.flow_id, flow.name, cause)
+        .order_by(func.max(run.start_time).desc())
+        .limit(GROUP_LIMIT + 1)
+    ).all()
+    entries = []
+    for flow_id, name, category, count, newest, oldest in bounded(
+        rows, GROUP_LIMIT, coverage
+    ):
+        label = str(category).replace("_", " ")
+        entries.append(
+            InboxEntry(
+                id=f"failure:{flow_id}:{category}",
+                kind="failures",
+                priority=PRIORITY["failures"],
+                deadline=None,
+                requested=_aware(oldest) or now,
+                revision=f"{count}:{_epoch(newest)}",
+                eligible=True,
+                title=f"{name} failed {count} time{'s' if count != 1 else ''}",
+                detail=label.capitalize(),
+                evidence={
+                    "flow_id": str(flow_id),
+                    "flow": name,
+                    "cause": category,
+                    "count": int(count),
+                    "newest_at": _iso(newest),
+                },
+                # The newest failure changes the fingerprint: a new failure of
+                # the same cause restores a dismissed group.
+                fingerprint=f"{category}:{_epoch(newest)}",
+            )
+        )
+    return entries
+
+
+STEP_TITLES = {
+    "team": "Bring the team",
+    "agents": "Onboard agents",
+    "review": "First flow, code review",
+    "presets": "More flows from presets",
+    "controls": "Controls",
+    "reports": "Reports",
+}
+
+
+def _assignment_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Rollout steps someone handed to this person, one row per step.
+
+    Derived from the step's owner, so routing is idempotent: handing the
+    same step twice still yields exactly one row, and reassigning moves it.
+    """
+    from preloop.models.crud import console_plan
+
+    entries = []
+    for step in console_plan.assigned_to(db, user):
+        sender = db.get(models.User, step.assigned_by_id)
+        name = (sender.full_name or sender.username) if sender else "Someone"
+        entries.append(
+            InboxEntry(
+                id=f"assignment:{step.step_key}",
+                kind="assignments",
+                priority=PRIORITY["assignments"],
+                deadline=None,
+                requested=_aware(step.updated_at) or now,
+                revision=f"step:{step.step_key}:{step.revision}",
+                eligible=True,
+                title=f"{name} handed you {STEP_TITLES[step.step_key]}",
+                detail="Open the step in the rollout plan.",
+                evidence={
+                    "step": step.step_key,
+                    "sender": name,
+                    "href": f"/console/plan#{step.step_key}",
+                },
+            )
+        )
+    return entries
+
+
+def _limit_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Budgets past their soft warning or hard stop in the current period."""
+    if not access.view_cost:
+        return []
+    # Project actual threshold states in SQL. A refused attempt can be well
+    # below the warning in recorded spend and is visible only to its recipients.
+    notice = models.BudgetNotice
+    p = models.BudgetPolicy
+    mine = select(notice.policy_id).where(
+        notice.account_id == user.account_id,
+        notice.user_id == user.id,
+        or_(
+            notice.period_start.is_(None),
+            notice.period_start >= get_period_start(now, BudgetPeriod.yearly),
+        ),
+    )
+    query = budget_notice.policy_query(db, user.account_id, now)
+    state = query.column_descriptions[3]["expr"]
+    rows = list(
+        bounded(
+            query.filter(or_(state.in_(["Warning", "At limit"]), p.id.in_(mine)))
+            .order_by(p.id)
+            .limit(GROUP_LIMIT + 1)
+            .all(),
+            GROUP_LIMIT,
+            coverage,
+        )
+    )
+    notices = budget_notice.current(
+        db,
+        account_id=user.account_id,
+        policies=[r[0] for r in rows],
+        now=now,
+        user_id=user.id,
+    )
+    entries = []
+    for policy, scope, spent, status, _ in rows:
+        kind = BudgetPeriod(policy.period)
+        start = get_period_start(now, kind)
+        period = kind.value
+        personal = notices.get(policy.id, [])
+        actual = status in ("Warning", "At limit")
+        for receipt in personal:
+            if not receipt.kind.startswith("test:"):
+                continue
+            entries.append(
+                InboxEntry(
+                    id=f"limit-test:{receipt.id}",
+                    kind="limits",
+                    priority=PRIORITY["limits"],
+                    deadline=None,
+                    requested=_aware(receipt.created_at) or now,
+                    revision=str(receipt.id),
+                    eligible=True,
+                    title="Test budget warning",
+                    detail=f"{scope} · test only",
+                    evidence={
+                        "test": True,
+                        "scope": scope,
+                        "policy_id": str(policy.id),
+                        "spent_usd": spent,
+                        "period": period,
+                    },
+                    fingerprint=str(receipt.id),
+                )
+            )
+        crossings = [r for r in personal if r.kind in ("refusal", "warning")]
+        if not actual and not crossings:
+            continue
+        hard = status == "At limit"
+        crossing = next(
+            (r for r in crossings if r.kind == "refusal"), next(iter(crossings), None)
+        )
+        refused = bool(crossing and crossing.refused)
+        state_word = (
+            "refused a priced call"
+            if refused
+            else "reached its limit"
+            if hard
+            else "reached its warning"
+            if actual
+            else "has a projected warning"
+        )
+        event = budget_crossing(policy, spent, start)
+        if crossing and (not event or (refused and not hard)):
+            level = "hard" if crossing.kind == "refusal" else "soft"
+            revision = f"{level}:{start}:{crossing.threshold}"
+        elif event:
+            revision = event[0]
+        else:
+            continue
+        entries.append(
+            InboxEntry(
+                id=f"limit:{policy.id}",
+                kind="limits",
+                priority=PRIORITY["limits_hard" if hard or refused else "limits"],
+                deadline=None,
+                requested=(_aware(crossing.created_at) if crossing else _aware(start))
+                or now,
+                revision=revision,
+                eligible=True,
+                title=f"The {period.replace('_', ' ')} {scope} budget {state_word}",
+                detail=f"${spent:,.2f} est. this period",
+                evidence={
+                    "policy_id": str(policy.id),
+                    "scope": scope,
+                    "subject_type": policy.subject_type,
+                    "period": period,
+                    "spent_usd": spent,
+                    "soft_limit_usd": policy.soft_limit_usd,
+                    "hard_limit_usd": policy.hard_limit_usd,
+                    "stopped": hard,
+                    "refused": refused,
+                    "projected": crossing.projected if crossing else None,
+                    "reset": _iso(get_period_end(now, kind)),
+                    "can_edit": access.manage_budgets,
+                },
+                fingerprint=revision,
+            )
+        )
+    entries.extend(price_gap_entries(db, user, access, coverage=coverage))
+    return entries
+
+
+def price_gap_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    aliases: list[str] | None = None,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Aliases with unpriced past requests this person has not dismissed.
+
+    ``aliases`` reads only those exact aliases, wherever they rank among the
+    account's gaps (see :func:`_linked_price_gap`). Without them the read
+    stops at :data:`price_gap.GAP_LIMIT` aliases and marks ``coverage``
+    partial when more exist, so the Inbox never presents its count as
+    complete.
+
+    A missing rate survives a period change and cannot be snoozed. A
+    zero-priced request already has a rate and never enters this list. The
+    dismissal is the person's own (``price_gap_dismissal``), so the row has
+    no account-wide ``fingerprint``; its scoped digest travels in the
+    evidence instead and a new unpriced request or a changed cause shows the
+    row again.
+    """
+    if not access.view_cost:
+        return []
+    from preloop.services.price_gap_access import (
+        model_access,
+        price_overrides_available,
+    )
+
+    # Name a model only when this person could open it on Models.
+    seen = model_access(db, user)
+    read = price_gap.diagnosed_gaps(
+        db,
+        account_id=user.account_id,
+        readable=seen.readable,
+        editable=seen.editable,
+        aliases=aliases,
+        limit=price_gap.GAP_LIMIT + 1,
+    )
+    if aliases is None:
+        read = list(bounded(read, price_gap.GAP_LIMIT, coverage))
+    gaps = price_gap.visible_gaps(
+        db, account_id=user.account_id, user_id=user.id, gaps=read
+    )
+    overrides = any(gap.editable for gap in gaps) and price_overrides_available(
+        db, user
+    )
+    return [
+        InboxEntry(
+            id=gap.item_id,
+            kind="limits",
+            priority=PRIORITY["limits"],
+            deadline=None,
+            requested=gap.first_at,
+            revision=str(gap.requests),
+            eligible=True,
+            title=f"{gap.alias} needs a price",
+            detail="Review unpriced requests",
+            evidence={
+                "price_gap": True,
+                "model": gap.alias,
+                "requests": gap.requests,
+                "ai_model_id": gap.ai_model_id,
+                "first_at": _iso(gap.first_at),
+                "last_at": _iso(gap.last_at),
+                "can_edit": access.manage_budgets,
+                "cause": gap.cause,
+                "providers": gap.providers,
+                "model_name": gap.model_name,
+                "current_alias": gap.current_alias,
+                "can_edit_model": gap.editable and overrides,
+                # Past requests can carry a historical price only for the
+                # account's own model, named by id in every request, all
+                # sent through one named provider.
+                "past_price_target": gap.account_owned
+                and gap.attributed
+                and gap.provider is not None,
+                "gap_fingerprint": gap.fingerprint,
+            },
+        )
+        for gap in gaps
+    ]
+
+
+def _without_dismissed(
+    db: Session, user: models.User, entries: Iterable[InboxEntry], now: datetime
+) -> list[InboxEntry]:
+    """Drop advisory rows whose dismissal still matches their fingerprint."""
+    active = {
+        row.item_id: row
+        for row in crud_attention_dismissal.get_active_for_account(
+            db, account_id=user.account_id, now=now
+        )
+    }
+    return [entry for entry in entries if not _hidden(entry, active.get(entry.id))]
+
+
+def _hidden(entry: InboxEntry, row: Any) -> bool:
+    """Whether an active dismissal still hides this advisory row."""
+    if row is None or entry.fingerprint is None:
+        return False
+    if row.fingerprint == entry.fingerprint:
+        return True
+    return bool(entry.snooze_any and row.reason == "snoozed" and row.snooze_until)
+
+
+def _matches(entry: InboxEntry, search: str | None) -> bool:
+    if not search or not search.strip():
+        return True
+    needle = search.strip().lower()
+    return (
+        needle == entry.id.lower() or needle in f"{entry.title} {entry.detail}".lower()
+    )
+
+
+def _governor_entries(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    """Route one overdue live hold per visible flow, never a draft check."""
+    from preloop.models.crud.flow_governor_policy import (
+        crud_flow_governor_policy,
+        hold_details,
+        hold_fingerprint,
+        participants,
+    )
+
+    if not access.view_flows:
+        return []
+    policy = crud_flow_governor_policy.get_for_account(db, account_id=user.account_id)
+    if not policy or not policy.enabled or not policy.escalate_after_hours:
+        return []
+    entries = []
+    rows = participants(db, user, held=True, limit=GROUP_LIMIT + 1)
+    for row in bounded(rows, GROUP_LIMIT, coverage):
+        hold = hold_details(row, policy.escalate_after_hours, now)
+        if not hold["inbox_id"]:
+            continue
+        rule = hold["governor"].get("held_by") or "a condition"
+        entries.append(
+            InboxEntry(
+                id=hold["inbox_id"],
+                fingerprint=hold_fingerprint(row),
+                kind="limits",
+                priority=PRIORITY["limits"],
+                deadline=None,
+                requested=hold["held_since"],
+                revision=f"{row.execution_id}:{policy.revision}",
+                eligible=True,
+                title=f"{row.name} is waiting",
+                detail=f"The flow governor matched {rule}. The hold reached the Inbox delay of {policy.escalate_after_hours} hours.",
+                evidence={
+                    "source": "governor",
+                    "flow_id": str(row.id),
+                    "execution_id": str(row.execution_id),
+                    "held_since": hold["held_since"].isoformat(),
+                    "policy_revision": policy.revision,
+                },
+            )
+        )
+    return entries
+
+
+def _report_entries(
+    db: Session, user: models.User, access: InboxAccess, now: datetime
+) -> list[InboxEntry]:
+    """Route this week's actual deliveries to their named recipient only."""
+    if not access.view_flows or not access.view_projects:
+        return []
+    from preloop.services.delivery_schedule import can_receive, project_scope
+
+    receipt, schedule = models.DeliveryReceipt, models.DeliverySchedule
+    rows = db.execute(
+        select(receipt, schedule)
+        .join(schedule)
+        .where(
+            schedule.account_id == user.account_id,
+            receipt.recipient_id == user.id,
+            receipt.status == "delivered",
+            receipt.execution_id.isnot(None),
+            receipt.due_at >= now - timedelta(days=7),
+        )
+    )
+    visible: dict[str, bool] = {}
+
+    def permitted(name: str) -> bool:
+        """A delivered report does not grant lasting access to the project."""
+        if name not in visible:
+            project = project_scope(db, user.account_id, name)
+            visible[name] = bool(project and can_receive(db, user, project))
+        return visible[name]
+
+    return [
+        InboxEntry(
+            id=f"report:{r.id}",
+            kind="assignments",
+            priority=6,
+            deadline=None,
+            requested=r.due_at,
+            revision=str(r.id),
+            eligible=False,
+            title="Weekly delivery report",
+            detail=s.settings["project"],
+            evidence={"report_id": str(r.execution_id)},
+        )
+        for r, s in rows
+        if permitted(s.settings["project"])
+    ]
+
+
+def _grouped(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    *,
+    kind: str | None,
+    search: str | None,
+    now: datetime,
+    coverage: InboxCoverage | None = None,
+) -> list[InboxEntry]:
+    sources = {
+        "discoveries": _discovery_entries,
+        "failures": _failure_entries,
+        "limits": _limit_entries,
+        "assignments": _assignment_entries,
+    }
+    entries: list[InboxEntry] = []
+    for name, read in sources.items():
+        if kind is None or kind == name:
+            entries.extend(read(db, user, access, now, coverage))
+    if kind in (None, "failures"):
+        entries.extend(agent_entries(db, user, access, now, coverage))
+    if kind in (None, "assignments"):
+        from preloop.services.contribution_status import inbox_entries
+
+        entries.extend(_report_entries(db, user, access, now))
+        entries.extend(inbox_entries(db, user, access, coverage))
+    if kind in (None, "limits"):
+        entries.extend(_governor_entries(db, user, access, now, coverage))
+    if kind in (None, "failures", "limits"):
+        entries.extend(
+            entry
+            for entry in notice_entries(db, user, access, now, coverage)
+            if kind is None or entry.kind == kind
+        )
+    if kind in (None, "limits"):
+        entries.extend(_linked_price_gap(db, user, access, search, entries))
+    entries = _without_dismissed(db, user, entries, now)
+    return [entry for entry in entries if _matches(entry, search)]
+
+
+def _linked_price_gap(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    search: str | None,
+    entries: list[InboxEntry],
+) -> list[InboxEntry]:
+    """The one price notice a search names by its exact item id.
+
+    The Inbox lists the account's top price gaps only. A link to one gap
+    ranked beyond that bound searches for its item id; this reads that one
+    alias so the link reaches its notice instead of an empty Inbox. The same
+    access and personal dismissal rules apply as for every price notice.
+    """
+    needle = (search or "").strip()
+    if not needle.startswith("price:") or len(needle) <= len("price:"):
+        return []
+    if any(entry.id == needle for entry in entries):
+        return []
+    return price_gap_entries(db, user, access, aliases=[needle[len("price:") :]])
+
+
+# --------------------------------------------------------------------------
+# Public reads
+# --------------------------------------------------------------------------
+
+
+def can_read_access_requests(
+    db: Session, user: models.User, access: InboxAccess, state: str
+) -> bool:
+    """Use the same personal and routed request scopes for Inbox and pins."""
+    from preloop.models.crud import tool_sets
+    from preloop.services.member_scope import can_view_others_work
+
+    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+        return False
+    return state == DECIDED or (
+        state == WAITING
+        and access.view_approvals
+        and access.private_approvals
+        and tool_sets.can_manage(db, user)
+        and can_view_others_work(db, user)
+    )
+
+
+def _access_query(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    state: str,
+    search: str | None,
+    since: datetime | None,
+) -> Any:
+    """Read the current outbox event under today's reviewer authority."""
+    from preloop.services import builtin_conversation as agent
+
+    if not can_read_access_requests(db, user, access, state):
+        return None
+    r, n, u = models.AccessRequest, models.AccessNotice, models.User
+    person = models.Person
+    display = case(
+        (person.identity_status == "quarantined", "Member"),
+        else_=func.coalesce(
+            func.nullif(person.full_name, ""), person.username, "Member"
+        ),
+    )
+    query = (
+        db.query(r, display)
+        .join(n, and_(n.request_id == r.id, n.revision == r.revision))
+        .join(u, and_(u.id == r.requester_id, u.account_id == r.account_id))
+        .join(person, person.id == u.person_id)
+        .filter(r.account_id == user.account_id)
+    )
+    if (
+        not agent.instance_enabled()
+        or not agent.personal(user)
+        or not agent.new_console(db, user)
+    ):
+        query = query.filter(r.agent_access.is_(False))
+    if state == WAITING:
+        query = query.filter(
+            r.state.in_(("pending", "proposed")),
+            r.requester_id != user.id,
+            u.is_active.is_(True),
+        )
+    else:
+        query = query.filter(
+            r.requester_id == user.id, r.state.not_in(("pending", "proposed"))
+        )
+        if since:
+            query = query.filter(r.updated_at >= _naive(since))
+    if search:
+        query = query.filter(
+            or_(
+                r.tool_name.icontains(search, autoescape=True),
+                display.icontains(search, autoescape=True),
+            )
+        )
+    return query
+
+
+def _access_rows(
+    query: Any, state: str, after: tuple[Any, ...] | None, limit: int
+) -> list[InboxEntry]:
+    """Use the same keyset as the merged queue, including tied timestamps."""
+    r = models.AccessRequest
+    key = func.concat("access:", cast(r.id, Text))
+    waiting = state == WAITING
+    if waiting:
+        if after:
+            query = query.filter(
+                tuple_(
+                    literal(PRIORITY["access"]),
+                    literal(_naive(FAR_FUTURE)),
+                    r.created_at,
+                    key,
+                )
+                > tuple_(
+                    after[0],
+                    _naive(_from_epoch(after[1])),
+                    _naive(_from_epoch(after[2])),
+                    after[3],
+                )
+            )
+        query = query.order_by(r.created_at, key)
+    else:
+        if after:
+            boundary = _naive(_from_epoch(-int(after[0])))
+            query = query.filter(
+                or_(
+                    r.updated_at < boundary,
+                    and_(r.updated_at == boundary, key > after[1]),
+                )
+            )
+        query = query.order_by(r.updated_at.desc(), key)
+    entries = []
+    for row, name in query.limit(limit):
+        proposal = row.state in ("proposed", "proposal_reviewed", "proposal_withdrawn")
+        result = {
+            "proposal_reviewed": "Rule proposal reviewed",
+            "proposal_withdrawn": "Rule proposal withdrawn",
+            "granted": "Access given",
+            "declined": "Request declined",
+            "withdrawn": "Request withdrawn",
+            "sign_in_required": "Sign-in still needed",
+        }.get(row.state, "Waiting for review")
+        entries.append(
+            InboxEntry(
+                id=f"access:{row.id}",
+                kind="access",
+                priority=PRIORITY["access"],
+                deadline=None,
+                requested=row.created_at,
+                revision=str(row.revision),
+                eligible=waiting,
+                state=state,
+                decided_at=None if waiting else row.updated_at,
+                title=(
+                    f"{name} proposes a rule for {row.tool_name}"
+                    if proposal
+                    else f"{name} asks for {row.tool_name}"
+                )
+                if waiting
+                else result,
+                detail=(
+                    "Review future calls. The original decision stays unchanged."
+                    if proposal
+                    else "Review access to the Preloop agent."
+                    if row.agent_access
+                    else "Review the original refusal."
+                )
+                if waiting
+                else "Open your request for details.",
+                evidence=dict(
+                    request_id=str(row.id),
+                    person=name if waiting else "You",
+                    requested=row.tool_name if waiting else None,
+                    reason=row.reason if waiting else None,
+                    agent_access=row.agent_access,
+                    refused_case_id=None if row.agent_access else str(row.case_id),
+                    **({"proposal": True} if proposal else {}),
+                    state=row.state,
+                ),
+            )
+        )
+    return entries
+
+
+def read_page(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    *,
+    state: str = WAITING,
+    kind: str | None = None,
+    search: str | None = None,
+    since: datetime | None = None,
+    status: str | None = None,
+    tool: str | None = None,
+    cursor_scope: str = "",
+    period: str = "",
+    cursor: str | None = None,
+    limit: int = 50,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Return one page of the routed queue in tab order and the next cursor.
+
+    Args:
+        db: Active session.
+        user: The caller; every source is filtered to their routing.
+        access: The caller's rights per source.
+        state: ``waiting`` or ``decided``.
+        kind: Optional kind filter from ``KINDS``.
+        search: Optional plain-text search.
+        since: Lower bound for decided rows.
+        status: Effective approval status on Decided.
+        tool: Exact tool name on Decided.
+        cursor_scope: Membership and operator identity.
+        period: Relative range, independent of the current clock.
+        cursor: Opaque cursor from a previous page.
+        limit: Page size.
+        now: Clock for tests.
+
+    Returns:
+        Serialized rows and the cursor of the next page, or ``None``.
+
+    Raises:
+        ValueError: On an unknown state or kind or a malformed cursor.
+    """
+    if state not in (WAITING, DECIDED):
+        raise ValueError("Unknown state")
+    if kind is not None and kind not in KINDS:
+        raise ValueError("Unknown kind")
+    moment = now or datetime.now(UTC)
+    binding = hashlib.sha256(
+        json.dumps(
+            [
+                str(user.account_id),
+                str(user.id),
+                cursor_scope,
+                vars(access),
+                state,
+                kind,
+                search,
+                period,
+                status,
+                tool,
+            ],
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()[:24]
+    if cursor:
+        prefix, _, cursor = cursor.partition(".")
+        if prefix != binding or not cursor:
+            raise ValueError("Invalid cursor")
+    after = decode_cursor(cursor, state)
+    history_filter = state == DECIDED and bool(status or tool)
+    candidates: list[InboxEntry] = []
+    if kind in (None, "approvals", "questions"):
+        query = _approvals_query(
+            db,
+            user,
+            access,
+            state=state,
+            kind=kind,
+            search=search,
+            since=since,
+            now=moment,
+            history_status=status,
+            tool=tool,
+        )
+        if query is not None:
+            for row, own, can_approve, expired in _approval_rows(
+                *query, user, state=state, after=after, limit=limit + 1
+            ):
+                candidates.append(
+                    _approval_entry(
+                        row,
+                        user,
+                        own=own,
+                        can_approve=can_approve,
+                        expired=expired,
+                        state=state,
+                        now=moment,
+                    )
+                )
+    if not history_filter and kind in (None, "access"):
+        access_query = _access_query(db, user, access, state, search, since)
+        if access_query is not None:
+            candidates.extend(_access_rows(access_query, state, after, limit + 1))
+    if state == WAITING and kind not in ("approvals", "questions"):
+        candidates.extend(
+            _grouped(db, user, access, kind=kind, search=search, now=moment)
+        )
+    if not history_filter and kind in (None, "discoveries"):
+        from . import discovery_review
+
+        candidates.extend(
+            discovery_review.inbox(
+                db,
+                user,
+                access,
+                state=state,
+                search=search,
+                since=since,
+                after=after,
+                limit=limit + 1,
+            )
+        )
+    candidates.sort(key=lambda entry: entry.key(state))
+    if after is not None:
+        candidates = [e for e in candidates if tuple(e.key(state)) > tuple(after)]
+    page = candidates[:limit]
+    more = len(candidates) > limit
+    next_cursor = (
+        binding + "." + encode_cursor(page[-1].key(state)) if more and page else None
+    )
+    return [entry.to_dict() for entry in page], next_cursor
+
+
+def _approval_after(
+    query: Query[models.ApprovalRequest],
+    state: str,
+    after: tuple[Any, ...] | None,
+    expired: Any,
+) -> Query[models.ApprovalRequest]:
+    """Apply the decided tab's reverse chronological keyset."""
+    if after is None or state != DECIDED:
+        return query
+    model = models.ApprovalRequest
+    stamp = _decision_time(expired)
+    boundary = _naive(_from_epoch(-int(after[0])))
+    request_id = str(after[1])
+    return query.filter(
+        or_(
+            stamp < boundary,
+            and_(
+                stamp == boundary,
+                func.concat("approval:", cast(model.id, Text)) > request_id,
+            ),
+        )
+    )
+
+
+def read_counts(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    *,
+    search: str | None = None,
+    since: datetime | None = None,
+    kind: str | None = None,
+    status: str | None = None,
+    tool: str | None = None,
+    history: bool = False,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Count routed items independently of paging.
+
+    ``waiting`` counts only items this person can act on: their own requests
+    waiting on others are listed but never counted.
+    """
+    moment = now or datetime.now(UTC)
+    by_kind: dict[str, int] = {kind: 0 for kind in KINDS}
+    waiting_query = _approvals_query(
+        db,
+        user,
+        access,
+        state=WAITING,
+        kind=None,
+        search=search,
+        since=None,
+        now=moment,
+    )
+    decided = 0
+    mine = 0
+    next_expiry = None
+    preview_count = 0
+    tools: list[str] = []
+    mine_by_kind: dict[str, int] = {}
+    if waiting_query is not None:
+        model = models.ApprovalRequest
+        approvals, mine_flag, _ = waiting_query
+        rows = (
+            approvals.with_entities(
+                _is_question().label("question"),
+                mine_flag.label("own"),
+                func.min(model.expires_at),
+                func.count(model.id).filter(_desktop_approvable(user)),
+                func.count(model.id),
+            )
+            .group_by("question", "own")
+            .all()
+        )
+        for is_question, own, expiry, preview, count in rows:
+            if own:
+                mine += int(count)
+                mine_by_kind["questions" if is_question else "approvals"] = int(count)
+            else:
+                # Refusal-only desktop controls stay in Inbox, outside quick approval.
+                preview_count += int(preview)
+                deadline = _aware(expiry)
+                if deadline and (next_expiry is None or deadline < next_expiry):
+                    next_expiry = deadline
+                by_kind["questions" if is_question else "approvals"] += int(count)
+        decided_query = _approvals_query(
+            db,
+            user,
+            access,
+            state=DECIDED,
+            kind=kind,
+            search=search,
+            since=since,
+            now=moment,
+        )
+        if decided_query is not None and kind in (None, "approvals", "questions"):
+            authorized, _, expired = decided_query
+            if history:
+                tools = [
+                    name
+                    for (name,) in authorized.with_entities(model.tool_name)
+                    .distinct()
+                    .order_by(model.tool_name)
+                ]
+            authorized = _history_filter(authorized, status, tool, expired)
+            decided = int(authorized.with_entities(func.count(model.id)).scalar() or 0)
+    coverage = InboxCoverage()
+    for entry in _grouped(
+        db, user, access, kind=None, search=search, now=moment, coverage=coverage
+    ):
+        by_kind[entry.kind] += 1
+    for tab in (WAITING, DECIDED):
+        if tab == DECIDED and (kind not in (None, "access") or status or tool):
+            continue
+        queue = _access_query(db, user, access, tab, search, since)
+        if queue is not None:
+            count = int(
+                queue.with_entities(func.count(models.AccessRequest.id)).scalar() or 0
+            )
+            if tab == WAITING:
+                by_kind["access"] = count
+            else:
+                decided += count
+    from . import discovery_review
+
+    by_kind["discoveries"] += discovery_review.inbox(
+        db, user, access, state=WAITING, search=search, since=None, count=True
+    )
+    if kind in (None, "discoveries") and not status and not tool:
+        decided += discovery_review.inbox(
+            db, user, access, state=DECIDED, search=search, since=since, count=True
+        )
+    waiting = sum(by_kind.values())
+    return {
+        "waiting": waiting,
+        "count": preview_count,
+        "next_expiry": next_expiry,
+        "partial": coverage.partial,
+        "decided": decided,
+        "mine": mine,
+        "mine_by_kind": mine_by_kind,
+        "tools": tools,
+        "by_kind": by_kind,
+    }
+
+
+def read_dismissed(
+    db: Session, user: models.User, access: InboxAccess, now: datetime | None = None
+) -> list[dict[str, Any]]:
+    """Advisory rows hidden by a dismissal that still matches, for Restore."""
+    moment = now or datetime.now(UTC)
+    dismissals = crud_attention_dismissal.get_active_for_account(
+        db, account_id=user.account_id, now=moment
+    )
+    if not dismissals:
+        return []
+    entries: list[InboxEntry] = []
+    if access.manage_agents and any(
+        row.item_id.startswith("agent:") for row in dismissals
+    ):
+        entries.extend(agent_entries(db, user, access, moment))
+    for read in (_failure_entries, _limit_entries, _governor_entries, notice_entries):
+        entries.extend(read(db, user, access, moment))
+    by_id = {entry.id: entry for entry in entries}
+    hidden = []
+    for row in dismissals:
+        entry = by_id.get(row.item_id)
+        if entry is None or not _hidden(entry, row):
+            continue
+        hidden.append(
+            {
+                **entry.to_dict(),
+                "reason": row.reason,
+                "snooze_until": _iso(row.snooze_until),
+                "dismissed_by_user_id": str(row.dismissed_by_user_id)
+                if row.dismissed_by_user_id
+                else None,
+                "dismissed_at": _iso(row.created_at),
+            }
+        )
+    return hidden
+
+
+__all__ = [
+    "DECIDED",
+    "InboxAccess",
+    "InboxEntry",
+    "KINDS",
+    "WAITING",
+    "decode_cursor",
+    "encode_cursor",
+    "read_counts",
+    "read_dismissed",
+    "read_page",
+]

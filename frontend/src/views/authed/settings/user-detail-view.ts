@@ -1,3 +1,6 @@
+import '../../../components/person-access';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { keyed } from 'lit/directives/keyed.js';
 import { SessionCostAccess } from '../../../controllers/session-cost-access';
 import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -430,7 +433,45 @@ export class UserDetailView extends LitElement {
     super.disconnectedCallback();
   }
 
+  private showingAccess = false;
+
+  onAfterEnter(): void {
+    if (this.showingAccess !== this.redesigned) void this.load();
+    this.renderRoot
+      ?.querySelector<import('../../../components/person-access').PersonAccess>(
+        'person-access'
+      )
+      ?.route();
+    this.requestUpdate();
+  }
+  private get redesigned(): boolean {
+    return (
+      isNewConsole() &&
+      new URLSearchParams(location.search).get('classic') !== '1'
+    );
+  }
+  @state() private related = '';
+  private loadRelated(event: CustomEvent<string>): void {
+    this.related = event.detail;
+    if (this.related === 'Devices') {
+      void this.loadCompliance();
+      void this.loadSection('devices');
+      void this.loadSection('runners');
+    } else {
+      void this.loadSection('agents');
+      void this.loadSection('sessions');
+      void this.loadSection('usage');
+    }
+  }
+
   private async load(): Promise<void> {
+    this.showingAccess = this.redesigned;
+    if (this.redesigned) {
+      this.generation++;
+      this.related = '';
+      return;
+    }
+
     const generation = ++this.generation;
     // Nothing watches the sessions card until this load has confirmed the
     // page is available: an earlier reveal would read sessions twice, or on
@@ -1159,6 +1200,25 @@ export class UserDetailView extends LitElement {
   }
 
   render() {
+    if (this.redesigned)
+      return keyed(
+        this.userId,
+        html`<person-access
+          .memberId=${this.userId}
+          @related-request=${this.loadRelated}
+        >
+          ${
+            this.related === 'Devices'
+              ? html`<div class="detail-grid">
+                    ${this.renderDevices()}${this.renderRunners()}
+                  </div>
+                  ${this.renderCompliance()}`
+              : this.related === 'Activity'
+                ? html`${this.renderStrip()}${this.renderAgents()}${this.renderSessions()}`
+                : nothing
+          }
+        </person-access>`
+      );
     if (!this.featureEnabled)
       return html`<div class="content">
         <p class="page-message">

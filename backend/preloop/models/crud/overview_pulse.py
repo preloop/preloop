@@ -449,7 +449,7 @@ def _pr_kind(key: str, work_ref: dict[str, Any]) -> OutputKind:
 
 
 def _tool_call_outputs(
-    db: Session, *, account_id: uuid.UUID, window: Window
+    db: Session, *, account_id: uuid.UUID, window: Window, scope: Any = True
 ) -> tuple[list[Output], bool]:
     """Outputs named by successful classified tool calls.
 
@@ -474,6 +474,7 @@ def _tool_call_outputs(
         .join(s, and_(s.id == a.runtime_session_id, s.account_id == account_id))
         .where(
             a.account_id == account_id,
+            scope,
             a.activity_type == "tool_call",
             a.metadata_.has_key("work_ref"),
             a.status.in_(WORK_REF_STATUSES),
@@ -606,7 +607,7 @@ def _url_key(url: str) -> Optional[str]:
 
 
 def _artifact_outputs(
-    db: Session, *, account_id: uuid.UUID, window: Window
+    db: Session, *, account_id: uuid.UUID, window: Window, scope: Any = True
 ) -> tuple[list[Output], bool]:
     """Documents and generated files agents published to their sessions."""
     x, s = models.RuntimeSessionArtifact, models.RuntimeSession
@@ -622,6 +623,7 @@ def _artifact_outputs(
         .join(s, and_(s.id == x.runtime_session_id, s.account_id == account_id))
         .where(
             x.account_id == account_id,
+            scope,
             x.kind.in_(PUBLISHED_ARTIFACT_KINDS),
             x.created_at >= window.since_utc,
             x.created_at < window.until_utc,

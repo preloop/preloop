@@ -69,4 +69,31 @@ describe('flowActions', () => {
       'delete',
     ]);
   });
+
+  it('offers Retire only where it is wired, above Delete', () => {
+    expect(
+      actionIds(flowActions({ id: 'f1', is_enabled: true }, ctx))
+    ).to.not.contain('retire');
+    const wired = { ...ctx, onRetire: () => {}, onRestore: () => {} };
+    expect(
+      actionIds(flowActions({ id: 'f1', is_enabled: false }, wired))
+    ).to.deep.equal(['open', 'run-now', 'edit', 'resume', 'retire', 'delete']);
+  });
+
+  it('offers a retired flow only Restore, and says why it cannot run', () => {
+    const wired = { ...ctx, onRetire: () => {}, onRestore: () => {} };
+    const actions = flowActions(
+      { id: 'f1', is_enabled: false, retired_at: '2026-12-01T00:00:00Z' },
+      wired
+    );
+    expect(actionIds(actions)).to.deep.equal([
+      'open',
+      'run-now',
+      'restore',
+      'delete',
+    ]);
+    const run = actions.find((a) => a.id === 'run-now')!;
+    expect(run.disabled).to.equal(true);
+    expect(run.tooltip).to.equal('Restore the flow before running it');
+  });
 });

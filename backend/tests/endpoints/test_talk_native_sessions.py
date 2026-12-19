@@ -195,7 +195,9 @@ def test_offline_idle_note_refuses_with_local_resume_command(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     agent, session = native_session(client, db_session, test_user)
-    agent.control_last_heartbeat_at = datetime.now(UTC) - timedelta(hours=1)
+    agent.control_last_heartbeat_at = datetime.now(UTC).replace(
+        tzinfo=None
+    ) - timedelta(hours=1)
     db_session.commit()
     response = client.post(
         "/api/v1/operator-notes",
@@ -418,6 +420,10 @@ def test_new_command_rejects_a_preexisting_native_identity(
     from preloop.schemas.agent_control import AgentControlInboundEnvelope
 
     agent, existing = native_session(client, db_session, test_user)
+    # Naive UTC columns must precede the command even on a non-UTC server.
+    before = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+    existing.created_at = existing.started_at = before
+    db_session.commit()
     with patch.object(
         agent_control.agent_control_manager,
         "send_to_agent",
@@ -430,8 +436,8 @@ def test_new_command_rejects_a_preexisting_native_identity(
         )
     command_id = response.json()["command_id"]
     if reopened:
-        existing.created_at = datetime.now(UTC) - timedelta(days=1)
-        existing.started_at = datetime.now(UTC)
+        existing.created_at = before - timedelta(days=1)
+        existing.started_at = datetime.now(UTC).replace(tzinfo=None)
         db_session.commit()
     crud_agent_control_command.mark_delivered(
         db_session,

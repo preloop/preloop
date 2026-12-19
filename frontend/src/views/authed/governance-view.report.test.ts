@@ -221,6 +221,27 @@ describe('Weekly review deep links and report evidence', () => {
     expect(api.callsTo(acknowledgePath, 'POST')).to.have.length(1);
   });
 
+  it('names Rules as the place to turn the email back on in the new frame', async () => {
+    const { setNewConsoleForTest, resetConsolePreferencesForTest } =
+      await import('../../utils/console-preferences');
+    setNewConsoleForTest(true);
+    try {
+      const el = await mount('?unsubscribe=weekly-report');
+      const notice = el.shadowRoot!.querySelector('[data-unsubscribe]')!;
+      const words = notice.textContent!.replace(/\s+/g, ' ');
+      expect(words).to.contain('turn it back on in Rules, AI usage policy.');
+      expect(words).not.to.contain('Policies');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+    const old = await mount('?unsubscribe=weekly-report');
+    expect(
+      old
+        .shadowRoot!.querySelector('[data-unsubscribe]')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.contain('turn it back on in Policies, AI usage policy.');
+  });
+
   it('asks before stopping the weekly email, then stops it for this user', async () => {
     const el = await mount('?unsubscribe=weekly-report');
     expect(el.shadowRoot!.querySelector('[data-unsubscribe]')).to.exist;

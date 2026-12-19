@@ -28,6 +28,7 @@ from preloop.models.crud.base import CRUDBase
 
 COVERING = ("ix_api_usage_customer_totals", "ix_api_usage_customer_model_totals")
 FLOW_INDEX = "ix_api_usage_customer_flow_totals"
+SESSION_INDEX = "ix_api_usage_runtime_session_id"
 ACCOUNT = "00000000-0000-0000-0000-0000000000a1"
 MODELS = [f"00000000-0000-0000-0000-0000000000b{n}" for n in range(3)]
 
@@ -127,12 +128,101 @@ def _generic_plan(
     return "\n".join(row[0] for row in rows)
 
 
+def _prepare_flow_usage(db_session: Session) -> None:
+    """Give the generic plan its own usage statistics and the three real indexes.
+
+    With all-null session statistics the history index can look cheaper for
+    the candidate scan. Copy the valid index definitions so all five reads
+    use the same data, independent of earlier tests and index bloat.
+    """
+    keep = (FLOW_INDEX, "api_usage_pkey", SESSION_INDEX)
+    indexes = db_session.execute(
+        text(
+            """
+            SELECT c.relnamespace::regnamespace::text, pg_get_indexdef(c.oid)
+            FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE i.indrelid = 'api_usage'::regclass AND c.relname = ANY(:keep)
+              AND i.indisvalid AND i.indisready
+            """
+        ),
+        {"keep": list(keep)},
+    ).all()
+    assert len(indexes) == len(keep)
+    connection = db_session.connection()
+    connection.exec_driver_sql(
+        "CREATE TEMP TABLE api_usage (LIKE api_usage INCLUDING DEFAULTS) ON COMMIT DROP"
+    )
+    assert db_session.scalar(
+        text("SELECT 'api_usage'::regclass = 'pg_temp.api_usage'::regclass")
+    )
+    for schema, definition in indexes:
+        source = f" ON {schema}.api_usage "
+        assert source in definition
+        connection.exec_driver_sql(
+            definition.replace(source, " ON pg_temp.api_usage ", 1)
+        )
+
+    # Interleave daily requests for eight accounts across 90 days. Every
+    # seventh request has a session, both inside and outside the 30-day window.
+    now = datetime.now(timezone.utc)
+    first_account = UUID(ACCOUNT).int
+    crud_api_usage.create_many(
+        db_session,
+        rows=[
+            dict(
+                id=UUID(int=n),
+                account_id=UUID(int=first_account + n % 8),
+                runtime_session_id=UUID(int=1000 + n) if n % 7 == 0 else None,
+                action_type="model_gateway" if n % 5 else "api_request",
+                endpoint="/example",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                timestamp=now - timedelta(hours=3 * n),
+            )
+            for n in range(1, 90 * 8 + 1)
+        ],
+    )
+    connection.exec_driver_sql("ANALYZE pg_temp.api_usage")
+
+
 def _nodes(plan: dict[str, Any], *, subplans: bool = True) -> Iterator[dict[str, Any]]:
     """Walk a PostgreSQL JSON plan, optionally following only data inputs."""
     yield plan
     for child in plan.get("Plans", []):
         if subplans or child["Parent Relationship"] not in ("InitPlan", "SubPlan"):
             yield from _nodes(child, subplans=subplans)
+
+
+def _assert_history_scan(history: dict[str, Any]) -> None:
+    """Verify the reserved-session probe independently of the customer window."""
+    assert history["Parent Relationship"] == "SubPlan"
+    predicates = history.get("Filter", "") + history.get("Index Cond", "")
+    assert "account_id =" in predicates, history
+
+    if history["Node Type"] == "Bitmap Heap Scan":
+        # PostgreSQL builds the bitmap from the index condition and rechecks
+        # lossy pages at the heap. Subplans cannot prove either condition.
+        inputs = [
+            child
+            for child in history["Plans"]
+            if child["Parent Relationship"] not in ("InitPlan", "SubPlan")
+        ]
+        assert len(inputs) == 1, history
+        index = inputs[0]
+        assert index["Parent Relationship"] == "Outer"
+        assert index["Node Type"] == "Bitmap Index Scan"
+        assert history.get("Recheck Cond") == index.get("Index Cond"), history
+    elif "Actual Loops" in history:
+        # With all indexes available the inactive probe can instead use
+        # an account index or a sequential scan with a session filter.
+        assert "runtime_session_id IS NOT NULL" in predicates, history
+        return
+    else:
+        assert history["Node Type"] == "Index Scan", history
+        index = history
+    assert index["Index Name"] == SESSION_INDEX
+    assert index.get("Index Cond") == "(runtime_session_id IS NOT NULL)", index
 
 
 def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -148,19 +238,83 @@ def _flow_scans(plan: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         for node in _nodes(group, subplans=False)
         if node.get("Relation Name") == "api_usage"
     )
-    (recursive,) = (
+    # Resolve candidate sessions from the same customer window. Only the
+    # private-host history walk is gated on having a reserved flow.
+    recursive = [
         node for node in _nodes(plan) if node["Node Type"] == "Recursive Union"
-    )
-    assert recursive["Subplan Name"].startswith("CTE ")
-    (history,) = (
-        node for node in _nodes(recursive) if node.get("Relation Name") == "api_usage"
-    )
-    predicates = history.get("Filter", "") + history.get("Index Cond", "")
-    assert "runtime_session_id IS NOT NULL" in predicates, history
-    assert "account_id =" in predicates, history
-    # A second branch or an extra lookup must not hide behind a covering scan.
-    assert sum(n.get("Relation Name") == "api_usage" for n in _nodes(plan)) == 2
+    ]
+    assert len(recursive) == 2
+    roots = []
+    for tree in recursive:
+        assert tree["Subplan Name"].startswith("CTE ")
+        (source,) = (
+            node for node in _nodes(tree) if node.get("Relation Name") == "api_usage"
+        )
+        roots.append(source)
+    (candidates,) = [
+        node
+        for node in roots
+        if "timestamp" in (node.get("Index Cond", "") + node.get("Filter", ""))
+    ]
+    (history,) = [node for node in roots if node is not candidates]
+    _assert_history_scan(history)
+    probes = [n for n in _nodes(plan) if n.get("Relation Name") == "api_usage"]
+    # Two window scans, the reserved-host guard, a per-session conflict
+    # check, and the original row's key. No additional usage read.
+    assert len(probes) == 5
+    probes = [n for n in probes if n not in (window, candidates, history)]
+    assert len(probes) == 2
+    if "Actual Loops" not in plan:
+        assert candidates["Node Type"] == "Index Only Scan"
+        assert candidates["Index Name"] == FLOW_INDEX
+        assert candidates["Index Cond"] == window["Index Cond"]
+        checks = {n["Index Name"]: n for n in probes}
+        assert "id = api_usage.id" in checks["api_usage_pkey"]["Index Cond"]
+        conflict = checks[SESSION_INDEX]
+        assert "runtime_session_id =" in conflict["Index Cond"]
+        for node in probes:
+            assert "account_id =" in node["Filter"]
+        assert "api_key_id" in conflict["Filter"]
+        assert any(
+            n.get("Relation Name") == "api_key"
+            for n in _nodes(checks["api_usage_pkey"])
+        )
+    else:
+        assert candidates["Actual Loops"] == candidates["Actual Rows"] == 1
+        assert all(node["Actual Loops"] == 1 for node in probes)
     return window, history
+
+
+def test_reserved_history_requires_its_own_session_predicate() -> None:
+    """Both PG16 paths must constrain the history scan itself."""
+    history = {
+        "Parent Relationship": "SubPlan",
+        "Filter": "(account_id = $1)",
+    }
+    index = {
+        "Index Name": SESSION_INDEX,
+        "Index Cond": "(runtime_session_id IS NOT NULL)",
+    }
+    _assert_history_scan({**history, **index, "Node Type": "Index Scan"})
+
+    child = {**index, "Node Type": "Bitmap Index Scan", "Parent Relationship": "Outer"}
+    bitmap = {
+        **history,
+        "Node Type": "Bitmap Heap Scan",
+        "Recheck Cond": index["Index Cond"],
+        "Plans": [child],
+    }
+    _assert_history_scan(bitmap)
+
+    # Neither a recheck alone nor a matching sibling subplan bounds the bitmap.
+    unrelated = {**child, "Parent Relationship": "SubPlan"}
+    unbounded = {**child, "Index Cond": ""}
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**bitmap, "Plans": [unbounded, unrelated]})
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**bitmap, "Recheck Cond": ""})
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**bitmap, "Filter": ""})
 
 
 @pytest.mark.parametrize(
@@ -229,7 +383,7 @@ def test_cost_headline_and_timeseries_use_customer_covering_index(
     statement, parameters = _captured_select(db_session, method=method)
     if method == "get_gateway_usage_by_flow":
         generic = _generic_sql(statement, parameters)
-        _isolate_indexes(db_session, (FLOW_INDEX,))
+        _prepare_flow_usage(db_session)
         result = (
             db_session.connection()
             .exec_driver_sql("EXPLAIN (GENERIC_PLAN, FORMAT JSON) " + generic)

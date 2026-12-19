@@ -1,3 +1,5 @@
+import { isNewConsole } from '../utils/console-preferences';
+import { pressConsoleLink } from '../console-transition';
 import type { ConsolePage } from './console-page';
 import type { ConsoleShell } from '../views/authed/console-shell';
 import {
@@ -33,6 +35,7 @@ export class ViewHeader extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     trackInputModality();
+    this.toggleAttribute('modern', isNewConsole());
     // Only the routed view participates. An embedded view may also use a
     // header, but it does not own the page title or the section links.
     const shell = this.routedShell();
@@ -57,6 +60,13 @@ export class ViewHeader extends LitElement {
       if (isShell(el.parentElement)) return el.parentElement;
     }
     const root = this.getRootNode();
+    if (root instanceof ShadowRoot && this.hasAttribute('directory')) {
+      const parent = root.host.getRootNode();
+      const shell =
+        root.host.closest('console-shell') ??
+        (parent instanceof ShadowRoot ? parent.host.parentElement : null);
+      if (isShell(shell)) return shell;
+    }
     const host = root instanceof ShadowRoot ? root.host.parentElement : null;
     return isShell(host) ? host : null;
   }
@@ -166,6 +176,10 @@ export class ViewHeader extends LitElement {
       nav a[aria-current] {
         color: var(--console-link-color);
       }
+      nav.tabs a.pending,
+      nav.tabs a:active {
+        background: var(--console-hover-tint);
+      }
       nav a[aria-current] {
         border-color: currentColor;
         font-weight: 600;
@@ -180,14 +194,21 @@ export class ViewHeader extends LitElement {
       nav.sections {
         border-bottom: none;
       }
+      /* Section links carry no underline, so a minimum width only left an
+         empty gap after short words ("Plan"). Touch keeps the target size. */
       nav.sections a {
         font-size: var(--console-text-meta);
         border: none;
+        min-width: 0;
       }
       @media (max-width: 767px), (pointer: coarse) {
         nav a,
         nav summary {
           min-height: 44px;
+        }
+        nav.sections a {
+          min-width: 44px;
+          justify-content: center;
         }
       }
       .description,
@@ -219,6 +240,40 @@ export class ViewHeader extends LitElement {
           display: flex;
           flex-wrap: wrap;
           gap: var(--sl-spacing-small);
+        }
+        /* One reading order on every phone page: title, the sentence, then
+           the action row, then the page tabs. */
+        :host([modern]) .main-column {
+          display: flex;
+          flex-direction: column;
+        }
+        :host([modern]) .main-column .header {
+          display: contents;
+        }
+        :host([modern]) .main-column h1 {
+          order: 1;
+        }
+        :host([modern]) .description,
+        :host([modern]) ::slotted([slot='description']) {
+          order: 2;
+        }
+        :host([modern]) ::slotted([slot='main-column']) {
+          order: 3;
+          margin-top: var(--sl-spacing-small);
+        }
+        /* A lone action keeps its natural width, like a row of actions. */
+        :host([modern]) ::slotted(sl-button[slot='main-column']),
+        :host([modern]) ::slotted(button[slot='main-column']),
+        :host([modern]) ::slotted(a[slot='main-column']) {
+          width: auto;
+          align-self: flex-start;
+        }
+        :host([modern]) ::slotted([slot='meta']) {
+          order: 4;
+        }
+        :host([modern]) .main-column > nav,
+        :host([modern]) .main-column > :not(.header, .description, slot) {
+          order: 5;
         }
       }
     `,
@@ -265,6 +320,7 @@ export class ViewHeader extends LitElement {
         const count = sections ? undefined : this.tabCounts[item.label];
         return html`<a
           href=${item.href}
+          @pointerdown=${pressConsoleLink}
           aria-current=${item.label === active ? 'page' : nothing}
           >${item.label}${count === undefined ? nothing : html`<span class="tab-count">${count}</span>`}</a
         >`;

@@ -1,36 +1,42 @@
 """Conversation transactions serialize admission across clients and workers."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 from sqlalchemy.dialects.postgresql import insert
 
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.schemas.flow_conversation import InteractiveSettings
 
 
+def _matching_execution() -> ColumnElement[bool]:
+    """Require the current run to belong to the thread's own flow."""
+    thread, run = models.FlowConversation, models.FlowExecution
+    return or_(
+        thread.execution_id.is_(None),
+        select(run.id)
+        .where(run.id == thread.execution_id, run.flow_id == thread.flow_id)
+        .correlate(thread)
+        .exists(),
+    )
+
+
 def ordinary_conversation() -> ColumnElement[bool]:
-    """Check the parent in the query, including runtime and locked lookups."""
-    flow = models.Flow
-    thread = models.FlowConversation
-    run = models.FlowExecution
+    """Exclude personal threads from shared navigation witnesses."""
+    flow, thread = models.Flow, models.FlowConversation
     return and_(
+        _matching_execution(),
         select(flow.id)
         .where(
             flow.id == thread.flow_id,
             flow.account_id == thread.account_id,
-            ordinary_flow(),
+            flow.builtin_agent.is_(False),
         )
+        .correlate(thread)
         .exists(),
-        or_(
-            thread.execution_id.is_(None),
-            select(run.id)
-            .where(run.id == thread.execution_id, run.flow_id == thread.flow_id)
-            .exists(),
-        ),
     )
 
 
@@ -40,7 +46,15 @@ def get(
     """Read within an account, optionally taking the admission lock."""
     query = (
         db.query(models.FlowConversation)
-        .filter(ordinary_conversation())
+        .filter(
+            _matching_execution(),
+            select(models.Flow.id)
+            .where(
+                models.Flow.id == models.FlowConversation.flow_id,
+                models.Flow.account_id == account_id,
+            )
+            .exists(),
+        )
         .filter_by(id=conversation_id, account_id=account_id)
     )
     if lock:
@@ -53,48 +67,101 @@ def list_conversations(
     account_id: UUID,
     *,
     flow_id: UUID | None = None,
+    owner_id: UUID | None = None,
+    builtin_flow_id: UUID | None = None,
+    viewable: Callable[[list[models.Flow]], list[models.Flow]] | None = None,
     offset: int = 0,
     limit: int = 50,
-) -> list[models.FlowConversation]:
-    """Return a bounded page of account conversations."""
+) -> list[tuple[models.FlowConversation, str, bool]]:
+    """Page authorized identities and labels without reading any messages.
+
+    An owner alone never grants access to a private flow. A resource authorizer
+    can further narrow the set of flows before the visible offset is applied.
+    """
+    thread, flow = models.FlowConversation, models.Flow
+    visible: ColumnElement[bool] = flow.builtin_agent.is_(False)
+    if owner_id is not None and builtin_flow_id is not None:
+        visible |= (flow.id == builtin_flow_id) & (thread.owner_user_id == owner_id)
     query = (
-        db.query(models.FlowConversation)
-        .filter(ordinary_conversation())
-        .filter_by(account_id=account_id)
-    )
-    if flow_id:
-        query = query.filter_by(flow_id=flow_id)
-    return (
-        query.order_by(models.FlowConversation.created_at.desc())
-        .offset(offset)
-        .limit(limit)
-        .all()
-    )
-
-
-def page_flows(db: Session, account_id: UUID, ids: set[UUID]) -> list[models.Flow]:
-    """Load the parents of a single conversation page for resource checks."""
-    if not ids:
-        return []
-    return (
-        db.query(models.Flow)
+        db.query(thread, flow.name, flow.builtin_agent)
+        .join(flow, thread.flow_id == flow.id)
         .filter(
-            models.Flow.account_id == account_id,
-            models.Flow.id.in_(ids),
-            ordinary_flow(),
+            thread.account_id == account_id,
+            flow.account_id == account_id,
+            visible,
+            _matching_execution(),
         )
-        .all()
+        .order_by(thread.created_at.desc(), thread.id.desc())
     )
+    if flow_id is not None:
+        query = query.filter(thread.flow_id == flow_id)
+    if viewable is not None:
+        # The plugin accepts flow objects. Probe only flows that can affect this
+        # page, in batches. Each denial removes the entire flow from later probes.
+        allowed: set[UUID] = set()
+        while True:
+            prefix = query.with_entities(thread.flow_id).limit(offset + limit)
+            candidates = (
+                db.query(flow)
+                .filter(
+                    flow.account_id == account_id,
+                    flow.id.in_(prefix),
+                    flow.id.notin_(allowed),
+                )
+                .limit(100)
+                .all()
+            )
+            if not candidates:
+                break
+            allowed.update(row.id for row in viewable(candidates))
+            denied = {row.id for row in candidates} - allowed
+            if denied:
+                query = query.filter(thread.flow_id.notin_(denied))
+            elif len(candidates) < 100:
+                break
+        query = query.filter(thread.flow_id.in_(allowed))
+    return [
+        (row, name, builtin) for row, name, builtin in query.offset(offset).limit(limit)
+    ]
 
 
-def _ordinary_thread(conversation_id: UUID) -> ColumnElement[bool]:
-    """Require the same parent scope for turn and execution projections."""
-    thread = models.FlowConversation
-    return (
-        select(thread.id)
-        .where(thread.id == conversation_id, ordinary_conversation())
-        .exists()
+def page_checkpoints(
+    db: Session, rows: list[models.FlowConversation]
+) -> dict[tuple[str, str], UUID]:
+    """Return usable latest checkpoint ids without fetching encrypted bodies."""
+    if not rows:
+        return {}
+    artifact = models.FlowArtifact
+    keys = [(row.flow_id, row.execution_id, str(row.id)) for row in rows]
+    latest = (
+        db.query(
+            artifact.thread_id,
+            artifact.kind,
+            artifact.id,
+            artifact.ciphertext.isnot(None).label("stored"),
+            artifact.expires_at,
+        )
+        .filter(
+            artifact.account_id == rows[0].account_id,
+            tuple_(artifact.flow_id, artifact.execution_id, artifact.thread_id).in_(
+                keys
+            ),
+            artifact.kind.in_(("native_session", "workspace")),
+        )
+        .distinct(artifact.thread_id, artifact.kind)
+        .order_by(
+            artifact.thread_id,
+            artifact.kind,
+            artifact.created_at.desc(),
+            artifact.updated_at.desc(),
+        )
     )
+    now = datetime.now(UTC)
+    return {
+        (item.thread_id, item.kind): item.id
+        for item in latest
+        if item.stored and item.expires_at > now
+    }
 
 
 def messages(
@@ -104,7 +171,6 @@ def messages(
     return (
         db.query(models.FlowConversationMessage)
         .filter(
-            _ordinary_thread(conversation_id),
             models.FlowConversationMessage.conversation_id == conversation_id,
             models.FlowConversationMessage.turn > after,
         )
@@ -120,7 +186,6 @@ def find_request(
     """Find a previously admitted request while holding the conversation lock."""
     return (
         db.query(models.FlowConversationMessage)
-        .filter(_ordinary_thread(conversation_id))
         .filter_by(conversation_id=conversation_id, request_id=request_id)
         .first()
     )
@@ -167,8 +232,12 @@ def admit(
     text: str,
     request_id: UUID,
     starting: bool,
+    input_source: str = "typed",
+    broker_session: str | None = None,
+    intent: dict[str, object] | None = None,
 ) -> models.FlowConversationMessage:
     """Reserve exactly one turn; callers hold the conversation row lock."""
+    row.broker_session = broker_session
     row.turns += 1
     row.state = "starting" if starting else "working"
     row.notice = (
@@ -182,6 +251,8 @@ def admit(
         request_id=request_id,
         turn=row.turns,
         text=text,
+        input_source=input_source,
+        agent_intent=intent,
         answer="",
         status="pending",
         execution_id=None if starting else row.execution_id,
@@ -195,19 +266,49 @@ def bind_execution(
     db: Session, row: models.FlowConversation, execution_id: UUID
 ) -> None:
     """Bind the reserved turn before dispatch can reach a worker."""
+    from .session_binding import bind_run
+
     row.execution_id = execution_id
     db.query(models.FlowConversationMessage).filter_by(
         conversation_id=row.id, turn=row.turns
     ).update({"execution_id": execution_id})
     db.flush()
+    bind_run(db, row.account_id, str(execution_id))
 
 
 def save(db: Session, row: models.FlowConversation, **changes: object) -> None:
     """Persist a transition under the caller's admission lock."""
-    for key, value in changes.items():
-        setattr(row, key, value)
+    _apply(row, changes)
     db.add(row)
     db.commit()
+
+
+def save_page(
+    db: Session,
+    rows: list[models.FlowConversation],
+    changes: dict[UUID, dict[str, object]],
+) -> None:
+    """Commit recovered states together and reload expired rows in one read."""
+    if not changes or not rows:
+        return
+    ids = [row.id for row in rows]
+    account_id = rows[0].account_id
+    for row in rows:
+        if row.id in changes:
+            _apply(row, changes[row.id])
+    db.commit()
+    thread = models.FlowConversation
+    db.query(thread).filter(thread.account_id == account_id, thread.id.in_(ids)).all()
+
+
+def _apply(row: models.FlowConversation, changes: dict[str, object]) -> None:
+    """Clear the broker session on every terminal transition."""
+    if changes.get("state") in {"failed", "ended", "stopped"} or changes.get(
+        "end_requested"
+    ):
+        row.broker_session = None
+    for key, value in changes.items():
+        setattr(row, key, value)
 
 
 def fail_dispatch(db: Session, row: models.FlowConversation, notice: str) -> None:
@@ -255,6 +356,14 @@ def runtime_turn(
     row.notice = (
         "The agent is working. Wait for its answer before sending another message."
     )
+    if finished or error:
+        if row.broker_session and (
+            error or row.turns >= row.max_turns or row.end_requested
+        ):
+            from .agent_settings import close_holds
+
+            close_holds(db, row)
+        row.broker_session = None
     if error:
         row.state = "failed"
         row.notice = "The agent could not finish this turn. Start a new conversation."
@@ -285,7 +394,6 @@ def executions(db: Session, conversation_id: UUID) -> list[UUID]:
         item[0]
         for item in db.query(models.FlowConversationMessage.execution_id)
         .filter(
-            _ordinary_thread(conversation_id),
             models.FlowConversationMessage.conversation_id == conversation_id,
             models.FlowConversationMessage.execution_id.is_not(None),
         )
@@ -293,3 +401,150 @@ def executions(db: Session, conversation_id: UUID) -> list[UUID]:
         .order_by(func.min(models.FlowConversationMessage.turn))
         .all()
     ]
+
+
+def turn_window(
+    db: Session,
+    row: models.FlowConversation,
+    *,
+    limit: int,
+    before: int | None,
+    after: int | None,
+    around: int | None,
+    changed_since: int | None,
+    count_only: bool,
+    costs: bool,
+) -> dict[str, object]:
+    """Return bounded previews, including changes to the same incomplete answer."""
+    from sqlalchemy import or_, select
+
+    from .runtime_session import _exclude_internal_usage_condition
+
+    from preloop.schemas.session_reader import Turn
+    from preloop.services.session_search_index import redact_text
+
+    message = models.FlowConversationMessage
+    condition = message.conversation_id == row.id
+    total, watermark = db.execute(
+        select(func.count(), func.coalesce(func.max(message.reader_revision), 0)).where(
+            condition
+        )
+    ).one()
+    result: dict[str, object] = {"total": total, "watermark": watermark, "items": []}
+    if count_only:
+        return result
+    query = select(
+        message.id,
+        message.created_at,
+        message.execution_id,
+        message.turn,
+        message.status,
+        func.left(message.text, 513).label("prompt"),
+        func.left(message.answer, 1025).label("answer"),
+    ).where(condition)
+    if before is not None:
+        query = query.where(message.turn < before)
+    if after is not None:
+        query = query.where(message.turn > after)
+    if around is not None:
+        query = query.where(message.turn >= max(1, around - limit // 2))
+    if changed_since is not None:
+        query = query.where(message.reader_revision > changed_since)
+    forward = after is not None or around is not None or changed_since is not None
+    rows = list(
+        db.execute(
+            query.order_by(message.turn if forward else message.turn.desc()).limit(
+                limit + 1
+            )
+        )
+    )
+    overflow = len(rows) > limit
+    if overflow:
+        rows.pop()
+    if not forward:
+        rows.reverse()
+    if around is not None and not any(item.turn == around for item in rows):
+        raise LookupError("Turn not found")
+    if changed_since is not None and (overflow or changed_since > watermark):
+        return {**result, "reset": True}
+    if rows and changed_since is None:
+        if rows[0].turn > 1:
+            result["next_before"] = str(rows[0].turn)
+        if rows[-1].turn < row.turns:
+            result["next_after"] = str(rows[-1].turn)
+    if not rows:
+        return result
+    # Match the explicit execution first, then its admitted turn interval.
+    # Multiple container runs must never duplicate the thread's spend.
+    usage = models.ApiUsage
+    intervals = (
+        select(
+            message.id,
+            message.execution_id,
+            message.created_at,
+            func.lead(message.created_at)
+            .over(partition_by=message.execution_id, order_by=message.turn)
+            .label("until"),
+        )
+        .where(condition)
+        .subquery()
+    )
+    i = intervals.c
+    unit = case(
+        (
+            usage.estimated_cost.is_not(None),
+            func.upper(func.coalesce(usage.currency, "USD")),
+        )
+    )
+    metrics = (
+        select(
+            i.id,
+            usage.model_alias,
+            func.sum(usage.total_tokens).over(partition_by=i.id).label("tokens"),
+            func.sum(usage.estimated_cost).over(partition_by=i.id).label("cost"),
+            func.min(unit).over(partition_by=i.id).label("low"),
+            func.max(unit).over(partition_by=i.id).label("high"),
+            func.count()
+            .filter(usage.estimated_cost.is_(None))
+            .over(partition_by=i.id)
+            .label("unpriced"),
+        )
+        .select_from(intervals)
+        .join(usage, usage.flow_execution_id == i.execution_id)
+        .where(
+            i.id.in_([item.id for item in rows]),
+            usage.account_id == row.account_id,
+            usage.action_type == "model_gateway",
+            _exclude_internal_usage_condition(),
+            usage.timestamp >= i.created_at,
+            or_(i.until.is_(None), usage.timestamp < i.until),
+        )
+        .distinct(i.id)
+        .order_by(i.id, usage.timestamp.desc(), usage.id.desc())
+    )
+    measured = {metric.id: metric for metric in db.execute(metrics)}
+    turns = []
+    for item in rows:
+        metric = measured.get(item.id)
+        turn = Turn(
+            model=metric.model_alias if metric else None,
+            total_tokens=metric.tokens if metric else None,
+            estimated_cost=None,
+            id=item.id,
+            turn=item.turn,
+            status=item.status,
+            execution_id=item.execution_id,
+            timestamp=item.created_at.replace(tzinfo=UTC),
+            prompt=redact_text(item.prompt)[0][:512],
+            answer=redact_text(item.answer)[0][:1024],
+            truncated=len(item.prompt) > 512 or len(item.answer) > 1024,
+        )
+        if costs and metric:
+            turn.unpriced_requests = metric.unpriced
+            turn.currency = (
+                (metric.low or "USD") if metric.low == metric.high else "MIXED"
+            )
+            turn.estimated_cost = metric.cost if metric.low == metric.high else None
+        turns.append(turn)
+    result["items"] = turns
+    return result

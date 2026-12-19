@@ -1,20 +1,12 @@
+import {
+  revealableEntries,
+  type RevealableEntry,
+} from '../utils/console-preferences';
+import { OUTCOME_CARDS } from '../utils/plan-catalogue';
 import type { NavEntry, NavEntryId } from './console-navigation';
 import { legacyConsolePath } from '../console-route-aliases';
 
-export const purposes = {
-  agents: 'Whatever acts through Preloop, with its connections and extensions.',
-  people: 'Members, teams, roles and what each may reach.',
-  devices: 'Machines that run agents, and which are covered.',
-  tools: 'MCP servers, tool sets and native tools.',
-  models: 'Models and providers agents may call.',
-  rules: 'What is allowed, held for approval or denied, and who is asked.',
-  flows: 'Agents that run on an event, with their trackers and runners.',
-  runs: 'Every flow run, grouped by flow, outcome or cause.',
-  sessions: 'Every agent session, live and past.',
-  spend: 'What it cost, budgets and gateway traffic.',
-  reports: 'Delivery, weekly review and compliance.',
-} as const;
-export type Revealable = keyof typeof purposes;
+export type Revealable = RevealableEntry;
 
 const outcomes = {
   tools: ['agents', 'tools', 'rules'],
@@ -36,6 +28,7 @@ export type Outcome = keyof typeof outcomes;
 
 /** The server projects existence over readable sources in one scoped read. */
 export interface NavigationMask {
+  outcomes?: readonly string[];
   scope: string;
   children: Partial<Record<NavEntryId, string[]>>;
   exists: Partial<Record<NavEntryId, boolean>>;
@@ -55,7 +48,7 @@ export interface Sidebar {
 }
 
 function revealable(entry: NavEntry): entry is NavEntry & { id: Revealable } {
-  return entry.id in purposes;
+  return revealableEntries.some((id) => id === entry.id);
 }
 
 /** Group permissions apply to children, including detail and legacy routes. */
@@ -109,6 +102,14 @@ function permitted(entry: NavEntry, mask: NavigationMask): NavEntry | null {
   return { ...entry, href, links };
 }
 
+/** Find and Add include permitted entries even when the sidebar puts them in More. */
+export function permittedEntries(
+  entries: readonly NavEntry[],
+  mask: NavigationMask | null
+): NavEntry[] {
+  return mask ? entries.flatMap((entry) => permitted(entry, mask) ?? []) : [];
+}
+
 /**
  * Partition the tree without reordering it. Only positive evidence and
  * successful visits enter the saved union. Pins already come from the store.
@@ -131,9 +132,12 @@ export function growNavigation(
     owner: null,
   };
   if (!mask || !saved.scope || mask.scope !== saved.scope) return result;
-  const selected = new Set<Revealable>(
-    current.outcomes?.flatMap((key) => outcomes[key])
-  );
+  const selected = new Set([
+    ...(current.outcomes?.flatMap((key) => outcomes[key]) ?? []),
+    ...OUTCOME_CARDS.filter((card) =>
+      mask.outcomes?.includes(card.choice)
+    ).flatMap((card) => card.reveals),
+  ]);
   for (const candidate of tree) {
     const entry = permitted(candidate, mask);
     if (!entry) continue;

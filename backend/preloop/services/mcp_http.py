@@ -706,6 +706,7 @@ def setup_mcp_routes(app: FastAPI):
     # Initialize DynamicFastMCP with all tools registered
     mcp = initialize_mcp_with_tools()
     _dynamic_fastmcp_instance = mcp
+    app.state.dynamic_mcp = mcp
     logger.info("DynamicFastMCP initialized with tools")
 
     # Set up StreamableHTTP transport with authentication

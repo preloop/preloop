@@ -4,6 +4,7 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import { humanizePermission } from '../permissions';
 import { isNewConsole } from '../utils/console-preferences';
+import { focusConsoleHeading } from '../console-transition';
 
 /**
  * Friendly empty state shown when the current user lacks a required permission.
@@ -20,6 +21,20 @@ export class PermissionDenied extends LitElement {
 
   @property({ type: String, attribute: 'required-permission' })
   requiredPermission = '';
+
+  @property({ attribute: false }) retry?: () => void;
+
+  @property({ type: Boolean, attribute: 'focus-heading' }) focusHeading = false;
+
+  protected firstUpdated(): void {
+    const heading = this.renderRoot.querySelector('h2');
+    if (
+      this.focusHeading &&
+      document.activeElement === document.body &&
+      heading?.getClientRects().length
+    )
+      focusConsoleHeading(heading);
+  }
 
   static styles = css`
     :host {
@@ -79,6 +94,19 @@ export class PermissionDenied extends LitElement {
       gap: 0.5rem;
       margin-top: 0.5rem;
     }
+
+    :host([standalone]) {
+      max-height: 100%;
+      overflow: auto;
+      padding-inline: var(--sl-spacing-medium);
+    }
+
+    @media (max-width: 767px), (pointer: coarse) {
+      sl-button::part(base) {
+        min-height: 44px;
+        align-items: center;
+      }
+    }
   `;
 
   render() {
@@ -89,7 +117,7 @@ export class PermissionDenied extends LitElement {
     return html`
       <div class="panel" role="status">
         <div class="icon-row">
-          <sl-icon name="shield-lock" label="Permission required"></sl-icon>
+          <sl-icon name="shield-lock" aria-hidden="true"></sl-icon>
           <h2>${this.title}</h2>
         </div>
         <p>${this.message}</p>
@@ -101,9 +129,15 @@ export class PermissionDenied extends LitElement {
             : ''
         }
         <div class="actions">
-          <sl-button href="/console" variant="default" size="small">
-            ${isNewConsole() ? 'Go Home' : 'Back to Overview'}
-          </sl-button>
+          ${
+            this.retry
+              ? html`<sl-button size="small" @click=${this.retry}
+                  >Retry</sl-button
+                >`
+              : html`<sl-button href="/console" variant="default" size="small">
+                  ${isNewConsole() ? 'Go Home' : 'Back to Overview'}
+                </sl-button>`
+          }
         </div>
       </div>
     `;

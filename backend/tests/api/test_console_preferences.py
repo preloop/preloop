@@ -17,8 +17,10 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.auth.jwt import create_access_token
 from preloop.models import models
 from preloop.models.alembic.versions import console_preference as migration
+from preloop.models.alembic.versions import console_views
 from preloop.models.crud import console_preference as crud
 from preloop.models.crud import crud_user
+from tests.permission_helpers import grant_permission
 
 ME = "/api/v1/console/me"
 
@@ -58,13 +60,15 @@ def test_defaults_and_sparse_writes(
     assert state.frame is None and state.account is None
     _save(client, new_console=False)
     assert crud.get(db_session, test_user).account is None
-    _save(client, sections={"activity": False}, show_everything=True, home_tab="map")
+    _save(
+        client, sections={"activity": False}, show_everything=True, home_tab="briefing"
+    )
     _save(client, sections={"usage": True}, revealed=["tools", "tools"])
     saved = _save(client, show_everything=False, revealed=[])
     assert saved["new_console"] is False
     assert saved["sections"] == {"activity": False, "usage": True}
     assert saved["revealed"] == ["tools"]
-    assert saved["home_tab"] == "map"
+    assert saved["home_tab"] == "briefing"
     assert client.get(ME).json() == saved
 
 
@@ -105,6 +109,7 @@ def test_identity_boundaries(
     """Two people in one account and one person across two accounts."""
     peer = _member(db_session, test_user.account_id)
     other = _member(db_session, test_viewer_user.account_id, test_user.person_id)
+    grant_permission(db_session, other, "view_flows")
     saved = _save(client, new_console=True, revealed=["agents"], show_everything=True)
     app.dependency_overrides[get_current_active_user] = lambda: peer
     assert client.get(ME).json()["new_console"] is None
@@ -209,6 +214,7 @@ def test_migration_and_concurrent_first_writes(db_engine: Engine) -> None:
             ctx = MigrationContext.configure(conn)
             with Operations.context(ctx):
                 migration.upgrade()
+                console_views.upgrade()
                 conn.commit()
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     list(pool.map(pin, ["flows", "tools"]))
@@ -219,6 +225,8 @@ def test_migration_and_concurrent_first_writes(db_engine: Engine) -> None:
                         "flows",
                         "tools",
                     ]
+                conn.commit()
+                console_views.downgrade()
                 conn.commit()
                 migration.downgrade()
                 conn.commit()

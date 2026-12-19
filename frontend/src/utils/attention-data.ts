@@ -231,6 +231,7 @@ export async function loadAttentionInputs(
     prefetched.executions
       ? Promise.resolve(prefetched.executions)
       : getFlowExecutions({
+          part: 'page',
           status: 'FAILED',
           limit: ATTENTION_QUERY.executionsLimit,
         }),

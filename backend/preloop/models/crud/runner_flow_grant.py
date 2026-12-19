@@ -71,7 +71,11 @@ def grant(
         approval_request_id=approval_request_id,
     )
     db.add(row)
+    from preloop.models.crud import crud_flow_runner
+
     try:
+        # Keep the new standing permission and its preview revision atomic.
+        crud_flow_runner.bump_revision(db, runner_id=runner_id)
         db.commit()
     except IntegrityError:
         # A concurrent request created the same active grant.
@@ -145,8 +149,11 @@ def revoke(
         The revoked grant.
     """
     if row.revoked_at is None:
+        from preloop.models.crud import crud_flow_runner
+
         row.revoked_at = datetime.utcnow()
         row.revoked_by_user_id = revoked_by_user_id
+        crud_flow_runner.bump_revision(db, runner_id=row.runner_id)
         db.commit()
         db.refresh(row)
     return row

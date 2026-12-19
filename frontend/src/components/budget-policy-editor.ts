@@ -1,3 +1,8 @@
+import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../api';
+import { isNewConsole } from '../utils/console-preferences';
+import { BudgetsView } from '../views/authed/budgets-view';
+import '../views/authed/budgets-view';
 import { REST_API_PREFIX } from '../api-path';
 import { EditPermissions } from '../controllers/edit-permissions';
 import { LitElement, html, css, nothing } from 'lit';
@@ -268,8 +273,28 @@ export class BudgetPolicyEditor extends LitElement {
     `,
   ];
 
+  @property({ type: Boolean }) page = false;
+  @property({ type: Boolean }) builtin = false;
+
+  openEditor(): void {
+    this.renderRoot.querySelector<BudgetsView>('budgets-view')?.openEditor();
+  }
+
+  async openConsoleForm(request: {
+    id: string;
+    signal: AbortSignal;
+  }): Promise<void> {
+    if (request.id !== 'budget.set' || !isNewConsole()) return;
+    await this.updateComplete;
+    if (request.signal.aborted || !this.isConnected || !this.canManage) return;
+    this.renderRoot
+      .querySelector<BudgetsView>('budgets-view')
+      ?.launchEditor(request.signal);
+  }
+
   async connectedCallback() {
     super.connectedCallback();
+    if (isNewConsole()) return;
     this.loadingPolicies = true;
     try {
       this.features = {
@@ -1060,6 +1085,23 @@ export class BudgetPolicyEditor extends LitElement {
   }
 
   render() {
+    const session = currentConsoleSession();
+    if (
+      isNewConsole() &&
+      session &&
+      !hasPermission(session.permissions, 'view_cost')
+    )
+      return html`<p>
+        You cannot view budgets here. An account admin can review your access.
+      </p>`;
+    if (isNewConsole())
+      return html`<budgets-view
+        .embedded=${!this.page}
+        .readOnly=${!this.canManage || (!!session && !hasPermission(session.permissions, 'manage_budgets'))}
+        .builtin=${this.builtin}
+        .subjectType=${this.subjectType}
+        .subjectId=${this.subjectId}
+      ></budgets-view>`;
     if (this.loadingFeatures) {
       return html`
         <div class="loading-state" role="status" aria-live="polite">
@@ -1112,5 +1154,11 @@ export class BudgetPolicyEditor extends LitElement {
         ${this.canManage ? this.renderDeleteConfirm() : nothing}
       </div>
     `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'budget-policy-editor': BudgetPolicyEditor;
   }
 }

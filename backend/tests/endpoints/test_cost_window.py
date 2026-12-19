@@ -176,3 +176,87 @@ def test_session_window_ancestor(
         "Second": 5,
         "Other": 7,
     }
+
+
+def test_imported_source_history(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check both source-only and older parent links against all ancestor evidence."""
+    db = db_session
+    user, _ = _members(db, "view_cost", SESSIONS)
+    source = _session(db, user, "Source")
+    parent = _session(db, user, "Parent")
+    root = _session(db, user, "Root")
+    CRUDBase(models.RuntimeSession).update(
+        db, db_obj=parent, obj_in={"root_session_id": root.id}
+    )
+    end = datetime.now(UTC)
+    start = end - timedelta(hours=1)
+    old = start - timedelta(days=90)
+    usage = crud.crud_api_usage
+    account_id = str(user.account_id)
+    for account, session in (
+        (user, parent),
+        (test_user, _session(db, test_user, "Elsewhere")),
+    ):
+        usage.log_imported_usage_event(
+            db,
+            account_id=str(account.account_id),
+            timestamp=old,
+            source="example",
+            conversation_id="parent",
+            runtime_session_id=session.id,
+            model_alias="old",
+        )
+    for key in ("child", source.session_source_id):
+        usage.log_imported_usage_event(
+            db,
+            account_id=account_id,
+            timestamp=end - timedelta(minutes=1),
+            source="example",
+            conversation_id=key,
+            parent_conversation_id="parent",
+            model_alias="sample",
+        )
+
+    def links(scope: ModelSessionScope) -> dict[str, str | None]:
+        """Read the same keys after each change in historical evidence."""
+        rows = usage.get_imported_usage_by_conversation(
+            db,
+            account_id=account_id,
+            start_date=start,
+            end_date=end,
+            session_scope=scope,
+        )
+        return {r["conversation_id"]: r["parent_conversation_id"] for r in rows}
+
+    own = ModelSessionScope(True, user.id)
+    assert links(own) == {"child": "parent", source.session_source_id: "parent"}
+    assert links(ModelSessionScope(False)) == {"child": None}
+
+    run = _run(db, user.account_id, "Private", 1)
+    _reserve(db, run.flow, monkeypatch)
+    CRUDBase(models.FlowExecution).update(
+        db,
+        db_obj=run,
+        obj_in={
+            "trigger_event_details": {
+                "_agent_control": {"history_session_id": str(root.id)}
+            }
+        },
+    )
+    assert links(own) == {"child": None, source.session_source_id: None}
+
+    # The current receipt has no session FK. A conflicting run on an older
+    # ledger row must still hide the session matched by its source key alone.
+    foreign = _run(db, test_user.account_id, "Foreign", 1)
+    _usage(
+        db,
+        _model(db, user),
+        90 * 1440,
+        runtime_session_id=source.id,
+        runtime_principal_type="flow_execution",
+        runtime_principal_id=f"{foreign.id}:client",
+    )
+    assert links(ModelSessionScope(True)) == {"child": None}
+    assert links(own) == {"child": None}

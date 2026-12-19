@@ -1,7 +1,12 @@
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router, LOCATION_CHANGED } from '../router';
-import { getUserProfile, getFeatures, signOut } from '../api';
+import {
+  getUserProfile,
+  getFeatures,
+  hasConsoleIdentity,
+  signOut,
+} from '../api';
 import { getBrandConfig, isSaaS } from '../brand-config';
 import { trackGoal } from '../services/web-analytics';
 
@@ -10,11 +15,6 @@ import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import './logo-component';
 
-interface User {
-  username: string;
-  email: string;
-}
-
 @customElement('app-header')
 export class AppHeader extends LitElement {
   @property({ type: Boolean })
@@ -22,9 +22,7 @@ export class AppHeader extends LitElement {
 
   @state()
   private isAuthenticated = false;
-
-  @state()
-  private user: User | null = null;
+  private authCheck = 0;
 
   @state()
   private isMenuOpen = false;
@@ -142,29 +140,31 @@ export class AppHeader extends LitElement {
   }
 
   disconnectedCallback() {
+    this.authCheck++;
     window.removeEventListener('auth-change', this.handleAuthChange);
     window.removeEventListener(LOCATION_CHANGED, this.handleLocationChange);
     super.disconnectedCallback();
   }
 
-  async checkAuth() {
+  async checkAuth(): Promise<void> {
+    const check = ++this.authCheck;
     const token = localStorage.getItem('accessToken');
-    this.isAuthenticated = !!token;
-    if (this.isAuthenticated) {
-      try {
-        this.user = await getUserProfile();
-      } catch (error) {
-        console.error('Failed to fetch user details', error);
-        this.logout();
-      }
-    } else {
-      this.user = null;
-    }
+    this.isAuthenticated = false;
+    if (!token) return;
+    // The prerendered landing header can disappear during console startup.
+    // Only the auth client can establish that a session has expired.
+    const user = await getUserProfile().catch(() => null);
+    if (
+      this.isConnected &&
+      check === this.authCheck &&
+      token === localStorage.getItem('accessToken')
+    )
+      this.isAuthenticated = hasConsoleIdentity(user);
   }
 
-  async logout() {
+  async logout(): Promise<void> {
+    this.authCheck++;
     this.isAuthenticated = false;
-    this.user = null;
     await signOut({ destination: '/login', navigate: (url) => Router.go(url) });
   }
 
@@ -230,7 +230,7 @@ export class AppHeader extends LitElement {
                 : ''
             }
             ${
-              this.isAuthenticated && this.user
+              this.isAuthenticated
                 ? html`
                     ${
                       window.location.pathname.startsWith('/console')

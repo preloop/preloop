@@ -1,3 +1,7 @@
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import './ci-identities-view';
 import { pageTitle } from '../../../utils/page-title';
@@ -204,6 +208,25 @@ describe('restricted CI settings view', () => {
     const element = await render();
     expect(element.querySelector('#ci-name')).to.exist;
     expect(api.callsTo('/api/v1/flows/lookup')).to.have.length(1);
+  });
+
+  it('keeps setup closed in the new console and says what an identity is for', async () => {
+    api = mockApi({ routes: routes([], []) });
+    setNewConsoleForTest(true);
+    try {
+      const element = await render();
+      expect(element.querySelector('#ci-name') === null).to.equal(true);
+      expect(api.callsTo('/api/v1/flows/lookup')).to.have.length(0);
+      const toggle = button(element, 'Create identity');
+      expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+      expect(
+        element.querySelector('[data-empty]')!.textContent!.replace(/\s+/g, ' ')
+      ).to.contain('No CI identities yet.');
+      toggle.click();
+      await waitUntil(() => !!element.querySelector('#ci-name'));
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('includes later pages for both project and flow choices', async () => {

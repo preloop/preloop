@@ -7,6 +7,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
 import { FlowRevisionConflictError, updateFlow } from '../api';
 import type { Flow } from '../types';
+import { consoleDialogStyles } from '../styles/console-dialog';
 import {
   profileError,
   type VerificationCommand,
@@ -44,7 +45,9 @@ export class FlowVerificationProfile extends LitElement {
   @property({ attribute: false }) flow: Flow = {};
   /** Undefined pauses an open editor until the same reader is verified. */
   @property({ type: Boolean }) editable: boolean | undefined = false;
-  @property({ attribute: false }) checkAccess?: () => boolean | undefined;
+  @property({ attribute: false }) checkAccess?: (
+    flow: Flow
+  ) => boolean | undefined;
 
   @state() private draft?: VerificationProfile;
   @state() private saving = false;
@@ -54,6 +57,7 @@ export class FlowVerificationProfile extends LitElement {
   private revision?: number;
 
   static styles = css`
+    ${consoleDialogStyles}
     :host {
       display: block;
       font-size: var(--console-text-body);
@@ -162,7 +166,9 @@ export class FlowVerificationProfile extends LitElement {
   }
 
   private currentAccess(): boolean {
-    return this.isConnected && (!this.checkAccess || !!this.checkAccess());
+    return (
+      this.isConnected && (!this.checkAccess || !!this.checkAccess(this.flow))
+    );
   }
 
   private get unchanged(): boolean {
@@ -201,7 +207,7 @@ export class FlowVerificationProfile extends LitElement {
             verification: { ...config.verification, profile },
           },
         },
-        { revision: this.revision }
+        { revision: this.revision, noReplay: true }
       );
       if (
         this.draft !== profile ||
@@ -224,7 +230,7 @@ export class FlowVerificationProfile extends LitElement {
         })
       );
     } catch (error) {
-      if (this.draft !== profile) return;
+      if (this.draft !== profile || !this.currentAccess()) return;
       if (error instanceof FlowRevisionConflictError) this.conflict = true;
       else
         this.error =
@@ -422,6 +428,7 @@ export class FlowVerificationProfile extends LitElement {
 
   private editor(draft: VerificationProfile | undefined, gateOff: boolean) {
     return html`<sl-dialog
+      data-console-form
       label="Edit verification commands"
       .open=${!!draft}
       @sl-request-close=${(e: CustomEvent) => {

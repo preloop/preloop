@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import crud, models
-from preloop.models.crud.completion_visibility import blocked_completions
 from preloop.models.crud.ci_subscription import is_ci_endpoint
 from preloop.models.models.webhook_endpoint import (
     DELIVERY_DEAD,
@@ -34,6 +33,7 @@ from preloop.services.event_webhooks.events import (
     deterministic_event_id,
     endpoint_wants,
 )
+from preloop.services.event_webhooks.visibility import completion_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -462,7 +462,7 @@ def replay_event(
         .scalars()
         .all()
     )
-    if not existing or blocked_completions(db, existing):
+    if not existing:
         return []
     next_generation = existing[0].generation + 1
     seen: set[uuid.UUID] = set()
@@ -475,6 +475,8 @@ def replay_event(
         if delivery.endpoint_id in seen:
             continue
         seen.add(delivery.endpoint_id)
+        if not completion_allowed(db, delivery, account_id):
+            continue
         rows.append(
             {
                 "id": uuid.uuid4(),

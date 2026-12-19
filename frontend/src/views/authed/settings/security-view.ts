@@ -1,3 +1,5 @@
+import { SettingsSections, settingsStyles } from './settings-sections';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../../api-path';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, html, css, unsafeCSS } from 'lit';
@@ -33,6 +35,7 @@ import { setSignInNotice } from '../../../services/mfa';
 
 @customElement('security-view')
 export class SecurityView extends LitElement {
+  private readonly sections = new SettingsSections(this);
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state()
   private currentPassword = '';
@@ -337,68 +340,94 @@ export class SecurityView extends LitElement {
     window.location.assign(url);
   }
 
+  private passwordForm() {
+    return html`
+      <div class="card">
+        <div class="card-header">
+          <h3>Change password</h3>
+        </div>
+        <div class="card-body">
+          <form @submit="${this.handleChangePassword}">
+            <sl-input
+              type="password"
+              label="Current password"
+              .value="${this.currentPassword}"
+              @sl-input="${(e: Event) =>
+                (this.currentPassword = (e.target as HTMLInputElement).value)}"
+              required
+              password-toggle
+            ></sl-input>
+            <sl-input
+              type="password"
+              label="New password"
+              .value="${this.newPassword}"
+              @sl-input="${(e: Event) =>
+                (this.newPassword = (e.target as HTMLInputElement).value)}"
+              required
+              minlength="8"
+              password-toggle
+            ></sl-input>
+            <sl-input
+              type="password"
+              label="Confirm new password"
+              .value="${this.confirmNewPassword}"
+              @sl-input="${(e: Event) =>
+                (this.confirmNewPassword = (
+                  e.target as HTMLInputElement
+                ).value)}"
+              required
+              password-toggle
+            ></sl-input>
+            <sl-button
+              variant=${isNewConsole() ? 'default' : 'primary'}
+              type="submit"
+              >Change password</sl-button
+            >
+            ${
+              this.changePasswordMessage
+                ? html`<p>${this.changePasswordMessage}</p>`
+                : ''
+            }
+          </form>
+        </div>
+      </div>
+    `;
+  }
   render() {
     return html`
-      <view-header headerText="Security" width="narrow"> </view-header>
-      <div class="column-layout narrow">
+      <view-header
+        headerText="Security"
+        width="narrow"
+        description=${isNewConsole() ? 'Check single sign-on, your second factor and your API keys.' : ''}
+      >
+        ${
+          isNewConsole() && this.passkeysEnabled
+            ? html`<sl-button
+                class="settings-button"
+                slot="main-column"
+                variant="primary"
+                size="small"
+                @click=${() => this.renderRoot.querySelector<HTMLElement>('#passkeys')?.focus()}
+                >Manage passkeys</sl-button
+              >`
+            : ''
+        }
+      </view-header>
+      <div class="column-layout ${isNewConsole() ? 'dashboard' : 'narrow'}">
         <div class="main-column">
-          <div class="card">
-            <div class="card-header">
-              <h3>Change password</h3>
-            </div>
-            <div class="card-body">
-              <form @submit="${this.handleChangePassword}">
-                <sl-input
-                  type="password"
-                  label="Current password"
-                  .value="${this.currentPassword}"
-                  @sl-input="${(e: Event) =>
-                    (this.currentPassword = (
-                      e.target as HTMLInputElement
-                    ).value)}"
-                  required
-                  password-toggle
-                ></sl-input>
-                <sl-input
-                  type="password"
-                  label="New password"
-                  .value="${this.newPassword}"
-                  @sl-input="${(e: Event) =>
-                    (this.newPassword = (e.target as HTMLInputElement).value)}"
-                  required
-                  minlength="8"
-                  password-toggle
-                ></sl-input>
-                <sl-input
-                  type="password"
-                  label="Confirm new password"
-                  .value="${this.confirmNewPassword}"
-                  @sl-input="${(e: Event) =>
-                    (this.confirmNewPassword = (
-                      e.target as HTMLInputElement
-                    ).value)}"
-                  required
-                  password-toggle
-                ></sl-input>
-                <sl-button variant="primary" type="submit"
-                  >Change password</sl-button
-                >
-                ${
-                  this.changePasswordMessage
-                    ? html`<p>${this.changePasswordMessage}</p>`
-                    : ''
-                }
-              </form>
-            </div>
-          </div>
-          <mfa-card></mfa-card>
-          <sign-in-policy-card></sign-in-policy-card>
+          ${!isNewConsole() ? this.passwordForm() : ''}
+          <mfa-card
+            ?quiet=${isNewConsole()}
+            id="second-factor"
+            @factor-changed=${() => this.sections.refreshSecurity()}
+          ></mfa-card>
+          <sign-in-policy-card ?quiet=${isNewConsole()}></sign-in-policy-card>
           ${
             this.passkeysEnabled
               ? html`
                   <div class="card">
                     <div class="card-header">
-                      <h3>Passkeys</h3>
+                      <h3 tabindex="-1" id="passkeys">Passkeys</h3>
                     </div>
                     <div class="card-body">
                       <p>
@@ -435,7 +464,7 @@ export class SecurityView extends LitElement {
                           : html`<p><em>No passkeys registered yet.</em></p>`
                       }
                       <sl-button
-                        variant="primary"
+                        variant=${isNewConsole() ? 'default' : 'primary'}
                         ?loading="${this.passkeyBusy}"
                         @click="${this.handleAddPasskey}"
                         >Add passkey</sl-button
@@ -451,6 +480,7 @@ export class SecurityView extends LitElement {
                 `
               : ''
           }
+          ${isNewConsole() ? this.passwordForm() : ''}
           ${this.renderCliSessions()}
           <div class="sign-out-everywhere">
             <sl-button
@@ -462,14 +492,30 @@ export class SecurityView extends LitElement {
             >
           </div>
         </div>
-        <div class="side-column"></div>
+        <div class="side-column">
+          ${isNewConsole() ? this.sections.security() : ''}
+        </div>
       </div>
     `;
   }
 
   static styles = [
     unsafeCSS(consoleStyles),
+    settingsStyles,
     css`
+      @media (max-width: 1023px) {
+        .dashboard .side-column {
+          order: -1;
+        }
+      }
+      .dashboard .card,
+      .dashboard mfa-card {
+        display: block;
+        padding: var(--sl-spacing-medium);
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--sl-border-radius-large);
+      }
       .card-header {
         padding-bottom: 1rem;
         margin-bottom: 1rem;

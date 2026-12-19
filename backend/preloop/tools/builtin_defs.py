@@ -8,6 +8,51 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
+# Management tools are never implicit flow grants.
+FIND_OPERATIONS = "preloop_find_operations"
+CALL_OPERATION = "preloop_call"
+CODE_MODE = "preloop_code_mode"
+_NONEMPTY = {"type": "string", "minLength": 1, "pattern": r"\S"}
+BRIDGE_SCHEMAS: dict[str, dict[str, Any]] = {
+    FIND_OPERATIONS: {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "query": _NONEMPTY,
+            "operation_id": _NONEMPTY,
+            "schema": {"type": "boolean", "default": False},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+            "cursor": _NONEMPTY,
+        },
+        "oneOf": [
+            {"required": ["query"]},
+            {"required": ["operation_id"]},
+            {"required": ["cursor"]},
+        ],
+        "if": {"properties": {"schema": {"const": True}}, "required": ["schema"]},
+        "then": {"required": ["operation_id"]},
+    },
+    CALL_OPERATION: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["operation_id"],
+        "properties": {
+            "operation_id": _NONEMPTY,
+            "path": {"type": "object"},
+            "query": {"type": "object"},
+            "body": {},
+            "request_id": {"type": "string", "format": "uuid"},
+            "dry_run": {"type": "boolean", "default": False},
+        },
+    },
+    CODE_MODE: {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["source"],
+        "properties": {"source": {**_NONEMPTY, "maxLength": 16384}},
+    },
+}
+
 #: The form vocabulary, described once and shared by ask_user and
 #: request_approval. Both tools render the same console form, so their tool
 #: definitions must document the same subset (see
@@ -1200,6 +1245,11 @@ def _annotations(
 #: used by clients and the read-only tool set shortcut. Proxied tools keep
 #: their upstream annotations.
 BUILTIN_TOOL_ANNOTATIONS: Dict[str, Dict[str, Any]] = {
+    FIND_OPERATIONS: _annotations("Find operations", read_only=True, open_world=False),
+    CALL_OPERATION: _annotations(
+        "Call an operation", read_only=False, open_world=True, destructive=True
+    ),
+    CODE_MODE: _annotations("Dry run", read_only=False, open_world=False),
     "search_audit_log": _annotations(
         "Search audit log", read_only=True, open_world=False
     ),

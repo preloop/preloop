@@ -382,7 +382,9 @@ def test_real_adapter_checks_wire(
     assert service._last_upstream_generation_id == "gen-test"
     assert service._last_upstream_provider == "Host A"
     previous = service._gateway_request_id
+    service._agent_reservation = uuid4()
     service._begin_request_accounting()
+    assert service._agent_reservation is None
     assert service._strict_dispatches is None
     assert service._gateway_request_id != previous
 

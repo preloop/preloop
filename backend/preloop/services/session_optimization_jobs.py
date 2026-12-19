@@ -58,6 +58,7 @@ from preloop.services.service_roles import (
     current_service_role,
 )
 from preloop.services.session_optimization import SessionOptimizationService
+from preloop.services.session_optimization_scope import ScopedAnalysis
 
 logger = logging.getLogger(__name__)
 
@@ -165,10 +166,15 @@ def submit_session_optimization_job(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Runtime session not found",
         )
+    scoped = request if isinstance(request, ScopedAnalysis) else None
+    viewer = scoped.viewer_key if scoped else ""
+    key = scoped.scope_key if scoped else ""
     existing = crud_optimization_job.get_active_for_session(
         db,
         account_id=account.id,
         runtime_session_id=runtime_session_id,
+        viewer_key=viewer,
+        scope_key=key,
     )
     if existing is not None:
         return existing
@@ -176,6 +182,9 @@ def submit_session_optimization_job(
         db,
         account_id=account.id,
         runtime_session_id=runtime_session_id,
+        viewer_key=viewer,
+        scope_key=key,
+        selection=scoped.selection.model_dump(mode="json") if scoped else None,
     )
     # A create that raced another submit returns the OTHER caller's active
     # job, which is already dispatched — never dispatch it twice.
@@ -314,12 +323,26 @@ def _execute_job(
             budget_enforcer=budget_enforcer,
             owns_db_session=owns_session,
         )
+        result = response.model_dump(mode="json")
+        if isinstance(request, ScopedAnalysis):
+            result["metered"] = request.metered
+            for suggestion in result["suggestions"]:
+                suggestion["verifiable"] = suggestion["id"] in request.verifiable
+                ids = suggestion["evidence_event_ids"]
+                if not ids and suggestion.get("action"):
+                    ids = suggestion["action"]["params"].get("event_ids", [])
+                suggestion["turns"] = [
+                    {"id": turn_id, "number": number}
+                    for turn_id, number in dict.fromkeys(
+                        request.turns[i] for i in ids if i in request.turns
+                    )
+                ]
         finished = crud_optimization_job.transition(
             db,
             job_id=job_id,
             from_statuses=(OptimizationJobStatus.RUNNING,),
             to_status=OptimizationJobStatus.SUCCEEDED,
-            result=response.model_dump(mode="json"),
+            result=result,
         )
         if not finished:
             # The sweep declared the job dead while a (very) slow pass was

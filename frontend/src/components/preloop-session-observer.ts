@@ -363,6 +363,15 @@ export class PreloopSessionObserver extends LitElement {
   @property({ attribute: false })
   talkAgent: ManagedAgentSummary | null = null;
 
+  /**
+   * Set by the session case, which owns the Live, Replay and Optimize tabs
+   * and the URL. Live reads the conversation (Requests switches granularity
+   * within it); the observer then hides its own mode buttons and Take over,
+   * because the case docks the composer under the transcript.
+   */
+  @property({ type: String })
+  caseMode: '' | 'live' | 'replay' | 'optimize' = '';
+
   /** Runner session ids a graceful stop was already requested for. */
   @state()
   private stoppingRunnerSessions: ReadonlySet<string> = new Set();
@@ -1163,6 +1172,9 @@ export class PreloopSessionObserver extends LitElement {
         border-bottom: 1px solid var(--console-hairline);
         padding: 0 0 var(--sl-spacing-small);
       }
+      .toolbar sl-button[hidden] {
+        display: none;
+      }
 
       .meta {
         color: var(--sl-color-neutral-600);
@@ -1316,7 +1328,11 @@ export class PreloopSessionObserver extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    this.replayMode = this.replayModeFromUrl() ?? this.defaultReplayMode;
+    this.replayMode = this.caseMode
+      ? this.caseMode === 'live'
+        ? 'conversation'
+        : this.caseMode
+      : (this.replayModeFromUrl() ?? this.defaultReplayMode);
     // An invalid/unavailable ?replay= value (e.g. a stale optimize link with
     // the feature off) falls back to the default mode above. Clean the
     // param up front so the URL never advertises a mode that is not active.
@@ -1372,6 +1388,33 @@ export class PreloopSessionObserver extends LitElement {
       void this.focusDetail();
     }
     if (
+      this.caseMode &&
+      changed.has('hideCost') &&
+      this.selectedSessionId &&
+      !this.sessions?.length
+    ) {
+      // A pinned case can resolve before its cost check. Only a fresh detail
+      // may replace the withheld pin when that decision changes.
+      if (this.hideCost) {
+        this.observedSessions = this.observedSessions.map(withoutSessionCost);
+      } else if (
+        changed.get('hideCost') === true &&
+        this.observedSessions.some(
+          (row) =>
+            row.id === this.selectedSessionId && sessionCostWithheld(row.raw)
+        )
+      ) {
+        this.failedPinnedSessionId = null;
+        void this.loadPinnedSession(this.selectedSessionId);
+      }
+    }
+    if (changed.has('caseMode') && this.caseMode) {
+      const mode: SessionReplayMode =
+        this.caseMode === 'live' ? 'conversation' : this.caseMode;
+      if (this.caseMode !== 'live') this.requestsView = false;
+      this.setReplayMode(mode);
+    }
+    if (
       changed.has('selectedSessionId') &&
       changed.get('selectedSessionId') !== undefined
     ) {
@@ -1380,7 +1423,7 @@ export class PreloopSessionObserver extends LitElement {
       this.pinnedSessionError = null;
       this.failedPinnedSessionId = null;
       if (this.selectedSessionId === null) this.activeSessionId = null;
-      if (this.listDetail) {
+      if (this.listDetail && !this.caseMode) {
         this.requestsView = false;
         this.replayMode = this.replayModeFromUrl() ?? this.defaultReplayMode;
       }
@@ -1730,12 +1773,14 @@ export class PreloopSessionObserver extends LitElement {
           limit: 50,
           status: 'all',
         });
+        refused = sessionCostWithheld(sessions);
         rows = sessions.items;
       } else {
         const sessions = await getAccountRuntimeSessions({
           limit: 50,
           status: 'all',
         });
+        refused = sessionCostWithheld(sessions);
         rows = sessions.items;
       }
       if (request !== this.listRequest) return;
@@ -1863,6 +1908,8 @@ export class PreloopSessionObserver extends LitElement {
         (this.scope === 'managed_agent' && this.talkAgent?.cost_withheld) ||
         this.sessions?.some(sessionCostWithheld) ||
         session.cost_withheld;
+      if (this.caseMode && session.cost_withheld)
+        this.dispatchEvent(new CustomEvent('session-cost-withheld'));
       const pin = refused ? { ...session, ...WITHHELD_SESSION_COST } : session;
       const known = new Set(this.observedSessions.map((row) => row.id));
       const related = related_sessions.filter((row) => !known.has(row.id));
@@ -1886,11 +1933,13 @@ export class PreloopSessionObserver extends LitElement {
         this.isConnected
       ) {
         this.failedPinnedSessionId = sessionId;
-        this.pinnedSessionError = this.listDetail
-          ? 'This session is unavailable. Use Back to sessions to choose another one.'
-          : this.scope === 'managed_agent'
-            ? 'This session is unavailable or does not belong to this agent. Select another session from the list.'
-            : 'This session is unavailable. Select another session from the list.';
+        this.pinnedSessionError = this.caseMode
+          ? 'Updates stopped. Showing the last received turn.'
+          : this.listDetail
+            ? 'This session is unavailable. Use Back to sessions to choose another one.'
+            : this.scope === 'managed_agent'
+              ? 'This session is unavailable or does not belong to this agent. Select another session from the list.'
+              : 'This session is unavailable. Select another session from the list.';
         this.activeSessionId = null;
       }
     } finally {
@@ -3311,6 +3360,13 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   updated(changed: Map<string | number | symbol, unknown>): void {
+    // Live mounts this reader only when Requests is selected.
+    if (
+      this.caseMode === 'live' &&
+      this.activeSessionId &&
+      (changed.has('activeSessionId') || changed.has('caseMode'))
+    )
+      void this.openRequestsView({});
     if (
       this.listDetail &&
       (changed.has('activeSessionId') || changed.has('observedSessions'))
@@ -3817,38 +3873,59 @@ export class PreloopSessionObserver extends LitElement {
     const session = this.activeSession;
     if (!session) return nothing;
     const chip = terminalSessionChip(session);
+    // In a case the header already names the session, agent, start and
+    // state; keep the id, lineage, ledger and resume details here.
+    const identity = this.caseMode
+      ? html`<div class="session-identity">
+          <span class="session-id"
+            ><span title=${session.id}>${session.id.slice(0, 8)}</span>
+            <sl-copy-button
+              value=${session.id}
+              copy-label="Copy session ID"
+              success-label="Session ID copied"
+            ></sl-copy-button>
+          </span>
+        </div>`
+      : null;
     return html`<header class="session-heading">
-      <h2 id="session-title" tabindex="-1">${session.title}</h2>
-      <div class="session-identity">
-        <span data-session-owner
-          >${
-            session.flowHref
-              ? html`Flow
-                  <a href=${session.flowHref}
-                    >${session.flowName || 'Open flow'}</a
-                  >`
-              : session.agentHref
-                ? html`Agent
-                    <a href=${session.agentHref}
-                      >${session.agentName || 'Open agent'}</a
+      ${this.caseMode ? nothing : html`<h2 id="session-title" tabindex="-1">${session.title}</h2>`}
+      ${
+        identity ??
+        html`<div class="session-identity">
+          <span data-session-owner
+            >${
+              session.flowHref
+                ? html`Flow
+                    <a href=${session.flowHref}
+                      >${session.flowName || 'Open flow'}</a
                     >`
-                : html`Agent
-                  ${session.agentName || session.runtimePrincipalName || session.subtitle || 'Unknown'}`
-          }</span
-        >
-        ${session.startedAt ? html`<time datetime=${session.startedAt} title=${formatAbsoluteTime(session.startedAt)}>Started ${formatRelativeTime(session.startedAt)}</time>` : nothing}
-        <sl-badge class="chip" variant=${chip.variant} title=${chip.title} pill
-          >${chip.label}</sl-badge
-        >
-        <span class="session-id"
-          ><span title=${session.id}>${session.id.slice(0, 8)}</span>
-          <sl-copy-button
-            value=${session.id}
-            copy-label="Copy session ID"
-            success-label="Session ID copied"
-          ></sl-copy-button>
-        </span>
-      </div>
+                : session.agentHref
+                  ? html`Agent
+                      <a href=${session.agentHref}
+                        >${session.agentName || 'Open agent'}</a
+                      >`
+                  : html`Agent
+                    ${session.agentName || session.runtimePrincipalName || session.subtitle || 'Unknown'}`
+            }</span
+          >
+          ${session.startedAt ? html`<time datetime=${session.startedAt} title=${formatAbsoluteTime(session.startedAt)}>Started ${formatRelativeTime(session.startedAt)}</time>` : nothing}
+          <sl-badge
+            class="chip"
+            variant=${chip.variant}
+            title=${chip.title}
+            pill
+            >${chip.label}</sl-badge
+          >
+          <span class="session-id"
+            ><span title=${session.id}>${session.id.slice(0, 8)}</span>
+            <sl-copy-button
+              value=${session.id}
+              copy-label="Copy session ID"
+              success-label="Session ID copied"
+            ></sl-copy-button>
+          </span>
+        </div>`
+      }
       ${this.renderFamily(session)}
       ${
         this.sessionRowHasLedger(session)
@@ -3883,7 +3960,9 @@ export class PreloopSessionObserver extends LitElement {
 
   private renderToolbar() {
     const session = this.activeSession;
-    const live = this.isSessionLive(session);
+    const live =
+      this.isSessionLive(session) &&
+      (!this.caseMode || this.enabledFeatures.liveFollow);
     const endAction = this.endSessionAction(session);
 
     // With no sessions there is nothing to follow, pause, replay, filter or
@@ -3891,6 +3970,7 @@ export class PreloopSessionObserver extends LitElement {
     // only that we are listening, and reveal the toolbar when the first
     // session arrives.
     if (this.observedSessions.length === 0) {
+      if (this.caseMode) return nothing;
       return html`
         <div class="toolbar toolbar-waiting">
           <span class="live-indicator pulsing" title="Realtime session updates">
@@ -3944,7 +4024,7 @@ export class PreloopSessionObserver extends LitElement {
               : nothing
           }
           ${
-            this.enabledFeatures.replayModes
+            this.enabledFeatures.replayModes && !this.caseMode
               ? html`
                   ${this.renderModes(this.replayModeTabs.slice(0, 2), 'Session view')}
                   <details class="analysis-tools">
@@ -3958,9 +4038,13 @@ export class PreloopSessionObserver extends LitElement {
           }
           <sl-button
             size="small"
+            ?hidden=${!!this.caseMode && this.caseMode !== 'live'}
+            aria-pressed=${String(this.requestsView)}
             variant=${this.requestsView ? 'primary' : 'default'}
             @click=${() => {
-              if (this.requestsView) {
+              if (this.caseMode === 'live') {
+                this.dispatchEvent(new CustomEvent('case-live'));
+              } else if (this.requestsView) {
                 this.requestsView = false;
               } else {
                 void this.openRequestsView({
@@ -3970,7 +4054,7 @@ export class PreloopSessionObserver extends LitElement {
             }}
           >
             <sl-icon slot="prefix" name="list-columns-reverse"></sl-icon>
-            Usage log
+            ${this.caseMode ? 'Back to Live' : 'Usage log'}
           </sl-button>
           ${this.renderLiveDesktopButton(session)} ${this.renderTalkButton()}
           ${this.renderMoreActions(session)}
@@ -4070,7 +4154,15 @@ export class PreloopSessionObserver extends LitElement {
    * Talk about the session the operator is reading, so the window opens on
    * the same conversation rather than on whatever is newest.
    */
+  /** Play or pause the recording from the case header. */
+  public toggleReplayPlayback(): boolean {
+    const panel = this.renderRoot.querySelector('session-replay-panel') as
+      (HTMLElement & { togglePlayback?: () => boolean }) | null;
+    return panel?.togglePlayback?.() ?? false;
+  }
+
   private renderTalkButton() {
+    if (this.caseMode) return nothing;
     if (this.listDetail) {
       const session = this.activeSession;
       if (
@@ -4114,30 +4206,32 @@ export class PreloopSessionObserver extends LitElement {
       `;
     }
 
-    const backLink = this.listDetail
-      ? html`<a
-          class="back-to-list"
-          href=${this.listHref()}
-          @click=${(event: MouseEvent) => {
-            if (
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.shiftKey ||
-              event.altKey
-            )
-              return;
-            event.preventDefault();
-            this.dispatchEvent(
-              new CustomEvent('session-list-back', {
-                bubbles: true,
-                composed: true,
-              })
-            );
-          }}
-          >← Back to sessions</a
-        >`
-      : nothing;
+    // The case draws its own header, breadcrumb and Back.
+    const backLink =
+      this.listDetail && !this.caseMode
+        ? html`<a
+            class="back-to-list"
+            href=${this.listHref()}
+            @click=${(event: MouseEvent) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              event.preventDefault();
+              this.dispatchEvent(
+                new CustomEvent('session-list-back', {
+                  bubbles: true,
+                  composed: true,
+                })
+              );
+            }}
+            >← Back to sessions</a
+          >`
+        : nothing;
 
     // A linked reader has its own loading/error state. The live waiting
     // toolbar and empty replay instructions belong to an unselected list.
@@ -4331,6 +4425,7 @@ export class PreloopSessionObserver extends LitElement {
         ${this.renderArtifactSummary()} ${this.renderBrowserStepStrip()}
         <session-replay-panel
           @session-live-reload=${() => void this.reloadActiveSession()}
+          ?headerTransport=${this.caseMode === 'replay'}
           style=${this.replayMode === 'conversation' ? 'display: none;' : ''}
           .session=${this.activeSession}
           .emptyText=${this.replayEmptyText}

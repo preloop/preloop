@@ -31,7 +31,9 @@ def test_offline_prompt_is_queued_listed_and_cancelled(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     agent, session = native_session(client, db_session, test_user)
-    agent.control_last_heartbeat_at = datetime.now(UTC) - timedelta(hours=1)
+    agent.control_last_heartbeat_at = datetime.now(UTC).replace(
+        tzinfo=None
+    ) - timedelta(hours=1)
     db_session.commit()
     with (
         patch(_SEND, new_callable=AsyncMock, return_value=False),
@@ -83,7 +85,9 @@ def test_prompt_to_a_disconnected_agent_queues_instead_of_409(
 ) -> None:
     """A stopped sidecar holds no live session; the prompt still queues."""
     agent, session = native_session(client, db_session, test_user)
-    agent.control_last_heartbeat_at = datetime.now(UTC) - timedelta(hours=1)
+    agent.control_last_heartbeat_at = datetime.now(UTC).replace(
+        tzinfo=None
+    ) - timedelta(hours=1)
     agent.runtime_session_id = None
     agent.control_connection_id = None
     db_session.commit()

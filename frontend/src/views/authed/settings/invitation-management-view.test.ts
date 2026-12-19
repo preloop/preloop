@@ -146,6 +146,36 @@ describe('InvitationManagementView', () => {
     expect(root.textContent).not.to.contain(sampleInvitation.email);
   });
 
+  it('hands off one invitation without saving and clears it on a scope change', async () => {
+    fetchStub = createFetchStub();
+    const host = await fixture<InvitationManagementView>(
+      html`<invitation-management-view></invitation-management-view>`
+    );
+    const form = () => host.shadowRoot!.querySelector('preloop-invite-dialog')!;
+    await waitUntil(form);
+    const request = new AbortController();
+    await host.openConsoleForm({
+      id: 'person.invite',
+      email: 'one@example.com',
+      signal: request.signal,
+    });
+    const dialog = form().shadowRoot!.querySelector('sl-dialog')!;
+    await waitUntil(
+      () => dialog.shadowRoot!.activeElement?.getAttribute('part') === 'title'
+    );
+    const field = () => form().shadowRoot!.querySelector('sl-textarea')!;
+    await waitUntil(() => !!field());
+    expect(field().value).to.equal('one@example.com');
+    expect(location.href).not.to.contain('example.com');
+    request.abort();
+    await host.updateComplete;
+    await dialog.updateComplete;
+    expect(dialog.open).to.be.false;
+    expect(form().hasAttribute('open')).to.be.false;
+    expect(fetchStub.getCalls().some((call) => call.args[1]?.method === 'POST'))
+      .to.be.false;
+  });
+
   it('defaults unknown tabs to Pending and links to Accepted', async () => {
     history.replaceState(history.state, '', '?tab=unknown');
     fetchStub = createFetchStub();
@@ -224,7 +254,7 @@ describe('InvitationManagementView', () => {
       html`<invitation-management-view></invitation-management-view>`
     );
     await waitUntil(() => (element as any).invitations?.length === 1);
-    await element.handleResendInvitation(sampleInvitation as any);
+    await element.handleResendInvitation(element['invitations'][0]!);
     await waitUntil(() =>
       [...document.querySelectorAll('sl-alert')].some((alert) =>
         alert.textContent?.includes('invitee@example.com')

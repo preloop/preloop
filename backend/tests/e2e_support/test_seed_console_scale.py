@@ -1,7 +1,7 @@
 """Contract tests for the disposable console performance fixture."""
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import cast
 from uuid import uuid4
 
@@ -38,10 +38,28 @@ def isolated_seed_session(db_session: Session) -> Session:
     roots: tuple[type[models.Base], ...] = (
         *(reader.model for reader in seed_console_scale.COLLECTIONS.values()),
         models.UserRole,
+        models.TeamRole,
+        models.TeamMembership,
         models.RolePermission,
         models.BudgetPolicy,
         models.AuditChainState,
+        models.RuntimeSessionArtifact,
+        models.ConsoleOutcome,
+        models.ConsolePlanStep,
+        models.UserGuidePreference,
+        # Home derives team plan evidence from independent account queries.
+        models.DiscoveryDevice,
+        models.ExpectedDevice,
+        models.ManagedAgent,
+        models.ToolAccessRule,
+        models.ExtensionEnforcementPolicy,
+        models.AgentApproval,
+        models.ExtensionApproval,
+        models.ClaudeOrgConnection,
+        models.ReviewPublicationReceipt,
         # The scoped runtime session read also checks these sources.
+        models.FlowConversation,
+        models.SessionBinding,
         models.ApiUsage,
         models.RuntimeSessionActivity,
         models.AgentControlCommand,
@@ -68,6 +86,11 @@ def test_replace_and_verify(db_session: Session) -> None:
     db = db_session
     assert Profile() == Profile(500, 50000, 20000, 300, 5000, 200000)
     assert seed(db, SMALL, batch_size=7) == SMALL
+    for i, state in enumerate(("expired", "available")):
+        files = seed_console_scale.runtime_session_artifact.list_for_session(
+            db, account_id=ACCOUNT, runtime_session_id=fixture_id("sessions", i)
+        )
+        assert len(files) == 1 and files[0].availability == state
     roles = crud.crud_user_role.get_user_roles(db, user_id=seed_console_scale.OWNER)
     assert [role.name for role in roles] == ["owner"]
     assert inventory(db, OTHER) == dict.fromkeys(SMALL.counts(), 0)
@@ -203,3 +226,71 @@ def test_empty_and_invalid_profiles(db_session: Session) -> None:
         seed(db_session, replace(empty, events=-1))
     with pytest.raises(ValueError, match="Invalid"):
         seed(db_session, SMALL, batch_size=0)
+
+
+def test_scale_home_and_no_plan(db_session: Session) -> None:
+    """The actual Home read has six team steps only for the scale owner."""
+    from preloop.api.endpoints import console_outcomes, console_plan
+    from preloop.models.crud import console_outcome
+
+    db = db_session
+    seed(db, SMALL)
+    user = crud.crud_user.get(db, id=seed_console_scale.OWNER)
+    assert user is not None
+    assert console_outcomes.read_outcomes(user=user, db=db).landing == "briefing"
+    plan = console_plan.read(db, user)
+    assert plan["kind"] == "team" and plan["outcomes"] == ["team"]
+    assert plan["team"]["progress"]["total"] == len(plan["team"]["steps"]) == 6
+    assert not console_outcome.list_outcomes(db, OTHER)
+    assert inventory(db, OTHER) == dict.fromkeys(SMALL.counts(), 0)
+    assert inventory(db, ACCOUNT) == SMALL.counts()
+    seed(db, SMALL)
+    (chosen,) = console_outcome.list_outcomes(db, ACCOUNT)
+    assert chosen.chosen_at == SMALL.clock.replace(tzinfo=UTC)
+    assert chosen.chosen_by_id == user.id
+    assert chosen.revision == 1
+    console_outcome.remove_all(db, ACCOUNT)
+    assert console_outcomes.read_outcomes(user=user, db=db).landing == "briefing"
+    fallback = console_plan.read(db, user)
+    assert fallback["kind"] == "none"
+    assert fallback["team"] is None and not fallback["rails"]
+    with pytest.raises(ValueError, match="non-fixture"):
+        seed(db, SMALL)
+
+
+@pytest.mark.parametrize("other", [False, True])
+def test_refuse_changed_outcomes(db_session: Session, other: bool) -> None:
+    """Do not silently adopt new choices or replace their inventory."""
+    from preloop.models.crud import console_outcome
+
+    db = db_session
+    seed(db, SMALL)
+    user = crud.crud_user.get(db, id=fixture_id("user", int(other)))
+    assert user is not None
+    console_outcome.merge(db, user, ["approve"])
+    with pytest.raises(ValueError, match="non-fixture"):
+        seed(db, replace(SMALL, flows=2))
+    assert inventory(db, ACCOUNT) == SMALL.counts()
+
+
+def test_fixture_plan_clock_and_changed_step(db_session: Session) -> None:
+    """A changed reference instant preserves step identity without adopting edits."""
+    from preloop.models.crud import console_plan
+
+    db = db_session
+    seed(db, SMALL)
+    later = replace(SMALL, clock=SMALL.clock + timedelta(days=1))
+    seed(db, later)
+    assert seed(db, later) == later
+    assert inventory(db, ACCOUNT) == SMALL.counts()
+    steps = console_plan.list_steps(db, ACCOUNT)
+    assert len(steps) == 6 and not console_plan.list_steps(db, OTHER)
+    assert all(
+        step.history[0]["at"] == later.clock.replace(tzinfo=UTC).isoformat()
+        for step in steps.values()
+    )
+    user = crud.crud_user.get(db, id=seed_console_scale.OWNER)
+    assert user is not None
+    console_plan.skip(db, user, "reports", revision=1, reason="Deferred")
+    with pytest.raises(ValueError, match="non-fixture"):
+        seed(db, later)

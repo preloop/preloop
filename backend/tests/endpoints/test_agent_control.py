@@ -148,7 +148,7 @@ def test_agent_control_ws_connects_and_updates_presence(client, db_session, test
     assert runtime_session is not None
     assert managed_agent is not None
 
-    old_seen_at = datetime.now(UTC) - timedelta(hours=1)
+    old_seen_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
     runtime_session.last_activity_at = old_seen_at
     managed_agent.last_seen_at = old_seen_at
     db_session.add(runtime_session)

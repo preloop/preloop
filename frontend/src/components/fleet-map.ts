@@ -230,6 +230,8 @@ const knownWorkState = (node: FleetMapNode): string | null =>
 @customElement('fleet-map')
 export class FleetMap extends LitElement {
   @property({ attribute: false }) graph: FleetMapGraph | null = null;
+  /** Optional dialog heading before the first toolbar control. */
+  @property() heading = '';
   /** Covers the viewport. Toggled by the map's own button or by a host. */
   @property({ type: Boolean, reflect: true }) fullscreen = false;
   /**
@@ -321,6 +323,11 @@ export class FleetMap extends LitElement {
   private readonly story = new FleetStory();
   private storyTimer?: ReturnType<typeof setInterval>;
   private pendingMessages: FleetMessage[] = [];
+
+  /** Give a full-screen launcher a keyboard entry point once the canvas loads. */
+  focusHeading(): void {
+    this.renderRoot.querySelector('h2')?.focus();
+  }
 
   /** Whether a node or a gap is selected, which Esc would clear. */
   hasSelection(): boolean {
@@ -1769,6 +1776,22 @@ export class FleetMap extends LitElement {
         display: block;
         flex: none;
         margin-bottom: 8px;
+      }
+      .map-header {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-medium);
+        margin-bottom: var(--sl-spacing-x-small);
+      }
+      .map-header h2 {
+        margin: 0;
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+      }
+      .map-header .toolbar {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
       }
       .map-actions {
         display: flex;
@@ -3427,7 +3450,7 @@ export class FleetMap extends LitElement {
         Shows tool names, approval commands, PR titles and token counts. Never
         prompts or replies.
       </div>`;
-    return html`<list-toolbar
+    const toolbar = html`<list-toolbar
       class="toolbar"
       compact
       .condensed=${narrow}
@@ -3536,6 +3559,12 @@ export class FleetMap extends LitElement {
         ${narrow ? nothing : html`<sl-dropdown hoist placement="bottom-end"><sl-icon-button slot="trigger" name="three-dots-vertical" label="More map options"></sl-icon-button><sl-menu>${more}</sl-menu></sl-dropdown>`}
       </div>
     </list-toolbar>`;
+    return this.heading
+      ? html`<div class="map-header">
+          <h2 tabindex="-1">${this.heading}</h2>
+          ${toolbar}
+        </div>`
+      : toolbar;
   }
 
   private subtitle(
@@ -5046,6 +5075,7 @@ export class FleetMap extends LitElement {
           <button
             type="button"
             class="fullscreen-toggle"
+            part="fullscreen-toggle"
             data-testid="fleet-map-fullscreen"
             aria-pressed=${this.fullscreen ? 'true' : 'false'}
             aria-label=${this.fullscreen ? 'Exit full screen' : 'Full screen'}

@@ -75,6 +75,7 @@ def test_issue_cost_selector_accepts_500_flows_without_stats(mocker: Any) -> Non
         limit=500,
         include_shared=True,
         lightweight=True,
+        include_retired=False,
     )
     aggregate.assert_not_called()
 
@@ -144,6 +145,7 @@ def test_summary_omits_heavy_fields_and_stats_queries(mocker: Any) -> None:
         limit=100,
         include_shared=True,
         lightweight=True,
+        include_retired=False,
     )
     aggregate.assert_not_called()
     data = result[0].model_dump(mode="json")

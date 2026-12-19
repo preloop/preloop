@@ -106,7 +106,21 @@ export class NewRunnerSessionDialog extends LitElement {
   private startAbort?: AbortController;
   @state() private waitingApproval = false;
 
+  protected override firstUpdated(): void {
+    // The collection mounts an already-open dialog. Shoelace only moves
+    // focus when an existing dialog transitions from closed to open.
+    if (this.open && this.hasAttribute('collection')) {
+      const field =
+        this.renderRoot.querySelector<LitElement>('sl-select.runner');
+      if (field)
+        void field.updateComplete.then(() => {
+          if (field.isConnected && this.open) field.focus();
+        });
+    }
+  }
+
   disconnectedCallback(): void {
+    this.loadToken++;
     this.startAbort?.abort();
     super.disconnectedCallback();
   }
@@ -134,6 +148,36 @@ export class NewRunnerSessionDialog extends LitElement {
       @media (max-width: 720px) {
         sl-button[slot='footer'] {
           --sl-input-height-medium: 44px;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        :host([collection]) {
+          --sl-input-height-medium: 44px;
+        }
+        :host([collection]) sl-dialog::part(close-button) {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        :host([collection]) sl-dialog::part(panel) {
+          width: 100vw;
+          max-width: 100vw;
+          height: 100dvh;
+          max-height: 100dvh;
+          border-radius: 0;
+        }
+        :host([collection]) .workspace-kind::part(button-group__base) {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        :host([collection]) sl-radio-button::part(button) {
+          width: 100%;
+        }
+        :host([collection]) sl-radio-button::part(label) {
+          white-space: normal;
+          line-height: 1.25;
+          padding-inline: var(--sl-spacing-x-small);
         }
       }
     `,

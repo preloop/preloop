@@ -8,11 +8,19 @@ import {
 } from '../../api';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  setConsoleSession,
+} from '../../console-session';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  isNewConsole,
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { FlowExecutionView } from './flow-execution-view';
 
-describe('Classic review recovery', () => {
+describe('Review recovery', () => {
   const child = { id: 'child', flow_id: 'flow' };
   let view: FlowExecutionView;
   let permissions: string[] | null;
@@ -20,8 +28,10 @@ describe('Classic review recovery', () => {
   let account: string;
   let status: string;
   let settled: () => Promise<void>;
+  let checked: () => Promise<void>;
   let eligible: boolean;
   let pausedRevision: number | null;
+  let owner: boolean;
   let requests: string[];
   let opened: string[];
   let reply: (response: Response) => void;
@@ -37,6 +47,7 @@ describe('Classic review recovery', () => {
     status = 'ERROR';
     eligible = true;
     pausedRevision = null;
+    owner = false;
     requests = [];
     opened = [];
     profileReads = 0;
@@ -62,6 +73,7 @@ describe('Classic review recovery', () => {
         return Response.json({
           id: member,
           account_id: account,
+          is_account_owner: owner,
           permissions,
         });
       }
@@ -70,6 +82,27 @@ describe('Classic review recovery', () => {
       }
       if (path.endsWith('/flows/flow')) {
         return Response.json({ id: 'flow', name: 'Example flow' });
+      }
+      if (path.includes('/cases/run/')) {
+        return Response.json({
+          kind: 'run',
+          id: path.split('/').pop(),
+          flow_id: 'flow',
+          flow_name: 'Example flow',
+          status,
+          attempts: [],
+          links: [],
+          cost: null,
+          can_retry: true,
+          can_stop: false,
+          publications: [],
+          record: {
+            retention_days: 30,
+            events: [],
+            can_open: false,
+            missing: true,
+          },
+        });
       }
       if (path.endsWith('/tree')) {
         const id = path.split('/').slice(-2)[0];
@@ -103,9 +136,15 @@ describe('Classic review recovery', () => {
     // when an old response should produce no observable change.
     const actions = view as unknown as {
       recoverAppReview(): Promise<void>;
+      openReviewResult(): Promise<void>;
       openRecoveredRun(id: string): void;
     };
     const handler = sinon.spy(actions, 'recoverAppReview');
+    const check = sinon.spy(actions, 'openReviewResult');
+    checked = async () => {
+      await check.lastCall.returnValue;
+      await view.updateComplete;
+    };
     sinon.stub(actions, 'openRecoveredRun').callsFake((id) => opened.push(id));
     settled = async () => {
       await handler.lastCall.returnValue;
@@ -116,6 +155,7 @@ describe('Classic review recovery', () => {
   afterEach(async () => {
     view.remove();
     setConsoleSession(null);
+    resetConsolePreferencesForTest();
     resetConfirmDialogForTests();
     // Toast opens on the next frame and owns its removal on sl-after-hide.
     // Removing it directly leaves its auto-hide timer running into later cases.
@@ -128,7 +168,11 @@ describe('Classic review recovery', () => {
   });
 
   const recover = () =>
-    view.shadowRoot?.querySelector<HTMLElement>('.header-actions > sl-button');
+    view.shadowRoot?.querySelector<HTMLElement>(
+      isNewConsole()
+        ? '[data-testid=recover-review]'
+        : '.header-actions > sl-button'
+    );
   const question = () =>
     document
       .querySelector('confirm-dialog')
@@ -136,7 +180,7 @@ describe('Classic review recovery', () => {
 
   function publish(scope: string): void {
     setConsoleSession({
-      enabled: false,
+      enabled: isNewConsole(),
       permissions,
       cache: new ConsoleReadCache({
         account: 'account',
@@ -191,7 +235,7 @@ describe('Classic review recovery', () => {
   }
 
   async function holdDetail(): Promise<
-    (changes?: Record<string, unknown>) => Promise<void>
+    (changes?: Record<string, unknown> | Response) => Promise<void>
   > {
     const { pending, resolve } = deferRead();
     nextDetail = pending;
@@ -199,14 +243,18 @@ describe('Classic review recovery', () => {
     await waitUntil(() => !nextDetail, 'detail requested');
     return async (changes = {}) => {
       resolve(
-        Response.json({
-          id: 'run-a',
-          flow_id: 'flow',
-          status,
-          native_review_recoverable: eligible,
-          cost_withheld: true,
-          ...changes,
-        })
+        changes instanceof Response
+          ? changes
+          : Response.json({
+              id: 'run-a',
+              flow_id: 'flow',
+              status,
+              native_review_recoverable: eligible,
+              start_time: '2026-03-01T10:00:00Z',
+              end_time: '2026-03-01T10:02:00Z',
+              cost_withheld: true,
+              ...changes,
+            })
       );
       await read;
       await view.updateComplete;
@@ -524,15 +572,10 @@ describe('Classic review recovery', () => {
   it('reports an unverified outcome if the detail read fails', async () => {
     await enter();
     await submit();
-    const held = deferRead();
-    nextDetail = held.pending;
-    const read = view.fetchExecution();
-    await waitUntil(() => !nextDetail);
+    const release = await holdDetail();
     reply(Response.json({ ...child, id: 'private-child' }));
     await settled();
-    held.resolve(new Response(null, { status: 503 }));
-    await read;
-    await view.updateComplete;
+    await release(new Response(null, { status: 503 }));
     expect(view.shadowRoot!.textContent).to.contain(
       'recovery request was sent'
     );
@@ -639,40 +682,6 @@ describe('Classic review recovery', () => {
     reply(Response.json({ detail: 'Old failure' }, { status: 409 }));
     await settled();
     expect(document.querySelector('sl-alert')).not.to.exist;
-  });
-
-  it('authorizes only the paused revision shown in the question', async () => {
-    pausedRevision = 42;
-    await enter();
-    const confirm = await ask();
-    expect(question()!.textContent).to.contain('flow revision 42');
-    expect(confirm.textContent).to.contain('Authorize one review');
-    await view.fetchExecution();
-    confirm.click();
-    await waitUntil(() => requests.length === 1);
-    expect(requests[0]).to.equal(
-      '/api/v1/flows/executions/run-a/recover-native-review?paused_project_revision=42'
-    );
-    reply(Response.json(child));
-    await settled();
-    expect(opened).to.eql(['child']);
-  });
-
-  it('retires a paused confirmation when the same run changes revision', async () => {
-    pausedRevision = 42;
-    await enter();
-    const old = await ask();
-    pausedRevision = 43;
-    await view.fetchExecution();
-    await waitUntil(() => !question());
-    old.click();
-    await settled();
-    expect(requests).to.be.empty;
-    await ask();
-    expect(question()!.textContent).to.contain('flow revision 43');
-    question()!.querySelector<HTMLElement>('sl-button.cancel')!.click();
-    await settled();
-    expect(requests).to.be.empty;
   });
 
   it('cancels without submitting', async () => {
@@ -903,4 +912,570 @@ describe('Classic review recovery', () => {
     await waitUntil(() => !!document.querySelector('sl-alert'));
     expect(opened).to.be.empty;
   });
+
+  async function enterCase(): Promise<void> {
+    setNewConsoleForTest(true);
+    await getUserProfile();
+    publish('scope');
+    await enter();
+    expect(view.shadowRoot!.querySelector('work-case')?.heading).to.be.ok;
+  }
+
+  /** Retire the frame and hold its navigation permission check. */
+  function retire(): () => Promise<void> {
+    const previous = currentConsoleSession()!.cache;
+    let finish!: (cache: ConsoleReadCache) => void;
+    previous.permissionCheck = new Promise((resolve) => (finish = resolve));
+    setConsoleSession(null);
+    invalidateUserProfileCache();
+    return async () => {
+      const profile = await getUserProfile();
+      permissions = profile.permissions ?? null;
+      publish('scope');
+      finish(currentConsoleSession()!.cache);
+      await view.updateComplete;
+    };
+  }
+
+  it('keeps an interrupted recovery private and never resends it after rechecking', async () => {
+    await enterCase();
+    await submit();
+    const release = await holdDetail();
+    const finish = retire();
+    reply(Response.json(child));
+    await settled();
+    expect(recover()).not.to.exist;
+    await finish();
+    await waitUntil(() => !!view.shadowRoot!.querySelector('.recovery-notice'));
+    await release({ native_review_recoverable: true });
+    const warning = view.shadowRoot!.querySelector('.recovery-notice')!;
+    expect(warning.textContent).to.include('request was sent');
+    expect(warning.querySelector('a')?.pathname).to.equal('/console/runs');
+    expect(recover()).not.to.exist;
+    expect(checkAccess()).not.to.exist;
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  for (const change of ['login', 'visit', 'read grant']) {
+    it(`cannot restore the old run after a changed ${change} during recheck`, async () => {
+      await enterCase();
+      const finish = retire();
+      const read = sinon.spy(view, 'fetchExecution');
+      if (change === 'login')
+        localStorage.setItem('accessToken', 'other-reader');
+      if (change === 'visit') {
+        view.onBeforeEnter({ params: { executionId: 'run-b' } });
+        view.onBeforeEnter({ params: { executionId: 'run-a' } });
+      }
+      if (change === 'read grant') permissions = [];
+      await finish();
+      await view.updateComplete;
+      expect(read.callCount).to.equal(0);
+      expect(recover()).not.to.exist;
+      expect(view.shadowRoot!.querySelector('work-case[heading]')).not.to.exist;
+    });
+  }
+
+  it('drops the renewed detail if a login changes before its storage event', async () => {
+    await enterCase();
+    const finish = retire();
+    const held = deferRead();
+    nextDetail = held.pending;
+    const read = sinon.spy(view, 'fetchExecution');
+    await finish();
+    await waitUntil(() => !nextDetail);
+    localStorage.setItem('accessToken', 'other-reader');
+    held.resolve(
+      Response.json({
+        id: 'run-a',
+        flow_id: 'flow',
+        status,
+        native_review_recoverable: true,
+      })
+    );
+    await read.lastCall.returnValue;
+    await view.updateComplete;
+    expect(view.shadowRoot!.querySelector('work-case[heading]')).not.to.exist;
+    expect(view['execution']).to.equal(null);
+    expect(read.callCount).to.equal(1);
+  });
+
+  it('checks the flow of a renewed detail and ignores a retired response', async () => {
+    await enterCase();
+    const release = await holdDetail();
+    const finish = retire();
+    nextDetail = Promise.resolve(
+      Response.json({
+        id: 'run-a',
+        flow_id: 'other-flow',
+        status,
+        native_review_recoverable: true,
+      })
+    );
+    await finish();
+    await waitUntil(() => !nextDetail);
+    await release();
+    await waitUntil(
+      () => !!view.shadowRoot!.querySelector('work-case[error]:not([error=""])')
+    );
+    expect(recover()).not.to.exist;
+    expect(requests).to.be.empty;
+  });
+
+  const alertText = () => document.querySelector('sl-alert')?.textContent ?? '';
+  const notice = () => checkAccess()?.closest('sl-alert')?.textContent ?? '';
+
+  // Only the reader metadata is parsed. These placeholders have no signature.
+  function setLogin(sid: string): void {
+    const data = { sub: member, account_id: account, sid };
+    localStorage.setItem('accessToken', `x.${btoa(JSON.stringify(data))}.x`);
+  }
+
+  for (const shell of ['Classic', 'New']) {
+    const visit = () => (shell === 'New' ? enterCase() : enter());
+
+    it(`${shell} authorizes only the paused revision shown in the question`, async () => {
+      pausedRevision = 42;
+      owner = true;
+      await visit();
+      const confirm = await ask();
+      expect(question()!.textContent).to.contain(
+        'review and publication under flow revision 42'
+      );
+      expect(confirm.textContent).to.contain('Authorize one review');
+      await view.fetchExecution();
+      confirm.click();
+      await waitUntil(() => requests.length === 1);
+      expect(requests[0]).to.equal(
+        '/api/v1/flows/executions/run-a/recover-native-review?paused_project_revision=42'
+      );
+      reply(Response.json(child));
+      await settled();
+      expect(opened).to.eql(['child']);
+    });
+
+    it(`${shell} retires a paused confirmation when the same run changes revision`, async () => {
+      pausedRevision = 42;
+      owner = true;
+      await visit();
+      const old = await ask();
+      pausedRevision = 43;
+      await view.fetchExecution();
+      await waitUntil(() => !question());
+      old.click();
+      await settled();
+      expect(requests).to.be.empty;
+      await ask();
+      expect(question()!.textContent).to.contain('flow revision 43');
+      question()!.querySelector<HTMLElement>('sl-button.cancel')!.click();
+      await settled();
+      expect(requests).to.be.empty;
+    });
+
+    it(`${shell} drops paused confirmation when the primary owner becomes an admin`, async () => {
+      pausedRevision = 42;
+      owner = true;
+      permissions!.push('manage_account');
+      await visit();
+      const confirm = await ask();
+      owner = false;
+      await refresh();
+      await waitUntil(() => !question() && !recover());
+      confirm.click();
+      await settled();
+      expect(requests).to.be.empty;
+    });
+
+    it(`${shell} rejects a different login for the same reader before sending`, async () => {
+      setLogin('first');
+      await visit();
+      const confirm = await ask();
+      const held = deferRead();
+      nextProfile = held.pending;
+      invalidateUserProfileCache();
+      confirm.click();
+      await waitUntil(() => !nextProfile);
+      setLogin('second');
+      held.resolve(
+        Response.json({ id: member, account_id: account, permissions })
+      );
+      await settled();
+      expect(requests).to.be.empty;
+      expect(opened).to.be.empty;
+      expect(alertText()).to.equal('');
+    });
+
+    it(`${shell} drops a held reply after a fresh login for the same reader`, async () => {
+      setLogin('first');
+      await visit();
+      await submit();
+      const release = await holdDetail();
+      reply(Response.json(child));
+      await settled();
+      setLogin('second');
+      await refresh();
+      await release();
+      expect(opened).to.be.empty;
+      expect(checkAccess()).not.to.exist;
+      expect(requests).to.have.length(1);
+    });
+
+    it(`${shell} retires the run when the renewed profile is forbidden`, async () => {
+      await visit();
+      await submit();
+      invalidateUserProfileCache();
+      nextProfile = Promise.resolve(new Response(null, { status: 403 }));
+      reply(Response.json({ detail: 'Private refusal' }, { status: 409 }));
+      await settled();
+      expect(alertText()).to.equal('');
+      expect(view.shadowRoot!.textContent).not.to.contain('Private refusal');
+      expect(checkAccess()).not.to.exist;
+      expect(recover()).not.to.exist;
+      expect(opened).to.be.empty;
+      expect(requests).to.have.length(1);
+    });
+
+    it(`${shell} applies a delayed refusal only after the latest permitted detail`, async () => {
+      await visit();
+      await submit();
+      const older = await holdDetail();
+      const latest = await holdDetail();
+      reply(Response.json({ detail: 'Not allowed' }, { status: 403 }));
+      await settled();
+      await older();
+      expect(alertText()).to.equal('');
+      await latest();
+      await waitUntil(() => alertText().includes('Not allowed'));
+      await waitUntil(
+        () =>
+          !!view.shadowRoot!.querySelector('work-case[heading], sl-tab-group')
+      );
+      expect(recover()).not.to.exist;
+      expect(view.canRetry()).to.equal(true);
+      expect(opened).to.be.empty;
+      expect(requests).to.have.length(1);
+    });
+
+    it(`${shell} waits for access and detail before reporting unreadable results`, async () => {
+      await visit();
+      await submit();
+      const release = await holdDetail();
+      failRenewal();
+      reply(new Response(''));
+      await settled();
+      expect(alertText()).to.equal('');
+      await release();
+      await waitUntil(() => !!checkAccess());
+      expect(recover()).not.to.exist;
+      expect(alertText()).to.equal('');
+      checkAccess()!.click();
+      await checked();
+      expect(alertText()).to.contain(
+        shell === 'New' ? 'Check Runs' : 'Check All executions'
+      );
+      expect(opened).to.be.empty;
+      expect(requests).to.have.length(1);
+    });
+  }
+
+  it('explains failed access before sending from the case', async () => {
+    await enterCase();
+    const confirm = await ask();
+    failRenewal();
+    confirm.click();
+    await settled();
+    expect(alertText()).to.contain('No request was sent');
+    expect(recover()!.hasAttribute('loading')).to.equal(false);
+    expect(requests).to.be.empty;
+  });
+
+  it('leaves the case loading state if the latest detail fails after sending', async () => {
+    await enterCase();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json(child));
+    await settled();
+    await release(new Response(null, { status: 503 }));
+    const frame = view.shadowRoot!.querySelector('work-case')!;
+    expect(frame.loading).to.equal(false);
+    expect(frame.error).to.contain('recovery request was sent');
+    expect(frame.error).to.contain('Check Runs');
+    expect(frame.error).not.to.contain('child');
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('explains a current refusal even when its detail is blank', async () => {
+    await enterCase();
+    await submit();
+    reply(Response.json({ detail: ' ' }, { status: 409 }));
+    await settled();
+    expect(alertText()).to.contain('The review could not be recovered');
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('drops a pending case refusal when the latest detail revokes access', async () => {
+    await enterCase();
+    await submit();
+    const release = await holdDetail();
+    reply(Response.json({ detail: 'Private refusal' }, { status: 409 }));
+    await settled();
+    await release(new Response(null, { status: 403 }));
+    expect(view.shadowRoot!.querySelector('work-case')!.noAccess).to.be.ok;
+    expect(alertText()).to.equal('');
+    expect(checkAccess()).not.to.exist;
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('honors a newer verified grant over a superseded forbidden read', async () => {
+    await enterCase();
+    await submit();
+    const held = deferRead();
+    nextProfile = held.pending;
+    invalidateUserProfileCache();
+    reply(Response.json(child));
+    await waitUntil(() => !nextProfile);
+    await refresh();
+    held.resolve(new Response(null, { status: 403 }));
+    await settled();
+    expect(opened).to.eql(['child']);
+    expect(requests).to.have.length(1);
+  });
+
+  it('keeps a successful child when the POST finishes before the same run refresh', async () => {
+    await enterCase();
+    await submit();
+    const finish = await holdDetail();
+    const response = Response.json(child);
+    const parsed = sinon.spy(response, 'json');
+    reply(response);
+    await waitUntil(() => parsed.called);
+    await parsed.firstCall.returnValue;
+    expect(opened).to.be.empty;
+    await finish();
+    await settled();
+    expect(opened).to.eql(['child']);
+    expect(requests).to.eql([
+      '/api/v1/flows/executions/run-a/recover-native-review',
+    ]);
+  });
+
+  it('checks eligibility again when a held detail changes after the POST', async () => {
+    await enterCase();
+    await submit();
+    const finish = await holdDetail();
+    const response = Response.json(child);
+    const parsed = sinon.spy(response, 'json');
+    reply(response);
+    await waitUntil(() => parsed.called);
+    await parsed.firstCall.returnValue;
+    expect(opened).to.be.empty;
+    eligible = false;
+    await finish();
+    await settled();
+    expect(opened).to.be.empty;
+    expect(recover()).not.to.exist;
+  });
+
+  it('reports failed verification before sending without starting a review', async () => {
+    await enter();
+    const confirm = await ask();
+    failRenewal();
+    confirm.click();
+    await settled();
+    expect(alertText()).to.contain('No request was sent');
+    expect(requests).to.be.empty;
+    expect(opened).to.be.empty;
+  });
+
+  async function failAfterSuccess(): Promise<HTMLElement> {
+    await submit();
+    failRenewal();
+    reply(Response.json(child));
+    await settled();
+    expect(opened).to.be.empty;
+    expect(notice()).to.contain('verify access');
+    expect(notice()).not.to.contain('child');
+    expect(recover()).not.to.exist;
+    expect(checkAccess()!.textContent).to.contain('Open recovered run');
+    return checkAccess()!;
+  }
+
+  it('only rechecks access to open a successful result after renewal fails', async () => {
+    await enter();
+    const button = await failAfterSuccess();
+    const reads = profileReads;
+    failRenewal();
+    button.click();
+    await checked();
+    expect(profileReads).to.equal(reads + 1);
+    expect(checkAccess()!.textContent).to.contain('Open recovered run');
+    expect(opened).to.be.empty;
+    checkAccess()!.click();
+    checkAccess()!.click();
+    await waitUntil(() => opened.length === 1);
+    expect(opened).to.eql(['child']);
+    expect(profileReads).to.equal(reads + 2);
+    expect(question()).not.to.exist;
+    expect(requests).to.have.length(1);
+  });
+
+  it('drops a held result when edit is revoked during the explicit read', async () => {
+    await enterCase();
+    const button = await failAfterSuccess();
+    const held = deferRead();
+    nextProfile = held.pending;
+    const reads = profileReads;
+    button.click();
+    await waitUntil(() => profileReads === reads + 1);
+    permissions = ['view_flows'];
+    held.resolve(
+      Response.json({ id: member, account_id: account, permissions })
+    );
+    await getUserProfile();
+    publish('scope');
+    await checked();
+    await waitUntil(() => !recover());
+    expect(view.shadowRoot!.querySelector('work-case')?.heading).to.be.ok;
+    button.click();
+    expect(requests).to.have.length(1);
+    expect(opened).to.be.empty;
+  });
+
+  it('ignores a result button retained across visits to the same run', async () => {
+    await enter();
+    const old = await failAfterSuccess();
+    await enter('run-b');
+    await enter();
+    old.click();
+    await view.updateComplete;
+    expect(question()).not.to.exist;
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+  });
+
+  it('never exposes a refusal after failed profile renewal', async () => {
+    await enterCase();
+    await submit();
+    failRenewal();
+    reply(Response.json({ detail: 'Restricted response' }, { status: 409 }));
+    await settled();
+    expect(notice()).to.contain('verify access');
+    expect(alertText()).not.to.contain('Restricted response');
+    expect(notice()).not.to.contain('Restricted response');
+    expect(recover()).not.to.exist;
+    expect(checkAccess()!.textContent).to.contain('Check access');
+    checkAccess()!.click();
+    await checked();
+    expect(alertText()).to.contain('Restricted response');
+    expect(requests).to.have.length(1);
+    expect(opened).to.be.empty;
+  });
+
+  it('rejects a stale case button between selecting a new route and rendering it', async () => {
+    await enterCase();
+    const old = recover()!;
+    view.onBeforeEnter({ params: { executionId: 'run-b' } });
+    old.click();
+    await settled();
+    expect(question()).not.to.exist;
+    expect(requests).to.be.empty;
+  });
+
+  it('ignores case replies after a profile revokes edit before the frame updates', async () => {
+    await enterCase();
+    await submit();
+    permissions = ['view_flows'];
+    await refresh();
+    reply(Response.json(child));
+    await settled();
+    expect(opened).to.be.empty;
+    expect(document.querySelector('sl-alert')).not.to.exist;
+  });
+
+  it('ignores a late refusal when another case is active', async () => {
+    await enterCase();
+    await submit();
+    await enter('run-b');
+    reply(Response.json({ detail: 'Old refusal' }, { status: 403 }));
+    await settled();
+    expect(document.querySelector('sl-alert')).not.to.exist;
+    expect(recover()).to.exist;
+  });
+
+  it('rejects a confirmed row whose flow changed before the request', async () => {
+    await enterCase();
+    const confirm = await ask();
+    view['execution']!.flow_id = 'other';
+    confirm.click();
+    await settled();
+    expect(requests).to.be.empty;
+    expect(opened).to.be.empty;
+  });
+
+  it('never sends on late read revocation during confirmation renewal', async () => {
+    await enterCase();
+    const confirm = await ask();
+    const held = deferRead();
+    nextProfile = held.pending;
+    const reads = profileReads;
+    invalidateUserProfileCache();
+    confirm.click();
+    await waitUntil(() => profileReads === reads + 1);
+    permissions = ['edit_flows'];
+    held.resolve(
+      Response.json({ id: member, account_id: account, permissions })
+    );
+    await settled();
+    expect(requests).to.be.empty;
+    expect(opened).to.be.empty;
+  });
+
+  it('retires a saved child when another login replaces the reader', async () => {
+    await enterCase();
+    const button = await failAfterSuccess();
+    const reads = profileReads;
+    localStorage.setItem('accessToken', 'other-reader');
+    button.click();
+    await checked();
+    expect(opened).to.be.empty;
+    expect(requests).to.have.length(1);
+    expect(profileReads).to.equal(reads);
+  });
+
+  it('keeps the original question through a verified case refresh', async () => {
+    status = 'TIMEOUT';
+    await enterCase();
+    const confirm = await ask();
+    await view.fetchExecution();
+    await refresh();
+    expect(question()).to.exist;
+    confirm.click();
+    await waitUntil(() => requests.length === 1);
+    reply(Response.json(child));
+    await settled();
+    expect(opened).to.eql(['child']);
+  });
+
+  for (const [why, result] of [
+    ['missing flow', { id: 'child' }],
+    ['wrong flow', { ...child, flow_id: 'other' }],
+    ['missing ID', { flow_id: 'flow' }],
+    ['invalid ID', { ...child, id: '../other' }],
+    ['original ID', { ...child, id: 'RUN-A' }],
+  ] as const) {
+    it(`rejects a malformed case result with ${why}`, async () => {
+      await enterCase();
+      await submit();
+      reply(Response.json(result));
+      await settled();
+      expect(alertText()).to.contain('Could not confirm the recovery result');
+      expect(alertText()).to.contain('Check Runs');
+      expect(opened).to.be.empty;
+      expect(requests).to.have.length(1);
+    });
+  }
 });

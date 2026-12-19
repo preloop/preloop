@@ -210,8 +210,14 @@ session summaries and retry counts. It excludes prompts, code, replay
 validation and governance analysis. Missing historical fields stay unknown.
 An upstream retry count does not identify intermediate serving providers.
 
-The console omits the transport fields. For strict reviews, use the API
-above to match each receipt’s `gateway_request_id` to gateway
+For strict reviews, **Model routing receipt** shows **Gateway attempt**,
+**Upstream retries** and **Transport attempts** separately. A transport count
+of **0** means the gateway recorded no dispatches for that request.
+**Not recorded** means the count is unavailable. The **Gateway request ID**
+is separate from the upstream request ID.
+
+On older consoles that omit these fields, use the API above. To verify
+dispatches, match each receipt’s `gateway_request_id` to gateway
 log entries marked `strict_review_dispatch` for the execution. Check for
 exactly one entry per attempt numbered 1 through `transport_attempts`,
 including retries. Each entry contains only the execution ID, gateway

@@ -9,6 +9,7 @@ import './settings/account-view';
 import './audit-view';
 import './settings/user-management-view';
 import { invalidateApiCaches } from '../../api';
+import type { OutcomeDefinitionList } from '../../outcomes-api';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 
@@ -66,6 +67,8 @@ describe('Console page width', () => {
         body = { features: { user_management: true }, limits: {} };
       } else if (url.includes('/api/v1/account')) {
         body = { id: 'acc-1', organization_name: 'Acme' };
+      } else if (url.includes('/api/v1/outcomes/definitions')) {
+        body = { builtin: [], items: [] } satisfies OutcomeDefinitionList;
       } else if (url.includes('/api/v1/kill-switch')) {
         body = { active: false, scopes: [] };
       } else if (url.includes('/api/v1/audit-logs/grouped')) {

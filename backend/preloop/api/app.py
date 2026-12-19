@@ -12,7 +12,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, AsyncGenerator, Optional
+from typing import TYPE_CHECKING, Any, AsyncGenerator, Optional
 from urllib.parse import quote
 from uuid import UUID
 
@@ -57,6 +57,9 @@ from preloop.services.litellm_cost_map import pin_local_litellm_cost_map
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.sync.services.event_bus import close_nats, connect_nats  # NATS integration
 
+if TYPE_CHECKING:
+    from preloop.services.contribution_adapters import Adapters
+
 # Pin before create_app's role-gated imports can pull litellm.
 pin_local_litellm_cost_map()
 
@@ -85,6 +88,12 @@ def _ensure_repo_root_on_sys_path() -> None:
     root = str(_REPO_ROOT)
     if root not in sys.path:
         sys.path.append(root)
+
+
+def _diagnostic_path(path: str) -> str:
+    """Keep the invitation proof out of profiles, usage and exception reports."""
+    prefix = "/api/v1/invitations/public/"
+    return prefix + "{token}" if path.startswith(prefix) else path
 
 
 class PyinstrumentMiddleware(BaseHTTPMiddleware):
@@ -119,7 +128,7 @@ class PyinstrumentMiddleware(BaseHTTPMiddleware):
 
         # Generate a unique filename
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
-        path_slug = request.url.path.replace("/", "_").strip("_")
+        path_slug = _diagnostic_path(request.url.path).replace("/", "_").strip("_")
         filename_base = f"{timestamp}_{request.method}_{path_slug}"
 
         # Save HTML report
@@ -136,7 +145,7 @@ class PyinstrumentMiddleware(BaseHTTPMiddleware):
             f.write(renderer.render(profiler.last_session))
 
         logger.info(
-            f"Profiled request {request.method} {request.url.path} in {duration:.4f}s. "
+            f"Profiled request {request.method} {_diagnostic_path(request.url.path)} in {duration:.4f}s. "
             f"Reports saved to {html_path} and {speedscope_path}"
         )
 
@@ -234,7 +243,7 @@ class ApiUsageMiddleware(BaseHTTPMiddleware):
             The response from the next middleware.
         """
         # Skip tracking for non-api routes
-        path = request.url.path
+        path = _diagnostic_path(request.url.path)
 
         if (
             not path.startswith("/api/v1")
@@ -414,9 +423,11 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Start the execution monitor for cleaning up stale executions (skip in testing mode)
     execution_monitor = None
     if not is_testing and is_api_role:
+        from preloop.services.contribution_status import monitor_check
         from preloop.services.execution_monitor import get_execution_monitor
 
         execution_monitor = get_execution_monitor()
+        execution_monitor.contribution_check = monitor_check(app)
         await execution_monitor.start()
         logger.info("Execution monitor started.")
     else:
@@ -578,6 +589,12 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             settings.audit_chain_enabled,
             service_role,
         )
+
+    budget_delivery = None
+    if not is_testing and is_api_role:
+        from preloop.services.budget_delivery import deliver_notices
+
+        budget_delivery = asyncio.create_task(deliver_notices())
 
     # Start the webhook delivery worker (skip in testing mode). Outbound
     # deliveries never run on the request path; this drains the outbox.
@@ -846,6 +863,10 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         logger.info("Skipping MCP shutdown for %s role.", service_role)
 
+    if budget_delivery:
+        budget_delivery.cancel()
+        await asyncio.gather(budget_delivery, return_exceptions=True)
+
     # Stop the webhook delivery worker. In-flight deliveries are lost from
     # this process, not from the queue: their claim lease lapses and the next
     # process picks them up, so at-least-once still holds across a restart.
@@ -941,6 +962,7 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not is_testing and execution_monitor:
         try:
             await execution_monitor.stop()
+            execution_monitor.contribution_check = None
             logger.info("Execution monitor stopped.")
         except Exception as e:
             logger.error(f"Error stopping execution monitor: {type(e).__name__}")
@@ -1035,6 +1057,7 @@ def _register_control_plane_routes(
     app.include_router(outcomes_router, prefix="/api/v1", tags=["outcomes"])
     from preloop.api.endpoints import (
         account,
+        actions,
         agent_control,
         agent_control_attachments,
         agent_control_queue,
@@ -1068,6 +1091,7 @@ def _register_control_plane_routes(
     )
     from preloop.api.endpoints import embedding as embedding_router
     from preloop.api.endpoints import (
+        compliance_check,
         delivery_reports,
         employee_events,
         event_webhooks,
@@ -1076,6 +1100,9 @@ def _register_control_plane_routes(
         flows,
         issue_costs,
         issue_lifecycle,
+        issue_compliance,
+        issue_dependencies,
+        issue_duplicates,
         issues,
         kill_switch,
         mcp_servers,
@@ -1098,7 +1125,16 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import search as search_router
     from preloop.api.endpoints import delivery_report_policy
     from preloop.api.endpoints import delivery_report_subscription
-    from preloop.api.endpoints import console_navigation, console_preferences
+    from preloop.api.endpoints import (
+        console_briefing,
+        console_inbox,
+        console_map,
+        console_navigation,
+        console_outcomes,
+        console_plan,
+        console_preferences,
+        console_price_gaps,
+    )
     from preloop.api.endpoints import guide as guide_router
     from preloop.api.endpoints import (
         security_maintenance,
@@ -1112,6 +1148,7 @@ def _register_control_plane_routes(
         trackers,
         usage_import,
         webhooks,
+        work_cases,
         websockets,
     )
 
@@ -1164,7 +1201,15 @@ def _register_control_plane_routes(
     app.include_router(
         agent_enrollment.router, prefix="/api/v1", tags=["Agent enrollment"]
     )
-    from preloop.api.endpoints import managed_bundle, extension_policy
+    from preloop.api.endpoints import (
+        discovery_progress,
+        discovery_rules,
+        extension_policy,
+        managed_bundle,
+    )
+
+    app.include_router(discovery_progress.router, prefix="/api/v1")
+    app.include_router(discovery_rules.router, prefix="/api/v1")
 
     app.include_router(managed_bundle.router, prefix="/api/v1")
     app.include_router(extension_policy.router, prefix="/api/v1")
@@ -1297,11 +1342,19 @@ def _register_control_plane_routes(
         tags=["Trackers"],
         dependencies=[Depends(get_current_active_user)],
     )
-    from preloop.api.endpoints import connected_mcp_clients, tool_exec, tool_sets
+    from preloop.api.endpoints import (
+        connected_mcp_clients,
+        access_requests,
+        effective_access,
+        tool_exec,
+        tool_sets,
+    )
 
     app.include_router(tool_exec.router, prefix="/api/v1")
 
     app.include_router(tool_sets.router, prefix="/api/v1")
+    app.include_router(access_requests.router, prefix="/api/v1")
+    app.include_router(effective_access.router, prefix="/api/v1")
 
     from preloop.api.endpoints import flow_governor
 
@@ -1395,7 +1448,16 @@ def _register_control_plane_routes(
         # No router-level auth - individual endpoints handle their own auth
         # /register-device and /register-via-token are public (token-based)
     )
-    for console_router in (console_preferences.router, console_navigation.router):
+    for console_router in (
+        console_briefing.router,
+        console_preferences.router,
+        console_navigation.router,
+        console_map.router,
+        console_inbox.router,
+        console_outcomes.router,
+        console_plan.router,
+        console_price_gaps.router,
+    ):
         app.include_router(
             console_router,
             prefix="/api/v1/console",
@@ -1409,6 +1471,7 @@ def _register_control_plane_routes(
         tags=["Guide"],
         dependencies=[Depends(get_current_active_user)],
     )
+    app.include_router(actions.router, prefix="/api/v1", tags=["Actions"])
     # Note: Issue dependencies endpoint is now loaded via plugins/analytics
     app.include_router(
         organizations.router,
@@ -1434,6 +1497,18 @@ def _register_control_plane_routes(
         tags=["Issues"],
         dependencies=[Depends(get_current_active_user)],
     )
+    # Reviewing stored evidence and verifying edits do not require model access.
+    for work_router in (
+        issue_dependencies.work_router,
+        issue_compliance.work_router,
+        issue_duplicates.work_router,
+    ):
+        app.include_router(
+            work_router,
+            prefix="/api/v1",
+            tags=["Issues"],
+            dependencies=[Depends(get_current_active_user)],
+        )
     app.include_router(
         issue_lifecycle.router,
         prefix="/api/v1",
@@ -1495,6 +1570,7 @@ def _register_control_plane_routes(
         tags=["Cost Analytics"],
         dependencies=[Depends(get_current_active_user)],
     )
+    app.include_router(compliance_check.router, prefix="/api/v1")
     app.include_router(
         delivery_reports.router,
         prefix="/api/v1",
@@ -1537,7 +1613,21 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import flow_artifacts, publication_credentials
 
     app.include_router(flow_artifacts.router, prefix="/api/v1", tags=["Flow artifacts"])
-    from preloop.api.endpoints import flow_conversations
+    from preloop.api.endpoints import (
+        action_plans,
+        agent_panel,
+        contribution,
+        contribution_status,
+        agent_settings,
+        flow_conversations,
+    )
+
+    # Before agent_settings: its /conversations/{id}/{section} would shadow events.
+    app.include_router(action_plans.router, prefix="/api/v1")
+    app.include_router(agent_panel.router, prefix="/api/v1")
+    app.include_router(contribution.router, prefix="/api/v1")
+    app.include_router(contribution_status.router, prefix="/api/v1")
+    app.include_router(agent_settings.router, prefix="/api/v1")
 
     app.include_router(
         flow_conversations.router, prefix="/api/v1", tags=["Flow conversations"]
@@ -1717,6 +1807,12 @@ def _register_control_plane_routes(
         tags=["Runtime Sessions"],
         dependencies=[Depends(get_current_active_user)],
     )
+    # One read per approval or run case for the console.
+    app.include_router(
+        work_cases.router,
+        prefix="/api/v1",
+        dependencies=[Depends(get_current_active_user)],
+    )
 
     # Delivery Report policy (#2020): account layer and per-repository
     # overrides. Saving the account layer is a budget decision.
@@ -1802,8 +1898,11 @@ class PreloopAPI(FastAPI):
         return ServerVersionMiddleware(super().build_middleware_stack())
 
 
-def create_app() -> FastAPI:
+def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
     """Create and configure the FastAPI application.
+
+    Args:
+        contributions: Optional installation capabilities for the human console.
 
     Returns:
         FastAPI: The configured FastAPI application.
@@ -1829,6 +1928,9 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    if contributions is not None:
+        app.state.contribution_adapters = contributions
+
     # EE #66: 429 body with the stable ``rate_limited`` code and Retry-After.
     from preloop.services.rate_limit import install_rate_limit_handler
 
@@ -1840,10 +1942,15 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         """Return validation diagnostics without serializing or logging inputs."""
         path = getattr(request.scope.get("route"), "path", request.url.path)
-        section = path.removeprefix("/api/v1/").lstrip("/").partition("/")[0]
-        carries_credentials = section in {
+        # A lazily included router exposes its template without the API prefix.
+        resource = path.removeprefix("/api/v1/").lstrip("/")
+        section = resource.partition("/")[0]
+        carries_credentials = resource.startswith(
+            "account/agents/with-access"
+        ) or section in {
             "ai-models",
             "auth",
+            "invitations",
             "mcp-servers",
             "oauth",
             "trackers",
@@ -1942,7 +2049,7 @@ def create_app() -> FastAPI:
             "%s IntegrityError in %s %s: status=%s sqlstate=%s constraint=%s table=%s",
             "Blocked delete" if blocked_delete else "Unhandled",
             method,
-            request.url.path,
+            _diagnostic_path(request.url.path),
             409 if blocked_delete else 500,
             diag.sqlstate,
             diag.constraint,
@@ -2017,7 +2124,7 @@ def create_app() -> FastAPI:
             "Unhandled %s in %s %s",
             type(exc).__name__,
             request.scope.get("method", "WEBSOCKET"),
-            request.url.path,
+            _diagnostic_path(request.url.path),
         )
         if isinstance(request, WebSocket):
             if request.application_state != WebSocketState.DISCONNECTED:
@@ -2369,4 +2476,11 @@ def create_app() -> FastAPI:
 
     app.state.original_jsonable_encoder = fastapi.encoders.jsonable_encoder
     fastapi.encoders.jsonable_encoder = custom_jsonable_encoder
+    from preloop.services.builtin_conversation import instance_enabled
+
+    if instance_enabled() and hasattr(app.state, "dynamic_mcp"):
+        from preloop.services.builtin_management import admit
+        from preloop.services.management_tools import ManagementBridge
+
+        app.state.dynamic_mcp.management_bridge = ManagementBridge(app, admit)
     return app

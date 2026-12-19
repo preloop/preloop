@@ -1,3 +1,9 @@
+import { keyed } from 'lit/directives/keyed.js';
+import './tracker-work';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -104,8 +110,16 @@ export class TrackerIssueView extends LitElement {
     unsafeCSS(markdownBodyCss),
   ];
 
-  connectedCallback() {
+  onAfterEnter(): void {
+    // The router reuses a leaf when only the tab or route parameters change.
+    if (this.workEnabled) this.requestUpdate();
+  }
+
+  @state() private workEnabled = currentConsoleSession()?.enabled ?? false;
+  async connectedCallback() {
     super.connectedCallback();
+    this.workEnabled = (await consoleSessionReady())?.enabled ?? false;
+    if (!this.isConnected || this.workEnabled) return;
     const params = (this as { location?: { params?: Record<string, string> } })
       .location?.params;
     this._trackerId = params?.trackerId || '';
@@ -203,6 +217,19 @@ export class TrackerIssueView extends LitElement {
   }
 
   render() {
+    if (this.workEnabled) {
+      const params = (
+        this as { location?: { params?: Record<string, string> } }
+      ).location?.params;
+      return keyed(
+        location.href,
+        html`<tracker-work
+          page="issue"
+          .tracker=${params?.trackerId ?? ''}
+          .issue=${params?.issueId ?? ''}
+        ></tracker-work>`
+      );
+    }
     if (this._loading) {
       return html`
         <div class="spinner-container">

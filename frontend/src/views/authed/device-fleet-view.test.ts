@@ -3,12 +3,19 @@ import { setViewport } from '@web/test-runner-commands';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { mockApi, type MockApi } from '../../test-helpers/capability-api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { invalidateApiCaches } from '../../api';
 import { capabilityRoutesFor } from '../../lazy-routes';
 import { hasFleetPermission, type FleetFinding } from '../../device-fleet-api';
 import { fleetExtensionFindings } from '../../test-helpers/fleet-extension-findings';
 import { sampleFleetMap } from '../../test-helpers/fleet-map-graph';
 import { matchesExtensionFilter } from './device-fleet-view';
+import { devicesSection } from './device-routes';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 
 const device = {
   device_key: 'fp:' + 'a'.repeat(64),
@@ -173,6 +180,26 @@ describe('Device fleet', () => {
     await view.updateComplete;
     return view;
   }
+  it('never broadens a restored inventory filter without access to the counts', async () => {
+    setNewConsoleForTest(true);
+    try {
+      history.replaceState(
+        {},
+        '',
+        '/console/devices?view=list&inventory=needs_decision'
+      );
+      setup();
+      const view = await mount();
+      await waitUntil(() => !view.loadingCounts);
+      await view.updateComplete;
+      expect(view.shadowRoot.textContent).to.contain(
+        'Extension counts are unavailable'
+      );
+      expect(view.shadowRoot.querySelector('table')).not.to.exist;
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
   it('opens summary counts as table filters and preserves the list on device links', async () => {
     // protects=filter navigation; fails_when=mixed runners are lost; no_claim=server paging.
     history.replaceState(
@@ -433,6 +460,9 @@ describe('Device fleet', () => {
     transfer.items.add(file);
     input.files = transfer.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
+    await view.updateComplete;
+    // The file is reviewed locally before it can be confirmed.
+    if (view.rosterFile) await waitUntil(() => view.rosterReview);
     await view.updateComplete;
     return file;
   }
@@ -800,6 +830,59 @@ describe('Device fleet', () => {
     confirm.dispatchEvent(new Event('change'));
     await view.updateComplete;
   }
+  it('reviews a roster file before replacement: counts, repeats, clear and what cannot be told', async () => {
+    history.replaceState({}, '', '?tab=roster');
+    setup();
+    const view = await mount();
+    const text = (id: string) =>
+      view.shadowRoot
+        .querySelector(`[data-testid=${id}]`)
+        .textContent.replace(/\s+/g, ' ')
+        .trim();
+    // Synthetic rows only; the review names rows, never their values.
+    await chooseRoster(
+      view,
+      new File(
+        [
+          'device_ref,platform,groups\n' +
+            'synthetic-a,linux,\n' +
+            ' synthetic-a ,darwin,\n' +
+            'synthetic-b,beos,\n' +
+            'synthetic-c,windows,one;;two\n',
+        ],
+        'roster.csv'
+      )
+    );
+    expect(text('roster-current')).to.equal('2 machines');
+    expect(text('roster-proposed')).to.match(/^4 machines/);
+    expect(text('roster-added')).to.match(/^At least 2 machines/);
+    expect(text('roster-duplicates')).to.include(
+      'Row 3 repeats the device_ref of row 2.'
+    );
+    const problems = text('roster-problems');
+    expect(problems).to.include('Row 4 has a platform other than');
+    expect(problems).to.include('Row 5 has an empty group');
+    expect(problems).not.to.include('synthetic');
+    expect(text('roster-review-limit')).to.include('cannot be shown');
+    expect(view.shadowRoot.querySelector('#roster-confirm').disabled).to.equal(
+      false
+    );
+
+    // A header-only file says it clears every expected machine.
+    await chooseRoster(view, new File(['device_ref,platform\n'], 'clear.csv'));
+    expect(text('roster-removed')).to.include('All 2 machines');
+    expect(text('roster-added')).to.equal('None.');
+    expect(
+      view.shadowRoot.querySelector('label:has(#roster-confirm)').textContent
+    ).to.include('clear the roster and remove all 2 expected machines');
+    expect(view.shadowRoot.querySelector('#replace-roster').disabled).to.equal(
+      true
+    );
+    // Reviewing reads nothing more and sends nothing.
+    expect(api.callsTo('/api/v1/fleet/roster/csv', 'PUT')).to.have.length(0);
+    expect(api.callsTo('/api/v1/fleet/roster')).to.have.length(1);
+  });
+
   it('requires renewed consent after changing the file or display-name privacy', async () => {
     history.replaceState({}, '', '?tab=roster');
     setup();
@@ -1904,6 +1987,7 @@ describe('Device fleet', () => {
 
   it('keeps the Table/Map switch clear of the subtitle at 390 px', async () => {
     await setViewport({ width: 390, height: 844 });
+    setNewConsoleForTest(true);
     try {
       localStorage.setItem('preloop.device_fleet.view_mode', 'canvas');
       api = mockApi({
@@ -1917,12 +2001,391 @@ describe('Device fleet', () => {
       await header.updateComplete;
       const sw = view.shadowRoot.querySelector('.view-switch');
       const subtitle = view.shadowRoot.querySelector('[slot="description"]');
-      expect(sw.getBoundingClientRect().bottom).to.be.at.most(
-        subtitle.getBoundingClientRect().top
+      // Phones read title, sentence, then the actions: the switch follows
+      // the subtitle and never overlaps it.
+      expect(sw.getBoundingClientRect().top).to.be.at.least(
+        subtitle.getBoundingClientRect().bottom
       );
     } finally {
+      resetConsolePreferencesForTest();
       await setViewport({ width: 1280, height: 800 });
       localStorage.removeItem('preloop.device_fleet.view_mode');
     }
+  });
+
+  describe('Roster, coverage settings and Map in the Devices frame', () => {
+    function newFrame(permissions: string[]): void {
+      setNewConsoleForTest(true);
+      setConsoleSession({
+        enabled: true,
+        permissions,
+        cache: new ConsoleReadCache({
+          person: 'self',
+          effectivePerson: 'self',
+          account: 'account',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      });
+    }
+    afterEach(() => {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    });
+    const frame = (view: any) =>
+      view.shadowRoot.querySelector('console-route-skeleton');
+    const heading = async (view: any) => {
+      const skeleton = frame(view);
+      await skeleton.updateComplete;
+      return skeleton.shadowRoot.querySelector('h1').textContent.trim();
+    };
+
+    it('hosts the roster form in the frame with the page menu and a way back', async () => {
+      newFrame(['manage_agents', 'view_device_fleet', 'manage_device_fleet']);
+      history.replaceState({}, '', '/console/devices?tab=roster');
+      setup();
+      const view = await mount();
+      await waitUntil(() => view.shadowRoot.querySelector('#roster-file'));
+      expect(view.shadowRoot.querySelector('view-header')).to.equal(null);
+      expect(view.shadowRoot.querySelector('.section-nav')).to.equal(null);
+      expect(await heading(view)).to.equal('Roster');
+      const more = [
+        ...frame(view).shadowRoot.querySelectorAll('details.more a'),
+      ].map((a: any) => a.textContent.trim());
+      expect(more).to.include('Coverage settings');
+      expect(more).to.include('Map');
+      expect(more).not.to.include('Roster');
+      const back = view.shadowRoot.querySelector('a.back');
+      expect(back.getAttribute('href')).to.equal('/console/devices');
+      // Today's gate and form: replace stays disabled until confirmed.
+      expect(
+        view.shadowRoot.querySelector('#replace-roster').disabled
+      ).to.equal(true);
+      expect(api.callsTo('/api/v1/fleet/roster')).to.have.length(1);
+      expect(api.callsTo('/api/v1/fleet/device-fleet')).to.have.length(0);
+    });
+
+    it('hosts coverage settings and focuses the rule and alert channels a finding linked', async () => {
+      newFrame(['view_device_fleet', 'manage_device_fleet']);
+      history.replaceState(
+        {},
+        '',
+        '/console/devices?tab=settings#rule-discovered_not_onboarded-channels'
+      );
+      setup();
+      const view = await mount();
+      await waitUntil(() =>
+        view.shadowRoot.querySelector('[data-rule="discovered_not_onboarded"]')
+      );
+      expect(await heading(view)).to.equal('Coverage settings');
+      const channels = view.shadowRoot.getElementById(
+        'rule-discovered_not_onboarded-channels'
+      );
+      await waitUntil(() => view.shadowRoot.activeElement === channels);
+      expect(channels.getAttribute('aria-label')).to.equal('Alert channels');
+      expect(
+        view.shadowRoot.querySelector('form sl-button[type=submit]').textContent
+      ).to.contain('Save alert settings');
+    });
+
+    it('keeps the settings gate: without fleet management it shows the list', async () => {
+      newFrame(['view_device_fleet']);
+      history.replaceState({}, '', '/console/devices?tab=settings');
+      setup(true, ['view_device_fleet']);
+      const view = await mount();
+      expect(view.shadowRoot.querySelector('form [data-rule]')).to.equal(null);
+      expect(api.callsTo('/api/v1/fleet/settings')).to.have.length(0);
+      expect(view.shadowRoot.querySelector('device-coverage')).to.exist;
+    });
+
+    it('hosts the map in the frame and keeps Classic on classic=1 and with the switch off', async () => {
+      newFrame(['view_device_fleet']);
+      history.replaceState({}, '', '/console/devices?view=canvas');
+      api = mockApi({
+        capabilities: ['fleet_coverage'],
+        profile: { permissions: ['view_device_fleet'] },
+        routes: [{ path: '/api/v1/fleet/map', body: sampleFleetMap() }],
+      });
+      const view = await mount();
+      await waitUntil(() => view.shadowRoot.querySelector('fleet-map'));
+      expect(await heading(view)).to.equal('Map');
+      expect(view.shadowRoot.querySelector('.view-switch')).to.equal(null);
+      expect(view.shadowRoot.querySelector('.map-content fleet-map')).to.exist;
+      api.restore();
+      invalidateApiCaches();
+
+      history.replaceState({}, '', '/console/devices?tab=roster&classic=1');
+      setup();
+      const classic = await mount();
+      await waitUntil(() => classic.shadowRoot.querySelector('#roster-file'));
+      expect(classic.shadowRoot.querySelector('view-header')).to.exist;
+      expect(
+        classic.shadowRoot.querySelector('console-route-skeleton')
+      ).to.equal(null);
+      // Moving between classic sections stays in Classic.
+      const nav = [
+        ...classic.shadowRoot.querySelectorAll('.section-nav a'),
+      ] as HTMLAnchorElement[];
+      expect(
+        nav.find((a) => a.textContent!.trim() === 'Alert settings')!.search
+      ).to.contain('classic=1');
+      api.restore();
+      invalidateApiCaches();
+
+      setNewConsoleForTest(false);
+      history.replaceState({}, '', '/console/settings/device-fleet?tab=roster');
+      setup();
+      const off = await mount();
+      await waitUntil(() => off.shadowRoot.querySelector('#roster-file'));
+      expect(off.shadowRoot.querySelector('view-header')).to.exist;
+      expect(off.shadowRoot.querySelector('console-route-skeleton')).to.equal(
+        null
+      );
+    });
+
+    it('writes no list filters into the entry Back returns to while the router enters', async () => {
+      // A link from the rebuilt list to the Last seen list: the router runs
+      // the guard before it writes the new entry.
+      newFrame(['view_device_fleet']);
+      history.replaceState({}, '', '/console/devices?runner=online');
+      setup(true, ['view_device_fleet']);
+      const view = await mount();
+      view.onBeforeEnter({
+        search: '?sort=last_seen&desc=1&runner=online',
+      });
+      await view.updateComplete;
+      await waitUntil(() => !view.loading);
+      await view.updateComplete;
+      expect(location.search).to.equal('?runner=online');
+      history.pushState(
+        {},
+        '',
+        '/console/devices?sort=last_seen&desc=1&runner=online'
+      );
+      view.onAfterEnter();
+      // In-page changes still keep the address.
+      await waitUntil(
+        () => view.shadowRoot.querySelector('#sort-filter'),
+        view.shadowRoot.innerHTML.slice(0, 400)
+      );
+      const sort = view.shadowRoot.querySelector('#sort-filter');
+      sort.value = 'last_seen:asc';
+      sort.dispatchEvent(new Event('change'));
+      await view.updateComplete;
+      const address = new URLSearchParams(location.search);
+      expect(address.get('sort')).to.equal('last_seen');
+      expect(address.has('desc')).to.equal(false);
+      history.back();
+      await new Promise((resolve) =>
+        window.addEventListener('popstate', resolve, { once: true })
+      );
+      expect(location.search).to.equal('?runner=online');
+    });
+
+    for (const sort of ['report', '-report']) {
+      it(`keeps a cold sort=${sort} for the rebuilt list`, async () => {
+        newFrame(['view_agents', 'view_device_fleet']);
+        history.replaceState({}, '', `/console/devices?sort=${sort}`);
+        setup(true, ['view_agents', 'view_device_fleet']);
+        const view = await fixture<any>(
+          html`<device-fleet-view></device-fleet-view>`
+        );
+        await waitUntil(() => view.shadowRoot.querySelector('device-coverage'));
+        await view.updateComplete;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(new URLSearchParams(location.search).get('sort')).to.equal(sort);
+      });
+    }
+
+    it('opens the Map with the list filters and returns to the same list', async () => {
+      newFrame(['view_device_fleet']);
+      history.replaceState(
+        {},
+        '',
+        '/console/devices?view=canvas&state=missing&sort=-report&runner=idle'
+      );
+      api = mockApi({
+        capabilities: ['fleet_coverage'],
+        profile: { permissions: ['view_device_fleet'] },
+        routes: [{ path: '/api/v1/fleet/map', body: sampleFleetMap() }],
+      });
+      const view = await mount();
+      await waitUntil(() => view.shadowRoot.querySelector('fleet-map'));
+      expect(await heading(view)).to.equal('Map');
+      expect(
+        view.shadowRoot.querySelector('a.back').getAttribute('href')
+      ).to.equal('/console/devices?state=missing&sort=-report&runner=idle');
+      // The map's own address keeps the list sort it does not use.
+      expect(new URLSearchParams(location.search).get('sort')).to.equal(
+        '-report'
+      );
+      expect(api.callsTo('/api/v1/fleet/map')).to.have.length(1);
+    });
+
+    it('hosts the Last seen list in the frame with a sort control at every width', async () => {
+      newFrame(['view_device_fleet']);
+      history.replaceState(
+        {},
+        '',
+        '/console/devices?sort=last_seen&desc=1&runner=online&attention=offline'
+      );
+      setup(true, ['view_device_fleet']);
+      await setViewport({ width: 390, height: 844 });
+      try {
+        (document.activeElement as HTMLElement | null)?.blur();
+        const view = await mount();
+        expect(await heading(view)).to.equal('Last seen');
+        // Entered from a link, focus fell to the page: the heading takes it.
+        const h1 = frame(view).shadowRoot.querySelector('h1');
+        await waitUntil(() => frame(view).shadowRoot.activeElement === h1);
+        expect(view.shadowRoot.querySelector('view-header')).to.equal(null);
+        const sort = view.shadowRoot.querySelector('#sort-filter');
+        expect(sort.value).to.equal('last_seen:desc');
+        expect(sort.getBoundingClientRect().width).to.be.greaterThan(0);
+        const back = view.shadowRoot.querySelector('a.back');
+        expect(back.textContent.trim()).to.equal('← Devices');
+        const target = new URLSearchParams(back.search);
+        expect(target.get('runner')).to.equal('online');
+        expect(target.get('attention')).to.equal('offline');
+        expect(target.has('sort')).to.equal(false);
+        expect(view.shadowRoot.querySelector('[data-testid=fleet-limits]')).to
+          .exist;
+      } finally {
+        await setViewport({ width: 1280, height: 900 });
+      }
+    });
+
+    for (const choice of [
+      'device:asc',
+      'device:desc',
+      'last_seen:desc',
+      'last_seen:asc',
+    ]) {
+      it(`keeps the Last seen list sorted ${choice} across reload, pin and a device`, async () => {
+        newFrame(['view_device_fleet']);
+        history.replaceState(
+          {},
+          '',
+          '/console/devices?sort=last_seen&desc=1&runner=online'
+        );
+        setup(true, ['view_device_fleet']);
+        const view = await mount();
+        await waitUntil(() => view.shadowRoot.querySelector('#sort-filter'));
+        const sort = view.shadowRoot.querySelector('#sort-filter');
+        sort.value = choice;
+        sort.dispatchEvent(new Event('change'));
+        await view.updateComplete;
+        const address = location.search;
+        expect(new URLSearchParams(address).get('runner')).to.equal('online');
+        // Reload, Back and Forward read this address again.
+        expect(devicesSection(address), address).to.equal('last_seen');
+        const reloaded = document.createElement('device-fleet-view') as any;
+        reloaded.routeSearch = address;
+        expect(reloaded.coverageList, address).to.equal(false);
+        reloaded.restoreList(address);
+        expect(
+          `${reloaded.sortKey}:${reloaded.sortDescending ? 'desc' : 'asc'}`
+        ).to.equal(choice);
+        // A pin of this view opens the same list.
+        const pin = view.shadowRoot.querySelector('pin-view')?.pin;
+        expect(pin, 'pin').to.exist;
+        const pinned = new URL(pin.href, location.origin).search;
+        expect(devicesSection(pinned), pinned).to.equal('last_seen');
+        reloaded.restoreList(pinned);
+        expect(
+          `${reloaded.sortKey}:${reloaded.sortDescending ? 'desc' : 'asc'}`
+        ).to.equal(choice);
+        // A device opened from it returns to it, sorted the same way.
+        reloaded.routeSearch = address + '&device=runner%3Aexample-1';
+        const [back, label] = reloaded.sectionBack('fleet_device');
+        expect(label).to.equal('← Last seen');
+        const returned = new URL(back, location.origin).search;
+        expect(devicesSection(returned), returned).to.equal('last_seen');
+      });
+    }
+
+    it("keeps today's address for a device sort in Classic and with the switch off", () => {
+      for (const [on, search] of [
+        [true, '?sort=last_seen&desc=1&classic=1'],
+        [false, '?sort=last_seen&desc=1'],
+      ] as const) {
+        newFrame(['view_device_fleet']);
+        setNewConsoleForTest(on);
+        const view = document.createElement('device-fleet-view') as any;
+        view.routeSearch = search;
+        view.restoreList(search);
+        view.sortKey = 'device';
+        view.sortDescending = false;
+        const next = new URL(view.listHref(), location.origin).searchParams;
+        expect(next.has('list'), search).to.equal(false);
+        expect(next.has('sort'), search).to.equal(false);
+      }
+    });
+
+    it('keeps a legacy device sort on the rebuilt list', () => {
+      for (const legacy of [
+        '?sort=device',
+        '?sort=device&desc=1',
+        '?sort=device&desc=1&view=list',
+      ])
+        expect(devicesSection(legacy), legacy).to.equal(null);
+      expect(devicesSection('?list=last_seen&sort=device&classic=1')).to.equal(
+        null
+      );
+    });
+
+    it('hosts a fleet device in the frame, named, with Back to Last seen and focus on its name', async () => {
+      newFrame(['view_device_fleet']);
+      history.replaceState(
+        {},
+        '',
+        '/console/devices?device=runner%3Aexample-1&sort=last_seen&desc=1&view=list'
+      );
+      setup(true, ['view_device_fleet']);
+      (document.activeElement as HTMLElement | null)?.blur();
+      const view = await mount();
+      expect(await heading(view)).to.equal('example-workstation');
+      const back = view.shadowRoot.querySelector('a.back');
+      expect(back.textContent.trim()).to.equal('← Last seen');
+      expect(new URLSearchParams(back.search).get('sort')).to.equal(
+        'last_seen'
+      );
+      expect(new URLSearchParams(back.search).has('device')).to.equal(false);
+      const h1 = frame(view).shadowRoot.querySelector('h1');
+      await waitUntil(() => frame(view).shadowRoot.activeElement === h1);
+      expect(view.shadowRoot.querySelector('[data-testid=device-runners]')).to
+        .exist;
+      expect(api.callsTo('/api/v1/fleet/device-fleet/detail')).to.have.length(
+        1
+      );
+    });
+
+    it('opens a classic finding link on the device Findings tab, not the fleet detail', async () => {
+      newFrame(['view_device_fleet']);
+      const fp = 'a'.repeat(64);
+      history.replaceState(
+        {},
+        '',
+        `/console/settings/device-fleet?device=fp%3A${fp}&finding=finding-1`
+      );
+      setup(true, ['view_device_fleet']);
+      const pop = sinon.spy();
+      window.addEventListener('popstate', pop);
+      try {
+        const view = await fixture<any>(
+          html`<device-fleet-view></device-fleet-view>`
+        );
+        await view.updateComplete;
+        expect(location.pathname + location.search).to.equal(
+          `/console/devices/${fp}?tab=findings&finding=finding-1`
+        );
+        expect(pop.called).to.equal(true);
+        expect(api.callsTo('/api/v1/fleet/device-fleet/detail')).to.have.length(
+          0
+        );
+      } finally {
+        window.removeEventListener('popstate', pop);
+      }
+    });
   });
 });

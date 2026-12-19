@@ -554,6 +554,20 @@ class CRUDManagedOAuth:
             db.flush()
             return tracker.id
 
+    def grant_revision(
+        self, db: Session, *, account_id: UUID, tracker_id: UUID
+    ) -> tuple[UUID, int, datetime] | None:
+        """Read the identity and generation of a managed grant without its tokens."""
+        grant = models.OAuthToken
+        row = db.execute(
+            select(grant.id, grant.rotation_version, grant.updated_at).where(
+                grant.account_id == account_id,
+                grant.auth_mode == "managed_oauth",
+                grant.tracker_id == tracker_id,
+            )
+        ).first()
+        return (row.id, row.rotation_version, row.updated_at) if row else None
+
     def grant_statuses(
         self, db: Session, *, account_id: UUID, tracker_ids: list[UUID]
     ) -> dict[UUID, str]:

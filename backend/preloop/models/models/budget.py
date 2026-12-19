@@ -58,6 +58,10 @@ class BudgetPolicy(Base):
     hard_limit_usd = Column(Float, nullable=True)
     soft_limit_usd = Column(Float, nullable=True)
 
+    # Legacy policies keep the extension sender until a reviewed save.
+    reviewed_delivery = Column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     notify_on_soft = Column(Boolean, default=False, nullable=False)
     notify_on_hard = Column(Boolean, default=False, nullable=False)
     notification_user_ids = Column(ARRAY(UUID(as_uuid=True)), nullable=True)

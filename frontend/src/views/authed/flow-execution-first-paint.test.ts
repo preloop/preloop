@@ -1,8 +1,8 @@
-import { usePricedExecutions } from './test-finished-execution';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 
+import { invalidateApiCaches } from '../../api';
 import './flow-execution-view';
 import type { FlowExecutionView } from './flow-execution-view';
 import { INITIAL_GATEWAY_EVENTS_TAIL } from './flow-execution-view';
@@ -13,9 +13,9 @@ import { INITIAL_GATEWAY_EVENTS_TAIL } from './flow-execution-view';
  * test decides exactly what has arrived.
  */
 describe('FlowExecutionView first paint', () => {
-  usePricedExecutions();
   type Route = 'detail' | 'logs' | 'flow' | 'metrics' | 'gateway';
   let fetchStub: sinon.SinonStub;
+  let profile: () => Response;
   let gates: Record<Route, { promise: Promise<void>; release: () => void }>;
   let failures: Partial<Record<Route, boolean>>;
   let gatewayResponse: (url: string) => unknown;
@@ -113,9 +113,11 @@ describe('FlowExecutionView first paint', () => {
       source: 'database',
       has_more: false,
     });
+    profile = () => json({ permissions: ['view_flows', 'view_cost'] });
     fetchStub = sinon.stub(window, 'fetch');
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/auth/users/me')) return profile();
       const route = routeOf(url);
       if (!route) return json({ detail: 'Not found' }, 404);
       await gates[route].promise;
@@ -126,6 +128,7 @@ describe('FlowExecutionView first paint', () => {
 
   afterEach(() => {
     fetchStub.restore();
+    invalidateApiCaches();
     localStorage.clear();
     window.history.replaceState({}, '', window.location.pathname);
   });
@@ -172,6 +175,19 @@ describe('FlowExecutionView first paint', () => {
     await paint(element);
 
     expect(root(element).querySelector('.page-loading')).to.not.exist;
+    releaseAll();
+  });
+
+  it('paints the run without metrics when access cannot be verified', async () => {
+    profile = () => json({}, 503);
+    const element = await mount();
+    await paint(element);
+    expect(urlsFor('metrics')).to.be.empty;
+    expect(root(element).querySelector('[data-testid="strip-tools"]')).to.exist;
+    expect(root(element).querySelector('[data-testid="strip-cost"]')).to.be
+      .null;
+    expect(root(element).querySelector('[data-testid="strip-tokens"]')).to.be
+      .null;
     releaseAll();
   });
 

@@ -5,7 +5,7 @@ from collections.abc import Callable
 from typing import Any, TypeVar
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,7 @@ from preloop.api.flow_preconditions import (
     set_flow_etag,
 )
 from preloop.models import crud, models
+from preloop.models.crud import agent_directory
 from preloop.models.crud.ci_administration import CiSharedFlowError
 from preloop.models.crud.ci_principal import CiProjectMismatchError
 from preloop.models.schemas.flow_revision import FlowRevisionMismatchError
@@ -190,6 +191,52 @@ def put_shared_flow(
         raise precondition_failed(exc.current_revision) from None
     set_flow_etag(response, shared.revision)
     return shared
+
+
+@router.post("/directory", response_model=CiAdminIdentityRead, status_code=201)
+def create_ci_binding(
+    payload: CiAdminCreate,
+    actor: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> CiAdminIdentityRead:
+    """Create a restricted CI identity without issuing an initial credential."""
+    return _call(
+        lambda: crud.crud_ci_administration.create_without_key(
+            db, actor=actor, payload=payload
+        )
+    )
+
+
+@router.get("/directory")
+def list_ci_directory(
+    actor: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+    count: bool = False,
+    limit: int = Query(50, ge=1, le=50),
+    cursor: str | None = Query(None, max_length=8192),
+    query: str = Query("", max_length=256),
+    state: str = "",
+    sort: str = "name",
+    action: str = "",
+    expiry: str = "",
+    identify: str = "",
+) -> dict[str, Any]:
+    """Read key and binding metadata without materializing issued credentials."""
+    return _call(
+        lambda: agent_directory.ci_directory(
+            db,
+            actor,
+            count=count,
+            limit=limit,
+            cursor=cursor,
+            query=query,
+            state=state,
+            sort=sort,
+            action=action,
+            expiry=expiry,
+            identify=identify,
+        )
+    )
 
 
 @router.get("/{principal_id}", response_model=CiAdminIdentityRead)

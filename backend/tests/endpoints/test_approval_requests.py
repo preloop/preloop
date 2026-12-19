@@ -20,9 +20,13 @@ from sqlalchemy.pool import NullPool
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import approval_requests
 from preloop.models import models
-from preloop.models.crud import crud_account_halt
+from preloop.models.crud import crud_account_halt, crud_user
 from preloop.models.db.session import get_db_session
-from preloop.models.schemas.approval_request import ApprovalRequestResponse
+from preloop.models.schemas.approval_request import (
+    ApprovalBatchItemResult,
+    ApprovalRequestResponse,
+)
+from tests.permission_helpers import grant_permission
 
 
 @pytest.fixture
@@ -151,8 +155,8 @@ class TestListApprovalRequests:
             mock_crud.expire_stale_pending.assert_not_called()
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
-                account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
+                account_id=mock_user.account_id,
                 runtime_session_id=None,
                 execution_id=None,
                 status=None,
@@ -187,8 +191,8 @@ class TestListApprovalRequests:
 
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
-                account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
+                account_id=mock_user.account_id,
                 runtime_session_id=None,
                 execution_id=None,
                 status="pending",
@@ -224,8 +228,8 @@ class TestListApprovalRequests:
 
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
-                account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
+                account_id=mock_user.account_id,
                 runtime_session_id=None,
                 execution_id=execution_id,
                 status=None,
@@ -259,8 +263,8 @@ class TestListApprovalRequests:
             )
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
-                account_id=mock_user.account_id,
                 viewer_id=mock_user.id,
+                account_id=mock_user.account_id,
                 execution_id="execution-example",
                 runtime_session_id=session_id,
                 status="pending",
@@ -1222,18 +1226,35 @@ class TestDecideRequestsBatchAgainstPostgres:
             return db.get(models.ApprovalRequest, request_id).status
 
     @classmethod
-    async def _decide(cls, account_id, request_id):
+    async def _decide(
+        cls, account_id: uuid.UUID, request_id: uuid.UUID
+    ) -> ApprovalBatchItemResult:
         """Approve one id through the route with a real ApprovalService."""
         from preloop.models.schemas.approval_request import ApprovalBatchDecision
 
-        user = MagicMock()
-        user.id = uuid.uuid4()
-        user.account_id = account_id
+        def create_voter(db: Session) -> models.User:
+            """A live voter is required even for an unnamed workflow."""
+            user = crud_user.create(
+                db,
+                obj_in={
+                    "account_id": account_id,
+                    "username": f"voter-{account_id}",
+                    "email": f"voter-{account_id}@example.com",
+                    "email_verified": True,
+                },
+                commit=False,
+            )
+            grant_permission(db, user, "decide_approvals")
+            return user
+
         http_request = MagicMock()
         http_request.base_url = "http://localhost"
         async with cls._session() as session:
+            user = await session.run_sync(create_voter)
             response = await approval_requests.decide_requests_batch(
-                decision=ApprovalBatchDecision(ids=[request_id], approved=True),
+                decision=ApprovalBatchDecision(
+                    ids=[request_id], approved=True, comment=None
+                ),
                 request=http_request,
                 current_user=user,
                 db=session,
@@ -1481,7 +1502,7 @@ def test_pending_list_expires_past_deadline_rows(db_engine) -> None:
         db_engine, expires_at=expired_at
     )
     try:
-        user = MagicMock()
+        user = MagicMock(id=uuid.uuid4())
         user.account_id = owner
         user.id = uuid.uuid4()
         with Session(db_engine) as db:

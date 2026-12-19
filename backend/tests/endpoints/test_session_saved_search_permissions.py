@@ -322,7 +322,16 @@ def test_shared_replay_uses_reader_scope_and_opt_in(
         db, account_id=user.account_id, display_name="Example", owner_user_id=user.id
     )
     mine = _index(db, user, principal=agent.session_source_id)
-    hidden = _index(db, author)
+    # A matched principal cannot override the session's actual owner.
+    other = crud.crud_managed_agent.create_custom_agent(
+        db, account_id=user.account_id, display_name="Other", owner_user_id=author.id
+    )
+    hidden = _index(db, author, principal=agent.session_source_id)
+    row = crud.crud_runtime_session.get(db, id=hidden.runtime_session_id)
+    assert row
+    crud.crud_runtime_session.update(
+        db, db_obj=row, obj_in={"session_source_id": other.session_source_id}
+    )
     _index(db, test_user, principal=agent.session_source_id)
     url = _saved(
         db, author, "quasar", shared=True, filters={"source_kind": "transcript_message"}
@@ -398,3 +407,56 @@ def test_failed_search_is_audited_without_counting_a_run(
     assert entry.status == "failure" and entry.details
     assert entry.details["error_type"] == "RuntimeError"
     assert "private" not in str(entry.details) and "quasar" not in str(entry.details)
+
+
+def test_collection_replay_checks_each_action_once(
+    db_session: Session,
+    test_viewer_user: models.User,
+    viewer: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Versioned views retain identity-only search on an independent veto."""
+    db, user = db_session, test_viewer_user
+    _index(db, user, gateway=True)
+    _grant(db, user, SEARCH)
+    _grant(db, user, COST)
+    params = {"max_filters_version": 2}
+    created = viewer.post(
+        SAVED,
+        params=params,
+        json={"name": "Receipts", "query": "invoice", "filters": {"version": 2}},
+    )
+    assert created.status_code == 201
+    url = f"{SAVED}/{created.json()['id']}/run"
+    assert viewer.post(url).status_code == 404
+    assert not _audits(db, user)
+    decisions: list[str] = []
+
+    def authorize(
+        context: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        """Observe the effective decision on the authenticated request."""
+        assert context.user is user and context.account_id == user.account_id
+        decisions.append(action)
+        return account_hooks.Decision("deny" if action == veto else "allow")
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
+    for count, veto in enumerate(("", SEARCH, COST), 1):
+        decisions.clear()
+        response = viewer.post(url, params=params)
+        assert response.status_code == 200
+        assert decisions.count(SEARCH) == decisions.count(COST) == 1
+        body = response.json()
+        assert body["saved_search"]["run_count"] == count
+        page = body["search"]
+        assert page["total"] == int(veto != SEARCH)
+        assert len(_audits(db, user)) == count
+        if veto == SEARCH:
+            assert page["coverage"] == "names_only" and not page["items"]
+            assert _audits(db, user)[0].status == "denied"
+        else:
+            assert page["cost_withheld"] == (veto == COST)
+            excerpt = page["items"][0]["excerpt"]
+            assert "invoice" in excerpt
+            for price in ("27.89", "4.56"):
+                assert (price in excerpt) == (veto != COST)

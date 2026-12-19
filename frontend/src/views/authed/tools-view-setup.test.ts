@@ -1,7 +1,15 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  oneEvent,
+  waitUntil,
+} from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
-import { invalidateUserProfileCache } from '../../api';
+import { invalidateUserProfileCache, invalidateApiCaches } from '../../api';
 import { toolSetRequest } from '../../services/tool-sets';
 import type { PreloopDeployWizard } from '../../components/preloop-deploy-wizard';
 import type { MCPSetupDialog } from '../../components/mcp-setup-dialog';
@@ -63,6 +71,15 @@ describe('Classic Tools → Connect an agent', () => {
       if (url.endsWith('/tool-sets/callers')) {
         callerReads++;
         return Response.json(callers);
+      }
+      if (url.includes('/tool-sets/selection/')) {
+        expect(init?.cache).to.equal('no-store');
+        const result = await choices();
+        if (!result.ok) return result;
+        const set = (await result.json()).find((row: typeof documents) =>
+          url.endsWith('/' + row.id)
+        );
+        return set ? Response.json(set) : new Response(null, { status: 404 });
       }
       if (url.endsWith('/tool-sets')) {
         setReads++;
@@ -136,6 +153,191 @@ describe('Classic Tools → Connect an agent', () => {
     ).find((button) => button.textContent?.includes('Refresh setup status'))!;
     return { view, root, connect, dialog, refresh };
   }
+
+  async function openWithKeyboard(): Promise<{
+    root: ShadowRoot;
+    connect: SlButton;
+    dialog: MCPSetupDialog;
+    client: ShadowRoot;
+    modal: HTMLElementTagNameMap['sl-dialog'];
+  }> {
+    const view = await selectSet();
+    const root = view.shadowRoot!;
+    const connect = root.querySelector<SlButton>('[data-connect-agent]')!;
+    const dialog = root.querySelector<MCPSetupDialog>('mcp-setup-dialog')!;
+    const client = dialog.shadowRoot!;
+    const modal = client.querySelector('sl-dialog')!;
+    const shown = oneEvent(modal, 'sl-after-show');
+    connect.focus();
+    await sendKeys({ press: 'Enter' });
+    await shown;
+    return { root, connect, dialog, client, modal };
+  }
+
+  it('returns focus to Connect an agent on Escape after Back', async () => {
+    const { root, connect, dialog, client, modal } = await openWithKeyboard();
+
+    client.querySelector<HTMLElement>('sl-switch')!.click();
+    change(client, '#agent', 'custom');
+    await dialog.updateComplete;
+    const wizard = client.querySelector('preloop-deploy-wizard')!;
+    await waitUntil(
+      () => !!wizard.shadowRoot?.querySelector('[value="set-a"]')
+    );
+    wizard.shadowRoot!.querySelector<HTMLElement>('.wizard-back')!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => client.activeElement?.id === 'agent');
+    expect(client.querySelector('sl-switch')!.checked).to.be.true;
+
+    const hidden = oneEvent(modal, 'sl-after-hide');
+    await sendKeys({ press: 'Escape' });
+    await hidden;
+    expect(dialog.open).to.be.false;
+    await waitUntil(() => root.activeElement === connect);
+    expect(requests).to.be.empty;
+  });
+
+  it('returns to the opener after Escape from the Custom dialog close button', async () => {
+    const { root, connect, client, dialog, modal } = await openWithKeyboard();
+    client.querySelector<HTMLElement>('#agent')!.focus();
+    change(client, '#agent', 'custom');
+    await dialog.updateComplete;
+    const wizard = client.querySelector('preloop-deploy-wizard')!;
+    await waitUntil(
+      () => !!wizard.shadowRoot?.querySelector('[value="set-a"]')
+    );
+    const close = modal.shadowRoot!.querySelector<HTMLElement>(
+      '[part="close-button"]'
+    )!;
+    close.focus();
+    expect(close.matches(':focus-within')).to.be.true;
+    const hidden = oneEvent(modal, 'sl-after-hide');
+    await sendKeys({ press: 'Escape' });
+    await hidden;
+    await nextFrame();
+    await nextFrame();
+    expect(dialog.open).to.be.false;
+    expect(root.activeElement).to.equal(connect);
+    expect(connect.shadowRoot!.activeElement?.localName).to.equal('button');
+    expect(requests).to.be.empty;
+  });
+
+  it('respects a different focus destination during dismissal', async () => {
+    const { root, connect, modal } = await openWithKeyboard();
+    const other = root.querySelector<SlButton>('[data-mcp-setup]')!;
+    const focus = sinon.spy(connect, 'focus');
+    modal.addEventListener('sl-after-hide', () => other.focus(), {
+      once: true,
+    });
+    const hidden = oneEvent(modal, 'sl-after-hide');
+    await sendKeys({ press: 'Escape' });
+    await hidden;
+    await nextFrame();
+    await nextFrame();
+    expect(root.activeElement).to.equal(other);
+    expect(focus.called).to.be.false;
+    expect(requests).to.be.empty;
+  });
+
+  it('cancels focus return when another dialog opens', async () => {
+    const { connect, modal } = await openWithKeyboard();
+    const other = await fixture<HTMLElementTagNameMap['sl-dialog']>(
+      html`<sl-dialog label="Review"></sl-dialog>`
+    );
+    const focus = sinon.spy(connect, 'focus');
+    const shown = oneEvent(other, 'sl-after-show');
+    modal.addEventListener('sl-after-hide', () => void other.show(), {
+      once: true,
+    });
+    await sendKeys({ press: 'Escape' });
+    await shown;
+    await nextFrame();
+    expect(other.matches(':focus-within')).to.be.true;
+    expect(focus.called).to.be.false;
+    expect(requests).to.be.empty;
+  });
+
+  it('keeps a selection on renewal and withdraws it on a permission change', async () => {
+    const { view, root, dialog, connect } = await setupRefresh();
+    invalidateApiCaches('refresh');
+    await view.updateComplete;
+    expect(dialog.selectedSet?.id).to.equal(documents.id);
+    connect.click();
+    await view.updateComplete;
+    user = { ...user, permissions: ['view_tools'] };
+    await view['loadData']();
+    await view.updateComplete;
+    expect(dialog.open).to.be.false;
+    expect(dialog.selectedSet).to.be.null;
+    expect(connect.disabled).to.be.true;
+    expect(
+      root.querySelector('tool-sets-panel')?.shadowRoot?.querySelector('select')
+        ?.value
+    ).to.equal('');
+    expect(requests).to.be.empty;
+  });
+
+  it('ignores the initial managed setup profile if sign-out comes first', async () => {
+    const dialog = await selectDocuments();
+    invalidateUserProfileCache();
+    let finish!: (response: Response) => void;
+    identity = () => new Promise((resolve) => (finish = resolve));
+    const wizard = await fixture<PreloopDeployWizard>(
+      html`<preloop-deploy-wizard
+        .initialPath=${'custom'}
+      ></preloop-deploy-wizard>`
+    );
+    await waitUntil(() => !!finish);
+    invalidateApiCaches();
+    finish(Response.json(profile));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await wizard.updateComplete;
+    expect(wizard['setupAllowed']).to.be.false;
+    expect(
+      !!wizard.shadowRoot!.querySelector(
+        '[label="Owner"], [name="display_name"]'
+      )
+    ).to.be.false;
+    expect(dialog.open).to.be.false;
+    expect(requests).to.be.empty;
+  });
+
+  it('invalidates a held submission on sign-out before a late profile', async () => {
+    const wizard = await custom(await selectDocuments());
+    await chooseOwner(wizard);
+    await waitUntil(() => !primary(wizard.shadowRoot!).disabled);
+    let finish!: (response: Response) => void;
+    identity = () => new Promise((resolve) => (finish = resolve));
+    const pending = wizard['handleCustomRegister']();
+    await waitUntil(() => !!finish);
+    invalidateApiCaches();
+    finish(Response.json(profile));
+    await pending;
+    expect(requests).to.be.empty;
+  });
+
+  it('withdraws an open editor and ignores old choices on sign-out', async () => {
+    const { view, root, dialog, connect } = await setupRefresh();
+    connect.click();
+    await view.updateComplete;
+    let finish!: (response: Response) => void;
+    choices = () => new Promise((resolve) => (finish = resolve));
+    const pending = view['loadData']();
+    await waitUntil(() => !!finish);
+    localStorage.removeItem('accessToken');
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    finish(Response.json([documents]));
+    await pending;
+    await view.updateComplete;
+    expect(view['tools']).to.be.empty;
+    expect(dialog.open).to.be.false;
+    expect(
+      root.querySelectorAll(
+        'tool-sets-panel, [data-connect-agent], mcp-setup-dialog'
+      ).length
+    ).to.equal(0);
+    expect(requests).to.be.empty;
+  });
 
   for (const status of [401, 403]) {
     it(`clears the previous setup when both reads return ${status}`, async () => {
@@ -325,7 +527,10 @@ describe('Classic Tools → Connect an agent', () => {
         expect(dialog.setSlug).to.equal(documents.slug);
       } else {
         expect(dialog.selectedSet).to.be.null;
-        expect(dialog.setSlug).to.equal(result === 'member' ? 'reports' : '');
+        expect(dialog.setSlug).to.equal('');
+        expect(dialog.inheritedSlug).to.equal(
+          result === 'member' ? 'reports' : ''
+        );
         expect(connect.disabled).to.be.true;
         connect.click();
         await view.updateComplete;
@@ -472,6 +677,30 @@ describe('Classic Tools → Connect an agent', () => {
     expect(primary(root).disabled).to.be.true;
   });
 
+  it('retains the review and rechecks the owner after a transient profile failure', async () => {
+    const wizard = await custom(await selectDocuments());
+    await chooseOwner(wizard);
+    const root = wizard.shadowRoot!;
+    await waitUntil(() => !primary(root).disabled);
+    identity = async () => new Response(null, { status: 503 });
+    primary(root).click();
+    await waitUntil(() =>
+      root.textContent!.includes('Could not verify your account')
+    );
+    expect(root.querySelector('.wizard-summary')?.textContent).to.include(
+      owner.name
+    );
+    expect(requests).to.be.empty;
+    identity = async () => Response.json(user);
+    callers = [];
+    primary(root).click();
+    await waitUntil(() =>
+      root.textContent!.includes('Could not confirm the selected owner')
+    );
+    expect(primary(root).disabled).to.be.true;
+    expect(requests).to.be.empty;
+  });
+
   it('does not join an older in-flight tool set read at submit', async () => {
     const wizard = await custom(await selectDocuments());
     const root = wizard.shadowRoot!;
@@ -556,7 +785,7 @@ describe('Classic Tools → Connect an agent', () => {
       <mcp-setup-dialog
         open
         .assignedSets=${['Documents']}
-        .setSlug=${'docs'}
+        .inheritedSlug=${'docs'}
       ></mcp-setup-dialog>
     `);
     expect(dialog.shadowRoot!.textContent).to.include('/mcp/v1/sets/docs');
@@ -603,8 +832,13 @@ describe('Classic Tools → Connect an agent', () => {
     await dialog.updateComplete;
     await wizard.updateComplete;
     resolveReview(Response.json([documents]));
-    await waitUntil(() => !!root.querySelector('[role="alert"]'));
-    expect(primary(root).disabled).to.be.true;
+    await waitUntil(() => !!dialog.shadowRoot!.querySelector('[role="alert"]'));
+    expect(wizard.isConnected).to.be.false;
+    expect(
+      dialog.shadowRoot!.querySelector(
+        'pre,sl-copy-button,preloop-deploy-wizard'
+      )
+    ).to.be.null;
     expect(requests).to.be.empty;
   });
 
@@ -640,6 +874,7 @@ describe('Classic Tools → Connect an agent', () => {
   for (const lost of [
     'owner',
     'identity',
+    'owner label',
     'permission',
     'registration permission',
   ]) {
@@ -649,6 +884,8 @@ describe('Classic Tools → Connect an agent', () => {
       await chooseOwner(wizard);
       await waitUntil(() => !primary(root).disabled);
       if (lost === 'owner') callers = [];
+      if (lost === 'owner label')
+        callers = [{ ...owner, name: 'Updated member' }];
       if (lost === 'identity') user = { ...profile, id: 'member-c' };
       if (lost === 'permission')
         user = { ...profile, permissions: ['manage_own_agents'] };
@@ -657,7 +894,8 @@ describe('Classic Tools → Connect an agent', () => {
       primary(root).click();
       await waitUntil(() => !!root.querySelector('[role="alert"]'));
       expect(requests).to.be.empty;
-      expect(primary(root).disabled).to.be.true;
+      if (lost.startsWith('owner')) expect(primary(root).disabled).to.be.true;
+      else expect(primary(root)).to.be.null;
     });
   }
 });

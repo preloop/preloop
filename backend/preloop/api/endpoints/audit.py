@@ -13,7 +13,10 @@ from pydantic import BaseModel, Field, computed_field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.models.crud import crud_audit_log
+from preloop.api.common import get_account_for_user
+from preloop.models.crud import audit_events, crud_audit_log
+from preloop.services.evidence_selection import EventSelection, event_page
+from preloop.services.record_expiry import require_console
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models import models
 
@@ -1043,3 +1046,54 @@ def get_audit_entry(
     if row is None:
         raise HTTPException(status_code=404, detail="Audit entry not found")
     return AuditLogResponse.model_validate(row)
+
+
+@router.post("/audit-logs/events/page", dependencies=[Depends(require_console)])
+@require_permission("view_audit_logs")
+def read_events(
+    selection: EventSelection,
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+    cursor: str | None = Query(None, max_length=128),
+    limit: int = Query(50, ge=1, le=50),
+) -> dict[str, Any]:
+    """Read one grouped window. Counts settle independently."""
+    return event_page(db, account, current_user, selection, cursor=cursor, limit=limit)
+
+
+@router.post("/audit-logs/events/count", dependencies=[Depends(require_console)])
+@require_permission("view_audit_logs")
+def count_events(
+    selection: EventSelection,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    """Count groups in the requested interval, before and after filters."""
+    base = EventSelection(start=selection.start, end=selection.end)
+    matched = audit_events.read(
+        db, current_user.account_id, selection.model_dump(), count=True
+    )
+    total = (
+        matched
+        if selection == base
+        else audit_events.read(
+            db, current_user.account_id, base.model_dump(), count=True
+        )
+    )
+    return {"matched": matched, "total": total}
+
+
+@router.get("/audit-logs/events/group", dependencies=[Depends(require_console)])
+@require_permission("view_audit_logs")
+def resolve_event(
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    reference: str = Query(min_length=1, max_length=255),
+    cursor: str | None = Query(None, max_length=128),
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Resolve an event, decision or correlation id across calendar boundaries."""
+    return event_page(
+        db, account, current_user, None, reference=reference, cursor=cursor
+    )

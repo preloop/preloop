@@ -75,6 +75,22 @@ def test_alembic_head_is_reachable_from_base() -> None:
     )
 
 
+def test_rolling_upgrade_path_is_linear() -> None:
+    """Rolling upgrades follow one parent at a time back to the supported floor."""
+    script = _script_directory()
+    baseline = "20270216_tool_sets"
+    revision = script.get_current_head()
+    assert revision is not None
+    while revision != baseline:
+        step = script.get_revision(revision)
+        assert step is not None, f"Missing rollout revision {revision}"
+        assert not step.dependencies, f"Unexpected dependency at {step.revision}"
+        assert isinstance(step.down_revision, str), (
+            f"Expected a single parent for {step.revision} down to {baseline}"
+        )
+        revision = step.down_revision
+
+
 def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     """Preserve published chains and converge on one migration head."""
     script = _script_directory()
@@ -913,4 +929,69 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
     assert key_repair.down_revision == owner_repair.revision
     zero_repair = script.get_revision("20270223_console_zero_repair")
     assert zero_repair.down_revision == key_repair.revision
-    assert script.get_heads() == [zero_repair.revision]
+    holds = script.get_revision("agent_holds")
+    assert holds.down_revision == zero_repair.revision
+    sessions = script.get_revision("work_16")
+    assert sessions.down_revision == holds.revision
+    console_merge = script.get_revision("20270218_console_merge")
+    assert console_merge.down_revision == sessions.revision
+    reader_revisions = script.get_revision("20270219_reader_revisions")
+    assert reader_revisions.down_revision == console_merge.revision
+    invitation_exact_scope = script.get_revision("20270219_invitation_exact_scope")
+    assert invitation_exact_scope.down_revision == reader_revisions.revision
+    work_07 = script.get_revision("work_07")
+    assert work_07.down_revision == invitation_exact_scope.revision
+    work_28 = script.get_revision("work_28")
+    assert work_28.down_revision == work_07.revision
+    action_receipts = script.get_revision("action_receipts")
+    assert action_receipts.down_revision == work_28.revision
+    evidence_job = script.get_revision("evidence_job")
+    assert evidence_job.down_revision == action_receipts.revision
+    parent = evidence_job.revision
+    for name in (
+        "work_09",
+        "work_36",
+        "work_37",
+        "work_39",
+        "agent_settings",
+        "agent_reservation",
+        "20270219_console_outcome",
+        "20270219_console_plan",
+        "20270220_access_request",
+        "work_13",
+        "work_31",
+        "budget_notice",
+        "compliance_check",
+        "console_views",
+        "briefing_snapshot",
+        "work_08",
+        "account_delete_scope_fks",
+        "message_source",
+        "agent_access_request",
+        "console_proposal_backfill",
+        "extension_load_link",
+        "extension_decision_revision",
+        "flow_creation",
+        "action_plan",
+        "extension_receipt",
+        "discovery_rule",
+        "discovery_review",
+        "contribution",
+        "contribution_quota",
+        "agent_access",
+        # protects=databases already at agent_access gain the observation table.
+        "20270220_console_obs_forward",
+        "delivery_definition",
+        "price_gap_dismissal",
+        # Nullable unpriced counter on stored agent totals; no history scan.
+        "agent_usage_unpriced",
+        "price_gap_item_id_width",
+        "20270221_console_sign_in_forward",
+        "20270222_flow_index_forward",
+        "20270222_console_owner_forward",
+        "20270222_console_key_forward",
+        "20270223_console_zero_forward",
+    ):
+        assert script.get_revision(name).down_revision == parent
+        parent = name
+    assert script.get_heads() == [parent]

@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
 from preloop.api.app import create_app
 from preloop.api.auth import get_current_active_user
 from preloop.models.crud import crud_account_halt, crud_audit_log
@@ -64,8 +63,9 @@ def test_activate_is_audited(client, db_session, test_user):
         assert entry.status == "success"
 
 
-def test_staged_reenable_lifts_scopes_independently(client):
+def test_staged_reenable_lifts_scopes_independently(client, test_user):
     """Deactivating a subset is the staged recovery path."""
+    test_user._auth_session_digest = "browser"
     client.post("/api/v1/account/kill-switch/activate", json={"reason": "halt"})
 
     response = client.post(
@@ -88,6 +88,7 @@ def test_staged_reenable_lifts_scopes_independently(client):
 
 
 def test_deactivate_is_audited(client, db_session, test_user):
+    test_user._auth_session_digest = "browser"
     client.post("/api/v1/account/kill-switch/activate", json={"reason": "halt"})
     client.post("/api/v1/account/kill-switch/deactivate", json={"scopes": ["gateway"]})
     entries = crud_audit_log.get_by_account(
@@ -188,8 +189,8 @@ def test_halt_state_survives_across_accounts(client, db_session, test_viewer_use
 def test_ee_plugin_does_not_bypass_toggle_authorization_when_rbac_disabled(
     db_session, test_viewer_user, monkeypatch
 ):
-    from preloop.api.endpoints import kill_switch
     from fastapi import HTTPException
+    from preloop.api.endpoints import kill_switch
 
     monkeypatch.setattr(kill_switch, "_plugin_require_permission", object())
     monkeypatch.setattr(kill_switch, "_rbac_checks_enabled", lambda: False)

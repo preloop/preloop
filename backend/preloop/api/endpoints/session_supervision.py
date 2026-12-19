@@ -611,6 +611,57 @@ class WorkerResults(BaseModel):
     has_more: bool
 
 
+class WorkerResultCounts(BaseModel):
+    """Visible results per outcome, scoped like the page."""
+
+    counts: dict[str, int]
+
+
+@router.get("/runtime-sessions/workers/results/counts")
+@require_permission("view_runtime_sessions")
+def count_worker_results(
+    current_user: Annotated[models.User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db_session)],
+    parent: UUID | None = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+) -> WorkerResultCounts:
+    """Count worker results per outcome within the caller's visibility."""
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    return WorkerResultCounts(
+        counts=supervision.worker_result_counts(
+            db,
+            str(current_user.account_id),
+            owner_id=own_work_user_id(db, current_user),
+            parent_id=parent,
+            search=(q or "").strip() or None,
+        )
+    )
+
+
+@router.get("/runtime-sessions/workers/spawns/{spawn_id}")
+@require_permission("view_runtime_sessions")
+def read_worker_spawn(
+    spawn_id: UUID,
+    current_user: Annotated[models.User, Depends(get_current_active_user)],
+    db: Annotated[Session, Depends(get_db_session)],
+) -> TreeNode:
+    """Read one worker by spawn id, so a parent can show the exact child.
+
+    An unclaimed worker has no session of its own and is visible through its
+    parent. A hidden or unknown spawn is 404, never a sibling.
+    """
+    ensure_permission_in_oss(db, current_user, "view_runtime_sessions")
+    row = supervision.worker_by_spawn(
+        db,
+        str(current_user.account_id),
+        spawn_id,
+        owner_id=own_work_user_id(db, current_user),
+    )
+    if row is None:
+        raise HTTPException(404, "Worker not found")
+    return _worker_node(*row)
+
+
 @router.get("/runtime-sessions/workers/results")
 @require_permission("view_runtime_sessions")
 def list_worker_results(
@@ -625,6 +676,8 @@ def list_worker_results(
         "stopped",
     ]
     | None = None,
+    parent: UUID | None = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=50)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> WorkerResults:
@@ -635,6 +688,8 @@ def list_worker_results(
         str(current_user.account_id),
         owner_id=own_work_user_id(db, current_user),
         result=result,
+        parent_id=parent,
+        search=(q or "").strip() or None,
         limit=limit + 1,
         offset=offset,
     )
@@ -652,6 +707,10 @@ def read_tree(session_id: UUID, request: Request, token: Token) -> list[TreeNode
         )
         if caller is not None:
             _own_session(db, caller, session_id)
+        if user is not None:
+            from preloop.services.artifact_access import bind_user
+
+            bind_user(db, user)
         owner_id = own_work_user_id(db, user) if user is not None else None
         sessions = supervision.tree_sessions(db, account_id, session_id, owner_id)
         if not sessions:

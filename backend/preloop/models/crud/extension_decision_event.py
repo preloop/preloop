@@ -30,6 +30,7 @@ class CRUDExtensionDecisionEvent:
         content_hash: str | None = None,
         note: str | None = None,
         content_scope: str | None = None,
+        revision: int | None = None,
     ) -> models.ExtensionDecisionEvent:
         """Append one history row; the caller owns the transaction.
 
@@ -45,6 +46,7 @@ class CRUDExtensionDecisionEvent:
             new_state: Approval state after the change.
             content_hash: Pinned hash for pin actions.
             note: Decision or pin note.
+            revision: Saved decision revision when known.
             content_scope: Scope of an approval after a state change.
 
         Returns:
@@ -61,6 +63,7 @@ class CRUDExtensionDecisionEvent:
             content_hash=content_hash,
             note=note,
             content_scope=content_scope,
+            revision=revision,
             decided_by_user_id=decided_by_user_id,
             # Clock time, not transaction time: one request may append several.
             created_at=datetime.now(UTC),

@@ -1,0 +1,579 @@
+import { pinControl } from '../../components/pin-view';
+import { agentsRoute } from './agent-routes';
+import '../../components/view-header';
+import '../../components/copilot-activity-panel';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import { html, nothing } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import {
+  getAgentOffboardFlows,
+  updateAccountAgent,
+  updateDiscoveryCandidate,
+} from '../../api';
+import {
+  AGENT_LIFECYCLE_WORDING,
+  agentLifecycleReason,
+} from '../../actions/agent-actions';
+import { confirmDialog } from '../../components/confirm-dialog';
+import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
+import type { ResourceAction } from '../../components/resource-actions';
+import type { ConsoleRow } from '../../components/console-windowed-list';
+import { request } from '../../components/tool-directory';
+import { agentKindLabel } from '../../utils/agent-kinds';
+import { agentSpendOf, spendWords } from '../../utils/agent-spend';
+import { formatUsd, formatUsdExact } from '../../utils/money';
+import type { ManagedAgentSummary } from '../../types';
+import {
+  AgentCollection,
+  deviceGaps,
+  type DeviceGaps,
+  agentsPath,
+  summaryPath,
+  optionalSection,
+  SectionRefused,
+  statusChip,
+  when,
+} from './agent-collection';
+
+interface AgentRow {
+  id: string;
+  name: string;
+  agent_kind: string;
+  agent?: ManagedAgentSummary;
+  candidate_id?: string;
+  state: string;
+  source: string;
+  device?: string;
+  owner?: string;
+  owner_id?: string;
+  reporter?: string;
+  reports?: number;
+  seen?: string;
+  first_seen_at?: string;
+  last_seen_at?: string;
+  reported_at?: string;
+  agent_version?: string;
+  mcp_server_count: number;
+  reported_enrolled: boolean;
+  cli_version?: string;
+  workstation_fingerprint?: string;
+  manageable: boolean;
+  connection_counts?: Record<string, number>;
+  connections: { id: string; name: string; state: string; last_use?: string }[];
+}
+interface Summary extends DeviceGaps {
+  types?: string[];
+  definitions?: number;
+  /** Discovered agents plus expected machines with no fresh report. */
+  not_governed?: number;
+  discovered?: number;
+}
+
+/** One count that opens both halves: discovered agents and silent machines. */
+export function notGoverned(s?: Summary): unknown {
+  if (!s?.not_governed) return nothing;
+  const discovered = s.discovered ?? 0;
+  const missing = s.missing ?? 0;
+  return html`<span class="not-governed" data-testid="not-governed"
+    ><strong>${s.not_governed.toLocaleString()} not governed</strong>:
+    ${discovered ? html`<a href="/console/agents?state=discovered">${discovered} discovered agent${discovered === 1 ? '' : 's'}</a>` : nothing}${discovered && missing ? ', ' : nothing}
+    ${missing ? html`<a href="/console/devices?state=missing">${missing} machine${missing === 1 ? '' : 's'} not reporting</a>` : nothing}</span
+  >`;
+}
+interface Options {
+  kinds: string[];
+  sources: string[];
+  groups?: Record<string, number>;
+  copilot_seat_activity?: boolean;
+}
+const decisions = '/console/settings/compliance?tab=needs-decision';
+const connections = '/console/agents/connections';
+const typeReview = (kind: string): string =>
+  '/console/agents?reviewType=' + encodeURIComponent(kind);
+
+@customElement('agent-inventory')
+export class AgentInventory extends AgentCollection<AgentRow> {
+  protected path = agentsPath;
+  protected defaults = {
+    query: '',
+    sort: '-seen',
+    kind: '',
+    source: '',
+    state: '',
+    owner: '',
+    coverage: '',
+    seen: '',
+    group: '',
+    identify: '',
+  };
+  @property({ attribute: false }) actions!: (
+    a: ManagedAgentSummary
+  ) => ResourceAction[];
+  @property({ attribute: false }) features: Record<string, unknown> = {};
+  @property() pending = '';
+  @state() private summary?: Summary;
+  @state() private summaryFailed = false;
+  @state() private summaryRefused = false;
+  @state() private selecting = false;
+  @state() private selected = new Set<string>();
+  @state() private busy = new Set<string>();
+  private summaryTicket = 0;
+
+  protected resetDraft(): void {
+    this.summaryTicket++;
+    this.selected = new Set();
+    this.selecting = this.filtersOpen = this.summaryFailed = false;
+    this.summaryRefused = false;
+    this.busy = new Set();
+    this.summary = undefined;
+  }
+  protected startScope(): void {
+    void this.loadSummary();
+  }
+  override refresh(): void {
+    super.refresh();
+    if (this.live) void this.loadSummary();
+  }
+  private async loadSummary(): Promise<void> {
+    if (!this.live || !this.can('manage_agents')) return;
+    const ticket = ++this.summaryTicket;
+    this.summaryFailed = false;
+    this.summaryRefused = false;
+    const read = this.session.cache.read(
+      { resource: summaryPath },
+      optionalSection((signal) => request<Summary>(summaryPath, { signal }))
+    );
+    if (read.hit) this.summary = read.hit.value;
+    try {
+      const data = await read.refresh;
+      if (this.live && ticket === this.summaryTicket) this.summary = data;
+    } catch (error) {
+      if (!this.live || ticket !== this.summaryTicket) return;
+      // Refused waiting work leaves the list and its permitted actions.
+      // Drop the earlier summary too, so a later pending read cannot show it.
+      if (error instanceof SectionRefused) {
+        this.summaryRefused = true;
+        this.summary = undefined;
+      } else this.summaryFailed = true;
+    }
+  }
+  private review(): unknown {
+    const s = this.summary,
+      total = this.directory?.totals?.total;
+    if (this.summaryRefused) return nothing;
+    if (this.summaryFailed)
+      return html`<p role="alert">
+        Could not check waiting decisions.
+        <sl-button size="small" @click=${this.loadSummary}>Retry</sl-button>
+      </p>`;
+    if (!s && this.can('manage_agents'))
+      return html`<div class="notice placeholder">
+        <sl-skeleton effect="none"></sl-skeleton>
+      </div>`;
+    if (
+      !s ||
+      !(
+        s.types?.length ||
+        s.definitions ||
+        s.failed ||
+        s.missing ||
+        s.not_governed
+      )
+    )
+      return nothing;
+    const link = s.types?.length
+      ? typeReview(s.types[0])
+      : s.definitions
+        ? decisions
+        : undefined;
+    const parts = [
+      total &&
+        `${total} agent${total === 1 ? '' : 's'}${s.machines ? ` on ${s.machines} machines` : ''}.`,
+      s.types?.length &&
+        `${s.types.length} agent type${s.types.length === 1 ? ' needs' : 's need'} a decision.`,
+      s.definitions &&
+        `${s.definitions} extension${s.definitions === 1 ? ' needs' : 's need'} a decision.`,
+    ];
+    return html`<aside class="notice">
+      <sl-icon name="exclamation-triangle"></sl-icon
+      ><span>${parts.filter(Boolean).join(' ')}</span>
+      ${link ? html`<a href=${link}>Review</a>` : nothing} ${deviceGaps(s)}
+      ${notGoverned(s)}
+    </aside>`;
+  }
+  private emit(value: string): void {
+    this.dispatchEvent(new CustomEvent('agents-action', { detail: value }));
+  }
+  private more(): unknown {
+    return html`<sl-dropdown hoist placement="bottom-end">
+      <sl-button slot="trigger" size="small" caret>More</sl-button>
+      <sl-menu
+        @sl-select=${(e: CustomEvent) => {
+          const v = e.detail.item.value;
+          if (v === 'select') {
+            this.selecting = !this.selecting;
+            this.selected = new Set();
+          } else this.emit(v);
+        }}
+      >
+        ${this.can('manage_agents') ? html`<sl-menu-item value="onboard">Onboard agents</sl-menu-item>` : nothing}
+        ${this.can('manage_own_agents') ? html`<sl-menu-item value="deploy">Deploy a new agent</sl-menu-item><sl-menu-item value="select">${this.selecting ? 'Cancel selection' : 'Select agents'}</sl-menu-item>` : nothing}
+        <sl-menu-item value="metrics">Usage and cost table</sl-menu-item>
+        <sl-menu-item value="cards">Cards</sl-menu-item>
+        <sl-menu-item value="canvas">Canvas</sl-menu-item>
+        <sl-menu-item value="map">Map</sl-menu-item>
+        ${this.can('manage_account') ? html`<sl-menu-item value="connections">Unassigned keys</sl-menu-item>` : nothing}
+        ${this.can('view_flows') ? html`<sl-menu-item value="flows">Flows</sl-menu-item>` : nothing}
+        ${this.can('manage_agents') ? html`<sl-menu-item value="types">Type decisions</sl-menu-item><sl-menu-item value="approval">New extensions need approval</sl-menu-item>` : nothing}
+        ${this.features.fleet_coverage && this.can('view_device_fleet') ? html`<sl-menu-item value="coverage">Coverage</sl-menu-item>` : nothing}
+        ${this.features.preloop_agent === true ? html`<sl-menu-item value="builtin">Preloop agent · Built in</sl-menu-item>` : nothing}
+      </sl-menu></sl-dropdown
+    >`;
+  }
+  private async candidate(row: AgentRow): Promise<void> {
+    if (!row.manageable || !row.candidate_id || this.busy.size) return;
+    if (
+      row.state !== 'ignored' &&
+      !(await confirmDialog({
+        title: 'Ignore discovery',
+        message: row.name,
+        detail:
+          'This report will leave review. You can restore it later. The type decision stays unchanged.',
+        confirmLabel: 'Ignore discovery',
+        variant: 'primary',
+      }))
+    )
+      return;
+    if (!this.live) return;
+    this.busy = new Set([row.id]);
+    const status = row.state === 'ignored' ? 'new' : 'ignored';
+    try {
+      await updateDiscoveryCandidate(row.candidate_id, status);
+      this.notice =
+        status === 'ignored'
+          ? 'Report ignored. The type decision is unchanged.'
+          : 'Report restored.';
+    } catch {
+      this.notice =
+        'The report could not be changed. Check its current state and try again.';
+    } finally {
+      this.busy = new Set();
+      this.refresh();
+    }
+  }
+  private async apply(
+    move: 'suspend' | 'resume' | 'decommission'
+  ): Promise<void> {
+    if (this.busy.size || !this.live) return;
+    const targets = this.directory!.pager.rows.filter(
+      (row) =>
+        this.selected.has(row.id) &&
+        row.manageable &&
+        row.agent &&
+        row.state !== 'decommissioned' &&
+        (move === 'decommission' ||
+          (row.state === 'suspended') === (move === 'resume'))
+    );
+    const excluded = this.selected.size - targets.length;
+    if (!targets.length) {
+      this.notice = 'No selected agents can make this change.';
+      return;
+    }
+    const wording = AGENT_LIFECYCLE_WORDING[move];
+    const changes = new Map<string, Parameters<typeof updateAccountAgent>[1]>();
+    this.busy = new Set(targets.map((r) => r.id));
+    this.notice = '';
+    try {
+      if (move === 'decommission') {
+        for (const row of targets) {
+          const decision = await confirmAgentOffboard(row.id, row.name);
+          if (!decision || !this.live) return;
+          changes.set(row.id, decision);
+        }
+      } else {
+        const names = new Set<string>();
+        let hidden = false;
+        for (const row of targets) {
+          const plan = await getAgentOffboardFlows(row.id);
+          if (!this.live) return;
+          for (const flow of plan.flows) names.add(flow.name);
+          hidden ||= !!plan.hidden_flows;
+        }
+        if (
+          !(await confirmDialog({
+            title: wording.title + ' selected agents',
+            message: `${wording.title} ${targets.map((r) => r.name).join(', ')}?`,
+            detail: `${wording.detail} Affected flows include ${[...names].join(', ') || 'no visible flows'}. ${hidden ? 'Other flows are outside your visibility. ' : ''}${excluded} excluded.`,
+            variant: 'primary',
+            confirmLabel: wording.title,
+          }))
+        )
+          return;
+      }
+      const failed = new Set<string>();
+      for (const row of targets) {
+        if (!this.live) return;
+        try {
+          const result = await updateAccountAgent(row.id, {
+            ...changes.get(row.id),
+            lifecycle_action: move,
+            reason: agentLifecycleReason(move, 'Agents'),
+          });
+          if (
+            result.lifecycle_state !==
+            (
+              {
+                suspend: 'suspended',
+                resume: 'active',
+                decommission: 'decommissioned',
+              } as const
+            )[move]
+          )
+            failed.add(row.id);
+        } catch {
+          failed.add(row.id);
+        }
+      }
+      this.selected = failed;
+      this.notice = `${targets.length - failed.size} confirmed. ${excluded} excluded. ${failed.size ? 'Check the remaining selection before retrying.' : ''}`;
+      this.refresh();
+    } catch {
+      this.notice =
+        'Could not check affected flows. Review your selection and retry.';
+    } finally {
+      this.busy = new Set();
+    }
+  }
+  private bulk(): unknown {
+    if (!this.selecting) return nothing;
+    return html`<div class="bar">
+      <span>${this.selected.size} selected</span>
+      <sl-button
+        size="small"
+        ?disabled=${!!this.busy.size}
+        @click=${() => {
+          this.selected = new Set(
+            this.directory?.pager.rows
+              .filter((r) => r.agent && r.manageable)
+              .map((r) => r.id)
+          );
+        }}
+        >Select loaded</sl-button
+      >
+      <sl-button size="small" @click=${() => (this.selected = new Set())}
+        >Clear</sl-button
+      >
+      ${(['suspend', 'resume', 'decommission'] as const).map((move) => html`<sl-button size="small" class=${move === 'decommission' ? 'danger' : ''} ?outline=${move === 'decommission'} variant=${move === 'decommission' ? 'danger' : 'default'} ?disabled=${!this.selected.size || !!this.busy.size} @click=${() => this.apply(move)}>${AGENT_LIFECYCLE_WORDING[move].title}</sl-button>`)}
+    </div>`;
+  }
+  private row = (r: AgentRow): ConsoleRow => {
+    const a = r.agent;
+    const usage = a?.is_shared || a?.usage_computed === false ? undefined : a;
+    const spend = agentSpendOf(usage, this.can('view_cost'));
+    const cost = spendWords(spend, formatUsd, formatUsdExact);
+    const uncertain =
+      spend.kind === 'amount' && spend.value === 0 && spend.unpriced === null;
+    const groups = (this.directory?.totals as unknown as Options)?.groups;
+    const active = r.connections.filter((key) => key.state === 'active');
+    const linked = active[0];
+    const counts = r.connection_counts;
+    const current = counts?.active ?? active.length;
+    const total = counts
+      ? Object.values(counts).reduce((sum, n) => sum + n, 0)
+      : r.connections.length;
+    const all =
+      connections + '?agent=' + encodeURIComponent(r.id) + '&state=all';
+    const href = a
+      ? '/console/agents/' + r.id
+      : '/console/agents?identify=' + encodeURIComponent(r.id);
+    const busy = this.busy.has(r.id) || this.pending === r.id;
+    const info = a
+      ? linked
+        ? linked.name + (current > 1 ? ' +' + (current - 1) : '')
+        : total
+          ? 'No active key'
+          : a.tool_set_name || 'No bound key'
+      : 'No verified link';
+    return {
+      id: r.id,
+      name: r.name,
+      href,
+      busy,
+      warm: a
+        ? () => {
+            void import('./agent-detail-view');
+          }
+        : undefined,
+      annotation: html`${
+        this.selecting && a && r.manageable
+          ? html`<sl-checkbox
+              aria-label=${'Select ' + r.name}
+              ?disabled=${!!this.busy.size}
+              ?checked=${this.selected.has(r.id)}
+              @sl-change=${() => {
+                const next = new Set(this.selected);
+                if (!next.delete(r.id)) next.add(r.id);
+                this.selected = next;
+              }}
+            ></sl-checkbox>`
+          : nothing
+      }
+      ${this.filters.group ? html`<small>${agentKindLabel(r.agent_kind)} · ${groups?.[r.agent_kind] ?? ''}</small>` : nothing}`,
+      compactSummary: uncertain
+        ? html`<span style="display: block; white-space: normal"
+            >${cost.text}</span
+          >`
+        : nothing,
+      facts: [
+        busy
+          ? statusChip('pending')
+          : statusChip(r.state === 'active' && a ? a.activity_status : r.state),
+        info,
+        html`${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''} ·
+        ${r.device || 'Unknown device'}`,
+        when(r.seen),
+        a
+          ? html`<span title=${cost.title} style="white-space: normal"
+              >${cost.text}${spend.kind === 'amount' && !uncertain ? ' est.' : ''}</span
+            >`
+          : '—',
+      ],
+      actions: html`<section>
+        <span class="full"
+          >${agentKindLabel(r.agent_kind)} ${r.agent_version} ·
+          ${r.source.replace(/_/g, ' ')} · ${r.device || 'Unknown device'} ·
+          ${r.owner || 'Unassigned'}
+          ${a?.owner_claimed ? '(claimed)' : ''}</span
+        >
+        ${r.candidate_id ? html`<span class="full">${r.state === 'discovered' && r.first_seen_at && !r.reported_enrolled && Date.now() - Date.parse(r.first_seen_at) < 7 * 86400000 ? 'New this week · ' : ''}Reported by ${r.reporter || 'Unknown reporter'} ${r.workstation_fingerprint ? '· Device ' + r.workstation_fingerprint.slice(0, 8) : ''} · First seen ${when(r.first_seen_at)} · Last seen ${when(r.last_seen_at)} · ${r.mcp_server_count} servers ${r.cli_version ? ' · CLI ' + r.cli_version : ''} ${(r.reports ?? 0) > 1 ? ' · ' + r.reports + ' linked reports' : ''}</span>` : nothing}
+        ${
+          !a
+            ? html`<span class="full"
+                  >${r.reported_enrolled ? 'Enrollment reported without a verified link.' : 'No verified link to a registered agent.'}
+                  Ignoring a report does not approve the type.</span
+                >
+                ${
+                  r.manageable
+                    ? html`<sl-button
+                          size="small"
+                          ?disabled=${!!this.busy.size}
+                          @click=${() => this.candidate(r)}
+                          >${r.state === 'ignored' ? 'Restore' : 'Ignore discovery'}</sl-button
+                        >
+                        <sl-button
+                          size="small"
+                          @click=${() => this.emit('onboard')}
+                          >Onboard</sl-button
+                        ><code>preloop agents onboard ${r.agent_kind}</code
+                        ><sl-copy-button
+                          value=${'preloop agents onboard ' + r.agent_kind}
+                          copy-label="Copy onboard command"
+                        ></sl-copy-button>`
+                    : nothing
+                }`
+            : html` ${
+                  a.is_shared
+                    ? nothing
+                    : html`<span class="full"
+                        >${usage ? html`All time · ${usage.total_requests ?? '—'} requests · ${usage.token_usage?.total_tokens ?? '—'} tokens · ` : nothing}
+                        ${a.latest_model_alias || 'No model recorded'} ·
+                        ${Object.entries(a.tags || {})
+                          .map(([k, v]) => k + '=' + v)
+                          .join(', ')}</span
+                      >`
+                }
+                ${
+                  total
+                    ? html`<span class="full">
+                        ${active.slice(0, 2).map((key) => html`<a href=${connections + '?identify=key:' + key.id}>${key.name} · Active · ${when(key.last_use)}</a>`)}
+                        <a href=${all}>${'All connections (' + total + ')'}</a>
+                        ${counts ? ['expired', 'revoked'].map((state) => (counts[state] ? html` · ${counts[state]} ${state}` : nothing)) : nothing}
+                      </span>`
+                    : nothing
+                }
+                <a href=${href}>Open agent</a>
+                ${r.owner_id && this.can('view_users') ? html`<a href=${'/console/people/' + r.owner_id}>Owner</a>` : nothing}
+                ${r.manageable ? html`<resource-actions size="small" .actions=${this.actions(a)}></resource-actions>` : nothing}`
+        }
+        ${r.workstation_fingerprint && this.features.fleet_coverage && this.can('view_device_fleet') ? html`<a href=${'/console/devices/' + r.workstation_fingerprint}>Device</a>` : nothing}
+        ${this.can('manage_agents') ? html`<a href=${typeReview(r.agent_kind)}>Review type</a>` : nothing}
+      </section>`,
+    };
+  };
+  render(): unknown {
+    if (!this.live || !this.directory) return this.unavailable;
+    const d = this.directory,
+      f = this.filters,
+      opts = d.totals as unknown as Options | undefined;
+    return html`<div class="page inventory">
+      <view-header
+        directory
+        headerText="Agents"
+        description=${agentsRoute.state}
+        width="extra-wide"
+      >
+        <div class="actions" slot="main-column">
+          ${this.more()}
+          ${this.can('manage_own_agents') ? html`<sl-button size="small" variant="primary" @click=${() => this.emit('add')}>Add an agent</sl-button>` : nothing}
+        </div>
+      </view-header>
+      ${this.review()}
+      <div class="bar">
+        ${this.search(agentsRoute.filters[0])}
+        ${this.filterButton([f.kind, f.owner, f.seen, f.source, f.coverage, f.state].filter(Boolean).length)}
+        <div class="quick" ?data-open=${this.filtersOpen}>
+          ${this.pick('state', 'All states', [
+            ['active', 'Active'],
+            ['suspended', 'Paused'],
+            ['decommissioned', 'Decommissioned'],
+            ['discovered', 'Discovered'],
+            ['ignored', 'Ignored'],
+          ])}
+          <sl-button
+            size="small"
+            @click=${() => this.change('group', f.group ? '' : 'true')}
+            >${f.group ? 'Ungroup' : 'Group by kind'}</sl-button
+          >
+        </div>
+        ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
+        ${this.count('agents', 'agent')}
+        ${
+          this.filtersOpen
+            ? html`<div class="extra">
+                ${this.pick(
+                  'kind',
+                  'All kinds',
+                  (opts?.kinds || []).map((k) => [k, agentKindLabel(k)])
+                )}
+                ${this.pick(
+                  'source',
+                  'All sources',
+                  (opts?.sources || []).map((k) => [k, k.replace(/_/g, ' ')])
+                )}
+                <sl-input
+                  clearable
+                  size="small"
+                  placeholder="Owner username"
+                  aria-label="Owner username"
+                  .value=${f.owner}
+                  @sl-change=${(e: Event) => this.change('owner', (e.target as HTMLInputElement).value)}
+                ></sl-input>
+                ${this.seen('Last seen')}
+                ${this.pick('coverage', 'Coverage', [
+                  ['reported', 'Reported in 7 days'],
+                  ['missing', 'No recent report'],
+                ])}
+                ${this.phoneSort(agentsRoute.columns)}
+                <small class="help"
+                  >Search by name, tags:team=build or owner:username.</small
+                >
+              </div>`
+            : nothing
+        }
+      </div>
+      ${this.bulk()}${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
+      ${d.render('Agents', agentsRoute.columns, (r) => this.row(r), this.sort, this.empty('Add an agent to see what it can use and what it did.'))}
+      ${this.features.copilot_seat_activity === true && opts?.copilot_seat_activity === true && this.can('view_cost') ? html`<copilot-activity-panel enabled inventory></copilot-activity-panel>` : nothing}
+    </div>`;
+  }
+}

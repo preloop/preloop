@@ -1,0 +1,282 @@
+import { ApiError, fetchWithAuth, getAIModelsFailureCounts } from '../../api';
+import { REST_API_PREFIX } from '../../api-path';
+import type { ConsoleCount, CursorSource } from '../../console-paging';
+import { ceilToMinute, resolveTimeRange } from '../../utils/time-range';
+import { readPagedList } from '../../utils/console-snapshot';
+import type { AIModelAliasFailure, AIModelPricingResponse } from '../../types';
+import type { ModelAttentionState } from '../../utils/model-attention';
+import { modelSpendRefused } from '../../utils/model-spend';
+import {
+  readStatus,
+  SectionRefused,
+  type ConsoleQuery,
+  type ConsoleReadCache,
+} from '../../console-read-cache';
+import { consoleHref, legacyConsolePath } from '../../console-route-aliases';
+
+export type ModelRow = {
+  id: string;
+  name: string;
+  provider: string;
+  provider_id: string;
+  connection: string;
+  ownership: string;
+  kind: string;
+  identifier: string;
+  alias: string | null;
+  default: boolean;
+  health: string;
+  price: string;
+  quote: boolean;
+  /** How the connection is reached, never its address. */
+  route?: string;
+  configured: number;
+  credentials: string;
+  models: number;
+  failures: number;
+  unpriced: number;
+  requests: number | null;
+  tokens: number | null;
+  cost: number | null;
+  cost_withheld?: boolean;
+  last_request: string | null;
+  last_failure: string | null;
+  alias_failures?: AIModelAliasFailure[];
+  verified: string | null;
+  sessions: number | null;
+  reusable: boolean;
+  rotatable: boolean;
+};
+
+export interface ModelPeriod {
+  period_start: string;
+  period_end: string;
+}
+
+/** Counts belong to one acknowledgement in the current console session. */
+export function failureMarker(
+  id: string,
+  range: string,
+  state: ModelAttentionState
+): { key: string; pair: string } | null {
+  if (state.status !== 'failing' || !state.markerFailureAt) return null;
+  return {
+    key: JSON.stringify([id, range, state.itemId, state.markerFailureAt]),
+    pair: `${id}:${state.markerFailureAt}`,
+  };
+}
+
+/** Ask only for splits, using the period the server actually allowed. */
+export async function readFailureCounts(
+  period: ModelPeriod,
+  pairs: string[],
+  signal: AbortSignal,
+  withhold: () => void
+): Promise<Record<string, number>> {
+  // Never let an incomplete reply widen a scoped window to the API default.
+  if (!period.period_start || !period.period_end) return {};
+  try {
+    return await getAIModelsFailureCounts(
+      {
+        startDate: period.period_start,
+        endDate: period.period_end,
+        failedSinceByModel: pairs,
+      },
+      (overview) => {
+        if (!signal.aborted && modelSpendRefused(overview, overview.models))
+          withhold();
+      },
+      signal
+    );
+  } catch (error) {
+    if (!signal.aborted && [401, 403].includes(readStatus(error) ?? 0))
+      withhold();
+    // The failure is still visible, but its split could not be confirmed.
+    return {};
+  }
+}
+
+export interface ModelCount extends ConsoleCount {
+  unpriced: number;
+  health: Record<string, number>;
+  providers: string[];
+  requests: number | null;
+  cost: number | null;
+  prior_cost: number | null;
+  cost_withheld?: boolean;
+}
+
+/** Amounts belong only to the current directory read, never to saved pages. */
+export interface ModelSpend {
+  amounts: WeakMap<
+    ModelRow | ModelCount,
+    { cost: number | null; prior?: number | null }
+  >;
+  refusedSort: () => void;
+}
+
+export const priceLabels: Record<string, string> = {
+  override: 'Account override',
+  model_config: 'Model',
+  catalog: 'Provider catalog',
+  none: 'No price',
+  shared: 'Shared price',
+  mixed: 'Mixed sources',
+};
+
+export const modelsPath = REST_API_PREFIX + '/ai-models';
+
+/** Only the UUID spellings accepted by the model endpoints have a common key. */
+function modelUuid(id: string): string | null {
+  if (/^[0-9a-f]{32}$/i.test(id)) return id.toLowerCase();
+  if (id.startsWith('urn:uuid:')) id = id.slice(9);
+  else if (id.startsWith('{') && id.endsWith('}')) id = id.slice(1, -1);
+  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)
+    ? id.replace(/-/g, '').toLowerCase()
+    : null;
+}
+
+/** Match API model IDs to route values. Opaque IDs remain case-sensitive. */
+export function sameModelId(left: unknown, right: unknown): boolean {
+  if (typeof left !== 'string' || typeof right !== 'string') return false;
+  if (left === right) return left.trim().length > 0;
+  const uuid = modelUuid(left);
+  return uuid !== null && uuid === modelUuid(right);
+}
+
+export function invalidateModels(cache: ConsoleReadCache): void {
+  cache.invalidate(
+    'models',
+    'models.count',
+    'model.title',
+    'model.price',
+    'model.usage',
+    'model.activity',
+    'model.activity.count',
+    'home',
+    'spend'
+  );
+}
+
+export async function readModel<T>(
+  path: string,
+  signal: AbortSignal
+): Promise<T> {
+  const response = await fetchWithAuth(modelsPath + path, {
+    signal,
+    cache: 'no-store',
+    passive: true,
+  });
+  if (!response.ok)
+    throw new ApiError('Could not load models.', response.status);
+  return response.json();
+}
+
+/** Keep the failed case's filters and anchor when repairing a connection. */
+export function returnToCase(): string | null {
+  const back = new URLSearchParams(location.search).get('back');
+  if (!back?.startsWith('/console/')) return null;
+  const url = new URL(back, location.origin);
+  if (url.origin !== location.origin) return null;
+  const path = legacyConsolePath(url.pathname);
+  if (
+    !/^\/console\/(?:flows\/executions\/[^/]+|runtime-sessions(?:\/[^/]+)?|cost\/gateway|governance\/findings\/[^/]+|inbox)$/.test(
+      path
+    )
+  )
+    return null;
+  return consoleHref(url.pathname + url.search + url.hash);
+}
+
+export function priceQuery(id: string): ConsoleQuery {
+  return { resource: 'model.price', filters: { id } };
+}
+export async function readPrice(
+  id: string,
+  signal: AbortSignal
+): Promise<AIModelPricingResponse> {
+  const price = await readModel<AIModelPricingResponse>(
+    '/' + encodeURIComponent(id) + '/pricing',
+    signal
+  );
+  // A warm read and a detail read can share a cache entry. Validate before
+  // either one can save a price under the wrong model.
+  if (!sameModelId(price?.ai_model_id, id))
+    throw new SectionRefused('Unexpected model price.');
+  return price;
+}
+
+export function modelSource(
+  filters: Record<string, string>,
+  range: string,
+  sort: string,
+  spend?: ModelSpend
+): CursorSource<ModelRow> {
+  const { startDate, endDate } = resolveTimeRange(range, ceilToMinute());
+  const params = new URLSearchParams({ ...filters, sort });
+  if (startDate) params.set('start_date', startDate);
+  if (endDate) params.set('end_date', endDate);
+  const path = '/directory?' + params;
+  const byCost = sort === 'cost' || sort === '-cost';
+  function checkSort(withheld?: boolean): void {
+    if (byCost && withheld !== false && spend) {
+      spend.refusedSort();
+      throw new SectionRefused('Cost sort unavailable.');
+    }
+  }
+  function read<T>(suffix: string, signal: AbortSignal): Promise<T> {
+    return readPagedList('models', signal, async () => {
+      try {
+        const result = await readModel<T>(path + suffix, signal);
+        signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        // Retry an optional sort by name. A refusal there still ends the scope.
+        if (!signal.aborted && readStatus(error) === 403) checkSort(true);
+        throw error;
+      }
+    });
+  }
+  return {
+    async page(cursor, limit, signal) {
+      const response = await read<
+        ModelPeriod & {
+          items: ModelRow[];
+          next_cursor: string | null;
+          cost_withheld?: boolean;
+        }
+      >(
+        '&limit=' +
+          limit +
+          (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
+        signal
+      );
+      const withheld = response.items.some((row) => row.cost_withheld === true)
+        ? true
+        : response.cost_withheld;
+      checkSort(withheld);
+      for (const row of response.items) {
+        if (withheld === false) spend?.amounts.set(row, { cost: row.cost });
+        row.cost = null;
+      }
+      return {
+        items: response.items,
+        nextCursor: response.next_cursor,
+        period_start: response.period_start,
+        period_end: response.period_end,
+        cost_withheld: withheld,
+      };
+    },
+    async count(signal) {
+      const count = await read<ModelCount>('&count_only=true', signal);
+      checkSort(count.cost_withheld);
+      if (count.cost_withheld === false)
+        spend?.amounts.set(count, {
+          cost: count.cost,
+          prior: count.prior_cost,
+        });
+      count.cost = count.prior_cost = null;
+      return count;
+    },
+  };
+}

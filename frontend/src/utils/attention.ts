@@ -1,3 +1,4 @@
+import type { PriceGap } from '../price-gap-api';
 import type { PolicyProposal } from '../policy-proposals-api';
 import type { FleetFinding } from '../device-fleet-api';
 import type { PreparedExtensionAttentionItem } from './attention-extension';
@@ -106,6 +107,8 @@ export interface AttentionModelFailure {
 
 /** One model the price catalog cannot price. */
 export interface AttentionUnpricedModel {
+  gap?: PriceGap;
+  unpriced?: number;
   alias: string;
   provider: string;
   requests: number;
@@ -358,6 +361,8 @@ export interface AttentionInputs {
    * so a model that has one is priced whatever its spend adds up to.
    */
   priceOverrides?: AttentionPriceOverride[];
+  /** Personal notices never change the account dismissal fingerprint. */
+  priceAdvice?: { gaps: ReadonlyMap<string, PriceGap>; limited: boolean };
   /** Open spend outlier findings (#960), evaluated on the server. */
   spendOutliers?: SpendOutlierFinding[];
   /** Notify rule hits of the last seven days, one row per rule. */
@@ -1511,7 +1516,8 @@ function unpricedModelsOf(
   usageSummary: AccountGatewayUsageSummaryResponse,
   overrideKeys: Set<string>,
   dismissals: readonly AttentionDismissalRecord[],
-  now: Date
+  now: Date,
+  gaps?: ReadonlyMap<string, PriceGap>
 ): AttentionUnpricedModel[] {
   return (usageSummary.usage_by_model || [])
     .filter((model) => {
@@ -1529,7 +1535,14 @@ function unpricedModelsOf(
         now
       );
     })
-    .map(unpricedModelOf)
+    .map((model) => ({
+      ...unpricedModelOf(model),
+      unpriced: model.unpriced_request_count,
+      gap:
+        model.model_alias && model.unpriced_request_count
+          ? gaps?.get(model.model_alias)
+          : undefined,
+    }))
     .sort((left, right) => right.requests - left.requests);
 }
 
@@ -1617,24 +1630,30 @@ function pricingItems(
   usageSummary: AccountGatewayUsageSummaryResponse | null | undefined,
   priceOverrides: AttentionPriceOverride[] | null | undefined,
   dismissals: readonly AttentionDismissalRecord[],
-  now: Date
+  now: Date,
+  advice?: AttentionInputs['priceAdvice']
 ): AttentionItem[] {
   if (!usageSummary) {
     return [];
   }
+  const gaps = advice?.gaps;
   const overrideKeys = pricedByOverrideKeys(priceOverrides, now);
   const zeroPriced = zeroPricedItem(usageSummary);
   const catalog = usageSummary.price_catalog;
   const fetchedAt = catalog?.fetched_at || null;
   const modelCount = catalog?.model_count ?? null;
   const allUnpricedRequests = usageSummary.unpriced_requests || 0;
-  const unpricedModels = unpricedModelsOf(
+  // Older summaries have no catalog metadata. Only an explicit empty
+  // catalog establishes that no provider price list is loaded.
+  const catalogMissing = modelCount === 0 || (!gaps && !catalog);
+  const accountModels = unpricedModelsOf(
     usageSummary,
     overrideKeys,
-    dismissals,
-    now
+    catalogMissing ? [] : dismissals,
+    now,
+    gaps
   );
-  // Only the models the item still lists, so the count and the list agree.
+  // Shared model markers still apply independently of personal notices.
   const unpricedRequests = Math.max(
     0,
     allUnpricedRequests -
@@ -1643,25 +1662,38 @@ function pricingItems(
   const stale =
     Boolean(fetchedAt) &&
     now.getTime() - timestampOf(fetchedAt) > FOURTEEN_DAYS_MS;
-  const catalogMissing = !catalog || modelCount === 0;
+  // A personal dismissal removes advice, never requests. A missing reply
+  // cannot tell us whether this person has already dismissed a notice.
+  const fingerprint = `${accountModels
+    .map((model) => model.alias)
+    .sort()
+    .join(',')} catalog:${fetchedAt ?? 'none'}`;
+  // Retain the account entry for Restore even if this reader has also
+  // dismissed every individual notice.
+  const shared = dismissals.find((row) => row.item_id === 'pricing:catalog');
+  const personal =
+    gaps !== undefined &&
+    allUnpricedRequests > 0 &&
+    !(shared && dismissalHidesFingerprint(shared, fingerprint, now));
+  const unpricedModels = personal
+    ? accountModels.filter((model) => model.gap?.dismissed === false)
+    : accountModels;
+  const known = accountModels.reduce(
+    (count, model) => count + (model.unpriced ?? 0),
+    0
+  );
+  const incomplete =
+    personal &&
+    (accountModels.some((model) => !model.gap) || known < unpricedRequests);
 
-  const catalogFingerprint = (models: AttentionUnpricedModel[]): string =>
-    `${models
-      .map((model) => model.alias)
-      .sort()
-      .join(',')} catalog:${fetchedAt ?? 'none'}`;
-  const fingerprint = catalogFingerprint(unpricedModels);
+  const coverage = !incomplete
+    ? ''
+    : advice?.limited
+      ? 'Not all model names fit in one price check. Totals include unchecked requests. Only verified notices have personal actions.'
+      : 'Some personal notices could not be verified. Their requests still count toward the total.';
 
-  // Shape 1: nothing can be priced because no provider price list is loaded.
-  // Per-model markers say nothing about an account with no catalog at all, so
-  // this shape counts and lists every unpriced model as it always has.
+  // Per-model dismissals cannot resolve an account-wide catalog problem.
   if (catalogMissing && allUnpricedRequests > 0) {
-    const allUnpricedModels = unpricedModelsOf(
-      usageSummary,
-      overrideKeys,
-      [],
-      now
-    );
     return [
       ...zeroPriced,
       {
@@ -1669,48 +1701,59 @@ function pricingItems(
         kind: 'pricing',
         severity: 'warning',
         title: 'No price catalog loaded',
-        detail: `Estimated spend is missing for ${allUnpricedRequests} request${
-          allUnpricedRequests === 1 ? '' : 's'
-        } because no provider price list is loaded.`,
+        detail: joinReasons([
+          `Estimated spend is missing for ${allUnpricedRequests} request${
+            allUnpricedRequests === 1 ? '' : 's'
+          } because no provider price list is loaded.`,
+          coverage,
+        ]),
         href: PRICING_HREF,
         at: null,
         action: { label: 'Update prices', href: PRICING_HREF },
-        fingerprint: catalogFingerprint(allUnpricedModels),
+        fingerprint,
         dismissable: true,
         evidence: {
           catalogMissing: true,
           unpricedRequests: allUnpricedRequests,
-          unpricedModels: allUnpricedModels,
+          unpricedModels,
         },
       },
     ];
   }
 
-  // Shape 2: a catalog is loaded but some models are not in it.
-  if (unpricedModels.length > 0) {
+  // A rate can be missing even when no catalog metadata was returned.
+  if (unpricedModels.length > 0 || incomplete) {
+    const count = new Set(unpricedModels.map((model) => model.alias)).size;
     return [
       ...zeroPriced,
       {
         id: 'pricing:catalog',
         kind: 'pricing',
         severity: 'warning',
-        title: `${unpricedModels.length} model${
-          unpricedModels.length === 1 ? '' : 's'
-        } without a price`,
+        title: incomplete
+          ? 'Unpriced requests'
+          : personal
+            ? `${count} model${count === 1 ? '' : 's'} with unpriced requests`
+            : `${count} model${count === 1 ? '' : 's'} without a price`,
         detail: joinReasons([
-          `${unpricedRequests || 0} request${
-            unpricedRequests === 1 ? '' : 's'
-          } unpriced`,
+          unpricedRequests
+            ? `${unpricedRequests} request${unpricedRequests === 1 ? '' : 's'} unpriced in total`
+            : '',
           stale && fetchedAt
             ? `catalog last updated ${formatRelativeTime(fetchedAt, now)}`
             : '',
-          // What ends it for good, not just what is wrong. A model that is
-          // unpriced on purpose is marked expected from the Models page.
-          UNPRICED_MODEL_FIX_HINT,
+          coverage,
+          !gaps ? UNPRICED_MODEL_FIX_HINT : '',
+          gaps && !personal
+            ? 'For editable models, use "Apply to past usage" to update estimates.'
+            : '',
         ]),
         href: PRICING_HREF,
         at: fetchedAt,
-        action: { label: 'Update prices', href: PRICING_HREF },
+        action: {
+          label: personal ? 'Open pricing' : 'Update prices',
+          href: PRICING_HREF,
+        },
         fingerprint,
         dismissable: true,
         evidence: { unpricedModels, unpricedRequests },
@@ -1862,7 +1905,8 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
       inputs.usageSummary,
       inputs.priceOverrides,
       dismissals,
-      now
+      now,
+      inputs.priceAdvice
     ),
     ...(inputs.mcpFindings || [])
       .filter((finding) => inputs.focusedItemId === `mcp:${finding.id}`)

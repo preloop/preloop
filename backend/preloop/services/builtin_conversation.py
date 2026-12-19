@@ -1,0 +1,479 @@
+"""Owner-only admission shared by the console, controller, MCP and gateway."""
+
+import os
+from decimal import Decimal, InvalidOperation
+from typing import Any
+from uuid import UUID
+
+from fastapi import HTTPException
+from preloop.api.auth.jwt import decode_token
+from preloop.config import settings
+from preloop.models import models
+from preloop.models.crud import (
+    agent_reservation,
+    agent_settings,
+    console_preference,
+    crud_account,
+    crud_account_halt,
+    crud_ai_model,
+    crud_flow,
+    crud_flow_execution,
+    crud_user,
+    crud_user_role,
+)
+from preloop.plugins.account_hooks import (
+    ACTION_FLOW_RUN,
+    VISIBLE_AI_MODEL,
+    VISIBLE_FLOW,
+    AuthorizationContext,
+    authorize,
+    filter_viewable,
+)
+from preloop.services.action_catalogue import definitions
+from preloop.services.agent_holds import digest
+from preloop.services.kill_switch import halted_scopes
+from preloop.services.model_runtime_resolver import effective_gateway_alias
+from preloop.utils.permissions import user_holds_permission
+from sqlalchemy.orm import Session
+
+TOOLS = ("preloop_find_operations", "preloop_call", "preloop_code_mode")
+AGENT = "preloop_agent"
+
+
+def instance_enabled() -> bool:
+    """An absent or unrecognized operator flag never opts in."""
+    return os.getenv("PRELOOP_AGENT", "").lower() in {"true", "1", "on", "yes"}
+
+
+def personal(user: models.User) -> bool:
+    """The console identity cannot be inherited by automation or delegation."""
+    return not any(
+        getattr(user, key, None)
+        for key in (
+            "_auth_api_key",
+            "_auth_cli_session",
+            "_auth_bound_channel_action",
+            "_auth_impersonated",
+        )
+    )
+
+
+def human(user: models.User, authorization: str) -> str:
+    """Accept only the existing human session, never a runtime or delegated token."""
+    from preloop.utils.permissions import current_mutation
+
+    token = authorization.removeprefix("Bearer ")
+    if not personal(user) or current_mutation.get(None) or token.count(".") != 2:
+        raise HTTPException(403, "Use your own signed-in console session.")
+    data = decode_token(token)
+    if (
+        data.sub != str(user.id)
+        or data.refresh
+        or not data.exp
+        or any(
+            data.claims.get(key)
+            for key in (
+                "purpose",
+                "impersonated_by",
+                "agent_id",
+                "flow_execution_id",
+                "client_id",
+            )
+        )
+    ):
+        raise HTTPException(403, "Only a person can do this in the console.")
+    return token
+
+
+def default_cap() -> Decimal | None:
+    """Use a positive installation amount only when supplied."""
+    try:
+        cap = Decimal(os.getenv("PRELOOP_AGENT_DAILY_USD", "0"))
+        if (
+            cap.is_finite()
+            and 0 < cap < 10**10
+            and cap == cap.quantize(Decimal("0.00000001"))
+        ):
+            return cap
+    except InvalidOperation:
+        pass
+    return None
+
+
+def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None, str]:
+    """Resolve exactly one visible, usable default without provider I/O or fallback."""
+    from preloop.services.built_in_models import (
+        built_in_models_enabled,
+        is_available_built_in_model,
+    )
+    from preloop.services.hosted_spend_guard import hosted_model_selectable
+
+    if not user_holds_permission(db, user, "view_ai_models"):
+        return None, "inaccessible"
+    built_in = built_in_models_enabled()
+    rows = [
+        m
+        for m in crud_ai_model.get_selectable_for_account(
+            db, account_id=user.account_id, include_built_in=built_in
+        )
+        if m.is_default and m.model_kind == "llm"
+    ]
+    # An account's own default is an explicit choice and always wins, even when
+    # this person cannot see it; the deployment's built-in default applies only
+    # when the account has none, so it never silently replaces that choice.
+    own = [m for m in rows if m.account_id == user.account_id]
+    visible = list(filter_viewable(db, user, VISIBLE_AI_MODEL, own))
+    if not own and built_in:
+        visible = [
+            m for m in rows if m.account_id is None and is_available_built_in_model(m)
+        ]
+    if len(visible) != 1:
+        return None, "ambiguous" if visible else "missing"
+    model: models.AIModel = visible[0]
+    if model.account_id is None and not hosted_model_selectable(model):
+        return None, "unpriced"
+    if model.account_id is None:
+        # The gateway resolves an alias to the account's own (or shared) model
+        # before a built-in one. A shadowed built-in would be routed to that
+        # other model, which the reservation pin then refuses, so it is never
+        # offered and never booked in its place.
+        alias = effective_gateway_alias(model)
+        if any(
+            m.account_id is not None and effective_gateway_alias(m) == alias
+            for m in crud_ai_model.get_selectable_for_account(
+                db, account_id=user.account_id, include_built_in=False
+            )
+        ):
+            return None, "incompatible"
+    if (
+        not effective_gateway_alias(model)
+        or model.runner_id
+        or not model.has_api_key
+        or model.credentials_rejected
+        or model.is_principal_bound_oauth
+    ):
+        return None, "incompatible"
+    from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
+    from preloop.services.pricing_overrides import resolve_pricing_override
+
+    override = None
+    if model.account_id is not None:
+        override = resolve_pricing_override(
+            db,
+            account_id=user.account_id,
+            ai_model=model,
+            requested_alias=effective_gateway_alias(model),
+        )
+    try:
+        maximum_agent_cost(model, {}, dict(override) if override else None)
+    except ValueError:
+        return None, "unpriced"
+    return model, "ready"
+
+
+def rollout(db: Session, user: models.User) -> bool:
+    """Use explicit membership roles even in installations with permissive OSS defaults."""
+    account = crud_account.get(db, id=user.account_id)
+    if not account or not account.is_active or not user.is_active:
+        return False
+    cohort = os.getenv("PRELOOP_AGENT_ROLLOUT", "internal")
+    if cohort == "internal":
+        return user.is_superuser is True
+    if cohort == "opt-in":
+        if str(account.id) not in os.getenv("PRELOOP_AGENT_ACCOUNTS", "").split(","):
+            return False
+    elif cohort != "admins":
+        return False
+    return bool(
+        user.is_superuser
+        or account.primary_user_id == user.id
+        or any(
+            role.is_system_role
+            and role.name in {"owner", "admin"}
+            and role.account_id in (None, account.id)
+            for role in crud_user_role.get_user_roles(db, user_id=user.id)
+        )
+    )
+
+
+def new_console(db: Session, user: models.User) -> bool:
+    """Check the persisted choice, independently of any client-provided flag."""
+    frame = console_preference.get(db, user).frame
+    return bool(frame and frame.new_console is True)
+
+
+def _readable_history(
+    db: Session, user: models.User, flow: models.Flow | None
+) -> UUID | None:
+    """Apply both endpoint permissions and resource policy to the bound host."""
+    if not flow or not flow.builtin_agent or flow.account_id != user.account_id:
+        return None
+    ctx = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+    for permission in ("view_flows", "view_runtime_sessions"):
+        if (
+            not user_holds_permission(db, user, permission)
+            or not authorize(ctx, permission, None).allowed
+        ):
+            return None
+    if not filter_viewable(db, user, VISIBLE_FLOW, [flow]):
+        return None
+    return flow.id
+
+
+def history_flow_id(db: Session, user: models.User) -> UUID | None:
+    """Resolve the current reader's private host without model or budget lookups."""
+    if not instance_enabled() or not personal(user) or not new_console(db, user):
+        return None
+    policy = agent_settings.get(db, user.account_id)
+    # Account disablement stops new turns. Existing records keep the same
+    # read policy as the agent panel until the person or instance opts out.
+    if not policy or not policy.flow_id or not rollout(db, user):
+        return None
+    flow = crud_flow.get(
+        db, id=policy.flow_id, account_id=user.account_id, include_builtin=True
+    )
+    return _readable_history(db, user, flow)
+
+
+def eligibility(
+    db: Session, user: models.User, *, lock: bool = False
+) -> dict[str, Any]:
+    """Project current controls and remaining spend for this account membership."""
+    policy = agent_settings.get(db, user.account_id, lock=lock)
+    enabled = bool(policy and policy.enabled)
+    flag = instance_enabled()
+    frame = new_console(db, user)
+    member = rollout(db, user) if frame else False
+    model, model_status = (
+        default_model(db, user) if frame and flag and member else (None, "unavailable")
+    )
+    flow = (
+        crud_flow.get(
+            db, id=policy.flow_id, account_id=user.account_id, include_builtin=True
+        )
+        if policy and policy.flow_id
+        else None
+    )
+    cap = policy.daily_usd if policy else default_cap()
+    remaining = (
+        max(Decimal(0), cap - agent_reservation.charged(db, user.account_id, user.id))
+        if cap
+        else None
+    )
+    tools = policy.tools if policy else list(TOOLS)
+    from preloop.models.crud import tool_sets
+
+    effective = []
+    if flag and member:
+        try:
+            surface = tool_sets.resolve(
+                db, user.account_id, None, None, user_id=user.id
+            )
+            effective = [
+                name for name in TOOLS if surface is None or surface.allows(None, name)
+            ]
+        except LookupError:
+            effective = []
+    actions = definitions().actions
+    held = policy.held if policy else [a.id for a in actions if a.held_for_agent]
+    authority = AuthorizationContext(account_id=user.account_id, db=db, user=user)
+
+    def allowed(permission: str) -> bool:
+        """Combine current permissions with deployment-specific authorization."""
+        return (
+            user_holds_permission(db, user, permission)
+            and authorize(authority, permission, None).allowed
+        )
+
+    model_id = model.id if model else None
+    stopped = bool(
+        crud_account_halt.active_scopes(db, account_id=user.account_id)
+        or halted_scopes(db, user.account_id)
+    )
+    can_manage = flag and frame and member and allowed("manage_account")
+    can_rules = flag and frame and member and allowed("manage_policies")
+    reason = "available"
+    if not flag:
+        reason = "instance_off"
+    elif not frame:
+        reason = "old_console"
+    elif not member:
+        reason = "rollout"
+    elif stopped:
+        reason = "emergency_stop"
+    elif not enabled:
+        reason = "account_off"
+    elif not model:
+        reason = "no_model"
+    elif (
+        not settings.flow_artifact_direct_upload
+        or not flow
+        or not flow.builtin_agent
+        or not flow.is_enabled
+        or flow.ai_model_id != model_id
+        or flow.agent_type != "opencode"
+        or not flow.agent_config.get("management_only")
+    ):
+        reason = "host_unavailable"
+    elif (
+        not allowed("view_runtime_sessions")
+        or not allowed("view_flows")
+        or not allowed("execute_flows")
+        or not filter_viewable(db, user, VISIBLE_FLOW, [flow])
+        or not authorize(authority, ACTION_FLOW_RUN, flow).allowed
+    ):
+        reason = "no_access"
+    elif not remaining:
+        reason = "daily_cap"
+    account = crud_account.get(db, id=user.account_id)
+    return dict(
+        account=account.organization_name if account else "",
+        can_view=frame and member and allowed("view_agents"),
+        can_sessions=frame and member and allowed("view_runtime_sessions"),
+        can_end=frame and member and allowed("execute_flows"),
+        can_audit=frame and member and allowed("view_audit_logs"),
+        can_cost=frame and member and allowed("view_cost"),
+        can_decisions=frame and member and allowed("view_approvals"),
+        can_pause="preloop_call" in effective
+        and allowed("edit_flows")
+        and allowed("view_flows"),
+        can_invite="preloop_call" in effective
+        and allowed("invite_users")
+        and allowed("view_users"),
+        available=reason == "available",
+        reason=reason,
+        instance_enabled=flag,
+        enabled=enabled and frame and member,
+        rollout=member,
+        stopped=stopped,
+        model=model.name if model else None,
+        model_id=model_id,
+        model_status=model_status,
+        # Who pays for a turn: the deployment's built-in model draws on the
+        # account allowance, the account's own model on its own provider. The
+        # gateway's metered reservation stays the authority on the allowance.
+        model_source=(
+            None if model is None else "built_in" if model.account_id is None else "own"
+        ),
+        effective_tools=[name for name in effective if name in tools],
+        daily_usd=cap if member else None,
+        remaining_usd=remaining if member else None,
+        revision=digest(
+            [
+                str(user.account_id),
+                str(user.id),
+                policy.revision if policy else 0,
+                str(model_id),
+                model_status,
+                effective,
+                can_manage,
+                can_rules,
+                flag,
+                frame,
+                member,
+                stopped,
+            ]
+        ),
+        can_manage=can_manage,
+        can_rules=can_rules,
+        can_models=frame and allowed("view_ai_models"),
+        tools=tools if member and flag else [],
+        held=held if member and flag else [],
+        actions=[
+            {"id": a.id, "title": a.title, "default": a.held_for_agent} for a in actions
+        ]
+        if member and flag
+        else [],
+        flow_id=(flow.id if flow and reason in {"daily_cap", "available"} else None),
+        history_flow_id=_readable_history(db, user, flow)
+        if flag and frame and member and personal(user)
+        else None,
+        hosted=settings.flow_artifact_direct_upload,
+    )
+
+
+def require_admission(db: Session, user: models.User, flow_id: UUID) -> dict[str, Any]:
+    """Reject direct admission, including stale callers after an emergency."""
+    state = eligibility(db, user)
+    if not state["available"] or state["flow_id"] != flow_id:
+        raise HTTPException(403, "Preloop agent unavailable. " + state["reason"])
+    return state
+
+
+def live_owner(
+    db: Session, row: models.FlowConversation, *, attempt_id: UUID | None = None
+) -> models.User:
+    """Recheck permission and current attempt before a runtime uses its grant."""
+    user = crud_user.get(db, id=row.owner_user_id)
+    if (
+        not user
+        or not user.is_active
+        or user.account_id != row.account_id
+        or row.end_requested
+        or row.state not in {"starting", "working", "waiting"}
+    ):
+        raise HTTPException(403, "The conversation has ended or access changed.")
+    if attempt_id is not None:
+        run = crud_flow_execution.get(
+            db, id=row.execution_id, account_id=str(row.account_id), refresh=True
+        )
+        if (
+            not run
+            or run.flow_id != row.flow_id
+            or run.runtime_attempt_id != attempt_id
+            or run.stop_requested_at
+            or run.status not in {"STARTING", "RUNNING", "INITIALIZING"}
+        ):
+            raise HTTPException(403, "The runtime attempt changed.")
+    # A fully reserved day prevents new dispatch but cannot discard the
+    # already-funded answer or prevent the controller from checkpointing.
+    state = eligibility(db, user)
+    if state["flow_id"] != row.flow_id or state["reason"] not in {
+        "available",
+        "daily_cap",
+    }:
+        raise HTTPException(403, "Agent access changed.")
+    return user
+
+
+def turn_intent(db: Session, user: models.User, text: str) -> dict[str, Any]:
+    """Resolve unambiguous human selections once, before retrieval or inference."""
+    import re
+
+    from preloop.schemas.invitation import InvitationCreate
+    from pydantic import ValidationError
+
+    from preloop.services.code_planner import selection
+
+    selected = selection(db, user, text.strip())
+    if selected is not None:
+        return selected
+    pause = re.fullmatch(
+        r'pause (?:the )?(?:flow )?"?([^"\n]+?)"?[.]?', text.strip(), re.I
+    )
+    if pause:
+        candidates = agent_settings.flow_targets(db, user.account_id, pause[1])
+        if len(candidates) == 1 and filter_viewable(db, user, VISIBLE_FLOW, candidates):
+            target = candidates[0]
+            return {
+                "action": "flow.pause",
+                "target": str(target.id),
+                "name": target.name,
+                "version": target.config_revision,
+                "arguments": {
+                    "path": {"flow_id": str(target.id)},
+                    "body": {"is_enabled": False},
+                },
+            }
+    invite = re.fullmatch(r"invite (\S+@\S+?)[.]?", text.strip(), re.I)
+    if invite:
+        try:
+            address = InvitationCreate(email=invite[1]).email
+        except ValidationError:
+            return {}
+        return {
+            "action": "person.invite",
+            "target": address,
+            "arguments": {"body": {"email": address}},
+        }
+    return {}

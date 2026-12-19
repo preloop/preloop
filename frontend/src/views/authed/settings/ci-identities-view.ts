@@ -1,4 +1,15 @@
 import '../../../components/view-header';
+import './ci-directory';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+  consoleSessionResolving,
+  type ConsoleSession,
+} from '../../../console-session';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { parseUTCDate } from '../../../utils/date';
 import { confirmDialog } from '../../../components/confirm-dialog';
@@ -51,11 +62,52 @@ export class CiIdentitiesView extends LitElement {
   protected createRenderRoot(): HTMLElement {
     return this;
   }
+  @state() private directorySession?: ConsoleSession;
+  @state() private resolving = false;
+  @state() private address = '';
+  private unsubscribe?: () => void;
+  private unsubscribeScope?: () => void;
+  private route = (): void => {
+    if (!this.isConnected || consoleSessionResolving()) return;
+    const session = currentConsoleSession();
+    this.address = location.href;
+    this.resolving = false;
+    const next = session?.enabled && isNewConsole() ? session : undefined;
+    if (
+      next === this.directorySession &&
+      ((!next && this.capabilities) || next)
+    )
+      return;
+    this.unsubscribeScope?.();
+    this.lifecycle++;
+    this.clearSecret();
+    this.directorySession = next;
+    this.busy = false;
+    if (next) {
+      this.unsubscribeScope = next.cache.onDispose(() => {
+        this.resolving = true;
+        this.directorySession = undefined;
+      });
+    } else void this.load();
+  };
+  onAfterEnter(): void {
+    this.route();
+  }
   connectedCallback(): void {
     super.connectedCallback();
-    void this.load();
+    this.unsubscribe = subscribeConsolePreferences(() =>
+      queueMicrotask(this.route)
+    );
+    if (consoleSessionResolving()) {
+      this.resolving = true;
+      void consoleSessionReady().then(this.route);
+    } else this.route();
   }
   disconnectedCallback(): void {
+    this.unsubscribe?.();
+    this.unsubscribeScope?.();
+    this.directorySession = undefined;
+    this.capabilities = null;
     this.lifecycle++;
     this.busy = false;
     this.clearSecret();
@@ -100,7 +152,10 @@ export class CiIdentitiesView extends LitElement {
       const identities = await ciAdministration.list();
       if (lifecycle !== this.lifecycle) return;
       this.identities = identities;
-      if (this.manage && !identities.length) await this.toggleCreation();
+      // The old page opens setup for the first identity. The new console
+      // leads with the empty state and its Create identity action instead.
+      if (this.manage && !identities.length && !isNewConsole())
+        await this.toggleCreation();
     } catch {
       if (lifecycle === this.lifecycle)
         this.error =
@@ -438,7 +493,20 @@ export class CiIdentitiesView extends LitElement {
   }
 
   render(): TemplateResult {
+    if (this.resolving) return html`<sl-skeleton effect="none"></sl-skeleton>`;
+    if (this.directorySession)
+      return html`<ci-directory
+        .session=${this.directorySession}
+        .address=${this.address}
+      ></ci-directory>`;
     return html`<style>
+        ci-identities-view .ci-empty {
+          padding: var(--sl-spacing-medium) 0;
+          color: var(--console-help-color);
+        }
+        ci-identities-view .ci-empty p {
+          margin: 0 0 var(--sl-spacing-x-small);
+        }
         ci-identities-view {
           display: block;
           padding: var(--sl-spacing-large);
@@ -625,7 +693,18 @@ export class CiIdentitiesView extends LitElement {
                         </div>
                       </section>`
                   )
-                : html`<p>No restricted CI identities.</p>`
+                : isNewConsole()
+                  ? html`<div class="ci-empty" data-empty>
+                      <p><strong>No CI identities yet.</strong></p>
+                      <p>
+                        ${
+                          this.manage
+                            ? 'Create one for each project that should start its own runs. Its key can only reach the flow you choose.'
+                            : 'An account administrator can create one for each project that should start its own runs.'
+                        }
+                      </p>
+                    </div>`
+                  : html`<p>No restricted CI identities.</p>`
             }
             ${
               this.manage && this.subscriptionId

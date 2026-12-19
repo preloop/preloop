@@ -2,6 +2,10 @@ import { expect, fixture, html } from '@open-wc/testing';
 import './delivery-card';
 import { costLine, type DeliveryCard } from './delivery-card';
 import type { OverviewPulse, PulseOutput } from '../overview-pulse-api';
+import {
+  canManageDelivery,
+  isConfirmedEmptyDelivery,
+} from '../views/authed/dashboard-control-plane-view';
 
 const AT = new Date().toISOString();
 
@@ -203,4 +207,54 @@ describe('delivery-card outcomes', () => {
       costLine({ per_outcome_usd: 0.0042, attributed: 1, total: 1 })
     ).to.equal('$0.0042 est. per output · 1 of 1 attributed');
   });
+
+  it('offers Manage delivery beside the title only when given a destination', async () => {
+    const without = await fixture<DeliveryCard>(
+      html`<delivery-card
+        .pulse=${pulse({ total: 0, buckets: [] })}
+      ></delivery-card>`
+    );
+    expect(without.shadowRoot!.querySelector('a.range')).to.equal(null);
+    const el = await fixture<DeliveryCard>(
+      html`<delivery-card
+        .pulse=${pulse({ total: 0, buckets: [] })}
+        .manageHref=${'/console/delivery'}
+      ></delivery-card>`
+    );
+    const link = el.shadowRoot!.querySelector('.card-head a.range')!;
+    expect(link.textContent!.trim()).to.equal('Manage delivery');
+    expect(link.getAttribute('href')).to.equal('/console/delivery');
+  });
+
+  it('treats only a confirmed, complete zero as empty', () => {
+    expect(
+      isConfirmedEmptyDelivery(pulse({ total: 0, buckets: [] }), false)
+    ).to.equal(true);
+    expect(isConfirmedEmptyDelivery(null, false)).to.equal(false);
+    expect(
+      isConfirmedEmptyDelivery(pulse({ total: 0, buckets: [] }), true)
+    ).to.equal(false);
+    expect(
+      isConfirmedEmptyDelivery(
+        pulse({ total: 0, buckets: [], truncated: true }),
+        false
+      )
+    ).to.equal(false);
+    expect(
+      isConfirmedEmptyDelivery(pulse({ total: 3, buckets: [3] }), false)
+    ).to.equal(false);
+  });
+});
+
+it('requires account management access even for a flow editor', () => {
+  const routes = ['delivery'];
+  expect(canManageDelivery(undefined, routes)).to.equal(false);
+  expect(canManageDelivery(null, [])).to.equal(false);
+  expect(canManageDelivery(['view_flows'], routes)).to.equal(false);
+  expect(canManageDelivery(['edit_flows'], routes)).to.equal(false);
+  expect(canManageDelivery(['view_flows', 'edit_flows'], routes)).to.equal(
+    false
+  );
+  expect(canManageDelivery(['manage_account'], routes)).to.equal(true);
+  expect(canManageDelivery(null, routes)).to.equal(true);
 });

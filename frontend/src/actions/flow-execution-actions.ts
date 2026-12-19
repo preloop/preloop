@@ -42,6 +42,8 @@ export const RETRYABLE_EXECUTION_STATUSES = new Set([
   'SKIPPED',
 ]);
 
+export type ExecutionRetryKind = 'ordinary' | 'manual_repair' | 'blocked';
+
 export interface FlowExecutionActionResource {
   id: string;
   status: string;
@@ -51,6 +53,7 @@ export interface FlowExecutionActionResource {
   runtime_session_id?: string | null;
   trigger_event_details?: Record<string, unknown> | null;
   resume_of?: string | null;
+  retry_kind?: ExecutionRetryKind | null;
   repair_stop_reason?: string | null;
   result?: unknown;
   park_resume_of?: string | null;
@@ -191,6 +194,7 @@ export function canRetryExecution(
   return !retryUnavailableReason(execution, readOnlyReview);
 }
 
+/** A stopped repair is an offer to recheck, never permission to replay. */
 export function isManualRepair(
   execution?: FlowExecutionActionResource | null
 ): boolean {
@@ -198,21 +202,58 @@ export function isManualRepair(
     return false;
   const details = execution.trigger_event_details;
   const resume = details?._resume;
-  if (details && details.type !== 'implementation_feedback') return false;
-  const result = execution.result as
-    { continuation?: { stop_reason?: string } } | undefined;
-  const reason =
-    execution.repair_stop_reason ?? result?.continuation?.stop_reason;
+  const continuation = (
+    execution.result as {
+      continuation?: {
+        stop_reason?: string;
+        state?: string;
+        thread_id?: string;
+      };
+    } | null
+  )?.continuation;
+  const reason = details
+    ? continuation?.stop_reason
+    : execution.repair_stop_reason;
+  if (reason !== 'repair_runtime_failed' && reason !== 'turn_budget_exhausted')
+    return false;
+  // Lightweight rows carry a server classification. A resume link alone
+  // could also point to a conversation.
+  if (!details) return execution.retry_kind === 'manual_repair';
   return !!(
-    (reason === 'repair_runtime_failed' ||
-      reason === 'turn_budget_exhausted') &&
-    (details
-      ? resume &&
-        typeof resume === 'object' &&
-        'thread_id' in resume &&
-        resume.thread_id
-      : execution.resume_of)
+    details.type === 'implementation_feedback' &&
+    resume &&
+    typeof resume === 'object' &&
+    'thread_id' in resume &&
+    resume.thread_id &&
+    continuation?.state === 'stopped' &&
+    continuation.thread_id === resume.thread_id &&
+    (!execution.retry_kind || execution.retry_kind === 'manual_repair')
   );
+}
+
+/** Only follow a new attempt of this run, even after a late response. */
+export function retryChildId(
+  run: FlowExecutionActionResource,
+  result: {
+    id?: string;
+    flow_id?: string;
+    retry_of_execution_id?: string;
+  } | null
+): string | undefined {
+  const id = result?.id;
+  if (
+    typeof id !== 'string' ||
+    !id.trim() ||
+    id.trim() !== id ||
+    id === '.' ||
+    id === '..' ||
+    id === run.id ||
+    (result?.flow_id != null && result.flow_id !== run.flow_id) ||
+    (result?.retry_of_execution_id != null &&
+      result.retry_of_execution_id !== run.id)
+  )
+    return undefined;
+  return encodeURIComponent(id);
 }
 
 function retryUnavailableReason(
@@ -234,12 +275,6 @@ function retryUnavailableReason(
       return 'This run continued a conversation. Open the conversation and send your request there again.';
     }
   }
-  if (
-    !repair &&
-    execution.trigger_event_details?.type === 'implementation_feedback'
-  ) {
-    return 'Open the publishing run’s follow-up preview for this continuation.';
-  }
   if (!repair && execution.resume_of) {
     return 'This run continued an earlier execution. Open its conversation or the publishing run’s follow-up preview.';
   }
@@ -257,6 +292,13 @@ function retryUnavailableReason(
   ) {
     return 'This run continued a paused execution using its saved decision or child results. Run the original execution again to start fresh.';
   }
+  if (
+    !repair &&
+    (execution.retry_kind === 'blocked' ||
+      execution.retry_kind === 'manual_repair' ||
+      execution.trigger_event_details?.type === 'implementation_feedback')
+  )
+    return 'This continuation cannot be retried as a standalone run.';
   if (readOnlyReview) {
     return 'This read-only review requires its restricted CI identity or a new event from its configured tracker.';
   }
@@ -327,7 +369,7 @@ export function flowExecutionActions(
         label: retryLabel(execution.status),
         icon: 'arrow-repeat',
         loading: busy,
-        available: () => !retryReason,
+        available: () => !busy && !retryReason,
         visibleWhenUnavailable: true,
         unavailableTooltip: retryReason,
         onClick: ctx.onRetry ? () => ctx.onRetry!(execution) : undefined,

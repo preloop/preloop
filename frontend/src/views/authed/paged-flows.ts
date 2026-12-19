@@ -1,3 +1,11 @@
+import { flowGroups, type FlowGroupBy } from '../../run-groups-api';
+import type { FlowGroupVisit } from './grouped-flows';
+import { flowTriggerSummary } from '../../utils/flow-trigger';
+import { readPagedList } from '../../utils/console-snapshot';
+import { focusFormTitle, type FormRequest } from '../../services/console-form';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
 import { html, nothing, type LitElement } from 'lit';
 import { withSafeIcon } from '../../utils/icon-name';
 import type {
@@ -27,14 +35,24 @@ import {
   ConsolePager,
   type CursorSource,
 } from '../../console-paging';
-import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
+import {
+  type ConsoleReadCache,
+  readStatus,
+  SectionRefused,
+} from '../../console-read-cache';
 import { enterConsolePage } from '../../console-transition';
+import type { RouterLocation } from '../../router';
 import { hasPermission } from '../../permissions';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { formatRelativeTime } from '../../utils/date';
 
 import type { ExecutionSubjectSource } from '../../utils/execution-subject';
-import { type FlowListSession } from './flows-route';
+import { scrollerOf } from './grouped-list';
+import {
+  flowListVisit,
+  rememberFlow,
+  type FlowListSession,
+} from './flows-route';
 
 const flows = REST_API_PREFIX + '/flows';
 const affected = ['flows', 'flows.count', 'flow.summary', 'home'];
@@ -44,15 +62,34 @@ export interface FlowQuery {
   sort: string[];
 }
 
-const anchors = new WeakMap<
-  ConsoleReadCache,
-  { anchor: ListAnchor; query: FlowQuery }
->();
+type FlowAnchor = ListAnchor & { pageScroll?: number };
+
+interface FlowVisit {
+  anchor?: FlowAnchor;
+  query: FlowQuery;
+  since?: string;
+  grouping: FlowGroupBy | '';
+  groups: FlowGroupVisit;
+}
+const anchors = new WeakMap<ConsoleReadCache, Map<string, FlowVisit>>();
 const initial: FlowQuery = {
   filters: { query: '', presets: [], statuses: [] },
   range: 'month',
   sort: ['-last_run'],
 };
+
+/** Clear measurements in place so retained row and subject references stay valid. */
+export function withholdFlowUsage(rows: FlowListItem[]): void {
+  for (const row of rows) {
+    const stats = row.execution_stats;
+    if (!stats) continue;
+    stats.cost = null;
+    stats.window_unpriced_requests = null;
+    stats.unpriced_requests = null;
+    stats.estimated_cost = null;
+    stats.token_usage = null;
+  }
+}
 
 /** Cache only display fields. Never retain configuration, subjects or their URLs. */
 function project(summary: FlowSummary, usage: boolean): FlowListItem {
@@ -61,7 +98,10 @@ function project(summary: FlowSummary, usage: boolean): FlowListItem {
   return withSafeIcon({
     id: summary.id,
     name: summary.name,
+    is_preset: summary.is_preset,
+    account_id: summary.account_id ?? undefined,
     is_enabled: summary.is_enabled,
+    retired_at: summary.retired_at ?? null,
     description: summary.description ?? undefined,
     icon: summary.icon ?? undefined,
     model_health: summary.model_health,
@@ -94,6 +134,132 @@ function project(summary: FlowSummary, usage: boolean): FlowListItem {
   });
 }
 
+export const GROUPING_KEY = 'preloop.console.flows.group';
+
+/** Flows at or above this count open grouped by preset, unless chosen. */
+export const LARGE_FLOW_ACCOUNT = 300;
+
+function grouping(
+  value: string | null | undefined
+): FlowGroupBy | 'none' | null {
+  return value === 'preset' ||
+    value === 'tracker' ||
+    value === 'pool' ||
+    value === 'state' ||
+    value === 'none'
+    ? value
+    : null;
+}
+
+/**
+ * The person's last explicit grouping on this device, `none` for an explicit
+ * flat list, or null when they never chose.
+ */
+export function savedGrouping(): FlowGroupBy | 'none' | null {
+  try {
+    return grouping(localStorage.getItem(GROUPING_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** The grouping a Flows address names (`?group=`), or null when it names none. */
+export function addressGrouping(
+  search: string = location.search
+): FlowGroupBy | 'none' | null {
+  return grouping(new URLSearchParams(search).get('group'));
+}
+
+/**
+ * The address first, so a shared or reopened link shows the same view, then
+ * the saved choice; ungrouped when neither names one.
+ */
+export function readGrouping(
+  search: string = location.search
+): FlowGroupBy | '' {
+  const chosen = addressGrouping(search) ?? savedGrouping();
+  return chosen && chosen !== 'none' ? chosen : '';
+}
+
+const ADDRESS_STATUSES = new Set([
+  'enabled',
+  'paused',
+  'draft',
+  'scheduled',
+  'retired',
+  'failing',
+]);
+const ADDRESS_RANGES: Record<string, FlowRange> = {
+  '24h': 'day',
+  '7d': 'week',
+  '30d': 'month',
+  '1y': 'year',
+};
+
+/** What a Flows address names besides the grouping; absent keys name nothing. */
+export interface FlowAddressFilters {
+  statuses?: FlowFilterState['statuses'];
+  presets?: string[];
+  range?: FlowRange;
+}
+
+function listParam(params: URLSearchParams, key: string): string[] {
+  return params
+    .getAll(key)
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Status, flow type and range named by `?status=paused,failing&type=custom
+ * &range=7d`. Unknown values are dropped, so a stale link opens what it can.
+ */
+export function addressFilters(
+  search: string = location.search
+): FlowAddressFilters {
+  const params = new URLSearchParams(search);
+  const named: FlowAddressFilters = {};
+  if (params.has('status'))
+    named.statuses = [
+      ...new Set(
+        listParam(params, 'status').filter((s) => ADDRESS_STATUSES.has(s))
+      ),
+    ] as FlowFilterState['statuses'];
+  if (params.has('type'))
+    named.presets = [...new Set(listParam(params, 'type'))].slice(0, 50);
+  const range = params.get('range') ?? '';
+  if (Object.prototype.hasOwnProperty.call(ADDRESS_RANGES, range))
+    named.range = ADDRESS_RANGES[range];
+  else if (
+    range === 'day' ||
+    range === 'week' ||
+    range === 'month' ||
+    range === 'year'
+  )
+    named.range = range;
+  return named;
+}
+
+/**
+ * The address parameters for a Flows view. The 30 day default and empty
+ * filters leave the address, so a plain list keeps a plain address.
+ */
+export function filterAddress(
+  filters: FlowFilterState,
+  range: FlowRange
+): Record<string, string | null> {
+  const label = Object.entries(ADDRESS_RANGES).find(([, r]) => r === range);
+  return {
+    status: filters.statuses.join(',') || null,
+    // Older pinned links use preset. Remove it when writing the current
+    // selection so clearing a type also clears it on reload.
+    preset: null,
+    type: filters.presets.join(',') || null,
+    range: range === 'month' ? null : (label?.[0] ?? null),
+  };
+}
+
 export function rangeStartDate(range: FlowRange): string {
   const date = new Date();
   if (range === 'year') date.setFullYear(date.getFullYear() - 1);
@@ -105,24 +271,29 @@ export function rangeStartDate(range: FlowRange): string {
   return date.toISOString();
 }
 
-async function read(
+function read(
   path: string,
   signal: AbortSignal,
-  onUsageDenied?: () => void
+  refuseUsage?: () => void
 ): Promise<Response> {
-  const response = await fetchWithAuth(flows + path, { signal, passive: true });
-  if (response.status === 403 && onUsageDenied) {
-    const body = await response.json().catch(() => null);
-    signal.throwIfAborted();
-    if (body?.detail === 'Cost access required') {
-      // Only this sort was refused. A general 403 still retires the cache.
-      onUsageDenied();
-      throw new Error('Cost access required');
+  return readPagedList('flows', signal, async () => {
+    const response = await fetchWithAuth(flows + path, {
+      signal,
+      passive: true,
+    });
+    // Only an explicit refusal of the ordering leaves the list authorized.
+    if (response.status === 403 && refuseUsage) {
+      const body = await response.json().catch(() => null);
+      signal.throwIfAborted();
+      if (body?.detail === 'Cost access required') {
+        refuseUsage();
+        throw new SectionRefused();
+      }
     }
-  }
-  if (!response.ok)
-    throw new ApiError('Could not load flows.', response.status);
-  return response;
+    if (!response.ok)
+      throw new ApiError('Could not load flows.', response.status);
+    return response;
+  });
 }
 
 function total(response: Response): number | undefined {
@@ -141,9 +312,9 @@ function listQuery({ filters, sort, range }: FlowQuery) {
 
 function source(
   { filters, sort, range }: FlowQuery,
-  usage: boolean,
+  usage = false,
   subjects?: WeakMap<FlowListItem, ExecutionSubjectSource>,
-  onUsageDenied?: () => void
+  refuseUsage?: () => void
 ): CursorSource<FlowListItem> {
   const params = new URLSearchParams();
   if (filters.query.trim()) params.set('search', filters.query.trim());
@@ -161,7 +332,7 @@ function source(
         `/summary?skip=${skip}&limit=${limit}&include_stats=true&${query}`,
         signal,
         sort.some((key) => /^-?(cost|tokens)$/.test(key))
-          ? onUsageDenied
+          ? refuseUsage
           : undefined
       );
       const summaries: FlowSummary[] = await response.json();
@@ -209,16 +380,27 @@ function source(
   };
 }
 
+// A foreground read joining an unfinished intent needs the very same
+// statistics cutoff for its count, member pages and selection.
+const warming = new WeakMap<
+  ConsoleReadCache,
+  { by: FlowGroupBy; since: string }
+>();
+
 /**
  * Warm the list's module and first page on a navigation link's intent, keyed
  * exactly as the pager reads it, so the visit starts from the cache.
  */
 export function warmFlowsList(session: FlowListSession): () => void {
-  return warmOnIntent({
-    cache: session.cache,
+  const { cache } = session;
+  const common = {
+    cache,
     allowed: () =>
       session.enabled && hasPermission(session.permissions, 'view_flows'),
     load: consoleRouteLoaders['flows-view'],
+  };
+  const flat = warmOnIntent({
+    ...common,
     query: { ...listQuery(initial), cursor: null },
     summary: (signal) =>
       source(initial, hasPermission(session.permissions, 'view_cost')).page(
@@ -227,6 +409,43 @@ export function warmFlowsList(session: FlowListSession): () => void {
         signal
       ),
   });
+  return () => {
+    if (cache.disposed || !common.allowed()) return;
+    const choice = savedGrouping();
+    const automatic =
+      !choice &&
+      (cache.peek<{ total: number }>({
+        ...listQuery(initial),
+        resource: 'flows.count',
+      })?.value.total ?? 0) >= LARGE_FLOW_ACCOUNT;
+    const by = automatic ? 'preset' : choice;
+    if (!by || by === 'none') return flat();
+    warmOnIntent({
+      ...common,
+      query: {
+        resource: 'flows.groups',
+        filters: { by, range: initial.range },
+        cursor: null,
+      },
+      summary: async (signal) => {
+        const intent = { by, since: rangeStartDate(initial.range) };
+        warming.set(cache, intent);
+        try {
+          return await readPagedList('flows', signal, () =>
+            flowGroups(
+              by,
+              { stats_since: intent.since },
+              null,
+              CONSOLE_PAGE_SIZE,
+              signal
+            )
+          );
+        } finally {
+          if (warming.get(cache) === intent) warming.delete(cache);
+        }
+      },
+    })();
+  };
 }
 
 /** The opt-in list shares the existing flows-view route and leaves its legacy path intact. */
@@ -251,56 +470,109 @@ export class PagedFlows {
   private connected = true;
 
   constructor(
-    private readonly host: LitElement,
+    private readonly host: LitElement & { location?: RouterLocation },
     private readonly session: FlowListSession,
-    changed: (busy: boolean) => void,
-    private readonly canViewCost: () => boolean,
-    private readonly onUsageDenied: () => void
+    changed: (busy: boolean) => void
   ) {
     this.cache = session.cache;
     this.writes = new ConsoleWrites(this.cache);
     this.changed = changed;
+    // A lazy leaf can connect before the shell marks Back, so the list also
+    // recognises its own history entry. Only an opaque id goes into history.
+    const listed = /^\/console\/flows\/?$/.test(location.pathname);
+    this.visit = listed ? flowListVisit() : '';
+    if (this.visit || session.back)
+      this.back = anchors.get(this.cache)?.get(this.visit);
+    this.groupVisit = this.back?.groups ?? {};
   }
+
+  private readonly visit: string;
+  readonly groupVisit: FlowGroupVisit;
+  /** This visit returns to the list: Back, Forward or the same entry. */
+  private readonly back?: FlowVisit;
 
   get backQuery(): FlowQuery | undefined {
-    return this.session.back ? anchors.get(this.cache)?.query : undefined;
+    return this.back?.query;
   }
 
-  update(query: FlowQuery): void {
+  /** Return to an automatically grouped visit even after applying filters. */
+  get backGrouping(): FlowGroupBy | '' | undefined {
+    return this.back?.grouping;
+  }
+
+  private grouped: FlowGroupBy | '' = '';
+  /** A grouped visit, including Back, has one cutoff for all pages and writes. */
+  groupSince?: string;
+
+  update(query: FlowQuery, grouped: FlowGroupBy | '' = ''): void {
     if (!this.allowed || !this.connected) return;
-    const usage = this.can('view_cost') && this.canViewCost();
-    const key = JSON.stringify([listQuery(query), usage]);
-    if (key === this.key) return;
+    const key = JSON.stringify(listQuery(query));
+    if (key === this.key && this.grouped === grouped) return;
+    if (!grouped) this.groupSince = undefined;
+    else if (!this.groupSince || this.query?.range !== query.range) {
+      const previous =
+        !this.key && this.back?.query.range === query.range
+          ? this.back.since
+          : undefined;
+      const intent = warming.get(this.cache);
+      const joining =
+        intent?.by === grouped &&
+        query.range === initial.range &&
+        !query.filters.query.trim() &&
+        !query.filters.presets.length &&
+        !query.filters.statuses.length;
+      this.groupSince =
+        previous ?? (joining ? intent.since : rangeStartDate(query.range));
+    }
+    this.grouped = grouped;
     this.key = key;
     this.query = query;
     const previous = this.pager;
     this.pager = new ConsolePager(
       this.cache,
       listQuery(query),
-      source(query, usage, this.subjects, () => {
-        if (this.connected && this.key === key) {
-          this.cache.invalidate('flows');
-          this.onUsageDenied();
+      source(
+        query,
+        this.can('view_cost') && !this.usageRefused,
+        this.subjects,
+        () => {
+          this.usageRefused = true;
+          this.withdrawUsage();
+          this.host.requestUpdate();
         }
-      }),
+      ),
       () => {
         if (this.connected)
           this.changed(
             !this.pager.ready && !this.pager.pageFailed && this.allowed
           );
+        this.restoreList();
       }
     );
     previous?.disconnect();
-    void this.pager.refresh();
+    if (!grouped) void this.pager.refresh();
+  }
+
+  usageRefused = false;
+
+  /** Cancel any page that started with the previous grants. */
+  withdrawUsage(): void {
+    this.cache.invalidate('flows');
+    if (this.pager) withholdFlowUsage(this.pager.rows);
   }
 
   invalidate(): void {
     this.cache.invalidate(...affected);
-    if (this.connected && this.allowed) void this.pager.refresh();
+    if (this.connected && this.allowed && !this.grouped)
+      void this.pager.refresh();
   }
 
   can(permission: string): boolean {
     return this.allowed && hasPermission(this.session.permissions, permission);
+  }
+
+  shared(row: FlowListItem): boolean {
+    return !!row.account_id && row.account_id !== this.cache.scope.account;
   }
 
   get allowed(): boolean {
@@ -314,9 +586,13 @@ export class PagedFlows {
     return this.host.renderRoot.querySelector('flow-windowed-list');
   }
 
-  connect(query: FlowQuery, refreshActive: () => void): void {
+  connect(
+    query: FlowQuery,
+    refreshActive: () => void,
+    grouped: FlowGroupBy | '' = ''
+  ): void {
     if (!this.allowed) return;
-    this.update(query);
+    this.update(query, grouped);
     const unsubscribe = unifiedWebSocketManager.subscribe(
       'flow_executions',
       () => {
@@ -339,12 +615,49 @@ export class PagedFlows {
       );
       if (!skeleton) return;
       if (!this.session.transitioned)
-        this.cleanup.push(enterConsolePage(skeleton));
+        this.cleanup.push(
+          enterConsolePage(skeleton, this.host.location?.transitionStart)
+        );
       await skeleton.updateComplete;
       if (!this.connected) return;
-      const anchor = this.session.back && anchors.get(this.cache)?.anchor;
-      if (anchor && this.list) await this.list.restore(anchor);
-      else skeleton.focusHeading();
+      const anchor = this.back?.anchor;
+      if (!anchor || !this.list) {
+        skeleton.focusHeading();
+        return;
+      }
+      // A cold return can mount the table before the page is available.
+      this.restoreAnchor = anchor;
+      this.restoreList();
+    });
+  }
+
+  private restoreAnchor?: FlowAnchor;
+  private pageScroll?: number;
+
+  rememberRow(id: string, event: MouseEvent | KeyboardEvent): void {
+    // The shell scrolls independently of the table and detaches before disconnect.
+    this.pageScroll = scrollerOf(this.host).scrollTop;
+    rememberFlow(this.cache, id, event);
+  }
+
+  private restoreList(): void {
+    const anchor = this.restoreAnchor;
+    if (!anchor || !this.connected || !this.pager.ready) return;
+    this.restoreAnchor = undefined;
+    void this.host.updateComplete.then(async () => {
+      if (!this.connected || !this.allowed || !this.list) return;
+      const list = this.list;
+      await list.updateComplete;
+      if (!this.connected || !list.isConnected) return;
+      await list.restore(anchor);
+      if (
+        anchor.pageScroll !== undefined &&
+        this.connected &&
+        this.allowed &&
+        this.list === list &&
+        list.isConnected
+      )
+        scrollerOf(this.host).scrollTop = anchor.pageScroll;
     });
   }
 
@@ -352,8 +665,18 @@ export class PagedFlows {
     if (!this.connected) return;
     this.connected = false;
     const anchor = this.list?.anchor();
-    if (anchor && this.allowed)
-      anchors.set(this.cache, { anchor, query: this.query });
+    if ((anchor || this.grouped) && this.allowed) {
+      const entries = anchors.get(this.cache) ?? new Map<string, FlowVisit>();
+      entries.set(this.visit, {
+        anchor: anchor && { ...anchor, pageScroll: this.pageScroll },
+        query: this.query,
+        since: this.groupSince,
+        grouping: this.grouped,
+        groups: this.groupVisit,
+      });
+      while (entries.size > 8) entries.delete(entries.keys().next().value!);
+      anchors.set(this.cache, entries);
+    }
     if (this.cache.disposed) anchors.delete(this.cache);
     this.pending.clear();
     this.subjects = new WeakMap();
@@ -361,6 +684,7 @@ export class PagedFlows {
     clearTimeout(this.timer);
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
+    this.pausePager?.disconnect();
     this.host.requestUpdate();
   }
 
@@ -377,6 +701,101 @@ export class PagedFlows {
     });
   };
 
+  private pausePager?: ConsolePager<FlowListItem>;
+  private pauseSelection: string | null = null;
+
+  async openConsoleForm({ id, signal }: FormRequest): Promise<void> {
+    if (
+      id !== 'flow.pause' ||
+      signal.aborted ||
+      !this.allowed ||
+      !hasPermission(this.session.permissions, 'edit_flows')
+    )
+      return;
+    this.pauseSelection = '';
+    this.pausePager?.disconnect();
+    const query: FlowQuery = {
+      ...initial,
+      filters: { ...initial.filters, statuses: ['enabled'] },
+      sort: ['flow'],
+    };
+    this.pausePager = new ConsolePager(
+      this.cache,
+      listQuery(query),
+      source(query),
+      () => this.host.requestUpdate()
+    );
+    void this.pausePager.refresh();
+    signal.addEventListener('abort', this.closePause, { once: true });
+    this.host.requestUpdate();
+    await focusFormTitle(this.host, signal);
+  }
+
+  private closePause = (): void => {
+    this.pauseSelection = null;
+    this.pausePager?.disconnect();
+    this.pausePager = undefined;
+    this.host.requestUpdate();
+  };
+
+  /** Find never chooses or changes a flow on the person's behalf. */
+  renderPause(): unknown {
+    if (this.pauseSelection === null || !this.pausePager) return nothing;
+    const pager = this.pausePager;
+    const enabled = pager.rows.filter(
+      (row) =>
+        row.is_enabled && !row.retired_at && !row.is_preset && !this.shared(row)
+    );
+    const selected = enabled.find((row) => row.id === this.pauseSelection);
+    return html`<sl-dialog
+      label="Pause flow"
+      open
+      @sl-request-close=${this.closePause}
+    >
+      <p>Active runs will finish. No new runs will start.</p>
+      <sl-select
+        label="Flow"
+        placeholder="Choose a flow"
+        .value=${this.pauseSelection}
+        @sl-change=${(event: Event) => {
+          this.pauseSelection = (event.target as HTMLSelectElement).value;
+          this.host.requestUpdate();
+        }}
+      >
+        ${enabled.map((row) => html`<sl-option value=${row.id}>${row.name} · ${row.trigger_event_source === 'manual' ? 'Manual' : flowTriggerSummary(row, {}).label}</sl-option>`)}
+      </sl-select>
+      ${
+        pager.pageFailed
+          ? html`<p role="alert">
+              Could not load flows.
+              <button @click=${() => pager.retry()}>Retry</button>
+            </p>`
+          : pager.loading
+            ? html`<p role="status">Loading flows…</p>`
+            : pager.hasMore
+              ? html`<sl-button @click=${() => pager.loadMore()}
+                  >Load more</sl-button
+                >`
+              : !enabled.length
+                ? html`<p>No enabled flows.</p>`
+                : nothing
+      }
+      <sl-button slot="footer" @click=${this.closePause}>Cancel</sl-button>
+      <sl-button
+        slot="footer"
+        variant="primary"
+        ?disabled=${!selected || pager.pageFailed || !!pager.staleSince || this.writes.busy(selected.id)}
+        @click=${() => {
+          if (!selected?.is_enabled || this.pauseSelection !== selected.id)
+            return;
+          this.closePause();
+          void this.toggle({ id: selected.id, status: 'enabled' });
+        }}
+        >Pause flow</sl-button
+      >
+    </sl-dialog>`;
+  }
+
   pendingState(id: string): boolean | undefined {
     return this.pending.get(id);
   }
@@ -385,7 +804,7 @@ export class PagedFlows {
     return this.writes.busy(id);
   }
 
-  async toggle(row: FlowListRow): Promise<void> {
+  async toggle(row: Pick<FlowListRow, 'id' | 'status'>): Promise<void> {
     if (
       !this.connected ||
       !this.allowed ||
@@ -438,7 +857,7 @@ export class PagedFlows {
         this.pending.delete(row.id);
         const current = this.pager.rows.find((item) => item.id === row.id);
         if (current) current.is_enabled = enabled;
-        if (this.connected) void this.pager.refresh();
+        if (this.connected && !this.grouped) void this.pager.refresh();
       },
       refused: (error, verified) => {
         if (verified === next) return;

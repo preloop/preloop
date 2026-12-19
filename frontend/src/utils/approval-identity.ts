@@ -139,6 +139,34 @@ export function approvalRequesterName(
   );
 }
 
+// Only the top-level transport fields are metadata. Tool-defined keys and
+// nested content must survive, even when their names start with an underscore.
+const INTERNAL_ARGUMENTS = new Set([
+  APPROVAL_SOURCE_KEY,
+  APPROVAL_ORIGIN_KEY,
+  APPROVAL_REPOSITORY_KEY,
+  '_preloop_tool_origin',
+  '_preloop_anthropic_auth_token',
+  '_preloop_meta',
+  '_preloop_upload_evidence',
+  '_preloop_native_delivery_warning',
+  '_preloop_native_park',
+  '_preloop_native_result_candidates_v1',
+  '_preloop_sealed_args',
+  '_preloop_policy_held_args',
+  '_preloop_reference',
+  '_permission_prompt_fingerprint',
+  '_permission_prompt_consumed',
+  '_claude_tool_use_id',
+]);
+export function visibleApprovalArguments(
+  args: Record<string, unknown>
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(args ?? {}).filter(([key]) => !INTERNAL_ARGUMENTS.has(key))
+  );
+}
+
 export function withoutApprovalMetadata(
   toolArgs: Record<string, unknown>
 ): Record<string, unknown> {

@@ -214,6 +214,22 @@ if that alias is later renamed or disabled, but do not follow the model to its
 new alias. Review and explicitly replace those policies when changing model
 routing. Listing policies never rewrites aliases or historical spend.
 
+### Budget checks and Inbox notices
+
+Before admitting a priced request, the gateway checks projected spend for each
+applicable UTC period. Reaching the warning threshold triggers a warning.
+Only a projection above the hard limit blocks the request.
+
+Existing policies keep their extension sender until an administrator confirms
+a reviewed budget change. Under reviewed delivery, Preloop records each
+threshold crossing once per policy, period, threshold kind and destination.
+The Inbox shows these durable notices alongside recorded spend. API workers
+lease email and mobile deliveries and retry failed channels independently.
+
+A reviewed historical correction binds a UTC window to its rate revision and
+usage rows. Applying it leaves provider charges and gateway spend counters
+unchanged.
+
 ### Per-execution ceilings
 
 `BudgetPolicy` bounds an account, flow, API key or agent over a period; it does

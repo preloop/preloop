@@ -10,7 +10,7 @@ import copy
 from typing import Any
 
 from preloop.models import models
-from preloop.sync.scanner.core import TrackerClient
+from preloop.sync.scanner.core import TrackerClient, provider_closed_at
 
 
 class IssuePayloadError(ValueError):
@@ -56,10 +56,15 @@ def issue_values_from_payload(
             issue_data["key"] = f"{project.slug}#{number}"
 
     client = TrackerClient(tracker, initialize_client=False).client
+    closed = provider_closed_at(issue_data)
     if hasattr(client, "transform_issue_webhook"):
-        values = client.transform_issue_webhook(issue_data, project)
+        transformed = client.transform_issue_webhook(issue_data, project)
     else:
-        values = client.transform_issue(issue_data, project)
+        transformed = client.transform_issue(issue_data, project)
+
+    values: dict[str, Any] = dict(transformed)
+    if closed is not None:
+        values["closed_at"] = closed
 
     # Fields that are not issue columns: dependencies live in meta_data.
     dependencies = values.pop("dependencies", [])

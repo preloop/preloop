@@ -1,25 +1,30 @@
 """Account policy editing and preview; exporting does not install policy."""
 
+import base64
 import logging
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated, Any, Literal
-
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.common import get_account_for_user
 from preloop.api.endpoints.agent_discovery import _runner_report_context
 from preloop.models import models
-from preloop.models.crud import crud_bundle_revision, crud_extension_approval
+from preloop.models.crud import (
+    crud_bundle_revision,
+    crud_claude_org_device,
+    crud_extension_approval,
+)
 from preloop.models.crud import extension_enforcement_policy as policies
-from preloop.models.crud import crud_claude_org_device
 from preloop.models.crud import extension_policy_delivery as deliveries
+from preloop.models.crud import extension_receipt as receipts
 from preloop.models.db.session import get_db_session
 from preloop.schemas.extension_policy import (
-    DeliveryReport,
+    DeliverySubmission,
     DeliverySummary,
     DeviceDelivery,
     DeviceOverlay,
@@ -28,6 +33,8 @@ from preloop.schemas.extension_policy import (
     ExtensionIdentity,
     Platform,
     PolicyUpdate,
+    ReceiptPage,
+    DeviceReceipt,
     RenderedOverlay,
 )
 from preloop.services.extension_enforcement_status import explain
@@ -286,20 +293,69 @@ def _device_overlay(
 
 
 def _record(
-    db: Session, account_id: UUID, agent_kind: str, payload: DeliveryReport
+    db: Session,
+    account: models.Account,
+    agent_kind: str,
+    payload: DeliverySubmission,
+    source: UUID,
+    *,
+    runner: bool = False,
 ) -> DeviceDelivery:
     """Store one device report and return it."""
-    row = deliveries.record(
-        db,
-        account_id=account_id,
-        agent_kind=agent_kind,
-        workstation_fingerprint=payload.workstation_fingerprint,
-        platform=payload.platform,
-        state=payload.state,
-        policy_revision_hash=payload.policy_revision_hash,
-        reason=payload.reason,
-        target_path=payload.target_path,
+    from preloop.models.crud import (
+        crud_expected_device,
+        device_evidence,
     )
+
+    crud_expected_device.lock_account(db, account_id=account.id)
+    current = None
+    revision = None
+    fp = payload.workstation_fingerprint
+    if device_evidence.has_repair(db, account.id, fp):
+        policy = _policy(db, account)
+        revision = policy.revision
+        if (
+            policy.options.deliver_to_devices
+            and fp
+            not in crud_claude_org_device.verified_block_fingerprints(
+                db, account_id=account.id
+            )
+        ):
+            current = _current_hashes(db, account, policy).get(payload.platform)
+    try:
+        _, advanced = receipts.append(
+            db,
+            account_id=account.id,
+            agent_kind=agent_kind,
+            workstation_fingerprint=fp,
+            source="runner" if runner else "manual",
+            runner_id=source if runner else None,
+            reported_by_user_id=None if runner else source,
+            event_id=payload.event_id,
+            observed_at=payload.observed_at,
+            platform=payload.platform,
+            result=payload.state,
+            policy_revision_hash=payload.policy_revision_hash,
+            reason=payload.reason,
+            target_path=payload.target_path,
+        )
+        row = deliveries.latest(
+            db, account_id=account.id, agent_kind=agent_kind, workstation_fingerprint=fp
+        )
+        if row is None:
+            raise ValueError("Delivery is no longer available.")
+        if advanced and runner and revision is not None:
+            device_evidence.received(
+                db,
+                account.id,
+                fp,
+                receipt=row,
+                current=current,
+                revision=revision,
+            )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
     result = DeviceDelivery.model_validate(row)
     db.commit()
     return result
@@ -309,7 +365,7 @@ def _record(
 @require_permission("manage_agents")
 def report_delivery(
     agent_kind: Literal["claude_code"],
-    payload: DeliveryReport,
+    payload: DeliverySubmission,
     account: Annotated[models.Account, Depends(get_account_for_user)],
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -321,7 +377,7 @@ def report_delivery(
     binds the report to the runner's own device.
     """
     ensure_permission_in_oss(db, current_user, "manage_agents")
-    return _record(db, account.id, agent_kind, payload)
+    return _record(db, account, agent_kind, payload, current_user.id)
 
 
 @runner_router.get(
@@ -359,7 +415,7 @@ def runner_device_overlay(
     response_model=DeviceDelivery,
 )
 def report_runner_delivery(
-    payload: DeliveryReport,
+    payload: DeliverySubmission,
     context: Annotated[
         tuple[models.FlowRunner, models.Account, models.User],
         Depends(_runner_report_context),
@@ -372,7 +428,7 @@ def report_runner_delivery(
         raise HTTPException(
             status_code=403, detail="A runner may only report its own device"
         )
-    return _record(db, account.id, "claude_code", payload)
+    return _record(db, account, "claude_code", payload, runner.id, runner=True)
 
 
 def _delivered_current(
@@ -429,6 +485,73 @@ def delivery_summary(
             d.state == "delivered" and d.organization_block_reported for d in devices
         ),
         governed_devices=len(governed),
+    )
+
+
+def _cursor(row: models.ExtensionReceipt) -> str:
+    """Encode the keyset position of one receipt."""
+    raw = f"{row.observed_at.isoformat()}|{row.id}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_cursor(value: str) -> tuple[datetime, UUID]:
+    """Decode a cursor from ``_cursor`` or refuse it as a bad request."""
+    try:
+        padded = value + "=" * (-len(value) % 4)
+        at, ident = base64.urlsafe_b64decode(padded).decode().split("|", 1)
+        return datetime.fromisoformat(at), UUID(ident)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid cursor") from exc
+
+
+@router.get("/{agent_kind}/receipts", response_model=ReceiptPage)
+@require_permission("view_agents")
+def receipt_page(
+    agent_kind: Literal["claude_code"],
+    account: Annotated[models.Account, Depends(get_account_for_user)],
+    fingerprint: Annotated[str | None, Query(max_length=128)] = None,
+    cursor: Annotated[str | None, Query(max_length=200)] = None,
+    limit: Annotated[int, Query(ge=1, le=receipts.MAX_PAGE)] = 50,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> ReceiptPage:
+    """Page the kept delivery receipts of this account, newest observed first.
+
+    A receipt says what a device wrote, and ``source`` says whether the
+    device's own runner credential or an administrator reported it. It never
+    says that an extension was loaded or used.
+    """
+    ensure_permission_in_oss(db, current_user, "view_agents")
+    rows = receipts.page(
+        db,
+        account_id=account.id,
+        agent_kind=agent_kind,
+        workstation_fingerprint=fingerprint,
+        before=_decode_cursor(cursor) if cursor else None,
+        limit=limit,
+    )
+    more = len(rows) > limit
+    rows = rows[:limit]
+    hashes = _current_hashes(db, account, _policy(db, account))
+    items = []
+    for row in rows:
+        item = DeviceReceipt.model_validate(row)
+        item.reason = receipts.safe_reason(row.reason)
+        item.current = (
+            row.result == "delivered"
+            and row.policy_revision_hash is not None
+            and row.policy_revision_hash == hashes.get(row.platform)
+        )
+        items.append(item)
+    return ReceiptPage(
+        items=items,
+        total=receipts.count(
+            db,
+            account_id=account.id,
+            agent_kind=agent_kind,
+            workstation_fingerprint=fingerprint,
+        ),
+        next_cursor=_cursor(rows[-1]) if more and rows else None,
     )
 
 

@@ -1,3 +1,11 @@
+import { settingsPager } from './settings-list';
+import type { ConsolePager } from '../../../console-paging';
+import {
+  currentConsoleSession,
+  consoleSessionReady,
+} from '../../../console-session';
+import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { consoleHref } from '../../../console-route-aliases';
 import '../../../components/claude-org-seats';
 import {
@@ -78,19 +86,46 @@ export class ClaudeOrganizationView extends LitElement {
   private settingsRequest = 0;
   private deviceRequest = 0;
   private seatRequest = 0;
+  private seatPager?: ConsolePager<ClaudeOrgSeat & { id: string }>;
 
-  connectedCallback() {
+  private release?: () => void;
+  @state() private failed = false;
+
+  private clearScope = (): void => {
+    this.generation++;
+    this.deviceRequest++;
+    this.settingsRequest++;
+    this.seatRequest++;
+    this.seatPager?.disconnect();
+    this.seatPager = undefined;
+    this.connections = [];
+    this.settings = this.devices = this.seats = null;
+    this.name = this.orgId = this.domains = this.selectedId = '';
+    this.error = this.formError = this.transferWarning = '';
+    this.settingsError = this.seatsError = this.devicesError = '';
+    this.showKey = this.busy = this.loading = this.failed = false;
+    this.denied = true;
+  };
+
+  async connectedCallback(): Promise<void> {
     super.connectedCallback();
+    const generation = this.generation;
+    const session = await consoleSessionReady();
+    if (!this.isConnected || generation !== this.generation) return;
+    if (session?.enabled)
+      this.release = session.cache.onDispose(this.clearScope);
     void this.load();
   }
 
   disconnectedCallback() {
+    this.release?.();
+    this.clearScope();
     super.disconnectedCallback();
-    this.generation++;
   }
 
   private async load() {
     const generation = this.generation;
+    this.failed = false;
     this.loading = true;
     this.error = '';
     try {
@@ -106,6 +141,11 @@ export class ClaudeOrganizationView extends LitElement {
       }
     } catch (error) {
       if (generation !== this.generation) return;
+      if (isNewConsole()) {
+        this.clearScope();
+        this.denied = false;
+        this.failed = true;
+      }
       if (error instanceof ClaudeOrgApiError && error.status === 403) {
         this.denied = true;
       } else {
@@ -117,6 +157,8 @@ export class ClaudeOrganizationView extends LitElement {
   }
 
   private async select(connectionId: string) {
+    this.seatPager?.disconnect();
+    this.seatPager = undefined;
     this.selectedId = connectionId;
     this.showKey = false;
     this.settings = null;
@@ -250,6 +292,7 @@ export class ClaudeOrganizationView extends LitElement {
     action: KeyAction | DeviceAction | 'offboard-all',
     device?: ClaudeOrgDevice
   ): Promise<void> {
+    const generation = this.generation;
     const id = this.selectedId;
     const connection = this.connections.find((row) => row.id === id);
     if (!connection) return;
@@ -292,6 +335,7 @@ export class ClaudeOrganizationView extends LitElement {
         variant: action === 'verify' ? 'primary' : 'danger',
         confirmLabel: title,
       })) ||
+      generation !== this.generation ||
       id !== this.selectedId
     )
       return;
@@ -309,6 +353,29 @@ export class ClaudeOrganizationView extends LitElement {
     const generation = this.generation;
     this.seats = null;
     this.seatsError = '';
+    const session = currentConsoleSession();
+    if (session?.enabled) {
+      this.seatPager ??= settingsPager<
+        ClaudeOrgSeat & { id: string },
+        (ClaudeOrgSeat & { id: string })[]
+      >(session.cache, {
+        path:
+          '/account/claude-org-connections/' +
+          encodeURIComponent(connectionId) +
+          '/seats',
+        resource: 'organization-seats',
+        scope: connectionId,
+        project: (rows) => rows,
+        changed: () => this.requestUpdate(),
+        missing: () => {
+          this.seatPager?.disconnect();
+          this.seatPager = undefined;
+          this.seatsError = 'Seats are unavailable for this organization.';
+        },
+      });
+      await this.seatPager.refresh();
+      return;
+    }
     try {
       const rows = await claudeOrgApi.seats(connectionId);
       if (
@@ -396,7 +463,8 @@ export class ClaudeOrganizationView extends LitElement {
     }
   }
 
-  private async disconnect(connection: ClaudeOrgConnection) {
+  private async disconnect(connection: ClaudeOrgConnection): Promise<void> {
+    const generation = this.generation;
     const confirmed = await confirmDialog({
       title: 'Disconnect Claude organization',
       message: `Disconnect ${connection.name}?`,
@@ -405,8 +473,7 @@ export class ClaudeOrganizationView extends LitElement {
       confirmLabel: 'Disconnect',
       variant: 'danger',
     });
-    if (!confirmed) return;
-    const generation = this.generation;
+    if (!confirmed || generation !== this.generation) return;
     this.busy = true;
     this.error = '';
     try {
@@ -419,6 +486,8 @@ export class ClaudeOrganizationView extends LitElement {
         this.selectedId = '';
         this.settings = null;
         this.seats = null;
+        this.seatPager?.disconnect();
+        this.seatPager = undefined;
         // The remaining organization's setup must stay reachable: with one
         // left there is no Show setup button to pick it.
         if (this.connections.length) void this.select(this.connections[0].id);
@@ -514,7 +583,7 @@ export class ClaudeOrganizationView extends LitElement {
         data-action="connect"
         ?loading=${this.busy}
         ?disabled=${this.busy}
-        >Connect</sl-button
+        >${isNewConsole() ? 'Connect organization' : 'Connect'}</sl-button
       >
     </form>`;
   }
@@ -578,11 +647,7 @@ export class ClaudeOrganizationView extends LitElement {
 
   private renderConnection(connection: ClaudeOrgConnection) {
     const selected = connection.id === this.selectedId;
-    return html`<li
-      class=${selected ? 'selected' : ''}
-      data-connection=${connection.id}
-    >
-      <div class="row">
+    const details = html`<div class="row">
         <div class="info">
           <strong>${connection.name}</strong>
           <span class="meta"
@@ -642,6 +707,22 @@ export class ClaudeOrganizationView extends LitElement {
               ${this.renderLastError(connection)}
             </div>`
           : nothing
+      } `;
+    return html`<li
+      class=${selected ? 'selected' : ''}
+      data-connection=${connection.id}
+    >
+      ${
+        isNewConsole()
+          ? html`<details>
+              <summary>
+                ${connection.name} ·
+                ${connection.enabled ? 'Enabled' : 'Paused'} ·
+                ${connection.failure_count || 0} routing failures
+              </summary>
+              ${details}
+            </details>`
+          : details
       }
     </li>`;
   }
@@ -860,7 +941,8 @@ export class ClaudeOrganizationView extends LitElement {
       </p>
       <claude-org-seats
         .connection=${this.connections.find((row) => row.id === this.selectedId)}
-        .seats=${seats}
+        .seats=${this.seatPager?.rows ?? seats}
+        .pager=${this.seatPager}
         .loadError=${this.seatsError}
         @connection-updated=${(event: CustomEvent<ClaudeOrgConnection>) => {
           this.connections = this.connections.map((row) =>
@@ -916,6 +998,20 @@ export class ClaudeOrganizationView extends LitElement {
     const connected = this.connections.length > 0;
     return html`
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${
+        isNewConsole()
+          ? html`<details class="card">
+              <summary>What this allows</summary>
+              <p>
+                Organization settings apply after a managed device enrolls.
+                Seats using their own provider need separate setup. Check
+                observed device and seat activity before assuming coverage.
+                Sign-in, tool approvals and model limits still apply.
+              </p>
+              <a href="/console/agents">Open agents for individual setup</a>
+            </details>`
+          : nothing
+      }
       <section class="card" aria-label="Connected organizations">
         ${this.renderStepHead(
           1,
@@ -959,16 +1055,30 @@ export class ClaudeOrganizationView extends LitElement {
   render() {
     return html`<view-header
         headerText="Claude organization"
-        description="Route every seat of a Claude Team or Enterprise organization through Preloop with one block pasted into claude.ai. Nothing is installed on developers’ machines, and each seat keeps its own Claude subscription."
+        description=${isNewConsole() ? 'Connect managed devices and check which seats have reported activity.' : 'Route every seat of a Claude Team or Enterprise organization through Preloop with one block pasted into claude.ai. Nothing is installed on developers’ machines, and each seat keeps its own Claude subscription.'}
       ></view-header>
       <div class="column-layout">
         <div class="main-column">
           ${
             this.loading
-              ? html`<p role="status">Loading Claude organizations…</p>`
-              : this.denied
-                ? html`<p role="alert" data-state="denied">${ADMIN_ONLY}</p>`
-                : this.renderBody()
+              ? isNewConsole()
+                ? html`<div role="status" aria-label="Loading settings">
+                    <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton
+                    ><sl-skeleton></sl-skeleton>
+                  </div>`
+                : html`<p role="status">Loading Claude organizations…</p>`
+              : isNewConsole() && this.failed && !this.denied
+                ? html`<p role="alert">Could not load managed organizations.</p>
+                    <sl-button @click=${this.load}>Retry</sl-button>
+                    <a href="/console/agents"
+                      >Open agents for individual setup</a
+                    >`
+                : this.denied
+                  ? html`<p role="alert" data-state="denied">
+                      ${ADMIN_ONLY}
+                      ${isNewConsole() ? html`<a href="/console/agents">Open agents for individual setup</a>` : nothing}
+                    </p>`
+                  : this.renderBody()
           }
         </div>
       </div>`;

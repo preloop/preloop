@@ -184,8 +184,8 @@ export class PreloopExecutionTree extends LitElement {
   /** Which run's subtree to show. */
   @property({ type: String, attribute: 'execution-id' }) executionId = '';
 
+  @property() flowId?: string;
   @property({ type: Boolean }) hideCost = false;
-  @property({ type: Boolean }) hideTokens = false;
   @property({ attribute: false }) usageRevision = 0;
   @property({ attribute: false }) measuredZeroTokens?: number;
 
@@ -196,8 +196,8 @@ export class PreloopExecutionTree extends LitElement {
 
   /** Guards against a slow answer for a run the user has already left. */
   private generation = 0;
+  private request?: AbortController;
   private loadedRevision = 0;
-  private pending?: Promise<ExecutionTree>;
 
   /**
    * Children by parent id, built once per answer.
@@ -209,7 +209,7 @@ export class PreloopExecutionTree extends LitElement {
   private childIndex = new Map<string, ExecutionTreeNode[]>();
 
   protected willUpdate(changes: PropertyValues) {
-    if (changes.has('executionId')) {
+    if (changes.has('executionId') || changes.has('flowId')) {
       this.tree = null;
       this.error = '';
       this.expanded = new Set();
@@ -223,6 +223,7 @@ export class PreloopExecutionTree extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.generation++;
+    this.request?.abort();
   }
 
   /** Read the tree again; the page decides when that is worth doing. */
@@ -234,15 +235,11 @@ export class PreloopExecutionTree extends LitElement {
     }
     const generation = ++this.generation;
     const revision = this.usageRevision;
+    this.request?.abort();
+    const request = (this.request = new AbortController());
     this.loading = true;
     try {
-      // Plain GETs for the same URL can share a response. Never join a
-      // previous reader's request when restoring access.
-      if (this.pending && revision !== this.loadedRevision) {
-        await this.pending.catch(() => undefined);
-        if (generation !== this.generation) return;
-      }
-      const tree = await (this.pending = getExecutionTree(executionId));
+      const tree = await getExecutionTree(executionId, request.signal);
       if (
         generation !== this.generation ||
         executionId !== this.executionId ||
@@ -252,6 +249,7 @@ export class PreloopExecutionTree extends LitElement {
       if (
         tree.execution_id !== executionId ||
         tree.execution.id !== executionId ||
+        (this.flowId && tree.execution.flow_id !== this.flowId) ||
         !tree.rollup
       )
         throw new Error('Unexpected execution tree');
@@ -265,31 +263,37 @@ export class PreloopExecutionTree extends LitElement {
           new CustomEvent('execution-cost-withheld', {
             detail: {
               executionId,
+              revision,
               flowId: tree.execution.flow_id,
-              tokensWithheld: !Number.isFinite(tree.rollup.total_tokens),
             },
           })
         );
       }
     } catch (error) {
-      if (generation !== this.generation) return;
+      if (
+        generation !== this.generation ||
+        executionId !== this.executionId ||
+        revision !== this.usageRevision
+      )
+        return;
       this.childIndex = new Map();
       this.tree = null;
       this.error =
         error instanceof Error ? error.message : 'Could not load the tree';
     } finally {
       if (generation === this.generation) {
-        this.pending = undefined;
+        this.request = undefined;
         this.loading = false;
       }
     }
   }
 
-  private get costVisible(): boolean {
+  private get usageVisible(): boolean {
     return (
       this.loadedRevision === this.usageRevision &&
       !this.hideCost &&
-      !this.tree?.execution.cost_withheld
+      !this.tree?.execution.cost_withheld &&
+      Number.isFinite(this.tree?.rollup.total_tokens)
     );
   }
 
@@ -396,9 +400,13 @@ export class PreloopExecutionTree extends LitElement {
         <span class="times">
           ${formatLocalTime(node.start_time)}${duration ? ` · ${duration}` : ''}
         </span>
-        <span class="cost" data-testid="execution-tree-row-cost">
-          ${refused || !this.costVisible || node.cost_withheld ? '—' : formatEstimatedCost(node.estimated_cost)}
-        </span>
+        ${
+          this.usageVisible && !node.cost_withheld
+            ? html`<span class="cost" data-testid="execution-tree-row-cost">
+                ${refused ? '—' : formatEstimatedCost(node.estimated_cost)}
+              </span>`
+            : nothing
+        }
       </div>
       ${open ? children.map((child) => this.renderRow(child, depth + 1)) : nothing}
     `;
@@ -448,35 +456,28 @@ export class PreloopExecutionTree extends LitElement {
               ><b>${this.countOf(REFUSED_STATUS)}</b> refused</span
             >
             ${
-              !this.costVisible
-                ? nothing
-                : html`<span
-                    class="figure"
-                    data-testid="execution-tree-subtree-cost"
-                    ><b>${formatEstimatedCost(rollup.total_estimated_cost)}</b>
-                    subtree cost</span
-                  >`
-            }
-            ${
-              !this.hideTokens &&
-              this.loadedRevision === this.usageRevision &&
-              Number.isFinite(rollup.total_tokens)
+              this.usageVisible && rollup.total_tokens != null
                 ? html`<span
-                    class="figure"
-                    data-testid="execution-tree-subtree-tokens"
-                    ><b>${formatTokenCount(rollup.total_tokens)}</b>
-                    tokens</span
-                  >`
+                      class="figure"
+                      data-testid="execution-tree-subtree-cost"
+                      ><b
+                        >${formatEstimatedCost(rollup.total_estimated_cost)}</b
+                      >
+                      subtree cost</span
+                    >
+                    <span
+                      class="figure"
+                      data-testid="execution-tree-subtree-tokens"
+                      ><b>${formatTokenCount(rollup.total_tokens)}</b>
+                      tokens</span
+                    >
+                    <span
+                      class="figure own-cost"
+                      data-testid="execution-tree-own-cost"
+                      ><b>${this.ownCost(this.tree.execution)}</b> this
+                      run</span
+                    >`
                 : nothing
-            }
-            ${
-              !this.costVisible
-                ? nothing
-                : html`<span
-                    class="figure own-cost"
-                    data-testid="execution-tree-own-cost"
-                    ><b>${this.ownCost(this.tree.execution)}</b> this run</span
-                  >`
             }
           </span>
         </div>

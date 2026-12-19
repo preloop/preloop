@@ -209,6 +209,50 @@ describe('execution live metadata', () => {
     expect(detailReads).to.equal(2);
   });
 
+  it('ignores conflicting run and flow IDs before consuming a sequence number', async () => {
+    const send = (changes: Record<string, unknown>) =>
+      view['handleWebSocketMessage']({
+        type: 'status_update',
+        execution_id: 'live-one',
+        flow_id: 'flow-one',
+        seq: 7,
+        payload: { status: 'RUNNING' },
+        ...changes,
+      });
+    send({ flow_id: 'other' });
+    send({ payload: { status: 'RUNNING', execution_id: 'other' } });
+    send({ payload: { status: 'RUNNING', flow_id: 'other' } });
+    expect(view['execution']?.status).to.equal('PENDING');
+    send({});
+    send({ seq: 6, payload: { status: 'FAILED' } });
+    expect(view['execution']?.status).to.equal('RUNNING');
+  });
+
+  for (const mismatch of [
+    { id: 'other' },
+    { flow_id: 'other' },
+    { status: 'RUNNING' },
+  ]) {
+    it(
+      'keeps the terminal event over stale metadata ' +
+        JSON.stringify(mismatch),
+      async () => {
+        pendingRead = async () => ({
+          ...snapshot,
+          status: 'FAILED',
+          ...mismatch,
+          error_message: 'stale',
+        });
+        status('FAILED', { error_message: 'original' });
+        await waitUntil(
+          () => detailReads === 1 && !view['metadataRefreshRunning']
+        );
+        expect(view['execution']?.error_message).to.equal('original');
+        expect(view['execution']?.status).to.equal('FAILED');
+      }
+    );
+  }
+
   it('ignores a detail response after unmount', async () => {
     let release!: (value: any) => void;
     pendingRead = () =>

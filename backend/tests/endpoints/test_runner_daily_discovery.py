@@ -425,23 +425,42 @@ def test_discovery_failure_heartbeat_preserves_clears_and_rejects_private_text()
 
 
 def test_runner_delivery_report_is_bound_to_its_device(
-    runner_api: tuple, monkeypatch: pytest.MonkeyPatch
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A runner reports enforcement only for its own workstation fingerprint."""
+    """Bind the runner credential to one device and one durable event."""
+    from datetime import UTC, datetime
+
     from preloop.api.endpoints import extension_policy
+    from preloop.models.crud import crud_flow_runner, device_evidence, extension_receipt
 
-    client, runner = runner_api[0], runner_api[1]
-    client.app.include_router(extension_policy.runner_router, prefix="/api/v1")
-    recorded: list[str] = []
-
-    def record(db: object, **kwargs: object) -> SimpleNamespace:
-        recorded.append(str(kwargs["workstation_fingerprint"]))
-        return SimpleNamespace(**kwargs, reported_at="2026-11-29T00:00:00Z")
-
-    monkeypatch.setattr(extension_policy.deliveries, "record", record)
+    runner = crud_flow_runner.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "registered_by_user_id": test_user.id,
+            "name": "fixture-device",
+            "token_hash": hash_runner_token("synthetic-runner-token"),
+            "workstation_fingerprint": "a" * 64,
+        },
+    )
+    monkeypatch.setattr(
+        agent_discovery,
+        "resolve_runner_policy",
+        lambda db, user: {"capabilities": ["inventory"]},
+    )
+    app = FastAPI()
+    app.include_router(extension_policy.runner_router, prefix="/api/v1")
+    app.dependency_overrides[get_db_session] = lambda: db_session
+    client = TestClient(app)
     url = f"/api/v1/runners/{runner.id}/extension-enforcement/deliveries"
     headers = {"Authorization": "Bearer synthetic-runner-token"}
-    report = {"platform": "linux", "state": "not_delivered", "reason": "x"}
+    report = {
+        "platform": "linux",
+        "state": "not_delivered",
+        "reason": "locked",
+        "event_id": str(uuid4()),
+        "observed_at": datetime.now(UTC).isoformat(),
+    }
     other = client.post(
         url, json={**report, "workstation_fingerprint": "b" * 64}, headers=headers
     )
@@ -452,7 +471,29 @@ def test_runner_delivery_report_is_bound_to_its_device(
         headers=headers,
     )
     assert own.status_code == 200, own.text
-    assert recorded == [runner.workstation_fingerprint]
+    duplicate = client.post(
+        url,
+        json={**report, "workstation_fingerprint": runner.workstation_fingerprint},
+        headers=headers,
+    )
+    assert duplicate.status_code == 200 and duplicate.json() == own.json()
+    (receipt,) = extension_receipt.page(
+        db_session, account_id=test_user.account_id, agent_kind="claude_code"
+    )
+    assert receipt.workstation_fingerprint == runner.workstation_fingerprint
+    assert receipt.source == "runner" and receipt.runner_id == runner.id
+    assert receipt.reported_by_user_id is None
+    proof = device_evidence.read(
+        db_session,
+        test_user,
+        "a" * 64,
+        hashes={},
+        revision=0,
+        manage=True,
+        roster=False,
+    )
+    assert proof["history"][0]["source"] == "Runner"
+    assert proof["history"][0]["current_report"] and proof["runtime"] is None
     anonymous = client.post(
         url, json={**report, "workstation_fingerprint": runner.workstation_fingerprint}
     )

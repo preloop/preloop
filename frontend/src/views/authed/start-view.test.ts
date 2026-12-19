@@ -1,0 +1,652 @@
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { setConsoleReader, setConsoleSession } from '../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { Router } from '../../router';
+import { OUTCOME_CARDS } from '../../utils/plan-catalogue';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+import { continueTarget, type StartView } from './start-view';
+import './start-view';
+import {
+  FakeRecognition,
+  installFakeRecognition,
+  installFakeRecorder,
+  removeRecognition,
+} from '../../utils/test-speech';
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+const outcomes = (extra: Record<string, unknown> = {}) => ({
+  revision: 'r'.repeat(64),
+  choices: [],
+  can_edit: true,
+  landing: 'start',
+  welcome_dismissed: false,
+  legacy_intent: null,
+  plan: false,
+  ...extra,
+});
+
+describe('Start: What should Preloop do first?', () => {
+  let fetchStub: sinon.SinonStub;
+  let go: sinon.SinonStub;
+  let read: Record<string, unknown>;
+  let save: (body: { choices: string[] }) => Response;
+  const sent: { method: string; path: string; body?: unknown }[] = [];
+
+  const mount = async (): Promise<StartView> => {
+    const view = await fixture<StartView>(html`<start-view></start-view>`);
+    await waitUntil(() => Boolean(Reflect.get(view, 'outcomes')));
+    await view.updateComplete;
+    return view;
+  };
+  const root = (view: StartView) => view.shadowRoot!;
+  const cards = (view: StartView) => [
+    ...root(view).querySelectorAll<HTMLButtonElement>('button.card'),
+  ];
+  const continueButton = (view: StartView) =>
+    root(view).querySelector<HTMLElement & { disabled: boolean }>(
+      'header sl-button[variant="primary"]'
+    );
+
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    localStorage.setItem('accessToken', 'test-only');
+    sent.length = 0;
+    read = outcomes();
+    save = (body) =>
+      json(
+        outcomes({
+          choices: body.choices.map((choice) => ({
+            choice,
+            chosen_at: '2026-12-16T00:00:00Z',
+            chosen_by_you: true,
+          })),
+          landing: 'briefing',
+        })
+      );
+    go = sinon.stub(Router, 'go');
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      const method = init?.method ?? 'GET';
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      sent.push({ method, path: url.pathname, body });
+      if (url.pathname.endsWith('/console/outcomes/dismiss'))
+        return json(outcomes({ welcome_dismissed: true, landing: 'briefing' }));
+      if (url.pathname.endsWith('/console/outcomes'))
+        return method === 'PUT' ? save(body) : json(read);
+      return json({});
+    });
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+    invalidateApiCaches();
+  });
+
+  it('names the browser tab after the page, not the marketing default', async () => {
+    document.title = 'Marketing default';
+    await mount();
+    expect(document.title).to.match(/^Start( · .+)?$/);
+  });
+
+  it('shows exactly the five cards with their needs and exclusions', async () => {
+    const view = await mount();
+    const shown = cards(view).map((card) => ({
+      title: card.querySelector('.card-title span')!.textContent!.trim(),
+      needs: card.querySelector('.needs')!.textContent!.trim(),
+      excludes: card.querySelector('.excludes')!.textContent!.trim(),
+    }));
+    expect(shown).to.deep.equal([
+      {
+        title: 'Approve risky tool calls',
+        needs: 'Needs a server, a rule, a connection.',
+        excludes: 'No CLI, no model setup.',
+      },
+      {
+        title: 'Review every pull request',
+        needs: 'Needs a repository, a reviewer model.',
+        excludes: 'No agent install.',
+      },
+      {
+        title: 'See and govern the agents we already run',
+        needs: 'Needs the CLI on each machine, or a Claude organization.',
+        excludes: 'No replacement agent or model setup.',
+      },
+      {
+        title: 'Automate work with flows',
+        needs: 'Needs a trigger, an agent, a place to run.',
+        excludes: 'Trackers and chat as flows ask for them.',
+      },
+      {
+        title: 'Roll out to a team',
+        needs: 'Needs invites or single sign-on, and a role for each person.',
+        excludes: 'Connect trackers and chat only when needed.',
+      },
+    ]);
+    expect(cards(view)[2].querySelector('.line')!.textContent).to.equal(
+      'Decide which skills, plugins, servers and hooks may load.'
+    );
+    expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
+      'Choose one or more. You can come back later.'
+    );
+  });
+
+  for (const [owner, landing] of [
+    [true, 'start'],
+    [false, 'start'],
+    [true, 'briefing'],
+  ] as const) {
+    it(`limits the first-run invitation hint to the owner (${owner}, ${landing})`, async () => {
+      read = outcomes({ landing });
+      fetchStub
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .resolves(
+          json({ is_account_owner: owner, email: 'owner@example.com' })
+        );
+      const view = await mount();
+      if (owner && landing === 'start')
+        await waitUntil(() =>
+          root(view).textContent!.includes('owner@example.com')
+        );
+      else
+        expect(root(view).textContent).not.to.include(
+          'Waiting for an invitation'
+        );
+    });
+  }
+
+  it('keeps Continue disabled until a choice and toggles several', async () => {
+    const view = await mount();
+    expect(continueButton(view)!.disabled).to.be.true;
+    cards(view)[0].click();
+    cards(view)[1].click();
+    await view.updateComplete;
+    expect(cards(view)[0].getAttribute('aria-pressed')).to.equal('true');
+    expect(continueButton(view)!.disabled).to.be.false;
+    cards(view)[0].click();
+    await view.updateComplete;
+    expect(cards(view)[0].getAttribute('aria-pressed')).to.equal('false');
+    expect(sent.filter((r) => r.method !== 'GET')).to.have.length(0);
+  });
+
+  it('saves a multi-selection and opens the rollout plan', async () => {
+    const view = await mount();
+    cards(view)[1].click();
+    cards(view)[0].click();
+    await view.updateComplete;
+    continueButton(view)!.click();
+    await waitUntil(() => go.called);
+    const put = sent.find((r) => r.method === 'PUT')!;
+    expect(put.body).to.deep.include({ choices: ['approve', 'review'] });
+    expect(go.firstCall.args[0]).to.equal('/console/plan');
+  });
+
+  it('opens Home for a single rail and the plan for the team card alone', () => {
+    expect(continueTarget(['govern'])).to.equal('/console');
+    expect(continueTarget(['team'])).to.equal('/console/plan');
+    expect(continueTarget(['review', 'automate'])).to.equal('/console/plan');
+  });
+
+  it('keeps the selection and offers Retry when saving fails', async () => {
+    save = () => json({ detail: 'down' }, 500);
+    const view = await mount();
+    cards(view)[2].click();
+    await view.updateComplete;
+    continueButton(view)!.click();
+    await waitUntil(() => root(view).querySelector('.error'));
+    expect(root(view).querySelector('.error')!.textContent).to.contain(
+      'Could not save your choices.'
+    );
+    expect(cards(view)[2].getAttribute('aria-pressed')).to.equal('true');
+    expect(go.called).to.be.false;
+  });
+
+  const newSession = (): ConsoleReadCache => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_ai_models'],
+      cache,
+    });
+    return cache;
+  };
+
+  for (const recognition of [true, false]) {
+    it(`offers no dictation with browser recognition ${recognition ? 'present' : 'absent'} and recording available`, async () => {
+      const cache = newSession();
+      const restore = recognition
+        ? installFakeRecognition()
+        : removeRecognition();
+      const recorder = installFakeRecorder();
+      try {
+        const view = await mount();
+        expect(
+          root(view).querySelector(
+            '.mic, agent-dictation, [data-testid="say-server"], [aria-label="Dictate"], sl-icon[name="mic"]'
+          )
+        ).to.be.null;
+        expect(FakeRecognition.instances).to.be.empty;
+        expect(recorder.requests()).to.equal(0);
+        expect(sent.some((row) => row.method !== 'GET')).to.be.false;
+      } finally {
+        recorder.restore();
+        restore();
+        cache.dispose();
+        setConsoleSession(null);
+      }
+    });
+  }
+
+  it('drops pending choices on scope loss without saving', async () => {
+    const cache = newSession();
+    try {
+      const view = await mount();
+      cards(view)[0].click();
+      await view.updateComplete;
+      expect(continueButton(view)!.disabled).to.be.false;
+      cache.dispose();
+      await view.updateComplete;
+      expect(root(view).textContent).to.contain('Your access changed.');
+      expect(cards(view)).to.be.empty;
+      expect(continueButton(view)).to.be.null;
+      expect(root(view).querySelector('.mic')).to.equal(null);
+      expect(sent.some((row) => row.method !== 'GET')).to.be.false;
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  describe('permission revision', () => {
+    let cache: ConsoleReadCache;
+    let view: StartView;
+    const saved = (choice: string) => ({
+      choice,
+      chosen_at: '2026-01-01T00:00:00Z',
+      chosen_by_you: true,
+    });
+
+    async function accept(
+      account = 'account',
+      permissions = ['manage_account']
+    ): Promise<ConsoleReadCache> {
+      fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).resolves(
+        json({
+          id: 'member',
+          person_id: 'reader',
+          account_id: account,
+          permissions,
+        })
+      );
+      const profile = await getUserProfile();
+      setConsoleReader(profile);
+      cache = new ConsoleReadCache({
+        account,
+        person: 'reader',
+        effectivePerson: 'member',
+        scope: 'test',
+        accessRevision: permissions.join(','),
+      });
+      setConsoleSession({
+        enabled: true,
+        permissions: profile.permissions ?? null,
+        cache,
+      });
+      return cache;
+    }
+
+    function withdraw(): (next?: ConsoleReadCache) => void {
+      let finish!: (next?: ConsoleReadCache) => void;
+      cache.permissionCheck = new Promise((resolve) => (finish = resolve));
+      setConsoleSession(null);
+      invalidateUserProfileCache();
+      return finish;
+    }
+
+    beforeEach(async () => {
+      setNewConsoleForTest(true);
+      await accept();
+      read = outcomes({ landing: 'briefing', choices: [saved('review')] });
+      view = await mount();
+      cards(view)[0].click();
+    });
+
+    afterEach(() => {
+      setConsoleSession(null);
+      setConsoleReader(null);
+      resetConsolePreferencesForTest();
+      expect(go.called).to.be.false;
+      expect(sent.every((row) => row.method === 'GET')).to.be.true;
+    });
+
+    async function holdPlan(): Promise<(response: Response) => void> {
+      const finish = withdraw();
+      await view.updateComplete;
+      expect(cards(view)).to.be.empty;
+      let release!: (response: Response) => void;
+      fetchStub
+        .withArgs(sinon.match(/console\/outcomes$/))
+        .callsFake(
+          () => new Promise<Response>((resolve) => (release = resolve))
+        );
+      await accept();
+      expect(release).to.be.undefined;
+      finish(cache);
+      await waitUntil(() => !!release);
+      expect(continueButton(view)).to.be.null;
+      return release;
+    }
+
+    it('shows only a status until the permission check settles', async () => {
+      const finish = withdraw();
+      await view.updateComplete;
+      expect(root(view).textContent?.trim()).to.equal('Checking access…');
+      expect(root(view).querySelector('a, button, sl-button, strong')).to.be
+        .null;
+      finish();
+      await waitUntil(() => root(view).querySelector('a[href="/console"]'));
+      expect(root(view).textContent).to.contain('Your access changed.');
+    });
+
+    it('shows only a loading status until the fresh plan is refused', async () => {
+      const release = await holdPlan();
+      expect(
+        root(view).querySelector('[role="status"]')?.textContent?.trim()
+      ).to.equal('Loading choices…');
+      expect(root(view).querySelector('a, button, sl-button, strong')).to.be
+        .null;
+      release(json({}, 403));
+      await waitUntil(() => root(view).querySelector('a[href="/console"]'));
+      expect(root(view).textContent).to.contain('Your access changed.');
+      expect(cards(view)).to.be.empty;
+    });
+
+    it('waits for the accepted reader and fresh choices, keeping only unsaved picks', async () => {
+      const oldCard = cards(view)[0];
+      cards(view)[2].click();
+      const release = await holdPlan();
+      expect(root(view).textContent?.trim()).to.equal('Loading choices…');
+      release(
+        json(
+          outcomes({
+            revision: 'b'.repeat(64),
+            landing: 'briefing',
+            choices: [saved('review'), saved('govern')],
+          })
+        )
+      );
+      await waitUntil(() => cards(view).length === 5);
+      oldCard.click();
+      await view.updateComplete;
+      expect(
+        cards(view)
+          .filter((c) => c.ariaPressed === 'true')
+          .map((c) => c.dataset.choice)
+      ).to.deep.equal(['approve']);
+      expect(root(view).querySelectorAll('.chip')).to.have.length(2);
+      expect(continueButton(view)!.disabled).to.be.false;
+      cache.dispose();
+      await view.updateComplete;
+      expect(cards(view)).to.be.empty;
+    });
+
+    for (const change of ['cache', 'login']) {
+      it(`ignores a delayed plan after the replacement ${change} changes`, async () => {
+        const release = await holdPlan();
+        if (change === 'cache') setConsoleSession(null);
+        else localStorage.setItem('accessToken', 'other-test-only');
+        release(json(outcomes()));
+        await nextFrame();
+        expect(cards(view)).to.be.empty;
+        expect(continueButton(view)).to.be.null;
+        expect(root(view).textContent).to.contain('Your access changed.');
+      });
+    }
+
+    it('starts fresh when the same reader has different grants', async () => {
+      const finish = withdraw();
+      finish(await accept('account', ['manage_account', 'view_flows']));
+      await waitUntil(() => cards(view).length === 5);
+      expect(continueButton(view)!.disabled).to.be.true;
+      expect(root(view).querySelector('.chip')).to.exist;
+    });
+
+    it('shows the member restriction when plan editing is withdrawn', async () => {
+      const finish = withdraw();
+      read = outcomes({ can_edit: false, landing: 'member' });
+      finish(await accept());
+      await waitUntil(() => root(view).querySelector('.denied'));
+      expect(cards(view)).to.be.empty;
+      expect(continueButton(view)).to.be.null;
+    });
+
+    for (const failure of ['unavailable', 'incomplete']) {
+      it(`offers a clean reload when the fresh plan is ${failure}`, async () => {
+        const finish = withdraw();
+        const plans = fetchStub
+          .withArgs(sinon.match(/console\/outcomes$/))
+          .resolves(
+            failure === 'unavailable'
+              ? json({}, 500)
+              : json(outcomes({ choices: null }))
+          );
+        finish(await accept());
+        await waitUntil(() => root(view).textContent!.includes('Reload Start'));
+        expect(cards(view)).to.be.empty;
+        plans.resolves(json(read));
+        root(view).querySelector<HTMLElement>('sl-button')!.click();
+        await waitUntil(() => cards(view).length === 5);
+        expect(continueButton(view)!.disabled).to.be.true;
+        expect(root(view).querySelector('.chip')).to.exist;
+      });
+    }
+
+    for (const change of [
+      'login',
+      'account',
+      'denial',
+      'supersession',
+      'invalidation',
+    ]) {
+      it(`rejects a stale handoff after ${change}`, async () => {
+        const finish = withdraw();
+        if (change === 'login' || change === 'account') setConsoleReader(null);
+        if (change === 'login')
+          localStorage.setItem('accessToken', 'other-test-only');
+        const next = await accept(change === 'account' ? 'other' : 'account');
+        if (change === 'supersession') await accept();
+        if (change === 'invalidation') invalidateApiCaches();
+        const before = fetchStub.callCount;
+        finish(change === 'denial' ? undefined : next);
+        await nextFrame();
+        expect(fetchStub.callCount).to.equal(before);
+        expect(cards(view)).to.be.empty;
+        expect(root(view).textContent).to.contain('Your access changed.');
+      });
+    }
+  });
+
+  it('titles the tab Start and keeps both secondary actions usable at 390', async () => {
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const view = await mount();
+      expect(document.title.startsWith('Start')).to.be.true;
+      const actions = root(view).querySelectorAll('button.look');
+      expect(actions).to.have.length(2);
+      for (const action of actions) {
+        const { width, height } = action.getBoundingClientRect();
+        expect(height).to.be.at.least(44);
+        expect(width).to.be.at.least(44);
+      }
+      expect(view.scrollWidth).to.be.at.most(view.clientWidth);
+    } finally {
+      await setViewport({ width: 1280, height: 800 });
+    }
+  });
+
+  it('marks outcomes already chosen', async () => {
+    read = outcomes({
+      choices: [
+        {
+          choice: 'review',
+          chosen_at: '2026-12-01T00:00:00Z',
+          chosen_by_you: false,
+        },
+      ],
+      landing: 'briefing',
+    });
+    const view = await mount();
+    await waitUntil(() => root(view).querySelector('.chip'));
+    expect(cards(view)[1].querySelector('.chip')!.textContent).to.equal(
+      'Already chosen'
+    );
+  });
+
+  it('tells a member only an admin can change account setup', async () => {
+    read = outcomes({ can_edit: false, landing: 'member' });
+    const view = await mount();
+    await waitUntil(() => root(view).querySelector('.denied'));
+    expect(root(view).querySelector('.denied')!.textContent).to.contain(
+      'Only an admin can change account setup.'
+    );
+    expect(continueButton(view)).to.equal(null);
+    expect(cards(view)).to.have.length(0);
+  });
+
+  it('records Look around first and opens Home', async () => {
+    const view = await mount();
+    root(view).querySelector<HTMLButtonElement>('button.look')!.click();
+    await waitUntil(() => go.called);
+    expect(sent.some((r) => r.path.endsWith('/outcomes/dismiss'))).to.be.true;
+    expect(go.firstCall.args[0]).to.equal('/console');
+  });
+
+  it('offers only deliberate card selection, with no text or Enter shortcut', async () => {
+    const view = await mount();
+    expect(
+      root(view).querySelector(
+        'input, textarea, sl-input, sl-textarea, [contenteditable], [role="textbox"]'
+      )
+    ).to.be.null;
+    expect(root(view).textContent).not.to.match(
+      /say what you want|matches words|matching outcome|search help or ask|dictate|transcribe/i
+    );
+    expect(root(view).textContent).not.to.contain('Add a model');
+    root(view)
+      .querySelector('h1')!
+      .dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          composed: true,
+        })
+      );
+    await view.updateComplete;
+    expect(
+      cards(view).every((card) => card.getAttribute('aria-pressed') === 'false')
+    ).to.be.true;
+    expect(continueButton(view)!.disabled).to.be.true;
+    expect(sent.filter((r) => r.method !== 'GET')).to.have.length(0);
+    expect(
+      sent.filter((r) => r.path.startsWith('/api/')).map((r) => r.path)
+    ).to.deep.equal(['/api/v1/console/outcomes', '/api/v1/auth/users/me']);
+  });
+
+  it('keeps the five manual choices in catalogue order', () => {
+    expect(OUTCOME_CARDS.map((card) => card.choice)).to.deep.equal([
+      'approve',
+      'review',
+      'govern',
+      'automate',
+      'team',
+    ]);
+  });
+
+  it('adds only the selected card and follows the merged saved plan', async () => {
+    const earlier = {
+      choice: 'review',
+      chosen_at: '2026-12-01T00:00:00Z',
+      chosen_by_you: true,
+    };
+    read = outcomes({ landing: 'briefing', choices: [earlier] });
+    save = () =>
+      json(
+        outcomes({
+          landing: 'briefing',
+          choices: [earlier, { ...earlier, choice: 'approve' }],
+          plan: true,
+        })
+      );
+    const view = await mount();
+    expect(continueButton(view)!.disabled).to.be.true;
+    cards(view)[0].click();
+    await view.updateComplete;
+    expect(sent.some((row) => row.method !== 'GET')).to.be.false;
+    continueButton(view)!.click();
+    await waitUntil(() => go.called);
+    expect(sent.find((r) => r.method === 'PUT')!.body).to.deep.equal({
+      choices: ['approve'],
+      revision: read.revision,
+    });
+    expect(go.firstCall.args[0]).to.equal('/console/plan');
+  });
+
+  it('opens an empty Find for help without changing the selection or saving', async () => {
+    const view = await mount();
+    cards(view)[1].click();
+    await view.updateComplete;
+    const before = sent.length;
+    const queries: string[] = [];
+    const find = (e: Event) => {
+      queries.push((e as CustomEvent<{ query: string }>).detail.query);
+      e.preventDefault();
+    };
+    const open = sinon.stub(window, 'open').returns(null);
+    const button = root(view).querySelector<HTMLButtonElement>(
+      '[data-testid="start-find-help"]'
+    )!;
+    expect(button.textContent!.trim()).to.equal('Search help');
+    window.addEventListener('preloop-find', find);
+    try {
+      button.click();
+    } finally {
+      window.removeEventListener('preloop-find', find);
+    }
+    expect(queries).to.deep.equal(['']);
+    expect(open.called).to.be.false;
+    expect(cards(view)[1].getAttribute('aria-pressed')).to.equal('true');
+    expect(sent.length).to.equal(before);
+  });
+
+  it('opens the docs when no Find is mounted', async () => {
+    const view = await mount();
+    const open = sinon.stub(window, 'open').returns(null);
+    root(view)
+      .querySelector<HTMLButtonElement>('[data-testid="start-find-help"]')!
+      .click();
+    open.restore();
+    expect(open.calledOnceWith('https://docs.preloop.ai/')).to.equal(true);
+  });
+});

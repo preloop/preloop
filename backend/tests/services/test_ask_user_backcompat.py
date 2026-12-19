@@ -260,19 +260,27 @@ async def test_resumed_run_returns_the_recorded_answer() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_quorum_of_two_stays_pending_after_one_vote() -> None:
-    from preloop.services.approval_service import ApprovalService
-
-    db = AsyncMock(run_sync=AsyncMock(return_value="jane@example.com"))
-    svc = ApprovalService(db, "https://app.example.com")
+def _quorum_row(rule_context: dict[str, Any]) -> MagicMock:
+    """Build a pending ``ask_user`` row whose workflow needs two approvals."""
     row = MagicMock(spec=models.ApprovalRequest)
     row.id = uuid.uuid4()
     row.account_id = uuid.uuid4()
     row.status = "pending"
     row.responses = []
     row.tool_name = "ask_user"
+    # A spec mock answers every attribute; an ask_user row carries no plan.
+    row.rule_context = rule_context
     row.approval_workflow = SimpleNamespace(approvals_required=2)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_quorum_of_two_stays_pending_after_one_vote() -> None:
+    from preloop.services.approval_service import ApprovalService
+
+    db = AsyncMock(run_sync=AsyncMock(return_value="jane@example.com"))
+    svc = ApprovalService(db, "https://app.example.com")
+    row = _quorum_row({})
     with (
         patch.object(
             svc, "get_approval_request_for_update", new=AsyncMock(return_value=row)
@@ -291,6 +299,33 @@ async def test_quorum_of_two_stays_pending_after_one_vote() -> None:
     assert result is row
     assert result.status == "pending"
     assert len(result.responses) == 1
+    update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_plan_vote_without_signed_in_session_is_refused() -> None:
+    from fastapi import HTTPException
+    from preloop.services.approval_service import ApprovalService
+
+    db = AsyncMock(run_sync=AsyncMock(return_value="jane@example.com"))
+    svc = ApprovalService(db, "https://app.example.com")
+    row = _quorum_row({"agent_plan": {"steps": []}})
+    with (
+        patch.object(
+            svc, "get_approval_request_for_update", new=AsyncMock(return_value=row)
+        ),
+        patch.object(svc, "_require_consent_owner", new=AsyncMock()),
+        patch.object(svc, "_require_desktop_control_approver", new=AsyncMock()),
+        patch.object(
+            svc, "_reject_if_not_actionable", new=AsyncMock(return_value=None)
+        ),
+        patch.object(svc, "update_approval_request", new=AsyncMock()) as update,
+        pytest.raises(HTTPException) as refused,
+    ):
+        await svc.approve_request(row.id, "yes", user_id=uuid.uuid4())
+    assert refused.value.status_code == 403
+    assert row.status == "pending"
+    assert row.responses == []
     update.assert_not_awaited()
 
 

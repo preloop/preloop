@@ -1,6 +1,6 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { setViewport } from '@web/test-runner-commands';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 
 import {
   currentUserProfile,
@@ -10,10 +10,11 @@ import {
   onApiCachesInvalidated,
 } from '../../api';
 import { CI_ACTIONS } from '../../ci-administration-api';
+import { router, LOCATION_CHANGED } from '../../router';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
 import { memberToken, renewMember } from '../../test-helpers/member-token';
 import { readAgentAccess } from './agent-spend';
-import { LOCATION_CHANGED } from '../../router';
+import type { ConsoleFindDialog } from '../../components/console-launchers';
 import {
   navOwner,
   navigationFoot,
@@ -25,16 +26,23 @@ import {
   isNewConsole,
   loadConsolePreferences,
   loadNavigation,
+  prepareConsoleFrame,
   setConsoleFramesAvailable,
   setNewConsole,
 } from '../../utils/console-preferences';
 import './console-shell';
 import { newFrameOffset, type ConsoleShell } from './console-shell';
 import {
+  inboxBreakdown,
+  pendingDecision,
+  refreshInboxCount,
+  refreshInboxPolicies,
+} from '../../console-inbox-item';
+import { policyPreview } from '../../console-inbox-policy';
+import {
   consoleSessionReady,
   currentConsoleSession,
   matchesConsoleReader,
-  publishInboxAdvisories,
 } from '../../console-session';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 
@@ -62,6 +70,7 @@ let choice: boolean | null = null;
 let revision = 0;
 let revealed: string[] = [];
 let showEverything = false;
+let scope = 'synthetic-scope';
 const revealable = [
   'agents',
   'people',
@@ -81,6 +90,7 @@ function resetConsoleServer(): void {
   revision = 0;
   revealed = [];
   showEverything = false;
+  scope = 'synthetic-scope';
 }
 
 /** GET/PATCH /console/me and GET /console/navigation, or null. */
@@ -97,7 +107,7 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
       revision++;
     }
     return json({
-      scope: 'synthetic-scope',
+      scope,
       revision: String(revision),
       impersonating: false,
       new_console: choice,
@@ -112,8 +122,8 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
   }
   if (url.endsWith('/api/v1/console/navigation')) {
     return json({
-      scope: 'synthetic-scope',
-      permission_revision: 'p1',
+      scope,
+      permission_revision: scope === 'synthetic-scope' ? 'p1' : 'p2',
       children: {
         home: ['briefing'],
         inbox: ['attention', 'approvals'],
@@ -207,6 +217,7 @@ describe('console navigation tree', () => {
 
   it('marks the same owner for both path sets', () => {
     const pairs: Array<[string, string, string]> = [
+      ['/console', '/console/map', 'home'],
       ['/console/policies', '/console/rules', 'rules'],
       ['/console/ai-models/m-1', '/console/models/m-1', 'models'],
       ['/console/settings/users', '/console/people', 'people'],
@@ -262,6 +273,7 @@ describe('console navigation tree', () => {
 
 describe('console frame in the shell', () => {
   let fetchStub: sinon.SinonStub;
+  const policyPage = '/api/v1/policies/proposals?offset=0';
 
   beforeEach(async () => {
     resetPricingContentForTests();
@@ -295,6 +307,7 @@ describe('console frame in the shell', () => {
         if (url.endsWith('/api/v1/auth/users/me')) {
           return json({
             id: 'member-1',
+            person_id: 'person-1',
             account_id: 'account-1',
             username: 'test',
             email: 'test@example.com',
@@ -303,6 +316,7 @@ describe('console frame in the shell', () => {
           });
         }
         if (
+          (url === policyPage && (init?.method ?? 'GET') === 'GET') ||
           url.startsWith('/api/v1/flows/executions') ||
           url.startsWith('/api/v1/approval-requests') ||
           url.endsWith('/api/v1/trackers')
@@ -500,7 +514,7 @@ describe('console frame in the shell', () => {
     expect(menu.open).to.equal(true);
     const toolsSeen = menu.querySelector('a')!;
     expect(toolsSeen.getAttribute('href')).to.equal(
-      '/console/rules?tab=tools-seen'
+      '/console/rules/tools-seen'
     );
     toolsSeen.focus();
     toolsSeen.dispatchEvent(
@@ -535,6 +549,26 @@ describe('console frame in the shell', () => {
     // The old frame marks Policies active on the new Rules path.
     const active = el.shadowRoot!.querySelector('a.sidebar-link.active');
     expect(active?.getAttribute('href')).to.equal('/console/policies');
+  });
+
+  it('loads the authorized name and one mask only on switching to the new frame', async () => {
+    const el = await mount();
+    const child = el.firstElementChild;
+    const count = (path: string): number =>
+      fetchStub.getCalls().filter((call) => String(call.args[0]).endsWith(path))
+        .length;
+    expect(count('/account/details')).to.equal(0);
+    expect(count('/console/navigation')).to.equal(0);
+    await setNewConsole(true);
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('.frame-account')
+        ?.textContent?.includes('Example Org')
+    );
+    await nav(el).updateComplete;
+    expect(el.firstElementChild).to.equal(child);
+    expect(count('/account/details')).to.equal(1);
+    expect(count('/console/navigation')).to.equal(1);
   });
 
   for (const [width, side] of [
@@ -586,6 +620,49 @@ describe('console frame in the shell', () => {
       }
     });
   }
+
+  it('reserves the rail badge before the count arrives', async () => {
+    await setViewport({ width: 820, height: 900 });
+    choice = true;
+    const navigation = nav(await mount());
+    await navigation.updateComplete;
+    const icon = () =>
+      navigation
+        .shadowRoot!.querySelector('.static [data-entry="inbox"] sl-icon')!
+        .getBoundingClientRect();
+    navigation.waiting = 0;
+    await navigation.updateComplete;
+    const before = icon();
+    navigation.waiting = 2751;
+    await navigation.updateComplete;
+    expect([icon().left, icon().top]).to.deep.equal([before.left, before.top]);
+  });
+
+  it('keeps the phone Inbox label in place when the count arrives', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const bar = await fixture<HTMLElementTagNameMap['console-bottom-bar']>(
+      html`<console-bottom-bar></console-bottom-bar>`
+    );
+    const label = bar.shadowRoot!.querySelector(
+      'a[href="/console/inbox"] > span'
+    )!;
+    const left = label.getBoundingClientRect().left;
+    bar.waiting = 2751;
+    await bar.updateComplete;
+    expect(label.getBoundingClientRect().left).to.equal(left);
+    const count = bar.shadowRoot!.querySelector('.navcount')!;
+    bar.waiting = 12500;
+    bar.partial = true;
+    await bar.updateComplete;
+    expect(count.textContent).to.equal('12500+');
+    expect(label.closest('a')!.getAttribute('aria-label')).to.equal(
+      'Inbox, at least 12500 waiting'
+    );
+    expect(count.scrollWidth).to.be.at.most(count.clientWidth);
+    expect(count.getBoundingClientRect().right).to.be.at.most(
+      label.closest('a')!.getBoundingClientRect().right
+    );
+  });
 
   it('reserves the account actions without links while navigation is pending', async () => {
     choice = true;
@@ -762,10 +839,15 @@ describe('console frame in the shell', () => {
     expect(account.called || mask.called).to.be.false;
     const save = setNewConsole(true);
     await waitUntil(() => account.called && mask.called);
-    expect(nav(el)).to.equal(null);
-    release(json({ id: 'account-1', organization_name: 'Selected account' }));
     await save;
     await el.updateComplete;
+    expect(nav(el)).to.exist;
+    release(json({ id: 'account-1', organization_name: 'Selected account' }));
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('.frame-account')
+        ?.textContent?.includes('Selected account')
+    );
     expect(
       el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
     ).to.equal('Selected account');
@@ -799,9 +881,12 @@ describe('console frame in the shell', () => {
       await loadConsolePreferences();
       await el.updateComplete;
       expect(nav(el)).to.exist;
-      expect(
-        el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
-      ).to.equal('Example Org');
+      await waitUntil(
+        () =>
+          el
+            .shadowRoot!.querySelector('.frame-account')
+            ?.textContent?.trim() === 'Example Org'
+      );
     });
   }
 
@@ -860,6 +945,54 @@ describe('console frame in the shell', () => {
     await navigation.updateComplete;
     expect(navigation.shadowRoot!.querySelector('aside.vnav')).to.equal(null);
     expect(navigation.shadowRoot!.activeElement).to.equal(trigger);
+  });
+
+  it('starts the unified badge on an unrelated page without approval access', async () => {
+    choice = true;
+    await setViewport({ width: 820, height: 900 });
+    window.history.replaceState({}, '', '/console/flows');
+    fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_flows'],
+      })
+    );
+    fetchStub
+      .withArgs(sinon.match(/\/approval-requests/))
+      .callsFake(async () => new Response('{}', { status: 403 }));
+    const read = fetchStub
+      .withArgs('/api/v1/console/inbox/count')
+      .callsFake(async () =>
+        json({
+          waiting: 1200,
+          mine: 0,
+          decided: 0,
+          partial: true,
+          by_kind: { failures: 1200 },
+        })
+      );
+    const el = await mount();
+    const badge = () =>
+      nav(el).shadowRoot!.querySelector<HTMLElement>('.badge');
+    await waitUntil(() => badge()?.textContent?.trim() === '1200+');
+    expect(read.called).to.be.true;
+    expect(badge()!.getAttribute('aria-label')).to.equal(
+      'At least 1200 waiting'
+    );
+    expect(badge()!.scrollWidth).to.be.at.most(badge()!.clientWidth);
+    const icon = badge()!.parentElement!.querySelector('sl-icon')!;
+    expect(icon.getBoundingClientRect().bottom).to.be.at.most(
+      badge()!.getBoundingClientRect().top
+    );
+    const bottom = el.shadowRoot!.querySelector('console-bottom-bar')!;
+    expect(bottom.shadowRoot!.querySelector('.navcount')?.textContent).to.equal(
+      '1200+'
+    );
+    currentConsoleSession()!.cache.dispose();
+    await el.updateComplete;
+    await nav(el).updateComplete;
+    expect(badge()).not.to.exist;
   });
 
   it('never draws the old frame or an account label from a superseded identity', async () => {
@@ -936,7 +1069,9 @@ describe('console frame in the shell', () => {
           String(url).endsWith('/console/inbox/count')
         )
       )
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 1250 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1250, count: 1249 })
+      );
     const el = await mount();
     await waitUntil(() => nav(el).waiting === 1250);
     expect(
@@ -960,29 +1095,17 @@ describe('console frame in the shell', () => {
       'aside.static [data-entry="inbox"] .count'
     );
     expect(count?.textContent?.trim()).to.equal('1250');
-    const session = currentConsoleSession()!;
-    const child = el.firstElementChild as HTMLElement;
-    publishInboxAdvisories(child, session.cache, [
-      { kind: 'approval', id: 'example' },
-      { kind: 'flow', id: 'failed-flow' },
-      { kind: 'flow', id: 'failed-flow' },
-    ]);
-    await waitUntil(() => nav(el).waiting === 1251);
-    expect(
-      el.shadowRoot!.querySelector('console-bottom-bar')!.waiting
-    ).to.equal(1251);
-    expect(currentConsoleSession()?.waiting).to.equal(1250);
-    publishInboxAdvisories(child, undefined, []);
-    expect(currentConsoleSession()?.advisories).to.equal(1);
-    publishInboxAdvisories(child, session.cache, []);
-    await waitUntil(() => nav(el).waiting === 1250);
+    expect(currentConsoleSession()?.waiting).to.equal(1249);
   });
 
   it('keeps the review summary in step with scoped advisories and retry', async () => {
     choice = true;
+    let waiting = 8;
     fetchStub
       .withArgs(sinon.match(/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 0 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting, count: 0 })
+      );
     fetchStub
       .withArgs(sinon.match(/approval-requests\?/))
       .onFirstCall()
@@ -991,15 +1114,9 @@ describe('console frame in the shell', () => {
       .resolves(json([]));
     const el = await mount();
     const cache = currentConsoleSession()!.cache;
-    const source = el.firstElementChild as HTMLElement;
     const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
     const summary = (): string =>
       header.querySelector('sl-dialog .no-items')?.textContent?.trim() ?? '';
-    const items = Array.from({ length: 8 }, (_, id) => ({
-      kind: 'agent',
-      id: String(id),
-    }));
-    publishInboxAdvisories(source, cache, items);
     await waitUntil(() => nav(el).waiting === 8);
     window.dispatchEvent(
       new KeyboardEvent('keydown', { key: 'i', altKey: true })
@@ -1015,13 +1132,19 @@ describe('console frame in the shell', () => {
     expect(summary()).to.equal(
       'No approvals to decide. 8 other items waiting.'
     );
+    expect(policyPreview(cache)).to.eql({ count: 0, partial: false });
     expect(
       header.querySelector('sl-dialog a[slot=footer]')?.getAttribute('href')
     ).to.equal('/console/inbox');
-    publishInboxAdvisories(source, cache, items.slice(0, 1));
-    publishInboxAdvisories(source, undefined, items);
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 0, others: 8 });
+    const restore = pendingDecision();
+    expect(inboxBreakdown(cache)).to.be.undefined;
+    restore(true);
+    waiting = 1;
+    await refreshInboxCount();
     await waitUntil(() => summary().includes('1 other item waiting.'));
-    publishInboxAdvisories(source, cache, []);
+    waiting = 0;
+    await refreshInboxCount();
     await waitUntil(() => summary() === 'No approvals to decide.');
   });
 
@@ -1029,7 +1152,9 @@ describe('console frame in the shell', () => {
     choice = true;
     fetchStub
       .withArgs(sinon.match(/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 12 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 13, count: 12 })
+      );
     fetchStub.withArgs(sinon.match(/approval-requests\?/)).callsFake(async () =>
       json(
         Array.from({ length: 10 }, (_, i) => ({
@@ -1041,10 +1166,6 @@ describe('console frame in the shell', () => {
       )
     );
     const el = await mount();
-    const cache = currentConsoleSession()!.cache;
-    publishInboxAdvisories(el.firstElementChild as HTMLElement, cache, [
-      { kind: 'agent', id: 'example' },
-    ]);
     const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
     await waitUntil(() => nav(el).waiting === 13);
     header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
@@ -1057,7 +1178,102 @@ describe('console frame in the shell', () => {
     ).to.equal('12 approvals waiting in Inbox. 1 other item waiting.');
   });
 
-  it('shows only permitted Add actions on the first frame with navigation pending', async () => {
+  it('counts a policy-only review separately and drops it on refusal', async () => {
+    choice = true;
+    fetchStub
+      .withArgs('/api/v1/console/inbox/count')
+      .callsFake(async () => json({ scope, waiting: 0, count: 0 }));
+    const proposals = fetchStub.withArgs(policyPage);
+    proposals.callsFake(async () =>
+      json([
+        {
+          id: 'change-1',
+          kind: 'policy_change',
+          status: 'pending',
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+      ])
+    );
+    const el = await mount();
+    const session = currentConsoleSession()!;
+    const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
+    const summary = (): string | undefined =>
+      header.querySelector('sl-dialog .no-items')?.textContent?.trim();
+    header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() => summary() === '1 policy review waiting.');
+    expect(nav(el).waiting).to.equal(1);
+    expect(session.waiting).to.equal(0);
+    expect(inboxBreakdown(session.cache)).to.eql({ decisions: 0, others: 0 });
+    expect(header.querySelector('sl-dialog .approval-item')).to.be.null;
+
+    proposals.callsFake(async () => new Response(null, { status: 403 }));
+    await refreshInboxPolicies(session.cache);
+    await waitUntil(() => summary() === 'No approvals to decide.');
+    expect(policyPreview(session.cache)).to.be.undefined;
+    expect(nav(el).waiting).to.equal(0);
+  });
+
+  it('warns about malformed and failed policy reads alongside routed work', async () => {
+    choice = true;
+    fetchStub
+      .withArgs('/api/v1/console/inbox/count')
+      .callsFake(async () => json({ scope, waiting: 1, count: 0 }));
+    const proposals = fetchStub.withArgs(policyPage);
+    proposals.callsFake(async () => json({}));
+    const el = await mount();
+    const cache = currentConsoleSession()!.cache;
+    const header = el.shadowRoot!.querySelector('console-header')!.shadowRoot!;
+    header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    const summary = (): string | undefined =>
+      header.querySelector('sl-dialog .no-items')?.textContent?.trim();
+    const warning = '1 other item waiting. Could not check policy reviews.';
+    await waitUntil(() => summary() === warning);
+    expect(nav(el).partial).to.be.true;
+
+    proposals.callsFake(async () => json([]));
+    await refreshInboxPolicies(cache);
+    await waitUntil(
+      () => summary() === 'No approvals to decide. 1 other item waiting.'
+    );
+    expect(nav(el).partial).to.be.false;
+
+    proposals.callsFake(async () => new Response(null, { status: 503 }));
+    await refreshInboxPolicies(cache);
+    await waitUntil(() => summary() === warning);
+    expect(nav(el).partial).to.be.true;
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 0, others: 1 });
+  });
+
+  it('omits a split for partial, expired and inconsistent Inbox counts', async () => {
+    choice = true;
+    const counts = fetchStub.withArgs(sinon.match(/inbox\/count$/));
+    let extra: object = { partial: true };
+    counts.callsFake(async () =>
+      json({ scope: 'synthetic-scope', waiting: 4, count: 2, ...extra })
+    );
+    const el = await mount();
+    await waitUntil(() => nav(el).waiting === 4);
+    const cache = currentConsoleSession()!.cache;
+    expect(inboxBreakdown(cache)).to.be.undefined;
+    for (extra of [
+      // Older replies can lack the scope or decision subtotal.
+      { scope: undefined },
+      { count: undefined },
+      { count: 5 },
+      { count: -1 },
+      { next_expiry: '2000-01-01T00:00:00Z' },
+    ]) {
+      await refreshInboxCount();
+      expect(inboxBreakdown(cache)).to.be.undefined;
+    }
+    extra = {};
+    await refreshInboxCount();
+    expect(inboxBreakdown(cache)).to.eql({ decisions: 2, others: 2 });
+    await setNewConsole(false);
+    expect(inboxBreakdown(cache)).to.be.undefined;
+  });
+
+  it('loads Add in parallel and waits for navigation before showing permitted forms', async () => {
     choice = true;
     window.history.replaceState({}, '', '/console/flows');
     fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
@@ -1067,6 +1283,29 @@ describe('console frame in the shell', () => {
         permissions: ['view_flows', 'create_flows', 'create_ai_models'],
       })
     );
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: true,
+          },
+          {
+            id: 'model.add',
+            title: 'Add a model',
+            aliases: ['model.create'],
+            phrases: [],
+            addable: true,
+          },
+        ],
+      })
+    );
     let release!: (r: Response) => void;
     fetchStub
       .withArgs(sinon.match(/console\/navigation$/))
@@ -1074,12 +1313,54 @@ describe('console frame in the shell', () => {
     const el = await mount();
     const add = el.shadowRoot!.querySelector('console-add-menu')!;
     await add.updateComplete;
-    const trigger = add.shadowRoot!.querySelector('button.add')!;
-    expect(add.actions.map((action) => action.id)).to.eql(['flow.create']);
+    const trigger =
+      add.shadowRoot!.querySelector<HTMLButtonElement>('button.add')!;
+    expect(catalogue.callCount).to.equal(1);
+    expect(trigger.disabled).to.be.true;
+    expect(trigger.getAttribute('aria-busy')).to.equal('true');
+    trigger.click();
+    expect(add.actions).to.be.empty;
+    expect(add.shadowRoot!.querySelectorAll('[role=menu]')).to.have.length(0);
     const left = trigger.getBoundingClientRect().left;
     release(consoleApi('/api/v1/console/navigation')!);
     await waitUntil(() => nav(el).shadowRoot!.querySelector('.foot a'));
+    await waitUntil(() => !trigger.disabled);
+    expect(add.actions.map((action) => action.id)).to.eql(['flow.create']);
+    expect(catalogue.callCount).to.equal(1);
     expect(trigger.getBoundingClientRect().left).to.equal(left);
+  });
+
+  it('withdraws pending Add when the navigation read fails', async () => {
+    choice = true;
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: true,
+          },
+        ],
+      })
+    );
+    let release!: (r: Response) => void;
+    fetchStub
+      .withArgs(sinon.match(/console\/navigation$/))
+      .returns(new Promise<Response>((resolve) => (release = resolve)));
+    const el = await mount();
+    const add = el.shadowRoot!.querySelector('console-add-menu')!;
+    await waitUntil(() => add.pending);
+    release(new Response(null, { status: 503 }));
+    await waitUntil(() => !add.pending);
+    expect(add.actions).to.be.empty;
+    expect(add.shadowRoot!.querySelectorAll('button.add')).to.have.length(0);
+    expect(el.shadowRoot!.querySelector('console-find-dialog')!.actions).to.be
+      .empty;
   });
 
   it('keeps the account row at full height in a crowded phone drawer', async () => {
@@ -1102,14 +1383,11 @@ describe('console frame in the shell', () => {
           String(url).endsWith('/console/inbox/count')
         )
       )
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 0 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1, count: 0 })
+      );
     const el = await mount();
     await waitUntil(() => currentConsoleSession()?.waiting === 0);
-    publishInboxAdvisories(
-      el.firstElementChild as HTMLElement,
-      currentConsoleSession()!.cache,
-      [{ kind: 'agent', id: 'incomplete' }]
-    );
     await waitUntil(() => nav(el).waiting === 1);
     expect(
       el.shadowRoot!.querySelector('console-bottom-bar')!.waiting
@@ -1121,7 +1399,9 @@ describe('console frame in the shell', () => {
     choice = true;
     fetchStub
       .withArgs(sinon.match(/\/console\/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 1251 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 1251, count: 1251 })
+      );
     const el = await mount();
     await waitUntil(() => nav(el).waiting === 1251);
     await el.updateComplete;
@@ -1145,7 +1425,9 @@ describe('console frame in the shell', () => {
     choice = true;
     fetchStub
       .withArgs(sinon.match(/\/console\/inbox\/count$/))
-      .callsFake(async () => json({ scope: 'synthetic-scope', count: 3 }));
+      .callsFake(async () =>
+        json({ scope: 'synthetic-scope', waiting: 3, count: 3 })
+      );
     const el = await mount();
     await waitUntil(() => nav(el).waiting === 3);
     await el.updateComplete;
@@ -1201,6 +1483,270 @@ describe('console frame in the shell', () => {
       ...nav(el).shadowRoot!.querySelectorAll('aside.static .more-panel a'),
     ].map((a) => a.getAttribute('href'));
     expect(links).to.include('/console/inbox/approvals');
+  });
+
+  it('expands sidebar groups independently and keeps them across navigation', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    choice = true;
+    window.history.replaceState({}, '', '/console/flows/trackers');
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const chevrons = () => [
+      ...root.querySelectorAll<HTMLButtonElement>('aside.static .expand'),
+    ];
+    // The active branch (Flows) is revealed on arrival.
+    expect(
+      root
+        .querySelector('aside.static [data-entry="flows"] + .expand')
+        ?.getAttribute('aria-expanded')
+    ).to.equal('true');
+    const ids = chevrons()
+      .filter((b) => b.getAttribute('aria-expanded') === 'false')
+      .slice(0, 3)
+      .map((b) => b.previousElementSibling!.getAttribute('data-entry')!);
+    expect(ids).to.have.length(3);
+    const button = (id: string) =>
+      root.querySelector<HTMLButtonElement>(
+        `aside.static [data-entry="${id}"] + .expand`
+      )!;
+    const states = () =>
+      ids.map((id) => button(id).getAttribute('aria-expanded') === 'true');
+    const toggle = async (id: string) => {
+      root
+        .querySelector<HTMLButtonElement>(
+          `aside.static [data-entry="${id}"] + .expand`
+        )!
+        .click();
+      await navigation.updateComplete;
+    };
+    for (const id of ids) await toggle(id);
+    expect(states()).to.eql([true, true, true]);
+    expect(root.querySelectorAll('aside.static .more-panel')).to.have.length(4);
+    // Each chevron names the panel it controls.
+    for (const id of ids) {
+      const panel = root.getElementById(
+        button(id).getAttribute('aria-controls')!
+      );
+      expect(panel?.classList.contains('more-panel')).to.be.true;
+    }
+    // Collapsing one leaves the others open, whichever it is.
+    await toggle(ids[1]!);
+    expect(states()).to.eql([true, false, true]);
+    await toggle(ids[0]!);
+    expect(states()).to.eql([false, false, true]);
+    // Keyboard: Enter and Space on the chevron toggle it.
+    button(ids[1]!).focus();
+    await sendKeys({ press: 'Enter' });
+    await navigation.updateComplete;
+    expect(states()).to.eql([false, true, true]);
+    // A route change inside the scope keeps the choices and reveals the
+    // active branch; Back keeps them too.
+    window.history.pushState({}, '', '/console/spend/gateway');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(states()).to.eql([false, true, true]);
+    expect(
+      root
+        .querySelector('aside.static [data-entry="spend"] + .expand')
+        ?.getAttribute('aria-expanded')
+    ).to.equal('true');
+    window.history.back();
+    await new Promise((r) =>
+      window.addEventListener('popstate', r, { once: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(states()).to.eql([false, true, true]);
+  });
+
+  it('keeps expanded groups in the phone drawer and shares them with the sidebar', async () => {
+    await setViewport({ width: 390, height: 844 });
+    choice = true;
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const drawerChevrons = () => [
+      ...root.querySelectorAll<HTMLButtonElement>('aside.vnav .expand'),
+    ];
+    expect(drawerChevrons().length).to.be.at.least(2);
+    drawerChevrons()[0]!.click();
+    await navigation.updateComplete;
+    drawerChevrons()[1]!.click();
+    await navigation.updateComplete;
+    expect(root.querySelectorAll('aside.vnav .more-panel')).to.have.length(2);
+    const ids = new Set(
+      [...root.querySelectorAll('.more-panel')].map((p) => p.id)
+    );
+    // Panel ids stay unique between the rail and the drawer.
+    expect(ids.size).to.equal(root.querySelectorAll('.more-panel').length);
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-close', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(root.querySelectorAll('aside.vnav .more-panel')).to.have.length(2);
+  });
+
+  /** Visible px of `el` inside the nav scroll container that holds it. */
+  function shown(el: Element): number {
+    const box = el.closest('.navmain')!.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return Math.max(
+      0,
+      Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top)
+    );
+  }
+
+  const frame = () => new Promise((r) => requestAnimationFrame(r));
+
+  it('scrolls a newly expanded group into view inside the sidebar only', async () => {
+    await setViewport({ width: 1280, height: 560 });
+    choice = true;
+    showEverything = true;
+    window.history.replaceState({}, '', '/console');
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const scroller = root.querySelector<HTMLElement>('aside.static .navmain')!;
+    expect(scroller.scrollHeight).to.be.greaterThan(scroller.clientHeight);
+    const before = window.scrollY;
+    const closed = [
+      ...root.querySelectorAll<HTMLButtonElement>('aside.static .expand'),
+    ].filter(
+      (b) =>
+        b.getAttribute('aria-expanded') === 'false' && b.closest('.navmain')
+    );
+    // Pointer: open several groups, the last one far below the fold.
+    for (const button of [closed[0]!, closed[1]!, closed.at(-1)!]) {
+      // Keyboard: focus scrolls only the chevron itself into view.
+      button.focus();
+      await sendKeys({ press: 'Enter' });
+      await navigation.updateComplete;
+      await frame();
+      const panel = root.getElementById(button.getAttribute('aria-controls')!)!;
+      // The chevron and the whole short panel are in view.
+      expect(shown(button)).to.equal(button.getBoundingClientRect().height);
+      expect(shown(panel)).to.be.closeTo(
+        panel.getBoundingClientRect().height,
+        1
+      );
+      expect(root.activeElement).to.equal(button);
+    }
+    expect(window.scrollY).to.equal(before);
+    // Groups opened earlier stay open.
+    expect(root.querySelectorAll('aside.static .more-panel')).to.have.length(3);
+    // Collapsing a group, even one out of view, does not scroll.
+    scroller.scrollTop = 0;
+    closed.at(-1)!.click();
+    await navigation.updateComplete;
+    await frame();
+    expect(scroller.scrollTop).to.equal(0);
+  });
+
+  it('keeps the chevron and the start of a tall group in view on a short screen', async () => {
+    await setViewport({ width: 820, height: 260 });
+    choice = true;
+    showEverything = true;
+    window.history.replaceState({}, '', '/console');
+    const el = await mount();
+    const navigation = nav(el);
+    await navigation.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    const root = navigation.shadowRoot!;
+    const scroller = root.querySelector<HTMLElement>('aside.vnav .navmain')!;
+    // A landscape phone with a large text size leaves less room than a group.
+    Object.assign(scroller.style, { flex: '0 0 80px', minHeight: '0' });
+    const chevrons = [
+      ...root.querySelectorAll<HTMLButtonElement>(
+        'aside.vnav .navmain .expand'
+      ),
+    ];
+    const people = root.querySelector<HTMLButtonElement>(
+      'aside.vnav [data-entry="audit"] + .expand'
+    )!;
+    // Rapid pointer changes in one task: the last opening wins.
+    scroller.scrollTop = 0;
+    chevrons[0]!.click();
+    chevrons.at(-1)!.click();
+    people.click();
+    await navigation.updateComplete;
+    await frame();
+    const panel = root.getElementById(people.getAttribute('aria-controls')!)!;
+    const row = people.getBoundingClientRect();
+    expect(panel.getBoundingClientRect().bottom - row.top).to.be.greaterThan(
+      scroller.clientHeight
+    );
+    expect(shown(people)).to.equal(row.height);
+    expect(shown(panel.querySelector('a')!)).to.be.greaterThan(0);
+    // Reopening the drawer keeps every group open.
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-close', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    navigation.dispatchEvent(
+      new CustomEvent('console-nav-open', { bubbles: true, composed: true })
+    );
+    await el.updateComplete;
+    await navigation.updateComplete;
+    expect(root.querySelectorAll('aside.vnav .more-panel')).to.have.length(3);
+  });
+
+  it('reloads access for a new scope from another tab instead of failing', async () => {
+    choice = true;
+    window.history.replaceState({}, '', '/console');
+    const el = await mount();
+    await waitUntil(
+      () => nav(el)?.shadowRoot?.querySelector('aside.static [data-entry]'),
+      'navigation ready'
+    );
+    const reads = () =>
+      fetchStub
+        .getCalls()
+        .filter((c) => String(c.args[0]).endsWith('/auth/users/me')).length;
+    const before = reads();
+    scope = 'synthetic-scope-2';
+    window.dispatchEvent(
+      new StorageEvent('storage', { key: 'preloop.console.changed' })
+    );
+    window.history.pushState({}, '', '/console/rules');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await waitUntil(
+      () => getConsolePreferences().scope === 'synthetic-scope-2',
+      'new scope read'
+    );
+    await waitUntil(
+      () =>
+        !el.shadowRoot!.querySelector('permission-denied') &&
+        nav(el)?.shadowRoot?.querySelector('aside.static [data-entry]'),
+      'navigation restored'
+    );
+    await waitUntil(() => el.canRenderChildren(), 'access reloaded');
+    // The profile was read again, once, not carried over from the old scope.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(reads() - before).to.equal(1);
+    expect(el.canRenderChildren()).to.be.true;
+    expect(currentConsoleSession()?.cache.scope.scope).to.equal(
+      'synthetic-scope-2'
+    );
   });
 
   it('keeps Tab inside the phone drawer and sizes its logo as a target', async () => {
@@ -1345,6 +1891,730 @@ describe('console frame in the shell', () => {
     await waitUntil(() => el.shadowRoot!.querySelector('slot:not([name])'));
   });
 
+  describe('Find trigger during a permission revision', () => {
+    async function revise(
+      width: number,
+      profileFirst: boolean,
+      whilePending?: () => void | Promise<void>
+    ): Promise<HTMLButtonElement> {
+      choice = true;
+      revealed = ['rules'];
+      await setViewport({ width, height: 844 });
+      const profile = {
+        id: 'member-1',
+        person_id: 'person-1',
+        account_id: 'account-1',
+        permissions: ['view_policies', 'manage_policies'],
+      };
+      const reader = fetchStub.withArgs('/api/v1/auth/users/me');
+      reader.callsFake(async () => json(profile));
+      const shell = await mount();
+      const root = shell.shadowRoot!;
+      const find = (): ConsoleFindDialog =>
+        root.querySelector('console-find-dialog')!;
+      const trigger = (): HTMLButtonElement => {
+        const bar =
+          width < 768 ? root.querySelector('console-bottom-bar')! : find();
+        return [...bar.shadowRoot!.querySelectorAll('button')].find((button) =>
+          button.textContent?.includes('Find or ask')
+        )!;
+      };
+      await waitUntil(() => find()?.scope);
+      const first = trigger();
+      first.focus();
+      expect(first.matches(':focus')).to.be.true;
+      profile.permissions = ['view_policies'];
+      if (profileFirst) {
+        invalidateUserProfileCache();
+        await getUserProfile();
+        await shell.updateComplete;
+        expect(first.matches(':focus')).to.be.true;
+      }
+
+      const mask = await consoleApi('/api/v1/console/navigation')!.json();
+      fetchStub
+        .withArgs('/api/v1/console/navigation')
+        .callsFake(async () => json({ ...mask, permission_revision: 'p2' }));
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => (release = resolve));
+      reader.callsFake(async () => {
+        await pending;
+        return json(profile);
+      });
+      await loadNavigation();
+      await shell.updateComplete;
+      expect(first.isConnected).to.be.false;
+      expect(currentConsoleSession() === null).to.be.true;
+      await whilePending?.();
+      release();
+      await waitUntil(() => find()?.scope);
+      expect(currentConsoleSession()?.permissions).to.eql(['view_policies']);
+      expect(find().isOpen).to.be.false;
+      return trigger();
+    }
+
+    it('restores the phone Find button after the profile arrives first', async () => {
+      const button = await revise(390, true);
+      expect(button.matches(':focus')).to.be.true;
+    });
+
+    it('restores the header Find button after navigation arrives first', async () => {
+      const button = await revise(1440, false);
+      expect(button.matches(':focus')).to.be.true;
+    });
+
+    it('respects a later focus move even if that control disappears', async () => {
+      const button = await revise(1440, true, () => {
+        const other = document.createElement('button');
+        document.body.append(other);
+        other.focus();
+        other.remove();
+      });
+      expect(button.matches(':focus')).to.be.false;
+      expect(document.activeElement === document.body).to.be.true;
+    });
+
+    it('leaves focus alone after navigation to a different address', async () => {
+      const button = await revise(390, false, () => {
+        history.replaceState({}, '', '/console/tools');
+      });
+      expect(button.matches(':focus')).to.be.false;
+    });
+
+    it('does not transfer focus to a different bar after a resize', async () => {
+      const button = await revise(1440, false, async () => {
+        await setViewport({ width: 390, height: 844 });
+      });
+      expect(button.checkVisibility()).to.be.false;
+      expect(document.activeElement === document.body).to.be.true;
+    });
+
+    it('cancels the return on a pointer interaction without a focus move', async () => {
+      const button = await revise(390, true, () => {
+        document.body.dispatchEvent(new PointerEvent('pointerdown'));
+      });
+      expect(button.matches(':focus')).to.be.false;
+    });
+
+    it('does not carry Find focus across a second withdrawal', async () => {
+      const button = await revise(1440, false, async () => {
+        const mask = await consoleApi('/api/v1/console/navigation')!.json();
+        fetchStub
+          .withArgs('/api/v1/console/navigation')
+          .callsFake(async () => json({ ...mask, permission_revision: 'p3' }));
+        await loadNavigation();
+      });
+      expect(button.matches(':focus')).to.be.false;
+    });
+  });
+
+  // A new permission revision withdraws the header during the profile check.
+  // Repeat the search in the replacement dialog once access is verified.
+  async function reopenFind(
+    shell: ConsoleShell,
+    previous: ConsoleFindDialog,
+    query: string
+  ): Promise<ConsoleFindDialog> {
+    const current = () =>
+      shell.shadowRoot!.querySelector('console-find-dialog');
+    await waitUntil(
+      () => !previous.isConnected && current()?.scope,
+      'Find after permission recheck'
+    );
+    const find = current()!;
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    expect(input.value).to.equal('');
+    input.value = query;
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    return find;
+  }
+
+  it('opens the permitted activity overlay from Find after fresh reads and tears it down on access loss', async () => {
+    choice = true;
+    await setViewport({ width: 820, height: 900 });
+    let permitted = true;
+    const nav = fetchStub
+      .withArgs('/api/v1/console/navigation')
+      .callsFake(async () =>
+        json({
+          scope: 'synthetic-scope',
+          permission_revision: permitted ? 'p1' : 'p2',
+          children: permitted
+            ? { home: ['briefing', 'map'], agents: ['agents'] }
+            : { home: ['briefing'] },
+          exists: {},
+          sections: [],
+        })
+      );
+    const catalogue = fetchStub
+      .withArgs('/api/v1/actions')
+      .callsFake(async () =>
+        json({ version: 2, visibility_revision: 'v1', actions: [] })
+      );
+    const outcomes = fetchStub
+      .withArgs('/api/v1/console/outcomes')
+      .callsFake(async () => json({ can_edit: true, landing: 'briefing' }));
+    fetchStub
+      .withArgs(sinon.match(/\/fleet\/code-activity/))
+      .callsFake(async () => json({ flows: [], items: [] }));
+    const graph = fetchStub
+      .withArgs(sinon.match(/\/fleet\/map\?/))
+      .callsFake(async () =>
+        json({
+          nodes: [],
+          edges: [],
+          unavailable: [],
+          clusters: [],
+          truncated: false,
+        })
+      );
+    const shell = await mount();
+    const root = shell.shadowRoot!;
+    const find = root.querySelector('console-find-dialog')!;
+    await waitUntil(() => find.pages.some((result) => result.label === 'Map'));
+    await find.open();
+    const activity = (dialog = find) =>
+      dialog.actions.find((result) => result.label === 'Work activity map');
+    await waitUntil(() => !!activity());
+    expect(root.querySelector('console-add-menu')!.actions).to.be.empty;
+    expect(graph.called).to.be.false;
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'fleet map';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const address = location.href;
+    const reads = [nav.callCount, catalogue.callCount, outcomes.callCount];
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    const overlay = () => root.querySelector('fleet-map-launcher');
+    await waitUntil(() => overlay()?.shadowRoot?.querySelector('fleet-map'));
+    expect(location.href).to.equal(address);
+    expect(overlay()?.shadowRoot?.querySelector('dialog')?.open).to.be.true;
+    expect(graph.calledOnce).to.be.true;
+    [nav, catalogue, outcomes].forEach((read, i) =>
+      expect(read.callCount).to.be.greaterThan(reads[i])
+    );
+    permitted = false;
+    await loadNavigation();
+    await waitUntil(() => !overlay());
+    const refreshed = await reopenFind(shell, find, 'fleet map');
+    expect(activity(refreshed)).to.equal(undefined);
+    expect(refreshed.pages.some((result) => result.label === 'Map')).to.be
+      .false;
+  });
+
+  it('withholds the activity overlay for personal Home, phones, and stale launch authorization', async () => {
+    choice = true;
+    await setViewport({ width: 390, height: 844 });
+    const nav = fetchStub
+      .withArgs('/api/v1/console/navigation')
+      .callsFake(async () =>
+        json({
+          scope: 'synthetic-scope',
+          permission_revision: 'p1',
+          children: { home: ['briefing', 'map'], agents: ['agents'] },
+          exists: {},
+          sections: [],
+        })
+      );
+    const actions = fetchStub
+      .withArgs('/api/v1/actions')
+      .callsFake(async () =>
+        json({ version: 2, visibility_revision: 'v1', actions: [] })
+      );
+    let landing = 'member';
+    const outcomes = fetchStub
+      .withArgs('/api/v1/console/outcomes')
+      .callsFake(async () => json({ can_edit: true, landing }));
+    const graph = fetchStub.withArgs(sinon.match(/\/fleet\/map\?/));
+    const shell = await mount();
+    const find = shell.shadowRoot!.querySelector('console-find-dialog')!;
+    await waitUntil(() => find.pages.some((result) => result.label === 'Map'));
+    const activity = () =>
+      find.actions.find((result) => result.label === 'Work activity map');
+    await find.open();
+    expect(activity()).to.equal(undefined);
+    expect(outcomes.called).to.be.false;
+    find.close();
+    await setViewport({ width: 1280, height: 900 });
+    await find.open();
+    await waitUntil(() => outcomes.called);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(activity()).to.equal(undefined);
+    find.close();
+    landing = 'briefing';
+    await find.open();
+    await waitUntil(() => !!activity());
+    const id = activity()!.id;
+    find.close();
+    actions.callsFake(async () => new Response(null, { status: 500 }));
+    await find.launch!(id);
+    expect(graph.called).to.be.false;
+    actions.callsFake(async () =>
+      json({ version: 2, visibility_revision: 'v2', actions: [] })
+    );
+    nav.callsFake(async () =>
+      json({
+        scope: 'synthetic-scope',
+        permission_revision: 'p2',
+        children: { home: ['briefing'] },
+        exists: {},
+        sections: [],
+      })
+    );
+    await find.launch!(id);
+    expect(graph.called).to.be.false;
+    expect(shell.shadowRoot!.querySelector('fleet-map-launcher')).to.equal(
+      null
+    );
+  });
+
+  it('uses the same permitted forms in Find and Add and drops them on access loss', async () => {
+    const catalogue = fetchStub.withArgs('/api/v1/actions');
+    catalogue.callsFake(async () =>
+      json({
+        version: 2,
+        visibility_revision: 'v1',
+        actions: [
+          {
+            id: 'model.add',
+            title: 'Add a model',
+            aliases: ['model.create'],
+            phrases: ['connect a model'],
+            addable: true,
+          },
+          {
+            id: 'flow.create',
+            title: 'New flow',
+            aliases: [],
+            phrases: [],
+            addable: false,
+          },
+        ],
+      })
+    );
+    const el = await mount();
+    expect(catalogue.called).to.be.false;
+    await setNewConsole(true);
+    const add = () => el.shadowRoot!.querySelector('console-add-menu')!;
+    const find = () => el.shadowRoot!.querySelector('console-find-dialog')!;
+    await waitUntil(() => add()?.actions.length === 1);
+    expect(add().actions[0]).to.include({
+      id: 'model.add',
+      href: '/console/models',
+    });
+    expect(find().actions[0].phrases).to.include('connect a model');
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    await el.updateComplete;
+    expect(add().actions.map((row) => row.id)).to.eql(['model.add']);
+    expect(find().actions.map((row) => row.id)).to.eql(['model.add']);
+    catalogue.callsFake(async () => new Response(null, { status: 403 }));
+    await find().open();
+    await waitUntil(() => add().actions.length === 0);
+    expect(find().actions).to.be.empty;
+    await setNewConsole(false);
+    expect(find()).to.equal(null);
+  });
+
+  it('rechecks the catalogue before routing, including offline and late decisions', async () => {
+    choice = true;
+    const actions = fetchStub.withArgs('/api/v1/actions');
+    const allowed = {
+      version: 2,
+      visibility_revision: 'a',
+      actions: [
+        {
+          id: 'model.add',
+          title: 'Add a model',
+          aliases: ['model.create'],
+          phrases: [],
+          addable: true,
+        },
+      ],
+    };
+    actions.callsFake(async () => json(allowed));
+    const el = await mount();
+    const add = el.shadowRoot!.querySelector('console-add-menu')!;
+    await waitUntil(() => add.actions.length === 1);
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      actions.callsFake(async () => new Response(null, { status: 503 }));
+      await add.launch!('model.add');
+      expect(navigate.called).to.be.false;
+      actions.callsFake(async () => json({ ...allowed, actions: [] }));
+      await add.launch!('model.add');
+      expect(navigate.called).to.be.false;
+      await waitUntil(() => add.actions.length === 0);
+      actions.callsFake(async () => json(allowed));
+      await el['_refreshActions']();
+      let resolve!: (value: Response) => void;
+      actions.callsFake(
+        () => new Promise<Response>((done) => (resolve = done))
+      );
+      const pending = add.launch!('model.add');
+      await waitUntil(() => !!resolve);
+      await setNewConsole(false);
+      resolve(json(allowed));
+      await pending;
+      expect(navigate.called).to.be.false;
+    } finally {
+      navigate.restore();
+    }
+  });
+
+  it('finds pages and New session without searching the session history', async () => {
+    choice = true;
+    const names = fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => json([]));
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    for (const [i, words] of ['rules', 'new session'].entries()) {
+      input.value = words;
+      input.dispatchEvent(new Event('input'));
+      await waitUntil(() => names.callCount === i + 1);
+      expect(
+        root.querySelector('[aria-selected=true]')?.textContent?.toLowerCase()
+      ).to.include(words);
+      expect(fetchStub.withArgs('/api/v1/sessions/query').called).to.be.false;
+      expect(location.href).not.to.include('new%20session');
+    }
+    const launch = sinon.stub().resolves();
+    find.launch = launch;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(launch.calledOnceWith('session.start')).to.be.true;
+  });
+
+  it('only offers Help support with its feature and a ready assistant', async () => {
+    choice = true;
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { policies_console: true, cloud_support: true } })
+      );
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    const assistant = document.createElement('support-assistant');
+    const support = async () => {
+      const input = find.shadowRoot!.querySelector('input')!;
+      input.value = 'help';
+      input.dispatchEvent(new Event('input'));
+      await find.updateComplete;
+      return find.shadowRoot!.textContent!.includes('Ask Preloop support');
+    };
+    await find.open();
+    expect(await support()).to.be.false;
+    document.body.append(assistant);
+    try {
+      expect(await support()).to.be.false;
+      Object.defineProperty(assistant, 'available', { value: true });
+      expect(await support()).to.be.true;
+    } finally {
+      assistant.remove();
+    }
+    expect(await support()).to.be.false;
+  });
+
+  it('drops stale New session choices when a required permission disappears', async () => {
+    choice = true;
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    const allowed = [
+      'view_runtime_sessions',
+      'control_managed_agent',
+      'view_flows',
+      'execute_flows',
+    ];
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    const stale =
+      find.shadowRoot!.querySelector<HTMLElement>('[data-kind=action]')!;
+    expect(stale.textContent).to.contain('New session');
+    const launch = sinon.stub().resolves();
+    find.launch = launch;
+    for (const omitted of allowed) {
+      (el as any)._applyProfile({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: allowed.filter((p) => p !== omitted),
+      });
+      await el.updateComplete;
+      await find.updateComplete;
+      expect(
+        find.shadowRoot!.querySelector('[data-kind=action]'),
+        omitted
+      ).to.equal(null);
+      stale.click();
+      expect(launch.called).to.be.false;
+    }
+  });
+
+  it('requires control for New session and rechecks access before opening it', async () => {
+    choice = true;
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    expect(root.querySelector('[data-kind=action]')).to.exist;
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      await find.launch!('session.start');
+      expect(navigate.calledOnceWith('/console/sessions?dialog=new-session')).to
+        .be.true;
+      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+        json({
+          scope: 'synthetic-scope',
+          permission_revision: 'p2',
+          children: { home: ['briefing'] },
+          exists: {},
+          sections: [],
+        })
+      );
+      await find.launch!('session.start');
+      expect(navigate.calledOnce).to.be.true;
+      const refreshed = await reopenFind(el, find, 'new session');
+      expect(refreshed.sessionSearch === null).to.be.true;
+      const dialog = refreshed.shadowRoot!;
+      expect(dialog.querySelector('.search-sessions')).to.equal(null);
+      expect(dialog.querySelector('[data-kind=action]')).to.equal(null);
+    } finally {
+      navigate.restore();
+    }
+  });
+
+  it('reopens New session in the mounted collection without rerunning its search', async () => {
+    choice = true;
+    await import('./runtime-sessions-view');
+    const { SessionsCollection } = await import('./sessions-collection');
+    const open = sinon
+      .stub(SessionsCollection.prototype, 'startSession')
+      .resolves();
+    const navigate = sinon.stub(router, 'render').resolves();
+    try {
+      history.replaceState({}, '', '/console/sessions?status=ended');
+      const reads = fetchStub
+        .withArgs('/api/v1/sessions/query')
+        .callsFake(async () =>
+          json({ items: [], total: 0, next_cursor: null })
+        );
+      const el = await fixture<ConsoleShell>(html`
+        <console-shell
+          ><runtime-sessions-view></runtime-sessions-view
+        ></console-shell>
+      `);
+      await waitUntil(() => reads.called);
+      const count = reads.callCount;
+      const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+      await find.launch!('session.start');
+      await find.launch!('session.start');
+      expect(open.calledTwice).to.be.true;
+      expect(navigate.called).to.be.false;
+      expect(reads.callCount).to.equal(count);
+      expect(location.search).to.equal('?status=ended');
+    } finally {
+      open.restore();
+      navigate.restore();
+    }
+  });
+
+  it('offers session search without New session to a reader', async () => {
+    history.replaceState({}, '', '/console/sessions');
+    choice = true;
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_runtime_sessions'],
+      })
+    );
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'new session';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    expect(root.querySelector('.search-sessions')).to.exist;
+    expect(root.querySelector('[data-kind=action]')).to.equal(null);
+  });
+
+  it('keeps equally named sessions distinct during a partial search failure', async () => {
+    choice = true;
+    fetchStub.withArgs('/api/v1/sessions/query').callsFake(async () =>
+      json({
+        items: ['first', 'second'].map((id) => ({
+          id: 'session-' + id,
+          runtime_session_id: 'session-' + id,
+          display_title: 'Same title',
+          agent_name: 'Checks',
+          state: 'idle',
+          last_activity_at: '2026-10-12T08:03:00Z',
+        })),
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => new Response(null, { status: 503 }));
+    const shell = await mount();
+    const find = shell.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const root = find.shadowRoot!;
+    const input = root.querySelector('input')!;
+    input.value = 'Same title';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    root.querySelector<HTMLButtonElement>('.search-sessions')!.click();
+    await waitUntil(() =>
+      root.querySelector('[data-testid=find-server-error]')
+    );
+    const matches = [...root.querySelectorAll('[data-kind=object]')];
+    expect(matches).to.have.length(2);
+    expect(matches[0].textContent).not.to.equal(matches[1].textContent);
+    expect(root.textContent).not.to.contain('No matches.');
+    const link = root.querySelector<HTMLAnchorElement>('.session-window')!;
+    const id = new URL(link.href).pathname.split('/').pop();
+    expect(id).to.match(/^session-(first|second)$/);
+    expect(find.account).not.to.equal('');
+    const popup = sinon.stub(window, 'open').returns(null);
+    try {
+      const focus = sinon.spy();
+      const media = sinon
+        .stub(window, 'matchMedia')
+        .returns({ matches: false } as MediaQueryList);
+      try {
+        popup.returns({ focus, closed: true } as unknown as Window);
+        link.click();
+        expect(popup.firstCall.args.slice(0, 2)).to.eql([
+          '/console/sessions/' + id + '?window=1&mode=live',
+          'preloop-session-' + find.account + '-' + id,
+        ]);
+        expect(focus.calledOnce).to.equal(true);
+        expect(find.isOpen).to.equal(false);
+      } finally {
+        media.restore();
+      }
+    } finally {
+      popup.restore();
+      find.close();
+    }
+  });
+
+  it('limits Find to scoped session titles and cancels reads on permission changes', async () => {
+    choice = true;
+    const sessions = fetchStub.withArgs('/api/v1/sessions/query');
+    sessions.callsFake(async () =>
+      json({
+        items: [
+          {
+            id: 'runtime-1',
+            runtime_session_id: 'runtime-1',
+            title: 'Build',
+            display_title: 'Tab · Build',
+            agent_name: 'Checks',
+            last_activity_at: '2026-10-12T08:03:00Z',
+            state: 'idle',
+          },
+          {
+            id: 'thread-2',
+            conversation_id: '2',
+            title: 'Build logs',
+            display_title: 'Build logs',
+          },
+        ],
+      })
+    );
+    fetchStub
+      .withArgs('/api/v1/console/search')
+      .callsFake(async () => json([]));
+    const el = await mount();
+    const find = el.shadowRoot!.querySelector('console-find-dialog')!;
+    await find.open();
+    const input = find.shadowRoot!.querySelector('input')!;
+    input.value = 'build';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    find
+      .shadowRoot!.querySelector<HTMLButtonElement>('.search-sessions')!
+      .click();
+    const links = (dialog = find) => [
+      ...dialog.shadowRoot!.querySelectorAll<HTMLElement>(
+        '[data-kind="object"]'
+      ),
+    ];
+    await waitUntil(() => links().length === 2);
+    expect(links()[0].textContent).to.contain('Tab · Build');
+    expect(links()[0].textContent).to.contain('Session · Checks · ');
+    expect(links()[0].textContent).to.contain(' · Idle');
+    expect(links().map((row) => row.dataset.href)).to.eql([
+      '/console/sessions/runtime-1?mode=live',
+      '/console/sessions/thread-2?mode=live',
+    ]);
+    const sessionWindow = () =>
+      find.shadowRoot!.querySelector<HTMLAnchorElement>('.session-window')!;
+    expect(new URL(sessionWindow().href).pathname).to.equal(
+      '/console/sessions/runtime-1'
+    );
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    await find.updateComplete;
+    expect(new URL(sessionWindow().href).pathname).to.equal(
+      '/console/sessions/thread-2'
+    );
+    expect(JSON.parse(sessions.firstCall.args[1].body)).to.include({
+      query: 'build',
+      find_scope: 'synthetic-scope',
+      limit: 8,
+      include_snippet_text: false,
+    });
+    sessions.callsFake(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) =>
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Cancelled', 'AbortError'))
+          )
+        )
+    );
+    input.value = 'builds';
+    input.dispatchEvent(new Event('input'));
+    await find.updateComplete;
+    find
+      .shadowRoot!.querySelector<HTMLButtonElement>('.search-sessions')!
+      .click();
+    await waitUntil(() => sessions.callCount === 2);
+    const signal = sessions.lastCall.args[1].signal;
+    fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+      json({
+        scope: 'synthetic-scope',
+        permission_revision: 'p2',
+        children: { home: ['briefing'] },
+        exists: {},
+        sections: [],
+      })
+    );
+    await loadNavigation();
+    await waitUntil(() => signal.aborted);
+    const refreshed = await reopenFind(el, find, 'builds');
+    expect(refreshed.search === null).to.be.true;
+    expect(refreshed.sessionSearch === null).to.be.true;
+    expect(refreshed.pages.map((row) => row.href)).not.to.include(
+      '/console/sessions'
+    );
+    expect(links(refreshed)).to.be.empty;
+  });
+
   it('publishes a scoped session for the new frame and disposes it on leave', async () => {
     choice = true;
     const el = await mount();
@@ -1365,7 +2635,7 @@ describe('console frame in the shell', () => {
     '/console/people/access',
     '/console/settings/access-grants',
   ]) {
-    it(`refuses ${path} without reading grants until the previous frame is chosen`, async () => {
+    it(`refuses ${path} without reading grants in either frame`, async () => {
       await import('./hierarchy/access-grants-view');
       choice = true;
       history.replaceState({}, '', path);
@@ -1394,8 +2664,9 @@ describe('console frame in the shell', () => {
       expect(denied()?.requiredPermission).to.equal('manage_users');
       expect(shell.shadowRoot!.querySelector('slot:not([name])')).not.to.exist;
       await setNewConsole(false);
-      await waitUntil(() => reads().length > 0);
-      expect(denied()).not.to.exist;
+      await shell.updateComplete;
+      expect(reads()).to.have.length(0);
+      expect(denied()?.requiredPermission).to.equal('manage_users');
       await setNewConsole(true);
       await shell.updateComplete;
       expect(denied()?.requiredPermission).to.equal('manage_users');
@@ -1404,10 +2675,232 @@ describe('console frame in the shell', () => {
     });
   }
 
+  async function memberAccess(path: string): Promise<ConsoleShell> {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState({}, '', path);
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { user_management: true, account_hierarchy: true } })
+      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_approvals'],
+      })
+    );
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => currentConsoleSession()?.enabled);
+    await shell.updateComplete;
+    return shell;
+  }
+
+  for (const [path, message] of [
+    ['/console/people/access?status=mine', 'Waiting for an admin'],
+    ['/console/settings/access-grants?status=mine', 'Waiting for an admin'],
+    ['/console/people/access?ask=case', 'was refused'],
+    ['/console/settings/access-grants?request=approval:case', 'was refused'],
+  ] as const) {
+    it(`opens only the personal dialog at ${path}`, async () => {
+      fetchStub
+        .withArgs('/api/v1/access-requests/mine')
+        .callsFake(async () =>
+          json({ id: 'mine', case_id: 'case', state: 'pending' })
+        );
+      fetchStub
+        .withArgs('/api/v1/me/effective-access?case_id=case')
+        .callsFake(async () => json({ tool: 'Lookup', case_id: 'case' }));
+      const shell = await memberAccess(path);
+      const root = shell.firstElementChild!.shadowRoot!;
+      expect(
+        shell.shadowRoot!.querySelectorAll('permission-denied')
+      ).to.have.length(0);
+      await waitUntil(() =>
+        root
+          .querySelector('access-request-dialog')
+          ?.shadowRoot?.textContent?.includes(message)
+      );
+      expect(root.querySelectorAll('access-directory, form')).to.have.length(0);
+      expect(shell.canReadAccessGrants).to.be.false;
+      expect(nav(shell).tree.some((entry) => entry.id === 'people')).to.be
+        .false;
+      await setNewConsole(false);
+      await shell.updateComplete;
+      expect(shell.shadowRoot!.querySelector('permission-denied')).to.exist;
+      expect(root.querySelector('access-request-dialog')).not.to.exist;
+      expect(
+        fetchStub.calledWithMatch(
+          sinon.match(
+            /\/(access-directory|access-grants|subaccounts|preview|tool-sets)(\?|$)/
+          )
+        )
+      ).to.be.false;
+    });
+  }
+
+  it('keeps management links closed to a member without directory access', async () => {
+    const shell = await memberAccess(
+      '/console/people/access?request=review#subaccounts'
+    );
+    expect(shell.shadowRoot!.querySelector('permission-denied')).to.exist;
+    expect(
+      shell.firstElementChild!.shadowRoot!.querySelectorAll(
+        'access-directory, access-request-dialog'
+      )
+    ).to.have.length(0);
+    expect(
+      fetchStub.calledWithMatch(
+        sinon.match(
+          /\/(access-directory|access-grants|access-requests|subaccounts)\b/
+        )
+      )
+    ).to.be.false;
+  });
+
+  it('leaves a direct personal link on the access Inbox when the dialog closes', async () => {
+    const shell = await memberAccess('/console/people/access?status=mine');
+    const root = shell.firstElementChild!.shadowRoot!;
+    await waitUntil(() => root.querySelector('access-request-dialog'));
+    const render = sinon.stub(router, 'render').resolves();
+    try {
+      root
+        .querySelector('access-request-dialog')!
+        .dispatchEvent(new CustomEvent('access-close'));
+      const target = '/console/inbox?kind=access&state=decided';
+      expect(location.pathname + location.search).to.equal(target);
+      expect(render.calledWith(target, { history: 'replace' })).to.be.true;
+    } finally {
+      render.restore();
+    }
+  });
+
+  it('refreshes directory authority on a replacement session and ignores the prior reply', async () => {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState(
+      {},
+      '',
+      '/console/people/access?q=sample&source=users'
+    );
+    let manage = true;
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: { user_management: true } }));
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: manage ? ['view_users', 'manage_users'] : ['view_users'],
+      })
+    );
+    const page = (can_manage: boolean): Response =>
+      json({ can_manage, items: [], next_cursor: null });
+    let finish!: (value: Response) => void;
+    let firstSignal!: AbortSignal;
+    let restore!: (value: Response) => void;
+    let pages = 0;
+    let counts = 0;
+    fetchStub
+      .withArgs(sinon.match(/\/access-directory\?/))
+      .callsFake(async (url: string, init: RequestInit) => {
+        const params = new URL(url, location.origin).searchParams;
+        if (params.get('q') !== 'sample' || params.get('source') !== 'users')
+          return new Response(null, { status: 400 });
+        if (params.has('count')) {
+          counts++;
+          return json({ matched: 0, total: 0 });
+        }
+        if (++pages === 1) {
+          firstSignal = init.signal!;
+          return new Promise<Response>((resolve) => (finish = resolve));
+        }
+        if (manage)
+          return new Promise<Response>((resolve) => (restore = resolve));
+        return page(false);
+      });
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => !!finish);
+    const directory = () =>
+      shell.firstElementChild!.shadowRoot!.querySelector('access-directory')
+        ?.shadowRoot;
+    const action = () =>
+      directory()
+        ?.querySelector('console-route-skeleton')
+        ?.shadowRoot?.querySelector('.primary');
+    const refresh = (): void => {
+      window.dispatchEvent(
+        new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+      );
+    };
+    manage = false;
+    refresh();
+    await waitUntil(
+      () =>
+        firstSignal.aborted &&
+        directory()?.textContent?.includes('cannot give access')
+    );
+    finish(page(true));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(action()).not.to.exist;
+    manage = true;
+    refresh();
+    await waitUntil(() => !!restore);
+    expect(action()).not.to.exist;
+    restore(page(true));
+    await waitUntil(() => action()?.textContent?.includes('Give access'));
+    expect(pages).to.equal(3);
+    expect(counts).to.equal(3);
+  });
+
+  it('keeps self-service Access without opening hierarchy grants', async () => {
+    await import('./hierarchy/access-grants-view');
+    choice = true;
+    history.replaceState({}, '', '/console/people/access');
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () =>
+        json({ features: { user_management: true, account_hierarchy: true } })
+      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        account_id: 'account-1',
+        permissions: ['view_users'],
+      })
+    );
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell
+        ><access-grants-view></access-grants-view
+      ></console-shell>`
+    );
+    await waitUntil(() => currentConsoleSession()?.enabled);
+    await shell.updateComplete;
+    await waitUntil(() =>
+      shell.firstElementChild?.shadowRoot?.querySelector('access-directory')
+    );
+    expect(shell.shadowRoot!.querySelector('permission-denied')).not.to.exist;
+    expect(
+      fetchStub.calledWithMatch(sinon.match(/\/(access-grants|subaccounts)$/))
+    ).to.be.false;
+  });
+
   it('retires the grants response when manage_users is revoked during the read', async () => {
     await import('./hierarchy/access-grants-view');
     choice = true;
     history.replaceState({}, '', '/console/people/access');
+    fetchStub
+      .withArgs(sinon.match(/\/features$/))
+      .callsFake(async () => json({ features: { account_hierarchy: true } }));
     let complete!: (value: Response) => void;
     fetchStub.withArgs(sinon.match(/\/access-grants$/)).callsFake(
       () =>
@@ -1421,11 +2914,14 @@ describe('console frame in the shell', () => {
       ></console-shell>`
     );
     await waitUntil(() => !!complete);
-    fetchStub
-      .withArgs(sinon.match(/auth\/users\/me$/))
-      .callsFake(async () =>
-        json({ id: 'member-1', account_id: 'account-1', permissions: [] })
-      );
+    fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
+      json({
+        id: 'member-1',
+        person_id: 'person-1',
+        account_id: 'account-1',
+        permissions: [],
+      })
+    );
     window.dispatchEvent(
       new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
     );
@@ -1452,6 +2948,189 @@ describe('console frame in the shell', () => {
       .false;
   });
 
+  for (const frame of ['New', 'Classic', 'Classic without preferences']) {
+    it(`renews the mounted policy reader in ${frame}`, async () => {
+      await import('./policies-view');
+      choice = frame === 'New';
+      revealed = ['rules'];
+      if (frame === 'Classic without preferences')
+        fetchStub
+          .withArgs('/api/v1/console/me')
+          .callsFake(async () => new Response(null, { status: 404 }));
+      history.replaceState(
+        {},
+        '',
+        choice ? '/console/rules' : '/console/policies'
+      );
+      const read = ['view_policies', 'view_tools'];
+      const manage = [...read, 'manage_policies'];
+      let permissions = manage;
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () =>
+          json({ id: 'member-1', account_id: 'account-1', permissions })
+        );
+      fetchStub
+        .withArgs('/api/v1/features')
+        .callsFake(async () =>
+          json({ features: { policies_console: true, rbac: true } })
+        );
+      fetchStub.withArgs('/api/v1/tools/rules').callsFake(async () => json([]));
+      fetchStub
+        .withArgs('/api/v1/policies/model-io-rules')
+        .callsFake(async () =>
+          json({
+            rules: ['Sample', 'Other'].map((id) => ({
+              id,
+              target: 'model.response',
+              conditions: [{ action: 'deny' }],
+            })),
+          })
+        );
+      fetchStub
+        .withArgs('/api/v1/policies/export?format=yaml')
+        .callsFake(async () => new Response('version: "1.0"'));
+      fetchStub
+        .withArgs(sinon.match(/\/console\/rules\/index\?/))
+        .callsFake(async (url: string) =>
+          json(
+            url.includes('count=')
+              ? { matched: 1, total: 1 }
+              : {
+                  items: [
+                    {
+                      id: 'sample',
+                      name: 'Sample',
+                      tool_name: 'read',
+                      source: 'Store',
+                      action: 'deny',
+                      priority: 0,
+                      is_enabled: true,
+                    },
+                  ],
+                  nextCursor: null,
+                }
+          )
+        );
+      const shell = await fixture<ConsoleShell>(
+        html`<console-shell><policies-view></policies-view></console-shell>`
+      );
+      const page = shell.querySelector('policies-view')!;
+      const root = (): ShadowRoot =>
+        choice
+          ? page.shadowRoot!.querySelector('rule-directory')!.shadowRoot!
+          : page.shadowRoot!;
+      const renew = async (next: string[]): Promise<void> => {
+        permissions = next;
+        invalidateUserProfileCache();
+        await getUserProfile();
+        await shell.updateComplete;
+        await page.updateComplete;
+      };
+      const entry = () =>
+        root().querySelector<HTMLElementTagNameMap['sl-button']>(
+          '#generate-policy'
+        );
+      await consoleSessionReady();
+      await page.updateComplete;
+      await waitUntil(() => entry()?.disabled === false);
+      expect(root().querySelector('policy-proposals')).to.exist;
+      if (!choice)
+        expect(root().querySelectorAll('.rule-menu')).to.have.length(2);
+      entry()!.focus();
+      await sendKeys({ press: 'Enter' });
+      const dialog = root().querySelector('policy-generate-dialog')!;
+      await waitUntil(() => dialog.open && !!dialog.shadowRoot?.activeElement);
+      await renew([...manage].reverse());
+      expect(dialog.open).to.be.true;
+      await renew(read);
+      expect(shell.canReadPolicies).to.be.true;
+      expect(shell.firstElementChild).to.equal(page);
+      expect(dialog.open).to.be.false;
+      expect(root().querySelectorAll('policy-proposals')).to.have.length(0);
+      if (choice) {
+        expect(entry()).to.be.null;
+        await waitUntil(() =>
+          root()
+            .querySelector('tool-directory-list')
+            ?.shadowRoot?.textContent?.includes('Sample')
+        );
+        expect(root().activeElement).to.equal(root().querySelector('h1'));
+        expect(root().textContent).to.include('Propose rule');
+      } else {
+        expect(entry()!.disabled).to.be.true;
+        await waitUntil(
+          () =>
+            root().querySelector('view-header')?.shadowRoot?.activeElement
+              ?.localName === 'h1'
+        );
+        const search = root().querySelector<HTMLElementTagNameMap['sl-input']>(
+          'sl-input[data-testid=rule-search]'
+        )!;
+        search.value = 'Sample';
+        search.dispatchEvent(new CustomEvent('sl-input'));
+        await page.updateComplete;
+        expect(root().querySelectorAll('.access-rule-card')).to.have.length(1);
+        expect(root().querySelector('.rule-menu')).to.be.null;
+        expect(root().textContent).to.include('Propose change');
+      }
+      await renew(['view_tools']);
+      expect(shell.canReadPolicies).to.be.false;
+      expect(
+        page.shadowRoot!.querySelector('rule-directory, .access-rule-card')
+      ).to.be.null;
+      await renew(manage);
+      await waitUntil(() => entry()?.disabled === false);
+      expect(root().querySelector('policy-proposals')).to.exist;
+      expect(root().querySelector('policy-generate-dialog')!.open).to.be.false;
+      if (!choice)
+        expect(root().querySelectorAll('.rule-menu')).to.have.length(1);
+    });
+  }
+
+  it('does not reuse a pending Classic rule list after view access returns', async () => {
+    await import('./policies-view');
+    history.replaceState({}, '', '/console/policies');
+    const read = ['view_policies'];
+    let permissions = read;
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        json({ id: 'member-1', account_id: 'account-1', permissions })
+      );
+    const models = (id: string) =>
+      json({
+        rules: [
+          { id, target: 'model.response', conditions: [{ action: 'deny' }] },
+        ],
+      });
+    let finish!: (response: Response) => void;
+    const list = fetchStub.withArgs('/api/v1/policies/model-io-rules');
+    list
+      .onFirstCall()
+      .callsFake(() => new Promise<Response>((resolve) => (finish = resolve)));
+    list.callsFake(async () => models('Current'));
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell><policies-view></policies-view></console-shell>`
+    );
+    const page = shell.querySelector('policies-view')!;
+    await waitUntil(() => !!finish);
+    for (permissions of [[], read]) {
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await shell.updateComplete;
+      await page.updateComplete;
+    }
+    finish(models('Retired'));
+    await waitUntil(
+      () => !!page.shadowRoot!.querySelector('.access-rule-card')
+    );
+    expect(list.callCount).to.equal(2);
+    expect(
+      page.shadowRoot!.querySelector('.access-rule-name')?.textContent
+    ).to.equal('Current');
+  });
+
   describe('Classic frame renewal', () => {
     const member = { id: 'member', account_id: 'account', person_id: 'person' };
     const grant = ['view_flows', 'view_cost', 'view_projects'];
@@ -1464,7 +3143,7 @@ describe('console frame in the shell', () => {
 
     async function openFrame(
       permissions: unknown,
-      preference: 'missing' | null | false = 'missing'
+      preference: 'missing' | null | boolean = 'missing'
     ): Promise<void> {
       version = 1;
       localStorage.setItem('accessToken', memberToken(version));
@@ -1488,6 +3167,107 @@ describe('console frame in the shell', () => {
       await shell.updateComplete;
       expect(profileRead.callCount).to.equal(reads + 1);
     }
+
+    describe('withdrawn route', () => {
+      const url = gateway + '?range=7d#usage';
+      let render: sinon.SinonSpy;
+
+      async function visit(enabled: boolean): Promise<void> {
+        choice = enabled;
+        revealed = ['spend', 'flows'];
+        version = 1;
+        localStorage.setItem('accessToken', memberToken(version));
+        history.replaceState({}, '', url);
+        profileRead = fetchStub.withArgs('/api/v1/auth/users/me');
+        profileRead.callsFake(async () =>
+          json({ ...member, permissions: grant })
+        );
+        const outlet = await fixture(html`<main></main>`);
+        router.setOutlet(outlet);
+        await router.setRoutes([
+          {
+            path: '/console',
+            component: 'console-shell',
+            action: async () => {
+              await prepareConsoleFrame();
+            },
+            children: [
+              { path: 'cost/gateway', component: 'section' },
+              { path: 'flows', component: 'article' },
+            ],
+          },
+        ]);
+        shell = outlet.querySelector<ConsoleShell>('console-shell')!;
+        render = sinon.spy(router, 'render');
+        expect(currentConsoleSession()?.enabled).to.equal(enabled);
+      }
+
+      afterEach(async () => {
+        render?.restore();
+        router.setOutlet(null);
+        await router.setRoutes([], true);
+        router.unsubscribe();
+        router.location = null;
+        expect(
+          fetchStub
+            .getCalls()
+            .every(({ args }) => (args[1]?.method ?? 'GET') === 'GET')
+        ).to.be.true;
+      });
+
+      for (const enabled of [false, true]) {
+        it(`returns once on a verified grant (new frame ${enabled})`, async () => {
+          await visit(enabled);
+          const first = shell.querySelector('section')!;
+          await renew(reduced);
+          expect(shell.firstElementChild === first).to.be.true;
+          expect(first.assignedSlot).to.be.null;
+          await renew(undefined);
+          expect(first.isConnected).to.be.false;
+          expect(currentConsoleSession()).to.be.null;
+          await renew(reduced);
+          expect(shell.firstElementChild).to.be.null;
+          expect(shell.shadowRoot!.querySelector('permission-denied')).to.exist;
+          expect(render.callCount).to.equal(0);
+
+          await renew(grant);
+          await waitUntil(
+            () => shell.querySelector('section'),
+            'missing route'
+          );
+          const restored = shell.firstElementChild!;
+          expect(restored === first).to.be.false;
+          expect(restored.assignedSlot).to.exist;
+          await renew(grant);
+          expect(shell.firstElementChild === restored).to.be.true;
+          expect(render.calledOnceWithExactly(url, { history: 'replace' })).to
+            .be.true;
+          expect(currentConsoleSession()?.enabled).to.equal(enabled);
+        });
+      }
+
+      it('leaves a navigation waiting for the frame choice in charge', async () => {
+        await visit(true);
+        await renew(null);
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: 'preloop.console.changed' })
+        );
+        let release!: (response: Response) => void;
+        const path = '/api/v1/console/me';
+        const choiceRead = fetchStub.withArgs(path);
+        choiceRead.resetHistory();
+        choiceRead.returns(
+          new Promise<Response>((resolve) => (release = resolve))
+        );
+        const moving = router.render('/console/flows', { history: 'push' });
+        await waitUntil(() => choiceRead.called);
+        await renew(grant);
+        release(consoleApi(path)!);
+        await moving;
+        expect(render.callCount).to.equal(1);
+        expect(shell.firstElementChild?.localName).to.equal('article');
+      });
+    });
 
     function expectCost(allowed: boolean): void {
       const root = shell.shadowRoot!;
@@ -1575,10 +3355,24 @@ describe('console frame in the shell', () => {
       });
     }
 
-    it('keeps historical Classic omission and explicit OSS null until a list is established', async () => {
-      await openFrame(undefined);
-      expectCost(true);
-      await renew(undefined);
+    it('rejects historical omission even on the first Classic read', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      fetchStub
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .callsFake(async () => json(member));
+      shell = await fixture<ConsoleShell>(
+        html`<console-shell><div></div></console-shell>`
+      );
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell.firstElementChild).to.be.null;
+      expect(matchesConsoleReader(await getUserProfile())).to.be.false;
+      expect(currentConsoleSession()).to.be.null;
+    });
+
+    it('keeps explicit OSS null only until a list is established', async () => {
+      await openFrame(null);
       expectCost(true);
       await renew(null);
       expectCost(true);
@@ -1653,20 +3447,24 @@ describe('console frame in the shell', () => {
       expectCost(true);
     });
 
+    function changedLogin(): string {
+      return (
+        'x.' +
+        btoa(
+          JSON.stringify({
+            sub: member.id,
+            account_id: member.account_id,
+            sid: 'next',
+          })
+        ) +
+        '.x'
+      );
+    }
+
     it('cannot keep the old grant on a failed renewal under another login', async () => {
       await openFrame(grant);
       profileRead.callsFake(async () => new Response(null, { status: 503 }));
-      renewMember(
-        'x.' +
-          btoa(
-            JSON.stringify({
-              sub: member.id,
-              account_id: member.account_id,
-              sid: 'next',
-            })
-          ) +
-          '.x'
-      );
+      renewMember(changedLogin());
       await getUserProfile().catch(() => null);
       await shell.updateComplete;
       expectCost(false);
@@ -1696,6 +3494,29 @@ describe('console frame in the shell', () => {
       expect(profileRead.callCount).to.equal(2);
     });
 
+    it('rejects a previous login’s pending choice even for the same member', async () => {
+      localStorage.setItem('accessToken', memberToken(1));
+      let finish!: (response: Response) => void;
+      const choiceRead = fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      profileRead = fetchStub.withArgs(sinon.match(/auth\/users\/me$/));
+      profileRead.callsFake(async () =>
+        json({ ...member, permissions: grant })
+      );
+      shell = await fixture<ConsoleShell>(
+        html`<console-shell><div></div></console-shell>`
+      );
+      await waitUntil(() => choiceRead.called);
+      renewMember(changedLogin());
+      finish(consoleApi('/api/v1/console/me')!);
+      await consoleSessionReady();
+      await shell.updateComplete;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell.firstElementChild).to.be.null;
+      expect(currentConsoleSession()).to.be.null;
+    });
+
     it('keeps the RBAC boundary through a failed profile and replacement cache', async () => {
       fetchStub
         .withArgs(sinon.match(/ci-identities\/capabilities$/))
@@ -1714,7 +3535,8 @@ describe('console frame in the shell', () => {
       expect(ciLink()).to.exist;
       const first = currentConsoleSession()!;
       first.waiting = 3;
-      first.advisories = 2;
+      shell['_pendingApprovalsCount'] = 5;
+      shell['_partialInbox'] = true;
       profileRead.callsFake(async () => new Response(null, { status: 403 }));
       renewMember(memberToken(++version));
       await getUserProfile().catch(() => null);
@@ -1730,10 +3552,69 @@ describe('console frame in the shell', () => {
       const next = currentConsoleSession()!;
       expect(next.permissions).to.eql(reduced);
       expect(next.waiting).to.be.undefined;
-      expect(next.advisories).to.be.undefined;
+      expect(shell['_pendingApprovalsCount']).to.equal(0);
+      expect(shell['_partialInbox']).to.be.false;
       await renew(grant);
       expectCost(true);
       expect(next.cache.disposed).to.be.true;
+    });
+
+    it('retires the New scope on omission and observes recovery once after retries', async () => {
+      await openFrame(null, true);
+      const initial = currentConsoleSession()!;
+      expect(initial.enabled).to.be.true;
+      const child = shell.firstElementChild!;
+      await renew(grant);
+      const granted = currentConsoleSession()!;
+      expect(initial.cache.disposed).to.be.true;
+      expect(shell['_deniedPermissionForPath']('/console/spend')).to.be.null;
+      await renew(grant);
+      expect(currentConsoleSession()?.cache === granted.cache).to.be.true;
+      expect(shell.firstElementChild === child).to.be.true;
+      granted.waiting = 3;
+      shell['_pendingApprovalsCount'] = 5;
+      shell['_partialInbox'] = true;
+      await renew(reduced);
+      const restricted = currentConsoleSession()!;
+      expect(granted.cache.disposed).to.be.true;
+      expect(restricted.waiting).not.to.equal(3);
+      expect(shell['_pendingApprovalsCount']).to.equal(0);
+      expect(shell['_partialInbox']).to.be.false;
+      expect(shell['_deniedPermissionForPath']('/console/spend')).to.equal(
+        'view_cost'
+      );
+      await renew(undefined);
+      expect(restricted.cache.disposed).to.be.true;
+      expect(child.isConnected).to.be.false;
+      expect(shell.canRenderChildren()).to.be.false;
+      expect(shell['_scope']).to.equal('');
+      expect(shell['_actionCache']).to.be.undefined;
+      expect(currentConsoleSession()).to.be.null;
+
+      for (const permissions of [null, reduced]) {
+        const before = profileRead.callCount;
+        profileRead.callsFake(async () => json({ ...member, permissions }));
+        shell['_retryProfile']();
+        await consoleSessionReady();
+        await shell.updateComplete;
+        expect(profileRead.callCount).to.equal(before + 1);
+        expect(shell.canRenderChildren()).to.equal(permissions !== null);
+      }
+      const next = currentConsoleSession()!;
+      expect(next.enabled).to.be.true;
+      expect(next.permissions).to.eql(reduced);
+      const reconcile = sinon.spy(
+        shell as unknown as { _reconcileProfile: () => void },
+        '_reconcileProfile'
+      );
+      try {
+        await renew(grant);
+        expect(reconcile.callCount).to.equal(1);
+        expect(next.cache.disposed).to.be.true;
+        expect(currentConsoleSession()?.permissions).to.eql(grant);
+      } finally {
+        reconcile.restore();
+      }
     });
 
     it('keeps a reduced Classic frame through a transient error and rejects omission on retry', async () => {
@@ -2215,6 +4096,8 @@ describe('console frame in the shell', () => {
         await late;
         await clock.tickAsync(0);
         if (boundary === 'switch') {
+          // The verified profile now precedes the choice and account label.
+          await consoleSessionReady();
           expect(currentConsoleSession()?.cache.scope.account).to.equal(
             'account-2'
           );
@@ -2233,6 +4116,7 @@ describe('console frame in the shell', () => {
     fetchStub.withArgs(sinon.match(/auth\/users\/me$/)).callsFake(async () =>
       json({
         id: 'member-1',
+        person_id: 'person-1',
         account_id: 'account-1',
         permissions: ['view_agents'],
       })
@@ -2263,6 +4147,77 @@ describe('console frame in the shell', () => {
     expect(el.firstElementChild).to.be.null;
     expect(location.search).to.equal('');
   });
+
+  for (const enabled of [false, true]) {
+    it(`keeps the custom role in the live outlet only through a verified renewal (new frame ${enabled})`, async () => {
+      const { RolesView } = await import('./settings/roles-view');
+      choice = enabled;
+      const path = enabled
+        ? '/console/people/roles?editor=custom'
+        : '/console/settings/roles';
+      history.replaceState({}, '', path);
+      localStorage.setItem('accessToken', memberToken(1));
+      let permissions = ['view_users', 'view_tools'];
+      fetchStub
+        .withArgs('/api/v1/features')
+        .callsFake(async () =>
+          json({ plugins: [], features: { rbac: true, user_management: true } })
+        );
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        json({
+          id: 'member',
+          person_id: 'person',
+          account_id: 'account',
+          permissions,
+        })
+      );
+      const catalog = fetchStub
+        .withArgs('/api/v1/roles?include_permissions=true')
+        .callsFake(async () =>
+          json({
+            can_manage: true,
+            roles: [
+              {
+                id: 'one',
+                name: 'Custom',
+                is_system_role: false,
+                permissions: ['view_tools'],
+              },
+            ],
+            permissions: [{ name: 'view_tools', category: 'tools' }],
+          })
+        );
+      const shell = await mount();
+      const session = currentConsoleSession()!;
+      expect(session.enabled).to.equal(enabled);
+      const page = new RolesView();
+      shell.replaceChildren(page);
+      const root = page.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('[data-edit]'));
+      root.querySelector<HTMLElement>('[data-edit]')!.click();
+      await page.updateComplete;
+      const name = root.querySelector<HTMLInputElement>('#name')!;
+      name.value = 'Custom observer';
+      name.focus();
+      name.setSelectionRange(2, 6);
+      renewMember(memberToken(2));
+      await waitUntil(() => catalog.callCount === 2);
+      await shell.updateComplete;
+      await page.updateComplete;
+      expect(currentConsoleSession()?.cache === session.cache).to.be.true;
+      expect(root.activeElement === name).to.be.true;
+      expect([
+        name.value,
+        name.selectionStart,
+        name.selectionEnd,
+      ]).to.deep.equal(['Custom observer', 2, 6]);
+      permissions = [];
+      renewMember(memberToken(3));
+      await waitUntil(() => session.cache.disposed);
+      await page.updateComplete;
+      expect(root.querySelector('form')).to.equal(null);
+    });
+  }
 
   it('keeps the new frame and its cache through a token refresh', async () => {
     choice = true;
@@ -2316,6 +4271,34 @@ describe('console frame in the shell', () => {
           ),
       'first page warmed'
     );
+  });
+
+  it('keeps Find in place as the account name arrives', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    choice = true;
+    const details = Promise.withResolvers<Response>();
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) => String(url).endsWith('/account/details'))
+      )
+      .returns(details.promise);
+    const mounting = mount();
+    await waitUntil(() =>
+      fetchStub.calledWithMatch(sinon.match(/account\/details$/))
+    );
+    const booting = document.querySelector('console-shell');
+    expect(booting?.shadowRoot?.querySelector('console-find-dialog')).not.to
+      .exist;
+    const name = 'Example organization with a long account name';
+    details.resolve(json({ id: 'account-1', organization_name: name }));
+    const el = await mounting;
+    const root = el.shadowRoot!;
+    const find = () => root.querySelector('console-find-dialog');
+    const before = find()!.getBoundingClientRect().left;
+    await waitUntil(() =>
+      root.querySelector('.frame-account')?.textContent?.includes(name)
+    );
+    expect(find()!.getBoundingClientRect().left).to.equal(before);
   });
 
   it('shows the account name in the new top bar with a single membership', async () => {

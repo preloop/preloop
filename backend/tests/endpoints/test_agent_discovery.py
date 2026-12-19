@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.auth.key_scopes import (
@@ -22,12 +22,16 @@ from preloop.api.auth.key_scopes import (
     enforce_api_key_route_scope,
     is_device_scoped_api_key,
 )
+from preloop.api.endpoints import agent_discovery
 from preloop.models import models
 from preloop.models.crud import (
     crud_api_key,
     crud_audit_log,
     crud_discovered_agent_candidate,
+    crud_discovery_device,
+    crud_expected_device,
     crud_user,
+    discovery_rule,
 )
 from preloop.models.crud.discovered_agent_candidate import (
     CONSOLE_LIST_LIMIT,
@@ -492,6 +496,50 @@ def test_report_allowed_for_device_scoped_key(app, client, db_session, test_user
     app.dependency_overrides[get_current_active_user] = _with_key
     assert client.get(SALT).status_code == 200
     assert client.post(REPORTS, json=_report("a" * 64, _candidate())).status_code == 202
+
+
+def test_bound_heartbeat_records_receipt_without_reading_discovery_rules(
+    app: FastAPI, client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A fingerprint alone proves contact without reporting any inventory."""
+    app.dependency_overrides.pop(get_current_active_user)
+    account = test_user.account_id
+    fingerprint = "b" * 64
+    (device,) = crud_expected_device.replace(
+        db_session,
+        account_id=account,
+        devices=[dict(device_ref_hash=fingerprint, platform="linux", attributes={})],
+    )
+    assert device.last_reported_at is None
+    _, token = crud_api_key.create_runtime_key(
+        db_session,
+        name="Discovery reporter",
+        account_id=account,
+        user_id=test_user.id,
+        scopes=["report_discovery"],
+        context_data={"device_report": {}},
+    )
+    with (
+        patch.object(agent_discovery, "get_plugin_manager") as manager,
+        patch.object(discovery_rule, "get", wraps=discovery_rule.get) as read_rule,
+    ):
+        authorizer = manager.return_value.get_service.return_value
+        response = client.post(
+            REPORTS,
+            json={"workstation_fingerprint": fingerprint},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert response.status_code == 202
+        assert response.json() == {"received": 0, "created": 0, "updated": 0}
+        authorizer.authorize_report.assert_called_once()
+        read_rule.assert_not_called()
+    assert device.last_reported_at is not None
+    assert (
+        crud_discovery_device.reported_by(
+            db_session, account_id=account, fingerprint=fingerprint
+        )
+        == test_user.id
+    )
 
 
 def _request(path: str, method: str = "GET") -> Request:

@@ -56,6 +56,14 @@ class AgentControlSendMessageRequest(BaseModel):
 
     #: Alias of ``target_session_id`` used by the remote control contract.
     runtime_session_id: Optional[UUID] = None
+    #: A confirmed claim this prompt depends on. A release invalidates it.
+    takeover_command_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=64
+    )
+    #: Chosen by the client before it sends. A retry with the same id returns
+    #: the first receipt instead of a second prompt; a different message or
+    #: target under the same id is a conflict.
+    client_request_id: Optional[UUID] = None
 
     @model_validator(mode="after")
     def validate_session_target(self) -> "AgentControlSendMessageRequest":
@@ -98,6 +106,11 @@ class AgentControlVoiceTranscriptRequest(BaseModel):
     """Mobile-friendly request for routing a spoken prompt transcript."""
 
     transcript: str = Field(..., min_length=1)
+    takeover_command_id: Optional[str] = Field(
+        default=None, min_length=1, max_length=64
+    )
+    client_request_id: Optional[UUID] = None
+    attachment_ids: list[str] = Field(default_factory=list, max_length=5)
     metadata: dict[str, Any] = Field(default_factory=dict)
     voice: dict[str, Any] = Field(default_factory=dict)
     target_session_id: Optional[UUID] = None
@@ -108,6 +121,8 @@ class AgentControlVoiceTranscriptRequest(BaseModel):
 
 class AgentControlSessionActionRequest(BaseModel):
     """Takeover or release a Claude Code (or other) session."""
+
+    client_request_id: Optional[UUID] = None
 
     target_session_id: Optional[UUID] = None
     start_new_session: bool = False
@@ -122,6 +137,17 @@ class AgentControlSessionActionRequest(BaseModel):
                 "Use either start_new_session or target_session_id, not both"
             )
         return self
+
+
+class AgentControlReceipt(BaseModel):
+    """Payload-free admission and delivery evidence for a single operator."""
+
+    command_id: str
+    target_session_id: UUID | None
+    action: Literal["send_message", "request_takeover", "release"]
+    state: Literal[
+        "pending", "queued", "confirmed", "failed", "cancelled", "expired", "uncertain"
+    ]
 
 
 class AgentControlCommandResponse(BaseModel):
@@ -152,6 +178,9 @@ class AgentControlCommandResponse(BaseModel):
     queue_position: Optional[int] = None
     #: Why the agent is offline, when the prompt waits for a reconnect.
     control_offline_reason: Optional[str] = None
+    #: True when this answers a retry of an already admitted client request.
+    deduplicated: bool = False
+    receipt: AgentControlReceipt | None = None
 
 
 AgentControlDeliveryState = Literal[
@@ -205,6 +234,7 @@ class RuntimeSessionControlResponse(BaseModel):
 
     runtime_session_id: UUID
     delivery_preview: DeliveryPreview
+    herdr: bool = False
     mode: Literal["command", "note"]
     reason_code: Optional[
         Literal[

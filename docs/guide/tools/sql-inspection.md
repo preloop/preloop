@@ -7,10 +7,19 @@ text locally. It never sends a test query to the database.
 
 ## Choose a preset
 
-On **Tools**, open the tool's decision ladder and choose **Add a rule**.
-Under **Inspection presets**, expand **Example calls** to check how the
-rules would decide sample queries. You can also open the server's actions
-in **API Catalog** and choose **Write rules for multiple tools**.
+- **New** · Open **Rules** → **Write a rule**. In **Match**, choose one
+  PostgreSQL tool and expand **SQL inspection presets**. You can also start
+  from **Tools**. Open the server, choose **Actions and details** for the
+  tool, then **Write a rule**. The rule editor keeps the server and tool
+  selected. Presets apply to the whole tool, so start a new rule without
+  an agent or a class of tools.
+- **Classic** · Open **Tools** → **MCP tools**, expand the server and tool,
+  then choose **Add a rule** in the decision ladder. Look under
+  **Inspection presets**. The server menu also offers **Write rules for
+  multiple tools**.
+
+Expand **Example calls** to compare the outcomes without running a query or
+saving rules. Check the approval workflow before adding a preset.
 
 | Preset | Which reads run automatically? |
 | --- | --- |
@@ -23,8 +32,10 @@ strict when you do not control the functions available to the database role.
 For example, both presets allow `SELECT count(*) FROM orders` and hold
 `SELECT nextval('invoice_seq')`. Only strict holds `SELECT custom_report()`.
 
-Choose **Add** on one preset. It adds an approval rule followed by an allow
-rule. Existing higher-priority rules still match first. Check for an earlier
+Choose **Add** on one preset to save its approval rule and allow rule
+immediately, in that order. In New, the draft stays open. Cancelling it
+doesn't undo the preset. The workflow picker applies to the separate draft.
+Existing higher-priority rules still match first. Check for an earlier
 rule covering every call, and configure a tool or account approval workflow.
 When switching presets, replace the previous pair so its allow rule cannot
 decide the call first.

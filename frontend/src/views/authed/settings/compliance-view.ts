@@ -1,3 +1,15 @@
+import { currentConsoleSession } from '../../../console-session';
+import { isNewConsole } from '../../../utils/console-preferences';
+import { readPinOptions, pinControl } from '../../../components/pin-view';
+import {
+  mountReports,
+  reportStyles,
+  ReportsPage,
+  day,
+  selectField,
+} from '../reports-page';
+import { badge, recordRead } from '../record-list';
+import type { ConsoleSession } from '../../../console-session';
 import { consoleHref } from '../../../console-route-aliases';
 import { claimedBadge, claimedName } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -370,7 +382,9 @@ export class ComplianceView extends LitElement {
   private settingsReady = false;
   private dataReady = false;
 
+  private reports?: ComplianceChecks;
   static styles = [
+    reportStyles,
     tableScrollStyles,
     [
       unsafeCSS(consoleStyles),
@@ -663,40 +677,74 @@ export class ComplianceView extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    const params = new URLSearchParams(window.location.search);
-    const tab = params.get('tab');
-    const kind = params.get('kind');
-    this.filters = {
-      q:
-        typeof history.state?.complianceQuery === 'string'
-          ? history.state.complianceQuery
-          : undefined,
-      agent: params.get('agent') || undefined,
-      kind:
-        kind &&
-        [
-          'agent',
-          'plugin',
-          'skill',
-          'mcp_server',
-          'command',
-          'subagent',
-          'hook',
-        ].includes(kind)
-          ? kind
-          : undefined,
-      legacy: params.get('legacy') === '1' || undefined,
+    this.startReport();
+  }
+  private reportPath = '';
+  onAfterEnter(): void {
+    if (this.reportPath !== location.search && this.isConnected) {
+      this.reports?.disconnect();
+      this.reports = undefined;
+      document.removeEventListener('visibilitychange', this.refreshOnReturn);
+      this.startReport();
+      this.requestUpdate();
+    }
+  }
+  private startReport(): void {
+    this.reportPath = location.search;
+    const legacy = () => {
+      const params = new URLSearchParams(window.location.search);
+      const tab = params.get('tab');
+      const kind = params.get('kind');
+      this.filters = {
+        q:
+          typeof history.state?.complianceQuery === 'string'
+            ? history.state.complianceQuery
+            : undefined,
+        agent: params.get('agent') || undefined,
+        kind:
+          kind &&
+          [
+            'agent',
+            'plugin',
+            'skill',
+            'mcp_server',
+            'command',
+            'subagent',
+            'hook',
+          ].includes(kind)
+            ? kind
+            : undefined,
+        legacy: params.get('legacy') === '1' || undefined,
+      };
+      const sort = params.get('sort');
+      if (sort && Object.keys(SORT_LABELS).includes(sort))
+        this.sort = sort as ItemSort;
+      const match = VERDICTS.find((v) => TAB_IDS[v.key] === tab);
+      if (match) this.tab = match.key;
+      document.addEventListener('visibilitychange', this.refreshOnReturn);
+      void this.load();
     };
-    const sort = params.get('sort');
-    if (sort && Object.keys(SORT_LABELS).includes(sort))
-      this.sort = sort as ItemSort;
-    const match = VERDICTS.find((v) => TAB_IDS[v.key] === tab);
-    if (match) this.tab = match.key;
-    document.addEventListener('visibilitychange', this.refreshOnReturn);
-    void this.load();
+    if (
+      ['inventory', 'tab', 'agent', 'kind', 'legacy', 'sort'].some((k) =>
+        new URLSearchParams(location.search).has(k)
+      ) ||
+      location.hash
+    ) {
+      legacy();
+      return;
+    }
+    mountReports(
+      this,
+      (session) => {
+        this.reports = new ComplianceChecks(this, session);
+      },
+      legacy
+    );
   }
 
   disconnectedCallback(): void {
+    this.reports?.disconnect();
+    this.reports = undefined;
     super.disconnectedCallback();
     clearTimeout(this.searchTimer);
     document.removeEventListener('visibilitychange', this.refreshOnReturn);
@@ -1451,6 +1499,7 @@ export class ComplianceView extends LitElement {
         ].map((k) => [k, `${extensionKindLabel(k)}s`]) as [string, string][]),
       ])}
       ${select('agent', 'All agents', agents)}
+      ${pinControl('inventory', { inventory: '1', tab: TAB_IDS[this.tab], kind: this.filters.kind, agent: this.filters.agent, legacy: this.filters.legacy ? '1' : '', sort: this.sort })}
       ${
         this.counts?.legacy_any_version || this.filters.legacy
           ? html`<sl-checkbox
@@ -2270,6 +2319,23 @@ export class ComplianceView extends LitElement {
         <td class="num">${agent.device_count}</td>
         <td colspan="4">${describeAgentPolicy(agent.decision)}</td>
       </tr>`;
+    if (
+      isNewConsole() &&
+      currentConsoleSession()?.enabled &&
+      agent.devices.some((d) => d.source === 'discovery')
+    )
+      return html`<tr data-agent=${agent.agent_kind}>
+        <td>${label}</td>
+        <td class="hide-narrow">${versions || 'Not reported'}</td>
+        <td class="num">${agent.device_count}</td>
+        <td colspan="3">${describeAgentPolicy(agent.decision)}</td>
+        <td>
+          <a
+            href=${'/console/agents?reviewType=' + encodeURIComponent(agent.agent_kind)}
+            >Review agent type</a
+          >
+        </td>
+      </tr>`;
     const draft = this.draftFor(agent);
     const dirty = !!this.drafts[agent.agent_kind];
     const approved = draft.approval_state === 'approved';
@@ -2412,6 +2478,7 @@ export class ComplianceView extends LitElement {
   }
 
   render() {
+    if (this.reports) return this.reports.render();
     return html`
       <view-header
         headerText="Compliance"
@@ -2464,5 +2531,334 @@ export class ComplianceView extends LitElement {
 declare global {
   interface HTMLElementTagNameMap {
     'compliance-view': ComplianceView;
+  }
+}
+
+interface ControlRow {
+  id: string;
+  result: string;
+  eligible: number;
+  reporting: number;
+  observed: string | null;
+  revision: number;
+  reason?: string;
+}
+interface CheckInfo {
+  id: string | null;
+  rules: Record<string, number>;
+  enabled: boolean;
+  facts: {
+    checked_at?: string;
+    population: string;
+    eligible: number;
+    reporting: number;
+    excluded: number;
+  };
+  history: { id: string; at: string }[];
+  more: boolean;
+}
+const CHECKS = '/compliance-checks';
+const controlName = (key: string): string =>
+  key === 'Device reporting'
+    ? key
+    : key.replace(/_/g, ' ') + ' · Extension policy';
+
+class ComplianceChecks extends ReportsPage<ControlRow, CheckInfo> {
+  private control = '';
+  private offset = 0;
+  private check = '';
+  private initialPage?: object;
+  constructor(host: LitElement, session: ConsoleSession) {
+    super(host, session, 'Compliance');
+    const params = new URLSearchParams(location.search);
+    this.control = params.get('control') ?? '';
+    this.check = params.get('check') ?? '';
+    if (this.can('view_agents') && this.can('view_policies'))
+      void this.loadCheck();
+  }
+  private loadCheck(): Promise<void> {
+    return this.read(
+      CHECKS +
+        '?offset=' +
+        this.offset +
+        (this.check ? '&check=' + encodeURIComponent(this.check) : ''),
+      (data) => {
+        if (data.id && this.filters.check !== data.id) {
+          const { state } = readPinOptions('compliance');
+          this.bind(CHECKS, {
+            ...(state && { state: state.replace('_', ' ') }),
+            check: data.id,
+            ...(this.control ? { control: this.control } : {}),
+          });
+          this.initialPage = this.list?.pager;
+        }
+      }
+    );
+  }
+  private run = (): void => {
+    const data = this.data;
+    if (!data) return;
+    const choices = new Set(Object.keys(data.rules));
+    const edit = () =>
+      this.open({
+        title: 'Run check',
+        action: 'Review check',
+        body: () =>
+          html` <p>
+              Check this account against its assigned controls. Missing evidence
+              stays unknown.
+            </p>
+            ${Object.keys(data.rules).map(
+              (key) =>
+                html`<label>
+                  <input
+                    type="checkbox"
+                    .checked=${choices.has(key)}
+                    @change=${(e: Event) => ((e.target as HTMLInputElement).checked ? choices.add(key) : choices.delete(key))}
+                  />
+                  <span
+                    ><strong>${controlName(key)}</strong
+                    ><br />${key === 'Device reporting' ? 'A device report in the last seven days. The expected roster includes silent devices.' : 'A recent device report and a current policy delivery receipt.'}</span
+                  >
+                </label>`
+            )}
+            <p>
+              Reports show observed activity. They do not attest to device
+              state.
+            </p>`,
+        submit: () => {
+          if (!choices.size) throw Error('Choose at least one check.');
+          const rules = Object.fromEntries(
+            [...choices].map((key) => [key, data.rules[key]])
+          );
+          this.open({
+            title: 'Review check',
+            action: 'Run check',
+            body: () =>
+              html` <p>
+                  Check observed coverage in this account. Missing evidence
+                  stays unknown.
+                </p>
+                ${Object.entries(rules).map(([key, v]) => html`<p>${controlName(key)} · Revision ${v}</p>`)}
+                <button @click=${edit}>Edit checks</button>`,
+            submit: async () => {
+              const receipt = await recordRead<{
+                id: string;
+                eligible: number;
+              }>(CHECKS, undefined, { rules });
+              this.check = receipt.id;
+              this.control = '';
+              this.offset = 0;
+              this.invalidate();
+              await this.loadCheck();
+              if (
+                this.data?.id !== receipt.id ||
+                receipt.eligible !== this.data.facts.eligible
+              )
+                throw Error('Could not verify yet. Check again.');
+              history.replaceState(
+                history.state,
+                '',
+                '/console/reports/compliance?check=' + receipt.id
+              );
+              return (
+                'Check ' +
+                receipt.id.slice(0, 8) +
+                ' completed for ' +
+                receipt.eligible +
+                ' eligible devices.'
+              );
+            },
+          });
+        },
+      });
+    edit();
+  };
+  private download = (data: CheckInfo): void =>
+    this.open({
+      title: 'Export results',
+      action: 'Export results',
+      body: () =>
+        html` <p>
+          Save the ${day(data.facts.checked_at)} check for this account,
+          including all controls, revisions and device coverage gaps, as JSON.
+        </p>`,
+      submit: async () => {
+        const snapshot = await recordRead<{ id: string; eligible: number }>(
+          CHECKS + '/' + data.id + '/export'
+        );
+        if (
+          snapshot.id !== data.id ||
+          snapshot.eligible !== data.facts.eligible
+        )
+          throw Error('Could not verify yet. Check again.');
+        downloadBlob(
+          new Blob([JSON.stringify(snapshot, null, 2)], {
+            type: 'application/json',
+          }),
+          'compliance-' + data.id + '.json'
+        );
+        return (
+          'Downloaded results for ' + snapshot.eligible + ' eligible devices.'
+        );
+      },
+    });
+  render(): unknown {
+    const data = this.data,
+      info = data?.facts;
+    const allowed = this.can('view_agents') && this.can('view_policies');
+    const main = '/console/reports/compliance';
+    const base = data?.id
+      ? { check: data.id, ...(this.control ? { control: this.control } : {}) }
+      : {};
+    // A check usually contains only a few controls. Keep the same slots
+    // through the metadata and row reads instead of inserting a full page.
+    const pending =
+      !data ||
+      Boolean(
+        data.id &&
+        !this.list?.pager?.ready &&
+        !this.list?.pager?.pageFailed &&
+        this.initialPage === this.list?.pager
+      );
+    const content = !allowed
+      ? html`<p>
+          An admin can grant access to agents and policies.
+          <a href="/console">Go back</a>
+        </p>`
+      : pending || !data
+        ? this.skeleton()
+        : !data.id
+          ? html`<p class="record-panel">
+              Run a check to see which devices report their controls.
+            </p>`
+          : this.control
+            ? html`<a href=${main + '?check=' + data.id}>All controls</a>
+                ${this.table(
+                  controlName(this.control),
+                  ['Device', 'Result', 'Gap'],
+                  (r) => ({
+                    id: r.id,
+                    name: r.id.slice(0, 12),
+                    href: '/console/devices/' + encodeURIComponent(r.id),
+                    facts: [badge('Unknown'), r.reason],
+                    actions: html`<p>${day(r.observed)}</p>`,
+                  }),
+                  'No coverage gaps were recorded.',
+                  nothing,
+                  base
+                )}`
+            : this.table(
+                'Controls',
+                ['Control', 'Result', 'Coverage'],
+                (r) => ({
+                  id: r.id,
+                  name: controlName(r.id),
+                  href:
+                    main +
+                    '?check=' +
+                    data.id +
+                    '&control=' +
+                    encodeURIComponent(r.id),
+                  facts: [
+                    badge(
+                      r.result,
+                      r.result === 'Passed'
+                        ? 'success'
+                        : r.result === 'Needs review'
+                          ? 'warning'
+                          : 'neutral'
+                    ),
+                    r.reporting + ' of ' + r.eligible,
+                  ],
+                  actions: html`<p>
+                      Last observation · ${day(r.observed)} · Revision
+                      ${r.revision}
+                    </p>
+                    <a href="/console/agents/extensions"
+                      >Extension decisions</a
+                    >`,
+                }),
+                'Run a check to see which devices report their controls.',
+                html`${pinControl('compliance', { state: String(this.filters.state || '').replace(' ', '_'), control: this.control.replace(' ', '_'), check: this.check })}${selectField(
+                  'Result',
+                  String(this.filters.state ?? ''),
+                  {
+                    '': 'Any result',
+                    Passed: 'Passed',
+                    'Needs review': 'Needs review',
+                    Unknown: 'Unknown',
+                  },
+                  (v) => this.filter('state', v)
+                )}`,
+                base
+              );
+    return this.shell(
+      info?.checked_at
+        ? 'Last checked ' +
+            day(info.checked_at) +
+            ' · ' +
+            info.reporting +
+            ' of ' +
+            info.eligible +
+            ' devices reported in the last seven days.'
+        : 'Check observed devices and agents against required controls.',
+      allowed ? this.primary('Run check', this.run, !data) : nothing,
+      content,
+      allowed && pending
+        ? nothing
+        : html`<h2>In this account</h2>
+            ${data && !data.enabled ? html`<p>Inventory collection is off. Turn it on in <a href=${main + '?inventory=1'}>collection settings</a> to gather evidence.</p>` : nothing}
+            ${
+              info?.checked_at
+                ? html`<p>
+                      ${info.population} · ${info.excluded} outside the roster
+                    </p>
+                    <p>
+                      Evidence as of
+                      ${new Date(info.checked_at).toLocaleString()}
+                    </p>`
+                : nothing
+            }
+            <p>Missing evidence stays unknown.</p>
+            ${this.can('view_agents') ? html`<a href="/console/agents/extensions">Agents and extensions</a><a href=${main + '?inventory=1'}>Inventory and policy settings</a>` : nothing}
+            ${this.can('view_device_fleet') ? html`<a href="/console/devices">Devices</a>` : nothing}
+            ${
+              data?.id
+                ? html`<details>
+                    <summary>More</summary>
+                    <button @click=${() => this.download(data)}>
+                      Export results
+                    </button>
+                    <h2>History</h2>
+                    ${data.history.map((row) => html`<a href=${main + '?check=' + row.id}>${new Date(row.at).toLocaleString()} · ${row.id.slice(0, 8)}</a>`)}
+                    ${
+                      this.offset
+                        ? html`<button
+                            @click=${() => {
+                              this.offset -= 50;
+                              void this.loadCheck();
+                            }}
+                          >
+                            Newer checks
+                          </button>`
+                        : nothing
+                    }
+                    ${
+                      data.more
+                        ? html`<button
+                            @click=${() => {
+                              this.offset += 50;
+                              void this.loadCheck();
+                            }}
+                          >
+                            Older checks
+                          </button>`
+                        : nothing
+                    }
+                  </details>`
+                : nothing
+            }`
+    );
   }
 }

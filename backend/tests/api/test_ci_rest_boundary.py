@@ -194,6 +194,27 @@ def test_restricted_ci_cannot_request_native_review_recovery(
     assert response.status_code == 403
 
 
+def test_restricted_ci_cannot_check_credential_first_use(
+    client: Any,
+    ci_http: None,
+    db_session: Session,
+    ci_resources: tuple[Any, ...],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A machine must be denied before looking up an issuance."""
+    _, _, token = provision(db_session, ci_resources)
+
+    def unexpected(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A restricted caller reached the credential handler")
+
+    monkeypatch.setattr(crud.crud_managed_agent, "get_for_account", unexpected)
+    response = client.get(
+        f"/api/v1/agents/{uuid4()}/credentials/{uuid4()}/first-use",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403
+
+
 def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
     import json
     from pathlib import Path
@@ -208,7 +229,12 @@ def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
     assert actual == declared
     # protects=extension enforcement remains outside restricted CI; fails_when=
     # a policy write/preview gains CI access; no_claim=route classification only.
-    for method, suffix in [("GET", ""), ("PUT", ""), ("GET", "/managed-settings")]:
+    for method, suffix in [
+        ("GET", ""),
+        ("PUT", ""),
+        ("GET", "/managed-settings"),
+        ("GET", "/receipts"),
+    ]:
         assert (
             actual[f"{method} /api/v1/agents/extension-policy/{{agent_kind}}{suffix}"]
             == "deny"
@@ -225,6 +251,7 @@ def test_route_inventory_includes_lazy_hidden_and_new_routes(app: Any) -> None:
     # New inventory routes remain outside the restricted CI capability set.
     assert actual["GET /api/v1/agents/discovery-extensions"] == "deny"
     assert actual["GET /api/v1/agents/discovery-extensions/count"] == "deny"
+    assert actual["GET /api/v1/agents/discovery-extensions/directory"] == "deny"
     assert actual["GET /api/v1/agents/extension-approvals"] == "deny"
     assert actual["GET /api/v1/agents/extension-approvals/export"] == "deny"
     assert actual["POST /api/v1/agents/extension-approvals/bulk"] == "deny"
@@ -321,6 +348,23 @@ def test_real_routes_deny_valid_requests_without_side_effects(
             },
         ),
         ("POST", "/api/v1/invitations", {"email": "forbidden@example.com"}),
+        (
+            "POST",
+            "/api/v1/invitations/reviewed/create",
+            {"email": "forbidden@example.com", "no_tools": True},
+        ),
+        (
+            "POST",
+            "/api/v1/cost/reprice/reviewed",
+            {
+                "start_date": "2026-01-01T00:00:00Z",
+                "end_date": "2026-01-02T00:00:00Z",
+                "only_unpriced": True,
+                "reviewed": True,
+                "dry_run": False,
+                "preview_token": "unverified",
+            },
+        ),
         ("POST", "/api/v1/teams", {"name": "Forbidden team"}),
         ("POST", "/api/v1/auth/api-keys", {"name": "Forbidden issuance", "scopes": []}),
         ("DELETE", f"/api/v1/auth/api-keys/{key.id}", None),

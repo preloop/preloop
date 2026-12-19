@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
 
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_session_id
+from preloop.models.crud import spend_visibility
 from preloop.models.crud.report_visibility import ordinary_usage
 from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
@@ -54,8 +54,10 @@ User = models.User
 logger = logging.getLogger(__name__)
 
 
-def _usage_session_ids(*conditions: ColumnElement[bool]) -> Select[Any]:
-    """Select distinct session candidates before resolving their owners."""
+def _usage_session_ids(
+    *conditions: ColumnElement[bool],
+) -> Select[tuple[uuid.UUID | None]]:
+    """Select distinct linked sessions before checking history and ownership."""
     session = ApiUsage.runtime_session_id
     return select(session).where(session.is_not(None), *conditions).distinct()
 
@@ -68,14 +70,39 @@ class ModelSessionScope:
     owner_user_id: uuid.UUID | None = None
 
     def condition(
-        self, account_id: str, *, session_ids: Select[Any] | set[Any] | None = None
+        self,
+        account_id: str,
+        *,
+        session_ids: Select[tuple[uuid.UUID | None]] | set[uuid.UUID] | None = None,
     ) -> ColumnElement[bool]:
-        """Check each session or legacy execution link before ranking receipts.
-
-        A bounded read can supply candidate IDs to narrow the ownership lookup.
-        Each candidate still needs a positive match under the current owner.
-        """
+        """Check each session or legacy execution link before ranking receipts."""
         session = ApiUsage.runtime_session_id
+        return and_(
+            or_(
+                session.is_(None),
+                self._session_condition(account_id, session, session_ids),
+            ),
+            self._execution_condition(account_id),
+        )
+
+    def _session_condition(
+        self,
+        account_id: str,
+        session: SQLColumnExpression[uuid.UUID | None],
+        session_ids: Select[tuple[uuid.UUID | None]] | set[uuid.UUID] | None,
+    ) -> ColumnElement[bool]:
+        """Check a populated session link against its current source-first owner."""
+        if not self.allowed:
+            return false()
+        if self.owner_user_id is None:
+            return true()
+        owned = _owned_sessions(account_id, self.owner_user_id)
+        if session_ids is not None:
+            owned = owned.where(RuntimeSession.id.in_(session_ids))
+        return session.in_(owned)
+
+    def _execution_condition(self, account_id: str) -> ColumnElement[bool]:
+        """Check execution ownership independently of a receipt's session link."""
         execution = ApiUsage.flow_execution_id
         principal = ApiUsage.runtime_principal_id
         no_run_principal = or_(
@@ -83,12 +110,9 @@ class ModelSessionScope:
             principal.is_(None),
         )
         if not self.allowed:
-            return and_(session.is_(None), execution.is_(None), no_run_principal)
+            return and_(execution.is_(None), no_run_principal)
         if self.owner_user_id is None:
             return true()
-        owned = _owned_sessions(account_id, self.owner_user_id)
-        if session_ids is not None:
-            owned = owned.where(RuntimeSession.id.in_(session_ids))
         # Older receipts can identify a run through the principal alone.
         runs = (
             select(FlowExecution.id)
@@ -99,7 +123,6 @@ class ModelSessionScope:
             )
         )
         return and_(
-            or_(session.is_(None), session.in_(owned)),
             or_(execution.is_(None), execution.in_(runs)),
             or_(
                 no_run_principal,
@@ -108,6 +131,37 @@ class ModelSessionScope:
                 ),
             ),
         )
+
+
+def _cost_visibility(
+    account_id: str,
+    conditions: Sequence[ColumnElement[bool]],
+    session_scope: ModelSessionScope | None,
+    *,
+    session_ids: set[uuid.UUID] | None = None,
+) -> ColumnElement[bool]:
+    """Share the selected sessions between history and ownership in one query.
+
+    Counts, ranking and attribution need the whole filtered window. For model
+    slices the key scan has already narrowed that set to a page. Recheck all
+    links even on that page, since the associations may have changed.
+    """
+    if session_ids is None:
+        selected = _usage_session_ids(*conditions).cte()
+    else:
+        selected = (
+            select(RuntimeSession.id)
+            .where(
+                RuntimeSession.account_id == account_id,
+                RuntimeSession.id.in_(session_ids),
+            )
+            .cte()
+        )
+    candidates = select(selected.c[0])
+    ordinary = ordinary_usage(account_id, candidates=candidates)
+    if session_scope is None:
+        return ordinary
+    return and_(ordinary, session_scope.condition(account_id, session_ids=candidates))
 
 
 def _refresh_committed_row(db: Session, db_obj: Any) -> None:
@@ -522,6 +576,15 @@ def _api_key_owner_id(db: Session, api_key_id: Any) -> Optional[uuid.UUID]:
     return db.query(ApiKey.user_id).filter(ApiKey.id == key_id).scalar()
 
 
+def unpriced_execution_condition() -> Any:
+    """Match unpriced calls with billable tokens in list and detail totals."""
+    return and_(
+        ApiUsage.estimated_cost.is_(None),
+        func.coalesce(ApiUsage.cost_source, "") != "subscription",
+        ApiUsage.total_tokens > 0,
+    )
+
+
 class CRUDApiUsage(CRUDBase[ApiUsage]):
     """CRUD operations for API usage tracking."""
 
@@ -910,6 +973,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         end: datetime,
         only_unpriced: bool = True,
         batch_size: int = 500,
+        lock: bool = False,
     ):
         """Yield gateway usage rows in a window, keyset-paginated by id.
 
@@ -924,6 +988,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 cost (legacy $0 writes), plus explicit false pricing
                 availability metadata, so those anomalies heal too.
             batch_size: Rows fetched per query.
+            lock: Hold candidate rows until reviewed corrections commit.
 
         Yields:
             ApiUsage rows ordered by id.
@@ -936,6 +1001,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.timestamp >= start,
                 ApiUsage.timestamp < end,
             )
+            if lock:
+                query = query.populate_existing().with_for_update()
             if only_unpriced:
                 query = query.filter(
                     or_(
@@ -2572,26 +2639,28 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         scalar session resolution prevents even legacy duplicate associations
         from multiplying requests. No flow association creates an extra row.
         """
-        # Resolve attribution once per stored identity/session combination.
-        # Keep names in the grouping so the final max name is unchanged.
+        window = and_(
+            ApiUsage.account_id == account_id,
+            ApiUsage.user_id == user_id if user_id is not None else true(),
+            ApiUsage.action_type == literal_column("'model_gateway'"),
+            exclude_customer_overhead_condition(),
+            ApiUsage.timestamp >= start_date,
+            ApiUsage.timestamp < end_date,
+        )
+        receipts, visible = spend_visibility.report_usage(account_id, window)
+        # Keep hidden requests in the population, grouped separately.
         stored_identity = (
-            ordinary_usage(account_id).label("identifiable"),
-            ApiUsage.account_id,
             ApiUsage.runtime_session_id,
+            ApiUsage.account_id,
             ApiUsage.runtime_principal_type,
             ApiUsage.runtime_principal_id,
             ApiUsage.runtime_principal_name,
+            visible.label("identifiable"),
         )
         usage = (
             db.query(*stored_identity, func.count().label("request_count"))
-            .filter(
-                ApiUsage.account_id == account_id,
-                ApiUsage.user_id == user_id if user_id is not None else true(),
-                ApiUsage.action_type == literal_column("'model_gateway'"),
-                exclude_customer_overhead_condition(),
-                ApiUsage.timestamp >= start_date,
-                ApiUsage.timestamp < end_date,
-            )
+            .select_from(receipts)
+            .filter(window)
             .group_by(*stored_identity)
             .subquery()
         )
@@ -2760,14 +2829,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # Group hidden links separately, even when they share a flow or
         # principal with visible work. Their charges still belong in Other.
         window = self._cost_filters(account_id=account_id, **filters)
-        identifiable = ordinary_usage(account_id)
-        if session_scope is not None:
-            identifiable = and_(
-                identifiable,
-                session_scope.condition(
-                    account_id, session_ids=_usage_session_ids(*window)
-                ),
-            )
+        identifiable = _cost_visibility(account_id, window, session_scope)
         identity = [
             ApiUsage.flow_id,
             identifiable.label("identifiable"),
@@ -2897,42 +2959,45 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         returns the busiest flows and is appropriate for top-flow lists.
         """
 
-        base_query = (
-            db.query(
-                ApiUsage.flow_id,
-                Flow.name.label("flow_name"),
-                func.count(ApiUsage.id).label("request_count"),
-                func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label(
-                    "prompt_tokens"
-                ),
-                func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
-                    "completion_tokens"
-                ),
-                func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-                func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
-                    "estimated_cost"
-                ),
-                *cache_split_columns(),
-            )
-            .outerjoin(Flow, ApiUsage.flow_id == Flow.id)
-            .filter(
-                gateway_action_condition(),
-                ordinary_usage(account_id),
-                ApiUsage.account_id == account_id,
-                exclude_customer_overhead_condition(),
-            )
-        )
-        if start_date:
-            base_query = base_query.filter(ApiUsage.timestamp >= start_date)
-        if end_date:
-            base_query = base_query.filter(ApiUsage.timestamp < end_date)
-        if runtime_principal_id:
-            base_query = base_query.filter(
-                ApiUsage.runtime_principal_id == runtime_principal_id
-            )
+        from .spend_visibility import ordinary_usage as identifiable_usage
 
+        # Restrict candidate sessions to the same customer window. Their
+        # ancestors and conflicting evidence still use unrestricted history.
+        window = [
+            gateway_action_condition(),
+            ApiUsage.account_id == account_id,
+            exclude_customer_overhead_condition(),
+        ]
+        if start_date:
+            window.append(ApiUsage.timestamp >= start_date)
+        if end_date:
+            window.append(ApiUsage.timestamp < end_date)
+        if runtime_principal_id:
+            window.append(ApiUsage.runtime_principal_id == runtime_principal_id)
+
+        base_query = db.query(
+            ApiUsage.flow_id,
+            Flow.name.label("flow_name"),
+            func.count(ApiUsage.id).label("request_count"),
+            func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("prompt_tokens"),
+            func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
+                "completion_tokens"
+            ),
+            func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
+            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label(
+                "estimated_cost"
+            ),
+            *cache_split_columns(),
+        )
+        if limit is None:
+            receipts, visible = spend_visibility.report_usage(account_id, and_(*window))
+            base_query = base_query.select_from(receipts)
+        else:
+            visible = identifiable_usage(account_id, and_(*window), lookup_key=True)
         rows = (
-            base_query.group_by(ApiUsage.flow_id, Flow.name)
+            base_query.outerjoin(Flow, ApiUsage.flow_id == Flow.id)
+            .filter(*window, visible)
+            .group_by(ApiUsage.flow_id, Flow.name)
             .order_by(func.count(ApiUsage.id).desc())
             .limit(limit)
             .all()
@@ -2950,6 +3015,52 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             }
             for row in rows
         ]
+
+    def model_review_cost(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        model_id: str,
+        start: datetime,
+        end: datetime,
+        visible_flow_ids: Sequence[uuid.UUID] | None = None,
+    ) -> tuple[int, float | None]:
+        """Average this model's recorded cost per bound review run in the window.
+
+        Count distinct runs, not requests. A missing rate makes the estimate
+        unknown even if other requests in the same review were priced.
+        """
+        row = (
+            db.query(
+                func.count(func.distinct(ApiUsage.flow_execution_id)),
+                func.sum(ApiUsage.estimated_cost),
+                func.count(ApiUsage.id).filter(
+                    ApiUsage.estimated_cost.is_(None), ApiUsage.total_tokens > 0
+                ),
+            )
+            .join(FlowExecution, FlowExecution.id == ApiUsage.flow_execution_id)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                ApiUsage.account_id == account_id,
+                Flow.account_id == account_id,
+                ApiUsage.ai_model_id == model_id,
+                ApiUsage.action_type == "model_gateway",
+                ApiUsage.timestamp >= start,
+                ApiUsage.timestamp < end,
+                func.jsonb_typeof(FlowExecution.ci_review_binding) == "object",
+                ordinary_usage(account_id),
+                Flow.id.in_(visible_flow_ids)
+                if visible_flow_ids is not None
+                else true(),
+                exclude_customer_overhead_condition(),
+            )
+            .one()
+        )
+        count = int(row[0])
+        return count, float(row[1]) / count if count and row[1] is not None and not row[
+            2
+        ] else None
 
     def get_gateway_usage_by_execution(
         self,
@@ -3019,8 +3130,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         api_key_id: Optional[str] = None,
         runtime_principal_id: Optional[str] = None,
         session_scope: ModelSessionScope | None = None,
-        session_ids: set[Any] | None = None,
-        walking: bool = False,
+        session_ids: set[uuid.UUID] | None = None,
     ) -> list[Any]:
         """Row filter shared by the session aggregate and its key scan."""
         conditions = [
@@ -3040,16 +3150,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             conditions.append(ApiUsage.api_key_id == api_key_id)
         if runtime_principal_id:
             conditions.append(ApiUsage.runtime_principal_id == runtime_principal_id)
-        if session_scope is not None:
-            # Keep the ordered probe free to stop early. Grouped reads already
-            # need the window, and slice hydration has the page IDs in hand.
-            candidates: Select[Any] | set[Any] | None = session_ids
-            if candidates is None and not walking:
-                candidates = _usage_session_ids(*conditions)
-            conditions.append(
-                session_scope.condition(account_id, session_ids=candidates)
+        conditions.append(
+            _cost_visibility(
+                account_id, conditions, session_scope, session_ids=session_ids
             )
-        conditions.append(ordinary_usage(account_id))
+        )
         return conditions
 
     #: Rows fetched per round trip while walking usage newest first.
@@ -3092,7 +3197,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.flow_execution_id,
                 ApiUsage.timestamp,
             )
-            .filter(*self._session_usage_conditions(walking=True, **filters))
+            .filter(*self._session_usage_conditions(**filters))
             .order_by(ApiUsage.timestamp.desc())
             .limit(self._SESSION_KEY_SCAN_MAX_ROWS)
             .yield_per(self._SESSION_KEY_SCAN_BATCH)
@@ -3239,7 +3344,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             A subquery of one row per identity group with summed tokens, cost,
             request count, and the latest timestamp.
         """
-        session_ids = {key[0] for key in session_keys or () if key[0] is not None}
+        session_ids = (
+            {key[0] for key in session_keys if key[0] is not None}
+            if session_keys is not None
+            else None
+        )
         aggregated = db.query(
             ApiUsage.runtime_session_id.label("runtime_session_id"),
             ApiUsage.ai_model_id.label("ai_model_id"),
@@ -3268,10 +3377,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 api_key_id=api_key_id,
                 runtime_principal_id=runtime_principal_id,
                 session_scope=session_scope,
-                session_ids=session_ids if session_keys is not None else None,
+                session_ids=session_ids,
             )
         )
-        if session_keys is not None:
+        if session_keys is not None and session_ids is not None:
             execution_ids = {key[1] for key in session_keys if key[1] is not None}
             # The two IN lists let the planner use the per-column indexes;
             # the pair test then drops rows of a listed session that belong
@@ -4092,13 +4201,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             was priceable), ``cost_is_partial`` when priced and unpriced rows
             are mixed, and the unpriced request/token volume.
         """
-        unpriced_condition = and_(
-            ApiUsage.estimated_cost.is_(None),
-            func.coalesce(ApiUsage.cost_source, "") != "subscription",
-            # A zero-token request (failed or cancelled upstream) has nothing
-            # to price; it must not make the execution's cost look partial.
-            ApiUsage.total_tokens > 0,
-        )
+        unpriced_condition = unpriced_execution_condition()
         # Subscription (OAuth) rows record $0 spend and keep the catalog
         # price of the same tokens in meta_data.api_equivalent_cost. That
         # estimate is what a USD ceiling can compare for such runs.
@@ -5181,6 +5284,16 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             Dicts with ``runtime_session_id``, ``runtime_principal_name``,
             and ``cache_write_tokens``, highest write first.
         """
+        window = and_(
+            ApiUsage.action_type == "model_gateway",
+            ApiUsage.account_id == account_id,
+            ApiUsage.runtime_session_id.isnot(None),
+            ApiUsage.cache_creation_tokens > 0,
+            exclude_customer_overhead_condition(),
+            ApiUsage.timestamp >= start,
+            ApiUsage.timestamp < end,
+        )
+        sessions = spend_visibility.report_sessions(account_id, window).subquery()
         rows = (
             db.query(
                 ApiUsage.runtime_session_id,
@@ -5191,16 +5304,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                     "cache_write_tokens"
                 ),
             )
-            .filter(
-                ApiUsage.action_type == "model_gateway",
-                ApiUsage.account_id == account_id,
-                ApiUsage.runtime_session_id.isnot(None),
-                ordinary_usage(account_id),
-                ApiUsage.cache_creation_tokens > 0,
-                exclude_customer_overhead_condition(),
-                ApiUsage.timestamp >= start,
-                ApiUsage.timestamp < end,
-            )
+            .join(sessions, sessions.c.origin == ApiUsage.runtime_session_id)
+            .filter(window)
             .group_by(ApiUsage.runtime_session_id)
             .order_by(func.sum(ApiUsage.cache_creation_tokens).desc())
             .limit(limit)
@@ -5987,19 +6092,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.conversation_id.is_not(None),
             tuple_(source, ApiUsage.conversation_id).in_(select(candidates)),
         )
-        hidden = select(
-            source.label("source"), ApiUsage.conversation_id.label("conversation")
-        ).where(
-            matches,
-            # A dangling typed execution can yield SQL NULL. Only a positive
-            # match on every populated link permits a conversation key.
-            and_(
-                ordinary_usage(account_id),
-                session_scope.condition(
-                    account_id, session_ids=_usage_session_ids(matches)
-                ),
-            ).is_not(true()),
-        )
         session = RuntimeSession
         sources = (
             select(session.id, session.session_source_type, session.session_source_id)
@@ -6011,17 +6103,38 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
             .cte()
         )
-        visible = ordinary_session_id(sources.c.id, account_id)
-        if not session_scope.allowed:
-            visible = false()
-        elif session_scope.owner_user_id is not None:
-            owned = _owned_sessions(account_id, session_scope.owner_user_id).where(
-                session.id.in_(select(sources.c.id))
-            )
-            visible = and_(visible, sources.c.id.in_(owned))
+        # A source match need not have a receipt FK. Resolve the union once,
+        # including all ancestors, and use it for both kinds of link.
+        selected = _usage_session_ids(matches).union(select(sources.c.id)).cte()
+        session_ids = select(selected.c.runtime_session_id)
+        ordinary = spend_visibility.ordinary_sessions(
+            account_id, session_ids, scope_history=True
+        )
+        visible = session_ids.where(
+            selected.c.runtime_session_id.in_(ordinary),
+            session_scope._session_condition(
+                account_id, selected.c.runtime_session_id, session_ids
+            ),
+        ).cte()
+        visible_ids = select(visible.c.runtime_session_id)
+        # Keep the direct half of ordinary_usage and legacy execution checks
+        # on each receipt. A dangling reference can yield SQL NULL.
+        hidden = select(
+            source.label("source"), ApiUsage.conversation_id.label("conversation")
+        ).where(
+            matches,
+            and_(
+                spend_visibility._direct(account_id, ApiUsage),
+                session_scope._execution_condition(account_id),
+                or_(
+                    ApiUsage.runtime_session_id.is_(None),
+                    ApiUsage.runtime_session_id.in_(visible_ids),
+                ),
+            ).is_not(true()),
+        )
         keys = hidden.union(
             select(sources.c.session_source_type, sources.c.session_source_id).where(
-                ~visible
+                sources.c.id.not_in(visible_ids)
             )
         ).cte()
         return select(keys.c.source, keys.c.conversation)
@@ -6092,7 +6205,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             window = and_(window, import_source == source)
         parent: SQLColumnExpression[str | None] = ApiUsage.parent_conversation_id
         if session_scope is None:
-            visible = ordinary_usage(account_id)
+            visible = _cost_visibility(account_id, [window], None)
         else:
             hidden = self._hidden_imported_conversations(
                 account_id, session_scope, window

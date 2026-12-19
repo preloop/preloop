@@ -1,3 +1,4 @@
+import { SettingsSections, settingsStyles } from './settings-sections';
 import { consoleHref } from '../../../console-route-aliases';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../../api-path';
@@ -48,6 +49,7 @@ import type { BillingSummary } from '../../../types/billing-summary';
 
 @customElement('account-view')
 export class AccountView extends LitElement {
+  private readonly sections = new SettingsSections(this);
   private readonly accessibilityStatus = new ConsoleStatus(this);
   @state() private accountTab =
     new URLSearchParams(window.location.search).get('tab') === 'sso'
@@ -611,6 +613,7 @@ export class AccountView extends LitElement {
   static styles = [
     unsafeCSS(pricingStyles),
     unsafeCSS(consoleStyles),
+    settingsStyles,
     css`
       sl-tab-group[page-tabs]::part(nav) {
         display: none;
@@ -845,6 +848,85 @@ export class AccountView extends LitElement {
 
   render() {
     const canManageAccount = this.canManageAccount;
+    if (this.signedIn && isNewConsole()) {
+      if (this.accountTab === 'sso')
+        return html` <view-header
+            headerText="Single sign-on"
+            description="Test sign-in before making a provider mandatory."
+          ></view-header>
+          ${this.permissionsLoading ? html`<sl-skeleton></sl-skeleton>` : canManageAccount ? html`<sso-settings></sso-settings>` : html`<p>You need account management access to change sign-in.</p>`}`;
+      return html` <view-header
+          headerText="Account"
+          description="These settings apply to everyone in this account."
+        >
+          ${
+            canManageAccount
+              ? html`<sl-button
+                  size="small"
+                  variant="primary"
+                  class="settings-button"
+                  slot="main-column"
+                  data-testid="save-account-name"
+                  @click=${this._handleSaveOrganization}
+                  ?disabled=${this._loading || !!this._error || !this.organizationName.trim()}
+                  ?loading=${this.isSavingOrg}
+                  >Save account</sl-button
+                >`
+              : ''
+          }
+        </view-header>
+        <div class="column-layout dashboard">
+          <div class="main-column">
+            ${
+              this.permissionsLoading
+                ? html`<div
+                    aria-busy="true"
+                    class="settings-panel settings-body"
+                  >
+                    <sl-skeleton></sl-skeleton>
+                  </div>`
+                : canManageAccount
+                  ? html`
+                      <section class="settings-panel settings-body">
+                        ${
+                          this._error
+                            ? html`<p role="alert">
+                                ${this._error}
+                                <sl-button @click=${this._fetchData}
+                                  >Retry</sl-button
+                                >
+                              </p>`
+                            : html` <sl-input
+                                label="Account name"
+                                .value=${this.organizationName}
+                                ?disabled=${this._loading || this.isSavingOrg}
+                                @sl-input=${(event: Event) => (this.organizationName = (event.target as HTMLInputElement).value)}
+                              ></sl-input>`
+                        }
+                        <div role="status">
+                          ${this.orgSuccessMessage || this.orgErrorMessage}
+                        </div>
+                      </section>
+                      ${this._renderSessionArtifactUsage()}
+                    `
+                  : ''
+            }
+            ${this.features?.features.billing ? this._renderBillingSummary() : ''}
+            ${
+              canManageAccount
+                ? html`
+                    <member-visibility-settings></member-visibility-settings>
+                    <weekly-report-settings></weekly-report-settings>
+                    <delivery-report-policy-settings></delivery-report-policy-settings>
+                    <outcome-definition-settings></outcome-definition-settings>
+                    <runner-policy-settings></runner-policy-settings>
+                  `
+                : ''
+            }
+          </div>
+          <aside class="side-column">${this.sections.security()}</aside>
+        </div>`;
+    }
     if (!this.signedIn || this._loading) {
       return html`
         <view-header headerText="Account" width="narrow"></view-header>
@@ -864,6 +946,7 @@ export class AccountView extends LitElement {
 
     return html`
       <view-header headerText="Account" width="narrow"></view-header>
+      ${isNewConsole() && this.features?.features.preloop_agent === true ? html`<sl-button variant="text" href="/console/agents/preloop_agent?tab=access">Preloop agent settings</sl-button>` : ''}
       <sl-tab-group
         ?page-tabs=${isNewConsole()}
         @sl-tab-show=${(event: CustomEvent<{ name: string }>) => {

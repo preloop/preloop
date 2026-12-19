@@ -1,3 +1,9 @@
+import { keyed } from 'lit/directives/keyed.js';
+import './tracker-work';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../console-session';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { LitElement, html, css, unsafeCSS } from 'lit';
@@ -267,8 +273,16 @@ export class IssuesComplianceView extends LitElement {
     ],
   ];
 
+  onAfterEnter(): void {
+    // The router reuses a leaf when only the tab or route parameters change.
+    if (this.workEnabled) this.requestUpdate();
+  }
+
+  @state() private workEnabled = currentConsoleSession()?.enabled ?? false;
   async connectedCallback() {
     super.connectedCallback();
+    this.workEnabled = (await consoleSessionReady())?.enabled ?? false;
+    if (!this.isConnected || this.workEnabled) return;
     this._isViewActive = true;
     const isDismissed = localStorage.getItem(this.INFO_ALERT_DISMISSED_KEY);
     this._isInfoAlertOpen = isDismissed !== 'true';
@@ -867,6 +881,19 @@ export class IssuesComplianceView extends LitElement {
   }
 
   render() {
+    if (this.workEnabled) {
+      const params = (
+        this as { location?: { params?: Record<string, string> } }
+      ).location?.params;
+      return keyed(
+        location.href,
+        html`<tracker-work
+          page="compliance"
+          .tracker=${params?.trackerId ?? ''}
+          .issue=${params?.issueId ?? ''}
+        ></tracker-work>`
+      );
+    }
     return html`
       <view-header headerText="Issue compliance" width="wide">
         <div slot="main-column">${this._renderSearchBar()}</div>

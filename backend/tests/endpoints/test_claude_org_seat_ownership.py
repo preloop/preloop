@@ -54,6 +54,18 @@ def test_seats_link_claimed_reports_and_invite_on_verification(
         )
         assert response.status_code == 200
     seats = {row["email"]: row for row in client.get(path + "/seats").json()}
+    assert client.get(path + "/seats?count_only=true").json() == {
+        "matched": 2,
+        "total": 2,
+    }
+    assert all("id" not in row for row in seats.values())
+    (first,) = client.get(path + "/seats?limit=1").json()
+    (second,) = client.get(
+        path + "/seats", params={"limit": 1, "cursor": first["id"]}
+    ).json()
+    assert {first["email"], second["email"]} == set(seats)
+    assert first["id"] != second["id"]
+    assert client.get(path + "/seats", params={"cursor": "0" * 64}).json() == []
     assert seats["test@example.com"]["linked_user_id"] == str(test_user.id)
     assert seats["test@example.com"]["identity_state"] == "claimed"
     assert seats["new@example.com"]["linked_user_id"] is None

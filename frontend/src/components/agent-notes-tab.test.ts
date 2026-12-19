@@ -465,4 +465,70 @@ describe('agent-notes-tab', () => {
       );
     });
   });
+  it('focuses the box once the composer and its textarea have rendered', async () => {
+    const el = document.createElement('agent-notes-tab') as AgentNotesTab;
+    el.setAttribute('agent-id', 'agent-1');
+    el.setAttribute('can-send', '');
+    document.body.append(el);
+    try {
+      // Asked before anything inside has rendered, as the header action does.
+      expect(await el.focusComposer()).to.equal(true);
+      const composer = el.shadowRoot!.querySelector('operator-note-composer')!;
+      const box = composer.shadowRoot!.querySelector('sl-textarea')!;
+      expect(composer.shadowRoot!.activeElement).to.equal(box);
+    } finally {
+      el.remove();
+    }
+  });
+
+  it('stops quietly when Notes closes before the box renders', async () => {
+    const errors: unknown[] = [];
+    const onError = (event: ErrorEvent) => errors.push(event.error);
+    const onRejection = (event: PromiseRejectionEvent) =>
+      errors.push(event.reason);
+    window.addEventListener('error', onError);
+    window.addEventListener('unhandledrejection', onRejection);
+    try {
+      const el = document.createElement('agent-notes-tab') as AgentNotesTab;
+      el.setAttribute('agent-id', 'agent-1');
+      el.setAttribute('can-send', '');
+      document.body.append(el);
+      const focused = el.focusComposer();
+      el.remove();
+      expect(await focused).to.equal(false);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(errors).to.deep.equal([]);
+    } finally {
+      window.removeEventListener('error', onError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    }
+  });
+  it('focuses Send to when several live sessions leave the box waiting', async () => {
+    fetchStub.callsFake(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/session-targets'))
+        return jsonResponse({
+          sessions: [
+            { id: 'rs-1', title: 'First', status: 'live' },
+            { id: 'rs-2', title: 'Second', status: 'live' },
+          ],
+          total: 2,
+        });
+      if (url.includes('/operator-notes'))
+        return jsonResponse({ notes: [], total: 0 });
+      return jsonResponse({ items: [], total: 0 });
+    });
+    const el = document.createElement('agent-notes-tab') as AgentNotesTab;
+    el.setAttribute('agent-id', 'agent-1');
+    el.setAttribute('can-send', '');
+    document.body.append(el);
+    try {
+      expect(await el.focusComposer()).to.equal(true);
+      expect(
+        el.shadowRoot!.activeElement?.getAttribute('data-testid')
+      ).to.equal('note-target');
+    } finally {
+      el.remove();
+    }
+  });
 });

@@ -992,6 +992,7 @@ def get_current_user(
             enforce_enrollment_session(context, request)
             user._auth_session_digest = session_digest(token, token_data)
             user._auth_bound_channel_action = channel_action
+            user._auth_impersonated = bool(token_data.claims.get("impersonated_by"))
             user._auth_cli_session = token_data.sid is not None
             user._auth_context = context
             if request is not None and token_data.claims.get("impersonated_by"):

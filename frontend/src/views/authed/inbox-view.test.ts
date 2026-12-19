@@ -1,0 +1,2358 @@
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import sinon from 'sinon';
+import { invalidateApiCaches } from '../../api';
+import {
+  inboxBadge,
+  inboxFilters,
+  inboxHref,
+  inboxRoutes,
+  type InboxRow,
+} from '../../console-inbox-item';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  resetConsolePreferencesForTest,
+  setConsoleFramesAvailable,
+  setNewConsoleForTest,
+  takeInitialViews,
+} from '../../utils/console-preferences';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+import { InboxView } from './inbox-view';
+import { readPins } from '../../console-pins';
+import './inbox-view';
+import './attention-view';
+import { ConsoleReadCache } from '../../console-read-cache';
+import {
+  beginConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../console-session';
+import { unifiedInboxKnownOff } from '../../console-inbox-item';
+
+function approval(i: number, extra: Partial<InboxRow> = {}): InboxRow {
+  return {
+    id: `approval:req-${i}`,
+    kind: 'approvals',
+    priority: 0,
+    deadline: new Date(Date.now() + (4 + i) * 60_000).toISOString(),
+    requested_at: new Date(Date.now() - 60_000).toISOString(),
+    decided_at: null,
+    revision: 'pending:0:1',
+    eligible: true,
+    title: `Example agent asks to refund ${i}`,
+    detail: 'Refunds over 100 need approval',
+    evidence: {
+      request_id: `req-${i}`,
+      can_approve: true,
+      arguments_complete: true,
+      agent: 'Example agent',
+      tool: 'stripe_create_refund',
+      server: 'Stripe',
+      arguments: { amount: 24000, customer: 'cus_example' },
+      rule: 'Refunds over 100 need approval.',
+      status: 'pending',
+      votes: [],
+    },
+    case_id: `req-${i}`,
+    fingerprint: null,
+    state: 'waiting',
+    ...extra,
+  };
+}
+
+const failure: InboxRow = {
+  ...approval(9),
+  id: 'failure:flow-1:tool_error',
+  kind: 'failures',
+  priority: 4,
+  deadline: null,
+  eligible: true,
+  title: 'Review pull requests failed 3 times',
+  detail: 'Tool error',
+  evidence: { flow_id: 'flow-1', flow: 'Review pull requests', count: 3 },
+  fingerprint: 'tool_error:123',
+};
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('Inbox, the routed queue', () => {
+  let fetchStub: sinon.SinonStub;
+  let pages: (url: URL) => Response | Promise<Response>;
+  let counts: Record<string, unknown>;
+  let priceGaps: Record<string, unknown>[] = [];
+  const requests: URL[] = [];
+
+  const mount = (
+    pathname = '/console/inbox',
+    search = ''
+  ): Promise<InboxView> =>
+    fixture<InboxView>(
+      html`<inbox-view .location=${{ pathname, search }}></inbox-view>`
+    );
+  const root = (view: InboxView) => view.shadowRoot!;
+  const ready = (view: InboxView) =>
+    waitUntil(() =>
+      root(view).querySelector('article, .empty, [role="alert"]')
+    );
+
+  beforeEach(async () => {
+    await loadShoelaceTokens();
+    localStorage.setItem('accessToken', 'test-only');
+    requests.length = 0;
+    priceGaps = [];
+    counts = {
+      waiting: 3,
+      decided: 327,
+      mine: 0,
+      by_kind: { approvals: 2, failures: 1 },
+    };
+    pages = () =>
+      json({ items: [approval(1), approval(2), failure], next_cursor: null });
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      requests.push(url);
+      if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+      if (url.pathname.endsWith('/console/inbox/dismissed'))
+        return json({ items: [] });
+      if (url.pathname.endsWith('/console/price-gaps'))
+        return json({ items: priceGaps });
+      if (url.pathname.endsWith('/console/inbox')) return pages(url);
+      if (url.pathname.includes('/attention/dismissals/'))
+        return json({ item_id: 'x' });
+      return json({});
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+    invalidateApiCaches();
+    resetConsolePreferencesForTest();
+  });
+
+  it('lists price notices dismissed for this person apart from account-wide ones', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    // Spend access only: no agent management, so no account-wide list.
+    setConsoleSession({ enabled: true, cache, permissions: ['view_cost'] });
+    priceGaps = [
+      {
+        id: 'price:example/hidden',
+        model_alias: 'example/hidden',
+        requests: 2,
+        first_at: '2026-11-02T09:30:00+00:00',
+        last_at: '2026-11-05T09:30:00+00:00',
+        providers: [],
+        cause: 'id_absent',
+        ai_model_id: null,
+        model_name: null,
+        current_alias: null,
+        fingerprint: 'a'.repeat(64),
+        editor: { available: false, ai_model_id: null },
+        historical: { available: false, reason: 'no_model_record' },
+        dismissed: true,
+      },
+    ];
+    try {
+      const view = await mount('/console/inbox');
+      await ready(view);
+      const mine = () =>
+        root(view).querySelector('price-gap-dismissed')?.shadowRoot
+          ?.textContent ?? '';
+      await waitUntil(() => mine().includes('Dismissed for you (1)'));
+      // Collapsed it holds only the count; rows are read when opened.
+      expect(mine()).not.to.contain('example/hidden');
+      root(view)
+        .querySelector('price-gap-dismissed')!
+        .shadowRoot!.querySelector('details')!.open = true;
+      await waitUntil(() => mine().includes('example/hidden'));
+      expect(root(view).querySelector('details.dismissed')).to.equal(null);
+      const decided = await mount('/console/inbox', '?state=decided');
+      await ready(decided);
+      expect(root(decided).querySelector('price-gap-dismissed')).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('scopes a standalone Inbox to a fresh Web Crypto identity', async () => {
+    const uuid = sinon.stub(crypto, 'randomUUID');
+    uuid.onFirstCall().returns('00000000-0000-4000-8000-000000000001');
+    uuid.onSecondCall().returns('00000000-0000-4000-8000-000000000002');
+    const first = await mount();
+    const second = await mount();
+    expect(first['cache']!.scope.person).to.equal(
+      'inbox-00000000-0000-4000-8000-000000000001'
+    );
+    expect(second['cache']!.scope.person).to.equal(
+      'inbox-00000000-0000-4000-8000-000000000002'
+    );
+  });
+
+  it('requires secure bytes when randomUUID is unavailable', () => {
+    sinon.stub(crypto, 'randomUUID').value(undefined);
+    sinon.stub(crypto, 'getRandomValues').throws(new Error('No secure bytes'));
+    const view = document.createElement('inbox-view') as InboxView;
+    expect(() => view.connectedCallback()).to.throw('No secure bytes');
+    expect(view['cache']).to.equal(undefined);
+  });
+
+  it('states the routed count and opens the first item without a click', async () => {
+    const view = await mount();
+    await ready(view);
+    await waitUntil(() =>
+      root(view).querySelector('.state')!.textContent!.includes('3 waiting')
+    );
+    expect(root(view).querySelector('h1')!.textContent).to.equal('Inbox');
+    expect(root(view).querySelector('.state')!.textContent).to.contain(
+      '3 waiting for you.'
+    );
+    const rows = root(view).querySelectorAll('.row');
+    expect(rows).to.have.length(3);
+    expect(rows[0].getAttribute('aria-expanded')).to.equal('true');
+    expect(rows[1].getAttribute('aria-expanded')).to.equal('false');
+    const decision = root(view).querySelector('inbox-decision')!;
+    await decision.updateComplete;
+    const buttons = Array.from(
+      decision.shadowRoot!.querySelectorAll('sl-button')
+    ).map((b) => b.textContent!.trim());
+    expect(buttons).to.deep.equal(['Approve', 'Deny']);
+    expect(
+      root(view).querySelector('sl-button[variant="primary"]')!.textContent
+    ).to.contain('Review next');
+    await waitUntil(() =>
+      root(view).querySelector('.count')!.textContent!.includes('of')
+    );
+    expect(root(view).querySelector('.count')!.textContent).to.contain(
+      '3 of 3'
+    );
+  });
+
+  for (const path of ['/console/approvals', '/console/inbox/approvals']) {
+    it(
+      'opens the Decided tab for the old history link at ' + path,
+      async () => {
+        const view = await mount(path, '?status=decided&tool=export&q=review');
+        await ready(view);
+        for (const endpoint of ['/console/inbox', '/console/inbox/count']) {
+          const params = requests.find((u) =>
+            u.pathname.endsWith(endpoint)
+          )!.searchParams;
+          expect(params.get('kind')).to.equal('approvals');
+          expect(params.get('state')).to.equal('decided');
+          expect(params.has('status')).to.be.false;
+          expect(params.get('tool')).to.equal('export');
+          expect(params.get('q')).to.equal('review');
+        }
+      }
+    );
+  }
+
+  it('keeps explicit Waiting and treats all as a tool sentinel only on the legacy page', () => {
+    expect(
+      inboxFilters('/console/approvals', '?state=waiting&status=decided').state
+    ).to.equal('waiting');
+    expect(
+      inboxFilters('/console/approvals', '?status=decided&tool=all').tool
+    ).to.equal(undefined);
+    expect(
+      inboxFilters('/console/inbox/approvals', '?status=decided&tool=all').tool
+    ).to.equal('all');
+  });
+
+  it('keeps Decided status and full tool choices in the URL, page and count', async () => {
+    counts = { ...counts, decided: 1, tools: ['publish', 'export'] };
+    const search = '?state=decided&status=declined&tool=export';
+    const view = await mount('/console/inbox/approvals', search);
+    await ready(view);
+    expect(document.title).to.match(/^Inbox/);
+    const tool = root(view).querySelector(
+      'sl-select[aria-label="Tool"]'
+    ) as HTMLElementTagNameMap['sl-select'];
+    await waitUntil(() => tool?.querySelectorAll('sl-option').length === 3);
+    expect(tool.value).to.equal('export');
+    expect(
+      root(view).querySelector<HTMLElementTagNameMap['sl-select']>(
+        '[aria-label="Status"]'
+      )!.value
+    ).to.equal('declined');
+    for (const path of ['/console/inbox', '/console/inbox/count']) {
+      const params = requests.find((u) =>
+        u.pathname.endsWith(path)
+      )!.searchParams;
+      expect(params.get('status')).to.equal('declined');
+      expect(params.get('tool')).to.equal('export');
+      expect(params.get('kind')).to.equal('approvals');
+    }
+    const next = root(view).querySelector<HTMLAnchorElement>('nav a')!;
+    expect(next.href).not.to.contain('status=');
+    expect(
+      inboxHref(inboxFilters('/console/inbox/approvals', search))
+    ).to.equal('/console/inbox/approvals' + search);
+  });
+
+  it('shows an incomplete agent with a quoted repair command and scoped actions', async () => {
+    pages = () =>
+      json({
+        items: [
+          {
+            ...failure,
+            id: 'agent:one',
+            title: "Build's worker",
+            detail: 'Setup incomplete',
+            evidence: {
+              source: 'agent',
+              agent_id: 'one',
+              agent_kind: 'codex',
+              onboarding_state: 'incomplete',
+              can_manage: true,
+            },
+          },
+        ],
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    const notice = root(view).querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const body = notice.shadowRoot!;
+    expect(body.textContent).to.include(
+      "preloop agents onboard 'Build'\\''s worker'"
+    );
+    expect(body.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/agents/one'
+    );
+    expect(body.querySelector('sl-copy-button')).to.exist;
+    expect(body.textContent).to.contain('Snooze 7 days');
+  });
+
+  it('keeps policy reviews separate from approval counts and selection', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: ['view_approvals', 'manage_policies'],
+    });
+    try {
+      const view = await mount('/console/inbox/approvals');
+      await ready(view);
+      const proposals = () => root(view).querySelector('policy-proposals');
+      expect(proposals()).to.exist;
+      expect(
+        requests.filter((u) => u.pathname.endsWith('/policies/proposals'))
+      ).to.have.length(1);
+      expect(view['counts']?.waiting).to.equal(3);
+      const history = await mount('/console/inbox', '?state=decided');
+      await ready(history);
+      expect(root(history).querySelector('policy-proposals')).to.equal(null);
+      cache.dispose();
+      await view.updateComplete;
+      expect(proposals()).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('never publishes a search or Decided count over the current scoped badge', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    try {
+      const first = await mount();
+      await ready(first);
+      await waitUntil(() => inboxBadge(cache)?.waiting === 3);
+      counts = { ...counts, waiting: 1 };
+      const next = await mount(
+        '/console/inbox',
+        '?state=decided&q=publish&status=approved'
+      );
+      await waitUntil(() => next['counts']?.waiting === 1);
+      expect(inboxBadge(cache)?.waiting).to.equal(3);
+      counts = { ...counts, scope: 'elsewhere', waiting: 9 };
+      await mount('/console/inbox', '?q=other');
+      await waitUntil(() => cache.disposed);
+      expect(inboxBadge(cache)).to.equal(undefined);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('orders the tabs Waiting then Decided and keeps filters in the URL', async () => {
+    const view = await mount(
+      '/console/inbox',
+      '?kind=failures&range=7d&q=refund'
+    );
+    await ready(view);
+    const tabs = Array.from(root(view).querySelectorAll('nav.tabs a'));
+    expect(tabs.map((a) => a.textContent!.trim())).to.deep.equal([
+      'Waiting',
+      'Decided',
+    ]);
+    expect(tabs[1].getAttribute('href')).to.equal(
+      '/console/inbox?state=decided&kind=failures&q=refund&range=7d'
+    );
+    const read = requests.find((u) => u.pathname.endsWith('/console/inbox'))!;
+    expect(read.searchParams.get('kind')).to.equal('failures');
+    expect(read.searchParams.get('range')).to.equal('7d');
+    expect(read.searchParams.get('q')).to.equal('refund');
+    expect(read.searchParams.get('limit')).to.equal('50');
+  });
+
+  it('restores Decided from a case link and respects an explicit state', () => {
+    expect(inboxFilters('/console/inbox', '?tab=decided').state).to.equal(
+      'decided'
+    );
+    expect(
+      inboxFilters('/console/inbox', '?tab=decided&state=waiting').state
+    ).to.equal('waiting');
+  });
+
+  it('keeps unresolved prices visible with no dismissal action', async () => {
+    pages = () =>
+      json({
+        items: [
+          approval(1, {
+            kind: 'limits',
+            id: 'price:example',
+            evidence: {
+              price_gap: true,
+              model: 'example',
+              ai_model_id: 'model-1',
+              can_edit_model: true,
+              requests: 4,
+            },
+          }),
+        ],
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    const notice = root(view).querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const actions = notice.shadowRoot!.querySelector('.actions')!;
+    expect(actions.querySelector('a')!.getAttribute('href')).to.contain(
+      '/console/models/model-1?pricing=edit&back='
+    );
+    expect(actions.querySelector('button,sl-button')).not.to.exist;
+  });
+
+  it('opens a linked server finding once, outside the queue count, and clears on scope loss', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_mcp_findings'],
+      cache,
+    });
+    history.replaceState(null, '', '/console/attention#item-mcp%3Afinding-1');
+    try {
+      fetchStub.callsFake(async (input) => {
+        const url = new URL(String(input), location.origin);
+        requests.push(url);
+        if (url.pathname.endsWith('/features'))
+          return json({ features: { mcp_findings: true } });
+        if (url.pathname.endsWith('/mcp-findings'))
+          return json({
+            items: [
+              {
+                id: 'finding-1',
+                server_id: 'server-1',
+                state: 'open',
+                limitation: 'Configuration only',
+              },
+            ],
+          });
+        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+        if (url.pathname.endsWith('/console/inbox')) return pages(url);
+        return json({ items: [] });
+      });
+      const view = await mount('/console/attention');
+      await ready(view);
+      const finding = () =>
+        root(view).querySelector(
+          'section[aria-label="Server finding"] inbox-notice'
+        );
+      await waitUntil(finding);
+      expect(finding()!.shadowRoot!.textContent).to.contain('server-1');
+      expect(finding()!.shadowRoot!.querySelector('sl-button')).to.equal(null);
+      expect(root(view).querySelector('.state')!.textContent).to.contain(
+        '3 waiting'
+      );
+      expect(
+        root(view).querySelector('a[href="/console/inbox/approvals"]')
+      ).to.equal(null);
+      expect(
+        requests.filter((u) => u.pathname.endsWith('/mcp-findings'))
+      ).to.have.length(1);
+      cache.dispose();
+      await view.updateComplete;
+      expect(finding()).to.equal(null);
+    } finally {
+      history.replaceState(null, '', '/');
+      setConsoleSession(null);
+    }
+  });
+
+  it('does not present a partial total as an empty Inbox', async () => {
+    counts = { ...counts, waiting: 0, partial: true };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount();
+    await ready(view);
+    await waitUntil(() =>
+      root(view).textContent!.includes('count is incomplete')
+    );
+    expect(root(view).textContent).not.to.contain('Nothing is waiting');
+  });
+
+  it('labels capped matches without deriving totals from the visible page', async () => {
+    counts = {
+      ...counts,
+      waiting: 500,
+      partial: true,
+      by_kind: { failures: 500 },
+    };
+    pages = () => json({ items: [failure], next_cursor: null });
+    const view = await mount('/console/inbox', '?kind=failures');
+    await ready(view);
+    expect(root(view).querySelector('.state')!.textContent).to.include(
+      'At least 500'
+    );
+    expect(root(view).querySelector('.count')!.textContent).to.include(
+      '1 of at least 500'
+    );
+    expect(
+      requests.filter((url) => url.pathname.endsWith('/inbox/count'))
+    ).to.have.length(1);
+  });
+
+  for (const width of [390, 1440]) {
+    it(`keeps the approvals link and tabs still through both reads at ${width}px`, async () => {
+      await setViewport({ width, height: 844 });
+      let finishCount!: (value: Response) => void;
+      let finishPage!: (value: Response) => void;
+      const count = new Promise<Response>((resolve) => (finishCount = resolve));
+      const page = new Promise<Response>((resolve) => (finishPage = resolve));
+      fetchStub.withArgs(sinon.match(/inbox\/count$/)).returns(count);
+      pages = () => page;
+      const view = await mount();
+      const approvals = () => root(view).querySelector('header a');
+      await waitUntil(approvals);
+      const positions = () => {
+        const link = approvals() as HTMLElement;
+        return [
+          root(view).querySelector<HTMLElement>('.header-actions')!.offsetLeft,
+          link.offsetLeft,
+          link.offsetTop,
+          root(view).querySelector<HTMLElement>('nav.tabs')!.offsetTop,
+        ];
+      };
+      const before = positions();
+      finishCount(json({ ...counts, waiting: 2751 }));
+      await waitUntil(() =>
+        root(view).querySelector('.state')!.textContent!.includes('waiting')
+      );
+      expect(positions()).to.deep.equal(before);
+      finishPage(json({ items: [approval(1)], next_cursor: null }));
+      await ready(view);
+      await nextFrame();
+      expect(positions()).to.deep.equal(before);
+    });
+  }
+
+  it('offers the full approvals list even with nothing waiting', async () => {
+    counts = { waiting: 0, decided: 0, mine: 0, by_kind: {} };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount();
+    await ready(view);
+    expect(
+      root(view)
+        .querySelector('a[href="/console/inbox/approvals"]')
+        ?.textContent?.trim()
+    ).to.equal('All approvals');
+  });
+
+  it('selects the approvals alias from More without losing Decided filters', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const old = location.href;
+    try {
+      const view = await mount(
+        '/console/inbox',
+        '?state=decided&status=declined'
+      );
+      await ready(view);
+      const menu = root(view).querySelector('header sl-menu')!;
+      expect(menu).to.exist;
+      menu.dispatchEvent(
+        new CustomEvent('sl-select', {
+          detail: { item: menu.querySelector('sl-menu-item') },
+        })
+      );
+      await view.updateComplete;
+      expect(location.pathname + location.search).to.equal(
+        '/console/inbox/approvals?state=decided&status=declined'
+      );
+      expect(
+        inboxFilters('/console/approvals', '?status=denied').status
+      ).to.equal('declined');
+      expect(
+        inboxFilters('/console/approvals', '?status=unknown').state
+      ).to.equal('waiting');
+    } finally {
+      history.replaceState(null, '', old);
+      await setViewport({ width: 1280, height: 800 });
+    }
+  });
+
+  it('returns to the same decision on a warm mount and rejects a different scope', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    const old = history.state;
+    try {
+      const first = await mount();
+      await ready(first);
+      root(first).querySelectorAll<HTMLButtonElement>('.row')[1].click();
+      await first.updateComplete;
+      const decision = root(first).querySelectorAll('inbox-decision')[1];
+      await decision.updateComplete;
+      const link =
+        decision.shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      first.remove();
+      const back = await mount();
+      await waitUntil(
+        () =>
+          root(back).activeElement?.closest('article')?.dataset.id ===
+          'approval:req-2'
+      );
+      expect(
+        root(back).activeElement?.shadowRoot?.activeElement?.matches(
+          '[data-case]'
+        )
+      ).to.equal(true);
+      pages = () =>
+        json({ scope: 'other', items: [approval(99)], next_cursor: null });
+      const other = await mount('/console/inbox', '?q=other');
+      await waitUntil(() => cache.disposed);
+      await other.updateComplete;
+      expect(root(back).querySelector('article')).not.to.exist;
+      expect(root(other).querySelector('article')).not.to.exist;
+    } finally {
+      history.replaceState(old, '');
+      setConsoleSession(null);
+    }
+  });
+
+  it('returns to the exact nested failure link, leaving the URL and row identity private', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    const old = history.state;
+    try {
+      pages = () => json({ items: [failure], next_cursor: null });
+      const first = await mount();
+      await ready(first);
+      const notice = root(first).querySelector('inbox-notice')!;
+      await notice.updateComplete;
+      const link = notice.shadowRoot!.querySelector<HTMLAnchorElement>(
+        'a[href="/console/flows/flow-1"]'
+      )!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.focus();
+      link.click();
+      expect(JSON.stringify(history.state)).not.to.contain('flow-1');
+      first.remove();
+      const back = await mount();
+      await waitUntil(
+        () =>
+          root(back).activeElement?.shadowRoot?.activeElement?.getAttribute(
+            'href'
+          ) === '/console/flows/flow-1'
+      );
+    } finally {
+      history.replaceState(old, '');
+      setConsoleSession(null);
+    }
+  });
+
+  it('lets a keyboard user move on before a delayed return read finishes', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    const old = history.state;
+    try {
+      const first = await mount();
+      await ready(first);
+      const link = root(first)
+        .querySelector('inbox-decision')!
+        .shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      first.remove();
+      cache.invalidate('console.inbox');
+      let finish!: (value: Response) => void;
+      const delayed = new Promise<Response>((resolve) => (finish = resolve));
+      pages = () => delayed;
+      const back = await mount();
+      const input =
+        root(back).querySelector<HTMLInputElement>('input[type=search]')!;
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+      input.focus();
+      finish(json({ items: [approval(1)], next_cursor: null }));
+      await ready(back);
+      await nextFrame();
+      expect(root(back).activeElement === input).to.be.true;
+    } finally {
+      history.replaceState(old, '');
+      setConsoleSession(null);
+    }
+  });
+
+  it('keeps the classic all-tools sentinel separate from an exact tool name', () => {
+    const query = '?status=decided&tool=all';
+    expect(inboxFilters('/console/approvals', query).tool).to.equal(undefined);
+    expect(inboxFilters('/console/inbox/approvals', query).tool).to.equal(
+      'all'
+    );
+  });
+
+  it('opens the Decided alias without turning decided into a status filter', () => {
+    for (const path of ['/console/approvals', '/console/inbox/approvals']) {
+      const f = inboxFilters(path, '?status=decided&q=notes&tool=write');
+      expect(f.state).to.equal('decided');
+      expect(f.status).to.equal(undefined);
+      expect(f.tool).to.equal('write');
+      expect(f.q).to.equal('notes');
+      expect(
+        inboxFilters(path, '?status=decided&state=waiting').state
+      ).to.equal('waiting');
+      expect(inboxFilters(path, '?status=pending').state).to.equal('waiting');
+    }
+  });
+
+  it('does not claim a filter miss while the empty approvals count is pending', async () => {
+    let finish!: (value: Response) => void;
+    fetchStub
+      .withArgs(sinon.match(/inbox\/count$/))
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount('/console/inbox/approvals');
+    await waitUntil(() => view['pager']?.ready);
+    await view.updateComplete;
+    expect(root(view).querySelector('[data-skeleton-row]')).to.exist;
+    expect(root(view).querySelector('.empty')).not.to.exist;
+    finish(json({ waiting: 0, decided: 5, mine: 0, by_kind: {} }));
+    await ready(view);
+    expect(root(view).querySelector('.empty')!.textContent).to.contain(
+      'Requests for you'
+    );
+  });
+
+  it('distinguishes no waiting approvals from other work and no matches', async () => {
+    counts = {
+      ...counts,
+      waiting: 11,
+      by_kind: { approvals: 0, failures: 11 },
+    };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount('/console/inbox/approvals');
+    await ready(view);
+    expect(root(view).querySelector('.state')!.textContent).to.contain(
+      'No approvals to decide.'
+    );
+    expect(root(view).querySelector('.empty')!.textContent).to.contain(
+      '11 other items'
+    );
+    expect(root(view).querySelector('.empty a')!.getAttribute('href')).to.equal(
+      '/console/inbox'
+    );
+    expect(root(view).querySelector('header sl-button[variant=primary]')).not.to
+      .exist;
+    const search = await mount('/console/inbox/approvals', '?q=notes');
+    await ready(search);
+    expect(root(search).querySelector('.empty')!.textContent).to.include(
+      'Clear filters'
+    );
+    expect(root(search).querySelector('.state')!.textContent).not.to.include(
+      '11 waiting'
+    );
+  });
+
+  it('opens only a named decision, including changes to the same history view', async () => {
+    pages = () =>
+      json({
+        items: [1, 2].map((n) =>
+          approval(n, { state: 'decided', eligible: false })
+        ),
+        next_cursor: null,
+      });
+    const view = await mount(
+      '/console/inbox',
+      '?state=decided&item=approval%3Areq-2'
+    );
+    await ready(view);
+    const open = () =>
+      root(view).querySelector('.row[aria-expanded=true]')?.closest('article')
+        ?.dataset.id;
+    expect(open()).to.equal('approval:req-2');
+    view.location = {
+      pathname: '/console/inbox',
+      search: '?state=decided&item=approval%3Areq-1',
+    };
+    await view.updateComplete;
+    expect(open()).to.equal('approval:req-1');
+    view.location = { pathname: '/console/inbox', search: '?state=decided' };
+    await view.updateComplete;
+    expect(open()).to.equal(undefined);
+  });
+
+  it('keeps the first phone row in reach and opens the full set of filters', async () => {
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const view = await mount('/console/inbox', '?state=decided');
+      await ready(view);
+      await nextFrame();
+      expect(root(view).querySelector('select')).not.to.exist;
+      const toggle = root(view).querySelector<HTMLElement>(
+        '.filters [aria-expanded]'
+      )!;
+      expect(toggle.offsetHeight).to.be.at.least(44);
+      expect(
+        root(view).querySelector('article')!.getBoundingClientRect().top -
+          view.getBoundingClientRect().top
+      ).to.be.lessThan(300);
+      toggle.click();
+      await view.updateComplete;
+      expect(root(view).querySelectorAll('sl-select')).to.have.length(4);
+      const kind = root(view).querySelector(
+        'sl-select[aria-label=Kind]'
+      ) as HTMLElement & { value: string };
+      expect(kind.offsetHeight).to.be.at.least(44);
+      kind.value = 'approvals';
+      kind.dispatchEvent(new Event('sl-change'));
+      await view.updateComplete;
+      expect(location.pathname).to.equal('/console/inbox/approvals');
+    } finally {
+      history.replaceState(null, '', '/');
+      await setViewport({ width: 1280, height: 800 });
+    }
+  });
+
+  it('reads the approvals alias as the approvals kind', async () => {
+    for (const path of ['/console/approvals', '/console/inbox/approvals']) {
+      requests.length = 0;
+      const view = await mount(path, '?x=1#top');
+      await ready(view);
+      const read = requests.find((u) => u.pathname.endsWith('/console/inbox'))!;
+      expect(read.searchParams.get('kind')).to.equal('approvals');
+    }
+    expect(inboxFilters('/console/attention', '?kind=access').kind).to.equal(
+      'access'
+    );
+    expect(inboxHref({ kind: 'approvals', state: 'decided' })).to.equal(
+      '/console/inbox/approvals?state=decided'
+    );
+  });
+
+  it('mounts on every Inbox address with the new console only', () => {
+    const routes = inboxRoutes();
+    expect(routes.map((r) => r.path)).to.deep.equal([
+      'inbox',
+      'inbox/approvals',
+      'attention',
+      'approvals',
+    ]);
+    const matches = (search: string) =>
+      routes[0].matchesSearch!(new URLSearchParams(search));
+    setNewConsoleForTest(false);
+    expect(matches('')).to.equal(false);
+    setNewConsoleForTest(true);
+    expect(matches('?kind=access')).to.equal(true);
+    expect(matches('?classic=1')).to.equal(false);
+  });
+
+  it('shows Decided newest first with Open latest and the record links', async () => {
+    pages = (url) => {
+      expect(url.searchParams.get('state')).to.equal('decided');
+      return json({
+        items: [
+          approval(1, {
+            state: 'decided',
+            eligible: false,
+            decided_at: new Date().toISOString(),
+            evidence: {
+              ...approval(1).evidence,
+              status: 'approved',
+              votes: [{ username: 'Jane Doe', approved: true }],
+            },
+          }),
+        ],
+        next_cursor: 'next',
+      });
+    };
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    expect(
+      root(view).querySelector('sl-button[variant="primary"]')!.textContent
+    ).to.contain('Open latest');
+    expect(root(view).querySelector('inbox-decision')).not.to.exist;
+    root(view)
+      .querySelector<HTMLElement>('header sl-button[variant=primary]')!
+      .click();
+    await view.updateComplete;
+    const decision = root(view).querySelector('inbox-decision')!;
+    await decision.updateComplete;
+    const links = Array.from(decision.shadowRoot!.querySelectorAll('a')).map(
+      (a) => a.textContent!.trim()
+    );
+    expect(
+      decision
+        .shadowRoot!.querySelector('a[href^="/console/rule-editor"]')!
+        .getAttribute('href')
+    ).to.equal(
+      '/console/rule-editor?from_approval=' +
+        encodeURIComponent(approval(1).evidence.request_id)
+    );
+    expect(links).to.include.members([
+      'Open case',
+      'Rule from this call',
+      'Audit log',
+    ]);
+    expect(
+      decision.shadowRoot!.querySelector('sl-badge')!.textContent
+    ).to.contain('Approved');
+    expect(root(view).querySelector('.more sl-button')).to.exist;
+  });
+
+  it('keeps Show more readable on a cached refresh and shows progress for a new page', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    const page = () => json({ items: [approval(1)], next_cursor: 'c1' });
+    let refresh!: (response: Response) => void;
+    let append!: (response: Response) => void;
+    try {
+      pages = page;
+      const first = await mount();
+      await ready(first);
+      first.remove();
+      pages = (url) =>
+        new Promise((resolve) => {
+          if (url.searchParams.has('cursor')) append = resolve;
+          else refresh = resolve;
+        });
+      const view = await mount();
+      await ready(view);
+      const more = root(view).querySelector<HTMLElement>('.more sl-button')!;
+      expect(more.hasAttribute('loading')).to.be.false;
+      expect(more.hasAttribute('disabled')).to.be.true;
+      expect(more.shadowRoot!.querySelector('sl-spinner')).to.equal(null);
+      refresh(page());
+      await waitUntil(() => !more.hasAttribute('disabled'));
+      more.click();
+      await waitUntil(() => more.hasAttribute('loading'));
+      expect(more.shadowRoot!.querySelector('sl-spinner')).to.exist;
+      append(json({ items: [approval(2)], next_cursor: null }));
+      await waitUntil(() => !more.isConnected);
+      expect(view['pager']?.rows).to.have.length(2);
+    } finally {
+      cache.dispose();
+      setConsoleSession(null);
+    }
+  });
+
+  it('pages by cursor and keeps the rows above in place', async () => {
+    pages = (url) =>
+      url.searchParams.get('cursor')
+        ? json({ items: [approval(60)], next_cursor: null })
+        : json({
+            items: Array.from({ length: 50 }, (_, i) => approval(i)),
+            next_cursor: 'c1',
+          });
+    const view = await mount();
+    await ready(view);
+    const first = root(view).querySelector('article')!;
+    const list = root(view).querySelector('.list')!;
+    const offset = () =>
+      first.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    // Take both measurements after the page entrance transform settles.
+    const animations = root(view).querySelector('.page')!.getAnimations();
+    await Promise.all(animations.map((animation) => animation.finished));
+    const top = offset();
+    root(view).querySelector<HTMLElement>('.more sl-button')!.click();
+    await waitUntil(() => view['pager']?.rows.length === 51);
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(51);
+    expect(offset()).to.equal(top);
+    const second = requests.filter((u) => u.searchParams.get('cursor'));
+    expect(second[0].searchParams.get('cursor')).to.equal('c1');
+  });
+
+  it('applies virtual row height corrections without a transition', async () => {
+    pages = () =>
+      json({
+        items: Array.from({ length: 50 }, (_, i) => approval(i)),
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    await nextFrame();
+    const spacers = root(view).querySelectorAll<HTMLElement>(
+      '.list > div[aria-hidden="true"]'
+    );
+    expect(spacers.length).to.be.greaterThan(0);
+    for (const spacer of spacers) {
+      expect(spacer.offsetHeight).to.be.greaterThan(0);
+      expect(getComputedStyle(spacer).transitionProperty).to.equal('none');
+    }
+  });
+
+  it('follows the shell scroll port even if it mounts after the list', async () => {
+    pages = () =>
+      json({
+        items: Array.from({ length: 50 }, (_, i) => approval(i)),
+        next_cursor: null,
+      });
+    const host = await fixture<HTMLElement>(
+      html`<div><inbox-view></inbox-view></div>`
+    );
+    const view = host.querySelector('inbox-view') as InboxView;
+    await ready(view);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML =
+      '<div class="main-content" style="overflow:auto;height:540px"><slot></slot></div>';
+    const port = shadow.querySelector<HTMLElement>('.main-content')!;
+    await nextFrame();
+    await nextFrame();
+    await waitUntil(() => view['scroller'] === port);
+    port.scrollTop = port.scrollHeight;
+    await waitUntil(() =>
+      root(view).querySelector('article[data-id="approval:req-49"]')
+    );
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(25);
+  });
+
+  it('reads the next cursor on scroll without taking focus or losing the anchor', async () => {
+    pages = (url) => {
+      const start = Number(url.searchParams.get('cursor') || 0);
+      return json({
+        items: Array.from({ length: 50 }, (_, i) => approval(start + i)),
+        next_cursor: start < 100 ? String(start + 50) : null,
+      });
+    };
+    const view = await mount();
+    await ready(view);
+    const previous = window.scrollY;
+    try {
+      for (const size of [100, 150]) {
+        const end = root(view)
+          .querySelector('.list')!
+          .getBoundingClientRect().bottom;
+        window.scrollBy(0, end - window.innerHeight - 30);
+        await waitUntil(() => view['pager']?.rows.length === size);
+        await nextFrame();
+        await nextFrame();
+        const article = root(view).querySelector(
+          `article[data-id="approval:req-${size - 51}"]`
+        )!;
+        expect(article).to.exist;
+        expect(
+          Math.abs(article.getBoundingClientRect().bottom - window.innerHeight)
+        ).to.be.lessThan(120);
+        expect(root(view).activeElement?.tagName).to.equal('H1');
+        expect(root(view).querySelectorAll('article').length).to.be.lessThan(
+          40
+        );
+      }
+    } finally {
+      window.scrollTo(0, previous);
+    }
+  });
+
+  it('keeps at most two pages live and restores the previous window', async () => {
+    pages = (url) => {
+      const start = Number(url.searchParams.get('cursor') ?? 0);
+      return json({
+        items: Array.from({ length: 50 }, (_, i) => approval(start + i)),
+        next_cursor: start < 100 ? String(start + 50) : null,
+      });
+    };
+    const view = await mount();
+    await ready(view);
+    const buttons = () =>
+      root(view).querySelectorAll<HTMLElement>('.more sl-button');
+    buttons()[0].click();
+    await waitUntil(() => view['pager']?.rows.length === 100);
+    buttons()[0].click();
+    await waitUntil(() => root(view).textContent!.includes('Previous 50'));
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(40);
+    expect(view['windowStart']).to.equal(50);
+    await waitUntil(
+      () =>
+        root(view).activeElement?.closest('article')?.dataset.id ===
+        'approval:req-100'
+    );
+    buttons()[0].click();
+    await waitUntil(() =>
+      root(view)
+        .querySelector('article .title')!
+        .textContent!.includes('refund 0')
+    );
+    expect(root(view).querySelectorAll('article').length).to.be.lessThan(40);
+  });
+
+  it('clears the linked governor hold without exposing a search identifier', async () => {
+    const view = await mount(
+      '/console/inbox',
+      '?kind=limits&q=governor-hold%3Aflow&item=governor-hold%3Aflow'
+    );
+    await ready(view);
+    const clear = root(view).querySelector<HTMLElement>('.filters sl-button')!;
+    expect(clear.textContent).to.contain('Show all holds');
+    clear.click();
+    await waitUntil(() => root(view).querySelector('input[type=search]'));
+    expect(
+      root(view).querySelector<HTMLInputElement>('input[type=search]')!.value
+    ).to.equal('');
+  });
+
+  it('opens a directly linked item', async () => {
+    const view = await mount(
+      '/console/inbox',
+      `?item=${encodeURIComponent(failure.id)}`
+    );
+    await ready(view);
+    const rows = root(view).querySelectorAll('.row');
+    expect(rows[2].getAttribute('aria-expanded')).to.equal('true');
+    expect(rows[0].getAttribute('aria-expanded')).to.equal('false');
+  });
+
+  it('moves between rows by keyboard and Review next focuses the decision', async () => {
+    const view = await mount();
+    await ready(view);
+    const rows = root(view).querySelectorAll<HTMLElement>('.row');
+    rows[0].focus();
+    rows[0].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'j', bubbles: true, composed: true })
+    );
+    expect(root(view).activeElement).to.equal(rows[1]);
+    root(view)
+      .querySelector<HTMLElement>('sl-button[variant="primary"]')!
+      .click();
+    // The first row is already open, so Review next moves to the second.
+    await waitUntil(() =>
+      root(view).querySelector(
+        'article[data-id="approval:req-2"] inbox-decision'
+      )
+    );
+    const decision = root(view).querySelector(
+      'article[data-id="approval:req-2"] inbox-decision'
+    )!;
+    await waitUntil(
+      () =>
+        decision.shadowRoot!.activeElement?.textContent?.trim() === 'Approve'
+    );
+  });
+
+  describe('Review next', () => {
+    const primary = (view: InboxView) =>
+      root(view).querySelector<HTMLElement>('sl-button[variant="primary"]')!;
+    const press = async (view: InboxView) => {
+      primary(view).click();
+      await waitUntil(() => !view['reviewing'] && view.updateComplete);
+      await view.updateComplete;
+      await nextFrame();
+    };
+    const deepActive = (): Element | null => {
+      let el: Element | null = document.activeElement;
+      while (el?.shadowRoot?.activeElement && !el.tagName.startsWith('SL-'))
+        el = el.shadowRoot.activeElement;
+      return el;
+    };
+    const current = (view: InboxView) =>
+      root(view).querySelector<HTMLElement>('article.current')?.dataset.id;
+
+    it('moves past the row already open, then forward on each press', async () => {
+      const view = await mount();
+      await ready(view);
+      expect(current(view)).to.equal('approval:req-1');
+      await press(view);
+      expect(current(view)).to.equal('approval:req-2');
+      const article = root(view).querySelector(
+        'article[data-id="approval:req-2"]'
+      )!;
+      expect(
+        article.querySelector('.row')!.getAttribute('aria-expanded')
+      ).to.equal('true');
+      await waitUntil(() => deepActive()?.textContent?.trim() === 'Approve');
+      expect(
+        (deepActive()!.getRootNode() as ShadowRoot).host.closest('article')
+      ).to.equal(article);
+      expect(requests.some((u) => u.pathname.includes('/decide'))).to.equal(
+        false
+      );
+      await press(view);
+      expect(current(view)).to.equal(failure.id);
+      const notice = root(view).querySelector('inbox-notice')!;
+      await waitUntil(() => notice.shadowRoot!.activeElement);
+      const link = notice.shadowRoot!.activeElement as HTMLAnchorElement;
+      expect(link.tagName).to.equal('A');
+      expect(
+        fetchStub.getCalls().some((c) => /dismissals/.test(String(c.args[0])))
+      ).to.equal(false);
+      expect(location.pathname).to.not.contain('flows');
+    });
+
+    it('says when it reached the end and then starts again', async () => {
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await press(view);
+      await press(view);
+      expect(primary(view).textContent).to.contain('Back to first');
+      expect(root(view).querySelector('.review-said')!.textContent).to.contain(
+        'No more items to review'
+      );
+      await press(view);
+      expect(current(view)).to.equal('approval:req-1');
+      expect(primary(view).textContent).to.contain('Review next');
+    });
+
+    it('reaches notice-only queues and focuses the link without following it', async () => {
+      const gap: InboxRow = {
+        ...failure,
+        id: 'price_gap:model-x',
+        kind: 'limits',
+        title: 'Example model has no price',
+        evidence: { price_gap: true, model: 'example-model', requests: 4 },
+        fingerprint: 'price_gap:1',
+      };
+      pages = () => json({ items: [failure, gap], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      expect(current(view)).to.equal(gap.id);
+      const notice = root(view).querySelectorAll('inbox-notice')[1];
+      await waitUntil(() => notice.shadowRoot!.activeElement);
+      expect(notice.shadowRoot!.activeElement!.tagName).to.equal('A');
+    });
+
+    it('offers no button when nothing can be reviewed', async () => {
+      pages = () =>
+        json({
+          items: [approval(1, { eligible: false })],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      expect(root(view).querySelector('sl-button[variant="primary"]')).to.be
+        .null;
+    });
+
+    it('loads the next page when the next reviewable row is beyond it', async () => {
+      pages = (url) =>
+        url.searchParams.get('cursor')
+          ? json({ items: [approval(7)], next_cursor: null })
+          : json({
+              items: [approval(1), approval(2, { eligible: false })],
+              next_cursor: 'c2',
+            });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await waitUntil(() => current(view) === 'approval:req-7');
+    });
+
+    const cursorReads = () =>
+      requests.filter(
+        (u) =>
+          u.pathname.endsWith('/console/inbox') && u.searchParams.get('cursor')
+      ).length;
+    const said = (view: InboxView) =>
+      root(view)
+        .querySelector('.review-said')!
+        .textContent!.replace(/\s+/g, ' ');
+
+    it('a single notice: the first press visibly answers and fires nothing', async () => {
+      pages = () => json({ items: [failure], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      expect(said(view)).to.contain('No more items to review');
+      expect(primary(view).textContent).to.contain('Back to first');
+      await press(view);
+      expect(current(view)).to.equal(failure.id);
+      const notice = root(view).querySelector('inbox-notice')!;
+      await waitUntil(() => notice.shadowRoot!.activeElement);
+      expect(
+        fetchStub.getCalls().some((c) => /dismissals/.test(String(c.args[0])))
+      ).to.equal(false);
+      expect(location.pathname).to.not.contain('flows');
+    });
+
+    it('a failed next page says so, keeps Review next and retries', async () => {
+      let fail = true;
+      pages = (url) =>
+        url.searchParams.get('cursor')
+          ? fail
+            ? json({ detail: 'unavailable' }, 503)
+            : json({ items: [approval(7)], next_cursor: null })
+          : json({
+              items: [approval(1), approval(2, { eligible: false })],
+              next_cursor: 'c2',
+            });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await waitUntil(() => said(view).includes('Could not load'));
+      expect(said(view)).not.to.contain('No more items');
+      expect(primary(view).textContent).to.contain('Try again');
+      fail = false;
+      await press(view);
+      await waitUntil(() => current(view) === 'approval:req-7');
+    });
+
+    it('a press while a page is still loading does not claim the end', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ items: [approval(7)], next_cursor: null });
+      };
+      const view = await mount();
+      await ready(view);
+      // Another reader (scrolling) starts the next page first.
+      void view['pager']!.loadMore();
+      primary(view).click();
+      primary(view).click();
+      await new Promise((r) => setTimeout(r, 30));
+      expect(said(view)).not.to.contain('No more items');
+      release();
+      await waitUntil(() => current(view) === 'approval:req-7');
+      expect(cursorReads()).to.equal(1);
+      expect(said(view)).not.to.contain('No more items');
+    });
+
+    it('stops after a bounded scan of rows that cannot be reviewed', async () => {
+      let page = 0;
+      pages = (url) =>
+        url.searchParams.get('cursor')
+          ? json({
+              items: [approval(100 + ++page, { eligible: false })],
+              next_cursor: `c${page + 1}`,
+            })
+          : json({ items: [approval(1)], next_cursor: 'c1' });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      await waitUntil(() => said(view).includes('None of the next'));
+      expect(cursorReads()).to.equal(2);
+      expect(said(view)).not.to.contain('No more items');
+      expect(primary(view).textContent).to.contain('Keep looking');
+    });
+
+    it('a filter change during a press takes no focus and opens nothing', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ items: [approval(7)], next_cursor: null });
+      };
+      const view = await mount();
+      await ready(view);
+      primary(view).click();
+      await waitUntil(() => cursorReads() === 1);
+      view.location = { pathname: '/console/inbox', search: '?kind=failures' };
+      await view.updateComplete;
+      const before = document.activeElement;
+      release();
+      await new Promise((r) => setTimeout(r, 50));
+      // The new list opens its own first row; the stale press opens nothing.
+      expect(current(view)).not.to.equal('approval:req-7');
+      expect(
+        root(view).querySelector('article[data-id="approval:req-7"]')
+      ).to.equal(null);
+      expect(document.activeElement).to.equal(before);
+      expect(said(view)).not.to.contain('No more items');
+    });
+
+    it('shows and says it is busy at once while a page is read', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ items: [approval(7)], next_cursor: null });
+      };
+      const view = await mount();
+      await ready(view);
+      const header = root(view).querySelector('header')!;
+      const height = header.getBoundingClientRect().height;
+      const before = document.activeElement;
+      primary(view).click();
+      await view.updateComplete;
+      const state = root(view).querySelector<HTMLElement>('.state')!;
+      expect(state.innerText).to.contain('Loading more items');
+      expect(state.querySelector('sl-spinner')).to.exist;
+      expect(said(view)).to.contain('Loading more items');
+      expect(said(view)).not.to.contain('Reviewing');
+      expect(primary(view).getAttribute('aria-busy')).to.equal('true');
+      expect(document.activeElement).to.equal(before);
+      expect(header.getBoundingClientRect().height).to.equal(height);
+      // A second press while busy starts nothing new.
+      primary(view).click();
+      release();
+      await waitUntil(() => current(view) === 'approval:req-7');
+      await view.updateComplete;
+      expect(cursorReads()).to.equal(1);
+      expect(state.innerText).not.to.contain('Loading');
+      expect(primary(view).getAttribute('aria-busy')).to.equal('false');
+      expect(said(view)).to.contain('Reviewing');
+    });
+
+    it('says a status in place of the count without moving the list', async () => {
+      for (const width of [390, 1280]) {
+        await setViewport({ width, height: 900 });
+        pages = (url) =>
+          url.searchParams.get('cursor')
+            ? json({ detail: 'unavailable' }, 503)
+            : json({
+                items: [approval(1), approval(2, { eligible: false })],
+                next_cursor: 'c2',
+              });
+        const view = await mount();
+        await ready(view);
+        const tabs = root(view).querySelector('nav.tabs')!;
+        const header = root(view).querySelector('header')!;
+        // Relative to the header: a reveal may scroll the page itself.
+        const offset = () =>
+          tabs.getBoundingClientRect().top - header.getBoundingClientRect().top;
+        const top = offset();
+        await press(view);
+        await waitUntil(() => said(view).includes('Could not load'));
+        await view.updateComplete;
+        const state = root(view).querySelector<HTMLElement>('.state')!;
+        expect(state.innerText).to.contain('Could not load more items.');
+        expect(offset(), `${width}px`).to.be.closeTo(top, 0.5);
+        // One line, across the full width at 390 px.
+        expect(state.getBoundingClientRect().height, `${width}px`).to.be.below(
+          24
+        );
+        // The count stays readable in the list's own count.
+        expect(root(view).querySelector('.count')).to.exist;
+      }
+      await setViewport({ width: 1280, height: 900 });
+    });
+
+    it('marks the row it opened apart from the hover fill', async () => {
+      const view = await mount();
+      await ready(view);
+      const row = root(view).querySelector<HTMLElement>(
+        'article.current .row'
+      )!;
+      const style = getComputedStyle(row);
+      expect(style.boxShadow).to.contain('inset');
+      expect(style.backgroundColor).to.equal('rgba(0, 0, 0, 0)');
+    });
+
+    it('keeps the header with Review next pinned while the list scrolls', async () => {
+      const view = await mount();
+      await ready(view);
+      const header = root(view).querySelector('header')!;
+      expect(getComputedStyle(header).position).to.equal('sticky');
+      expect(getComputedStyle(header).top).to.match(/^-?\d+px$/);
+    });
+
+    it('continues after a decided row once the refresh removes it', async () => {
+      let rows = [approval(1), approval(2), approval(3), approval(4)];
+      pages = () => json({ items: rows, next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      await press(view);
+      expect(current(view)).to.equal('approval:req-2');
+      // The decision component reports a decision on the second row; the
+      // server then drops it from the waiting list.
+      rows = [approval(1), approval(3), approval(4)];
+      root(view)
+        .querySelector('article[data-id="approval:req-2"] inbox-decision')!
+        .dispatchEvent(
+          new CustomEvent('inbox-decided', { bubbles: true, composed: true })
+        );
+      await waitUntil(
+        () => !root(view).querySelector('article[data-id="approval:req-2"]'),
+        'refresh removes the decided row',
+        { timeout: 4000 }
+      );
+      await press(view);
+      expect(current(view)).to.equal('approval:req-3');
+      await press(view);
+      expect(current(view)).to.equal('approval:req-4');
+      // Deciding the last row, then pressing, reaches the honest end.
+      rows = [approval(1), approval(3)];
+      root(view)
+        .querySelector('article[data-id="approval:req-4"] inbox-decision')!
+        .dispatchEvent(
+          new CustomEvent('inbox-decided', { bubbles: true, composed: true })
+        );
+      await waitUntil(
+        () => !root(view).querySelector('article[data-id="approval:req-4"]'),
+        'refresh removes the last decided row',
+        { timeout: 4000 }
+      );
+      await press(view);
+      expect(said(view)).to.contain('No more items to review');
+      expect(requests.some((u) => u.pathname.includes('/decide'))).to.equal(
+        false
+      );
+    });
+
+    it('losing access during a press claims no end and moves no focus', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        await gate;
+        return json({ detail: 'Not allowed' }, 403);
+      };
+      const view = await mount();
+      await ready(view);
+      primary(view).click();
+      await waitUntil(() => cursorReads() === 1);
+      expect(said(view)).to.contain('Loading more items');
+      const before = document.activeElement;
+      release();
+      await waitUntil(() => !view['reviewLoading']);
+      await view.updateComplete;
+      // The refused read ends the scope: a refusal, never an end claim.
+      expect(root(view).textContent).not.to.contain('No more items');
+      expect(root(view).textContent).not.to.contain('Loading');
+      expect(view['reviewEnd']).to.equal(false);
+      expect(document.activeElement).to.equal(before);
+    });
+
+    it('after a refused next page shows a refusal, not skeletons, and rechecks only on a press', async () => {
+      pages = async (url) => {
+        if (!url.searchParams.get('cursor'))
+          return json({
+            items: [approval(1), approval(2, { eligible: false })],
+            next_cursor: 'c2',
+          });
+        return json({ detail: 'Not allowed' }, 403);
+      };
+      const view = await mount();
+      await ready(view);
+      primary(view).click();
+      await waitUntil(
+        () => root(view).querySelector('permission-denied'),
+        'a refusal replaces the list'
+      );
+      const denied = root(view).querySelector('permission-denied')!;
+      await view.updateComplete;
+      // Nothing of the earlier rows, no endless placeholders, no end claim.
+      expect(root(view).querySelector('[data-skeleton-row]')).to.equal(null);
+      expect(root(view).querySelector('article[data-id]')).to.equal(null);
+      expect(root(view).textContent).not.to.contain('No more items');
+      expect(denied.getAttribute('title')).to.equal('Inbox is not available');
+      // No automatic retry: the reads stop until the person asks.
+      const before = requests.length;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(requests.length).to.equal(before);
+      const reload = sinon.stub(InboxView, 'reloadPage');
+      await nextFrame();
+      denied.shadowRoot!.querySelector<HTMLElement>('sl-button')!.click();
+      expect(reload.calledOnce).to.equal(true);
+    });
+
+    it('keeps Open latest in Decided', async () => {
+      const view = await mount('/console/inbox', '?state=decided');
+      await ready(view);
+      expect(primary(view).textContent).to.contain('Open latest');
+      await press(view);
+      expect(
+        root(view).querySelector('.row')!.getAttribute('aria-expanded')
+      ).to.equal('true');
+    });
+  });
+
+  it('pads the row hover fill on both sides without moving the text', async () => {
+    const notices = () =>
+      json({ items: [failure, { ...failure, id: 'f2' }], next_cursor: null });
+    for (const [width, items] of [
+      [390, pages],
+      [390, notices],
+      [1280, pages],
+      [1280, notices],
+    ] as const) {
+      await setViewport({ width, height: 900 });
+      pages = items;
+      const view = await mount();
+      await ready(view);
+      const list = root(view).querySelector<HTMLElement>('.list')!;
+      const row = root(view).querySelectorAll<HTMLElement>('.row')[1];
+      const style = getComputedStyle(list);
+      const outer = list.getBoundingClientRect();
+      const left = outer.left + parseFloat(style.paddingLeft);
+      const right = outer.right - parseFloat(style.paddingRight);
+      const box = row.getBoundingClientRect();
+      const first = Array.from(row.children)
+        .map((c) => c.getBoundingClientRect())
+        .filter((r) => r.width > 0);
+      const textLeft = Math.min(...first.map((r) => r.left));
+      const textRight = Math.max(...first.map((r) => r.right));
+      expect(textLeft - box.left, `${width} inner left`).to.be.at.least(8);
+      expect(box.right - textRight, `${width} inner right`).to.be.at.least(8);
+      expect(
+        box.right - right,
+        `${width} reaches past the text`
+      ).to.be.at.least(8);
+      expect(box.left).to.be.at.least(outer.left);
+      expect(box.right).to.be.at.most(outer.right);
+      // Text sits where it did before the fill was padded: on the content
+      // edge, or one gap after the selection box.
+      const pick = row.previousElementSibling?.getBoundingClientRect();
+      const gap = parseFloat(getComputedStyle(row.parentElement!).columnGap);
+      expect(Math.round(textLeft), `${width} text aligned`).to.equal(
+        Math.round(pick ? pick.right + gap : left)
+      );
+    }
+    await setViewport({ width: 1280, height: 900 });
+  });
+
+  it('collapses an expanded row without moving the rows above', async () => {
+    const view = await mount();
+    await ready(view);
+    const rows = root(view).querySelectorAll<HTMLElement>('.row');
+    const top = rows[0].getBoundingClientRect().top;
+    rows[1].click();
+    await view.updateComplete;
+    expect(rows[1].getAttribute('aria-expanded')).to.equal('true');
+    expect(rows[0].getBoundingClientRect().top).to.equal(top);
+  });
+
+  it('dismisses an advisory with its fingerprint', async () => {
+    const view = await mount();
+    await ready(view);
+    root(view).querySelectorAll<HTMLElement>('.row')[2].click();
+    await view.updateComplete;
+    const notice = root(view).querySelector('inbox-notice')!;
+    await notice.updateComplete;
+    const snooze = Array.from(
+      notice.shadowRoot!.querySelectorAll<HTMLElement>('.actions sl-button')
+    ).find((b) => b.textContent!.includes('Snooze 7 days'))!;
+    snooze.click();
+    await waitUntil(() =>
+      requests.some((u) => u.pathname.includes('/attention/dismissals/'))
+    );
+    const call = fetchStub
+      .getCalls()
+      .find((c) => String(c.args[0]).includes('/attention/dismissals/'))!;
+    expect(JSON.parse(call.args[1].body)).to.deep.equal({
+      fingerprint: 'tool_error:123',
+      reason: 'snoozed',
+      snooze_days: 7,
+    });
+  });
+
+  it('says Requests for you will appear here when truly empty', async () => {
+    counts = { waiting: 0, decided: 0, mine: 0, by_kind: {} };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount();
+    await ready(view);
+    await waitUntil(() =>
+      root(view).querySelector('.state')!.textContent!.includes('Nothing')
+    );
+    expect(root(view).querySelector('.empty')!.textContent).to.contain(
+      'Requests for you will appear here.'
+    );
+    expect(root(view).querySelector('.empty a')!.getAttribute('href')).to.equal(
+      '/console'
+    );
+    expect(root(view).querySelector('sl-button[variant="primary"]')).to.equal(
+      null
+    );
+  });
+
+  it('offers Clear filters when filters match nothing', async () => {
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount('/console/inbox', '?kind=limits');
+    await ready(view);
+    expect(root(view).querySelector('.empty')!.textContent).to.contain(
+      'Nothing matches these filters.'
+    );
+  });
+
+  it('names the failed region and retries it', async () => {
+    let fail = true;
+    pages = () =>
+      fail
+        ? json({ detail: 'no' }, 500)
+        : json({ items: [approval(1)], next_cursor: null });
+    const view = await mount();
+    await ready(view);
+    const alert = root(view).querySelector('[role="alert"]')!;
+    expect(alert.textContent).to.contain('Could not load the Inbox.');
+    fail = false;
+    alert.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root(view).querySelector('article'));
+  });
+
+  it('shows skeleton rows at once and no spinner over content', async () => {
+    pages = () => new Promise(() => {});
+    const view = await mount();
+    await nextFrame();
+    expect(root(view).querySelector('h1')!.textContent).to.equal('Inbox');
+    expect(root(view).querySelector('nav.tabs')).to.exist;
+    expect(root(view).querySelectorAll('.skeleton-row').length).to.equal(3);
+    expect(root(view).querySelector('sl-spinner')).to.equal(null);
+  });
+
+  it('keeps classic controls without personal views outside the new frame', async () => {
+    const view = await mount('/console/inbox', '?kind=failures');
+    await ready(view);
+    expect(
+      root(view).querySelector('pin-view')?.shadowRoot?.querySelector('button')
+    ).not.to.exist;
+  });
+
+  for (const [width, pane] of [
+    [390, 358],
+    [820, 724],
+    [1280, 984],
+    [1440, 1144],
+  ]) {
+    it(`keeps Inbox filters in place while revalidating Pin view at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      const cache = new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: true, permissions: [], cache });
+      const prefs = {
+        scope: 'one',
+        pin_scope: 'personal',
+        new_console: true,
+        pins: [],
+        revision: 'r'.repeat(64),
+        revealed: [],
+        sections: {},
+      };
+      let release!: (response: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        release = resolve;
+      });
+      try {
+        fetchStub
+          .withArgs(sinon.match(/console\/me$/))
+          .onFirstCall()
+          .resolves(json(prefs))
+          .onSecondCall()
+          .returns(pending);
+        await setConsoleFramesAvailable(true);
+        takeInitialViews();
+        const view = await mount('/console/inbox/approvals');
+        view.style.width = pane + 'px';
+        await ready(view);
+        // Compare the fill after the page's entrance has finished moving.
+        await Promise.all(
+          root(view)
+            .querySelector('.page')!
+            .getAnimations()
+            .map((animation) => animation.finished)
+        );
+        await nextFrame();
+        const pin = root(view).querySelector('pin-view')!;
+        expect(pin.hidden).to.be.true;
+        const positions = () =>
+          [
+            'input[type=search]',
+            width < 768 ? '.filter-toggle' : 'sl-select',
+            '.count',
+            '.list',
+          ].map((selector) => {
+            const { x, y, width } = root(view)
+              .querySelector(selector)!
+              .getBoundingClientRect();
+            expect(width).to.be.greaterThan(0);
+            return [x, y, width];
+          });
+        const before = positions();
+        release(json(prefs));
+        await waitUntil(() => pin.shadowRoot?.querySelector('button'));
+        await nextFrame();
+        expect(positions()).to.deep.equal(before);
+        expect(pin.getBoundingClientRect().right).to.be.at.most(
+          view.getBoundingClientRect().right
+        );
+      } finally {
+        release(json(prefs));
+        cache.dispose();
+        setConsoleSession(null);
+      }
+    });
+  }
+
+  it('pins the filtered view to the person and toggles to Unpin view', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    try {
+      let pins: unknown[] = [];
+      fetchStub
+        .withArgs(sinon.match(/console\/me$/))
+        .callsFake(async (_: unknown, init?: RequestInit) => {
+          if (init?.method === 'PATCH')
+            pins = JSON.parse(String(init.body)).pins;
+          return json({
+            scope: 'one',
+            pin_scope: 'personal',
+            new_console: true,
+            pins,
+            revision: 'r'.repeat(64),
+            revealed: [],
+            sections: {},
+          });
+        });
+      await setConsoleFramesAvailable(true);
+      const view = await mount('/console/inbox', '?kind=failures&q=refund');
+      await ready(view);
+      const control = () =>
+        root(view)
+          .querySelector('pin-view')!
+          .shadowRoot!.querySelector('button')!;
+      await waitUntil(() => !!control());
+      expect(control().textContent!.trim()).to.equal('Pin view');
+      control().click();
+      await waitUntil(() => control().textContent!.trim() === 'Unpin view');
+      const [pin] = readPins();
+      expect(pin.summary).to.equal('Waiting · Failures · 30d');
+      expect(pin.href).to.equal('/console/inbox?kind=failures');
+      expect(JSON.stringify(pin)).not.to.contain('refund');
+      control().click();
+      await waitUntil(() => control().textContent!.trim() === 'Pin view');
+      expect(readPins()).to.deep.equal([]);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  for (const width of [390, 820, 1280, 1440]) {
+    it(`fits without sideways scroll at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      const long = approval(1, {
+        title: 'Example agent asks ' + 'x'.repeat(300),
+        evidence: {
+          ...approval(1).evidence,
+          arguments: { note: 'y'.repeat(4000) },
+        },
+      });
+      pages = () => json({ items: [long, failure], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      await nextFrame();
+      const wide = Array.from(root(view).querySelectorAll<HTMLElement>('*'))
+        .filter((el) => el.scrollWidth > width)
+        .map((el) => `${el.tagName}.${el.className}:${el.scrollWidth}`);
+      expect(wide, wide.join(' ')).to.deep.equal([]);
+      expect(view.scrollWidth).to.be.at.most(width);
+      if (width < 768) {
+        const row = root(view).querySelector<HTMLElement>('.row')!;
+        expect(row.getBoundingClientRect().height).to.be.at.least(44);
+      }
+    });
+  }
+
+  it('hands a cold-loaded legacy page to the Inbox once the new frame resolves', async () => {
+    beginConsoleSession();
+    const legacy = await fixture<HTMLElement>(
+      html`<attention-view></attention-view>`
+    );
+    expect(legacy.shadowRoot!.querySelector('inbox-view')).to.equal(null);
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 's',
+      accessRevision: '1',
+    });
+    setNewConsoleForTest(true);
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    settleConsoleSession();
+    await waitUntil(() => legacy.shadowRoot!.querySelector('inbox-view'));
+    setConsoleSession(null);
+  });
+
+  it('keeps the legacy page in the old frame and with classic=1', () => {
+    setNewConsoleForTest(false);
+    expect(unifiedInboxKnownOff('')).to.equal(true);
+    setNewConsoleForTest(true);
+    expect(unifiedInboxKnownOff('')).to.equal(false);
+    expect(unifiedInboxKnownOff('?classic=1')).to.equal(true);
+  });
+  describe('bulk decisions, notices and the summary', () => {
+    const discovery = (i: number): InboxRow =>
+      approval(i, {
+        id: `discovery:claude_code:skill:notes-${i}`,
+        kind: 'discoveries',
+        priority: 3,
+        deadline: null,
+        title: `Example agent loaded a new skill ${i}`,
+        detail: `notes-${i} · 2 devices`,
+        evidence: {
+          agent_kind: 'claude_code',
+          extension_kind: 'skill',
+          extension_id: `notes-${i}`,
+          name: `notes-${i}`,
+          devices: 2,
+          approval_state: 'unknown',
+        },
+      });
+    const confirmYes = async () => {
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('[data-testid="confirm-dialog-confirm"]')
+      );
+      document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid="confirm-dialog-confirm"]'
+        )!
+        .click();
+    };
+    const checkboxes = (view: InboxView) =>
+      Array.from(root(view).querySelectorAll<HTMLInputElement>('.pick input'));
+
+    it('offers selection only on rows decidable from the row', async () => {
+      pages = () =>
+        json({
+          items: [
+            approval(1),
+            approval(2, {
+              evidence: { ...approval(2).evidence, require_reason: true },
+            }),
+            approval(3, { evidence: { ...approval(3).evidence, own: true } }),
+            approval(4, { evidence: { request_id: 'unverified' } }),
+            approval(6, {
+              evidence: { ...approval(6).evidence, arguments_complete: false },
+            }),
+            {
+              ...discovery(5),
+              evidence: {
+                ...discovery(5).evidence,
+                approval_state: 'unapproved',
+              },
+            },
+            failure,
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      const rows = root(view).querySelectorAll('article');
+      expect(rows[0].querySelector('.pick input')).to.exist;
+      expect(rows[1].querySelector('.pick input')).not.to.exist;
+      expect(rows[2].querySelector('.pick input')).not.to.exist;
+      for (const row of Array.from(rows).slice(3))
+        expect(row.querySelector('.pick input')).not.to.exist;
+    });
+
+    it('discards an open bulk confirmation on scope loss', async () => {
+      const cache = new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: true, permissions: null, cache });
+      try {
+        const view = await mount();
+        await ready(view);
+        checkboxes(view)[0].click();
+        await view.updateComplete;
+        root(view)
+          .querySelector<HTMLElement>('.bulk sl-button[variant="success"]')!
+          .click();
+        await waitUntil(() => document.querySelector('confirm-dialog'));
+        cache.dispose();
+        await nextFrame();
+        expect(
+          document
+            .querySelector('confirm-dialog')!
+            .shadowRoot!.querySelector('inbox-decision')
+        ).not.to.exist;
+        expect(requests.some((url) => url.pathname.endsWith('/decide-batch')))
+          .to.be.false;
+      } finally {
+        setConsoleSession(null);
+      }
+    });
+
+    it('approves a selection in one batch and keeps failed rows selected', async () => {
+      let batch: unknown;
+      fetchStub.callsFake(async (input, init) => {
+        const url = new URL(String(input), location.origin);
+        requests.push(url);
+        if (url.pathname.endsWith('/approval-requests/decide-batch')) {
+          batch = JSON.parse(String(init?.body));
+          return json({
+            results: [
+              { id: 'req-1', ok: true, status: 'approved' },
+              { id: 'req-2', ok: false, status: 'expired', error: 'expired' },
+            ],
+            succeeded: 1,
+            failed: 1,
+          });
+        }
+        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+        if (url.pathname.endsWith('/console/inbox/dismissed'))
+          return json({ items: [] });
+        if (url.pathname.endsWith('/console/inbox')) return pages(url);
+        return json({});
+      });
+      const view = await mount();
+      await ready(view);
+      const all =
+        root(view).querySelector<HTMLInputElement>('.pick-all input')!;
+      all.click();
+      await view.updateComplete;
+      expect(checkboxes(view).every((box) => box.checked)).to.equal(true);
+      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
+        '2 selected'
+      );
+      const approve = Array.from(
+        root(view).querySelectorAll<HTMLElement>('.bulk sl-button')
+      ).find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 2'))!;
+      approve.click();
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('inbox-decision')
+      );
+      const previews = document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelectorAll('inbox-decision');
+      expect(previews).to.have.length(2);
+      for (const preview of previews) {
+        await preview.updateComplete;
+        expect(preview.shadowRoot!.textContent).to.contain('amount: 24000');
+        expect(preview.shadowRoot!.querySelector('sl-button')).not.to.exist;
+      }
+      await confirmYes();
+      await waitUntil(() => root(view).querySelector('.bulk-result'));
+      expect(batch).to.deep.equal({
+        ids: ['req-1', 'req-2'],
+        approved: true,
+        comment: null,
+      });
+      const result = root(view).querySelector('.bulk-result')!;
+      expect(result.getAttribute('role')).to.equal('alert');
+      expect(result.textContent).to.contain('Approved 1.');
+      expect(result.textContent).to.contain('Could not approve 1');
+      expect(result.textContent).to.contain('expired');
+      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
+        '1 selected'
+      );
+    });
+
+    it('selects with X, clears with Escape and never decides without confirm', async () => {
+      const view = await mount();
+      await ready(view);
+      const row = root(view).querySelector<HTMLElement>('.row')!;
+      row.focus();
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'x',
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await view.updateComplete;
+      expect(checkboxes(view)[0].checked).to.equal(true);
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await view.updateComplete;
+      expect(checkboxes(view).some((box) => box.checked)).to.equal(false);
+      expect(
+        requests.some((u) => u.pathname.endsWith('/decide-batch'))
+      ).to.equal(false);
+    });
+
+    for (const action of ['decisions-saved', 'decision-uncertain']) {
+      it(
+        'opens the scoped extension review and refreshes on ' + action,
+        async () => {
+          const cache = new ConsoleReadCache({
+            scope: 'one',
+            person: 'p',
+            effectivePerson: 'p',
+            account: 'a',
+            accessRevision: '1',
+          });
+          setConsoleSession({ enabled: true, permissions: null, cache });
+          try {
+            pages = () =>
+              json({
+                scope: 'one',
+                items: [discovery(1), discovery(2)],
+                next_cursor: null,
+              });
+            const view = await mount();
+            await ready(view);
+            root(view)
+              .querySelector<HTMLInputElement>('.pick-all input')!
+              .click();
+            await view.updateComplete;
+            const review =
+              root(view).querySelector<HTMLElement>('.bulk sl-button')!;
+            expect(review.textContent).to.contain('Review');
+            review.click();
+            await view.updateComplete;
+            const modal = root(view).querySelector<
+              HTMLElement & {
+                selection: { extension_id: string }[];
+                session: { cache: ConsoleReadCache };
+              }
+            >('extension-bulk-review')!;
+            expect(modal.session.cache).to.equal(cache);
+            expect(modal.selection.map((k) => k.extension_id)).to.deep.equal([
+              'notes-1',
+              'notes-2',
+            ]);
+            const before = requests.filter((u) =>
+              u.pathname.endsWith('/console/inbox')
+            ).length;
+            modal.dispatchEvent(
+              new CustomEvent(action, { detail: modal.selection.slice(0, 1) })
+            );
+            await waitUntil(
+              () =>
+                requests.filter((u) => u.pathname.endsWith('/console/inbox'))
+                  .length > before
+            );
+            expect(checkboxes(view)[0].checked).to.equal(
+              action !== 'decisions-saved'
+            );
+            expect(checkboxes(view)[1].checked).to.equal(true);
+            expect(
+              requests.some((u) =>
+                u.pathname.endsWith('/extension-approvals/bulk')
+              )
+            ).to.equal(false);
+            cache.dispose();
+            await view.updateComplete;
+            expect(root(view).querySelector('extension-bulk-review')).not.to
+              .exist;
+          } finally {
+            setConsoleSession(null);
+          }
+        }
+      );
+    }
+    it('requires separate reviews for extensions and held calls', async () => {
+      pages = () =>
+        json({ items: [approval(1), discovery(2)], next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
+      await view.updateComplete;
+      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
+        'separately'
+      );
+      expect(root(view).querySelectorAll('.bulk sl-button')).to.have.length(1);
+    });
+
+    it('keeps bulk targets touch sized at 390 px', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        const view = await mount();
+        await ready(view);
+        const pick = root(view).querySelector<HTMLElement>('.pick')!;
+        expect(pick.getBoundingClientRect().height).to.be.at.least(43.5);
+        const all = root(view).querySelector<HTMLElement>('.pick-all')!;
+        expect(all.getBoundingClientRect().height).to.be.at.least(43.5);
+        expect(document.documentElement.scrollWidth).to.be.at.most(390);
+      } finally {
+        await setViewport({ width: 1280, height: 800 });
+      }
+    });
+
+    it('marks rows new since the last visit once', async () => {
+      localStorage.setItem('preloop.approvals.seen', JSON.stringify(['req-1']));
+      const view = await mount();
+      await ready(view);
+      const dots = () =>
+        Array.from(root(view).querySelectorAll('article')).map((a) =>
+          Boolean(a.querySelector('.dot'))
+        );
+      expect(dots()).to.deep.equal([false, true, true]);
+      const seen = JSON.parse(localStorage.getItem('preloop.approvals.seen')!);
+      expect(seen).to.include.members(['req-1', 'req-2', failure.id]);
+      const again = await mount();
+      await ready(again);
+      expect(again.shadowRoot!.querySelector('.dot')).not.to.exist;
+    });
+
+    it('shows no dot on the very first visit', async () => {
+      const view = await mount();
+      await ready(view);
+      expect(root(view).querySelector('.dot')).not.to.exist;
+    });
+
+    it('opens the spend alerts settings from the Spend fragment for budget managers', async () => {
+      setConsoleSession({
+        enabled: true,
+        permissions: ['manage_budgets', 'view_cost'],
+        cache: new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 's',
+          accessRevision: 'r',
+        }),
+      });
+      history.replaceState(null, '', '/console/attention#spend-outliers');
+      try {
+        const view = await mount('/console/attention');
+        await ready(view);
+        expect(view['filters'].kind).to.equal('limits');
+        const dialog = root(view).querySelector(
+          'spend-outlier-settings-dialog'
+        )!;
+        expect(dialog.hasAttribute('open')).to.equal(true);
+        expect(
+          Array.from(root(view).querySelectorAll('.filters sl-button')).some(
+            (b) => b.textContent!.includes('Spend alerts')
+          )
+        ).to.equal(true);
+      } finally {
+        history.replaceState(null, '', '/');
+        setConsoleSession(null);
+      }
+    });
+
+    it('keeps the spend alerts settings closed for readers', async () => {
+      setConsoleSession({
+        enabled: true,
+        permissions: ['view_cost'],
+        cache: new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 's',
+          accessRevision: 'r',
+        }),
+      });
+      history.replaceState(null, '', '/console/attention#spend-outliers');
+      try {
+        const view = await mount('/console/attention');
+        await ready(view);
+        const dialog = root(view).querySelector(
+          'spend-outlier-settings-dialog'
+        )!;
+        expect(dialog.hasAttribute('open')).to.equal(false);
+        expect(
+          Array.from(root(view).querySelectorAll('.filters sl-button')).some(
+            (b) => b.textContent!.includes('Spend alerts')
+          )
+        ).to.equal(false);
+      } finally {
+        history.replaceState(null, '', '/');
+        setConsoleSession(null);
+      }
+    });
+
+    it('has no link to a classic list and mounts the summary on both tabs', async () => {
+      const view = await mount();
+      await ready(view);
+      expect(root(view).textContent).not.to.contain('full list');
+      expect(root(view).querySelector('a[href*="classic=1"]')).not.to.exist;
+      expect(
+        root(view).querySelector('inbox-summary')!.getAttribute('mode')
+      ).to.equal('waiting');
+      const decided = await mount('/console/inbox', '?state=decided');
+      await ready(decided);
+      expect(
+        decided.shadowRoot!.querySelector('inbox-summary')!.getAttribute('mode')
+      ).to.equal('decided');
+      expect(decided.shadowRoot!.querySelector('.pick')).not.to.exist;
+    });
+  });
+});

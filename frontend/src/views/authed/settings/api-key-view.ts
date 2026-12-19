@@ -1,5 +1,21 @@
+import '../../../components/what-this-allows';
+import { keyed } from 'lit/directives/keyed.js';
+import { hasPermission } from '../../../permissions';
+import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+} from '../../../console-session';
+import {
+  assignmentHref,
+  managedConnection,
+  sameBinding,
+} from '../connection-binding';
+import type { Connection } from '../connections-view';
+import { assignableKey, boundAgent, readKeyFacts } from './key-facts';
+import { settingsStyles } from './settings-sections';
 import { consoleHref } from '../../../console-route-aliases';
-import { keyPrincipal } from '../../../components/upstream-connections';
+import '../../../components/upstream-connections';
 import { apiKeyDisplayName } from '../../../utils/api-key-name';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
@@ -70,6 +86,7 @@ function splitAllowedModels(value: string): string[] {
 export class ApiKeyView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   static styles = [
+    settingsStyles,
     unsafeCSS(consoleStyles),
     css`
       :host {
@@ -127,6 +144,25 @@ export class ApiKeyView extends LitElement {
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-large);
+        min-width: 0;
+      }
+
+      /* Rule rows wrap or scroll inside their card, never past its edge. */
+      .sidebar > sl-card,
+      .main-column > sl-card {
+        min-width: 0;
+        max-width: 100%;
+      }
+      .sidebar tools-editor-component {
+        display: block;
+        max-width: 100%;
+        overflow-x: auto;
+      }
+
+      .quiet-panel {
+        margin: 0;
+        color: var(--console-meta-color, var(--sl-color-neutral-600));
+        font-size: var(--console-text-meta, var(--sl-font-size-small));
       }
 
       .details-card {
@@ -257,20 +293,177 @@ export class ApiKeyView extends LitElement {
     return this.location?.params?.keyId as string | undefined;
   }
 
-  connectedCallback() {
-    super.connectedCallback();
-    if (this.keyId && !new URLSearchParams(location.search).has('assign')) {
-      this.loadData();
+  @state() private bindingReady = false;
+  @state() private recovery?: Connection;
+  private expiry?: number;
+
+  protected willUpdate(changes: Map<PropertyKey, unknown>): void {
+    if (changes.has('location')) {
+      this.reset();
+      if (this.keyId) void this.loadData();
     }
   }
 
-  async loadData() {
-    if (!this.keyId) return;
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.hasUpdated && this.keyId) void this.loadData();
+  }
 
+  private get assignmentTarget(): string {
+    return (
+      new URLSearchParams(this.location?.search ?? location.search).get(
+        'assign'
+      ) || ''
+    );
+  }
+
+  private renderRecovery(): unknown {
+    const row = this.recovery;
+    if (!this.assignmentTarget) return nothing;
+    if (!row)
+      return html`<p role="status">
+        Provider assignment unavailable. Ask an account admin to check the key
+        and service in Connections.
+      </p>`;
+    return isNewConsole() &&
+      row.user_id !== currentConsoleSession()?.cache.scope.effectivePerson
+      ? html`<a href=${assignmentHref(row.id, this.assignmentTarget)}
+          >Review provider assignments in Connections</a
+        >`
+      : html`<p>${row.name} · ${row.subject}</p>
+          <upstream-connections
+            .kind=${row.agent_id ? 'agent' : 'key'}
+            .principalId=${row.agent_id || row.id.slice(4)}
+            .sourceKey=${row.id}
+            .ownerId=${row.user_id}
+            .focusServer=${this.assignmentTarget}
+            .checkBinding=${(signal: AbortSignal) => sameBinding(row, signal)}
+          ></upstream-connections>`;
+  }
+
+  private renderAssignment(): unknown {
+    const key = this.apiKey;
+    if (!this.bindingReady || key?.id !== this.keyId || !assignableKey(key))
+      return this.assignmentTarget && this.bindingReady
+        ? html`<p role="status">
+            Provider assignment unavailable for this key.
+          </p>`
+        : nothing;
+    const agent = boundAgent(key);
+    return html`<upstream-connections
+      .kind=${agent ? 'agent' : 'key'}
+      .principalId=${agent || key.id}
+      .sourceKey=${key.id}
+      .ownerId=${currentConsoleSession()?.cache.scope.effectivePerson}
+      .focusServer=${this.assignmentTarget}
+      .checkBinding=${async (signal: AbortSignal): Promise<boolean> => {
+        const fresh = await getApiKey(key.id, signal);
+        return (
+          fresh.id === key.id &&
+          assignableKey(fresh) &&
+          boundAgent(fresh) === agent &&
+          fresh.tool_set_id === key.tool_set_id
+        );
+      }}
+    ></upstream-connections>`;
+  }
+
+  private watchExpiry(): void {
+    const expiry = this.apiKey?.expires_at;
+    if (!expiry) return;
+    const remaining = parseUTCDate(expiry).getTime() - Date.now();
+    if (remaining > 0)
+      this.expiry = window.setTimeout(
+        () => {
+          this.requestUpdate();
+          this.watchExpiry();
+        },
+        Math.min(remaining, 2147483647)
+      );
+  }
+
+  private renderSample() {
+    const session = currentConsoleSession();
+    const key = this.apiKey;
+    if (!session?.enabled || !key || key.id !== this.keyId) return nothing;
+    // Say why there are no examples rather than leave a silent gap.
+    const why = this.isRetired()
+      ? 'No example calls: this key is revoked or expired and cannot call tools.'
+      : !key.canCallTools
+        ? 'No example calls: this key has no tool access, so it cannot call any tool.'
+        : !hasPermission(session.permissions, 'manage_account')
+          ? 'Example calls are shown to account admins. An account admin can preview what this key may call.'
+          : '';
+    if (why)
+      return html`<div class="settings-body" data-no-examples>
+        <h3 class="section-header">Example calls</h3>
+        <p class="settings-meta">${why}</p>
+      </div>`;
+    if (!this.governance) return html`<sl-skeleton></sl-skeleton>`;
+    return keyed(
+      this.governance,
+      html`<div class="settings-body">
+        <what-this-allows
+          heading="Example calls"
+          .subject=${{ kind: 'key', id: key.id }}
+        ></what-this-allows>
+        <p class="settings-meta">
+          These examples use the key’s saved limits. Budget and provider checks
+          still apply when a call runs.
+        </p>
+      </div>`
+    );
+  }
+
+  private generation = 0;
+  private release?: () => void;
+  private reset = (): void => {
+    ++this.generation;
+    clearTimeout(this.expiry);
+    this.recovery = undefined;
+    this.bindingReady = false;
+    this.release?.();
+    this.apiKey = this.governance = this.usageSummary = null;
+    this.toolCatalog =
+      this.aiModels =
+      this.approvalWorkflows =
+      this.mcpServers =
+        [];
+    this.scopedToolRules = {};
+    this.toolEnabledOverrides = {};
+    this.governanceAllowedModels = '';
     this.loading = true;
+  };
+
+  disconnectedCallback(): void {
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  async loadData(): Promise<void> {
+    const id = this.keyId;
+    if (!id) return;
+    if (this.apiKey?.id !== id) this.reset();
+    clearTimeout(this.expiry);
+    this.bindingReady = false;
+    this.recovery = undefined;
+    const version = ++this.generation;
+    const session = await consoleSessionReady();
+    if (version !== this.generation) return;
+    this.release?.();
+    this.release = session?.cache.onDispose(this.reset);
+    this.loading = !session?.enabled || !this.apiKey;
     this.error = null;
 
     try {
+      if (this.assignmentTarget) {
+        // Assignment links use the administrator's scoped directory, never
+        // the creator's activity, cost, credentials or governance endpoints.
+        const row = await managedConnection('key:' + id);
+        if (version === this.generation && id === this.keyId)
+          this.recovery = row;
+        return;
+      }
       let startDate: string | undefined;
       const now = new Date();
       if (this.budgetTimeRange === 'day') {
@@ -289,6 +482,18 @@ export class ApiKeyView extends LitElement {
         ).toISOString();
       }
 
+      const cached = session?.enabled
+        ? session.cache.read({ resource: 'api-key', filters: { id } }, () =>
+            readKeyFacts(id)
+          )
+        : null;
+      if (cached?.hit) this.apiKey = cached.hit.value;
+      const keyRead = cached
+        ? cached.refresh.then((data) => {
+            if (version === this.generation) this.apiKey = data;
+            return data;
+          })
+        : getApiKey(id);
       const [
         keyData,
         governanceData,
@@ -299,7 +504,7 @@ export class ApiKeyView extends LitElement {
         features,
         modelsData,
       ] = await Promise.all([
-        getApiKey(this.keyId),
+        keyRead,
         getApiKeyGovernance(this.keyId),
         getApiKeyGatewayUsageSummary(this.keyId, { startDate }).catch(
           () => null
@@ -311,7 +516,11 @@ export class ApiKeyView extends LitElement {
         getAIModels().catch(() => []),
       ]);
 
+      if (version !== this.generation || id !== this.keyId) return;
+      if (keyData.id !== id) throw Error('Key unavailable.');
       this.apiKey = keyData;
+      this.bindingReady = true;
+      this.watchExpiry();
       this.governance = governanceData;
       this.usageSummary = summaryData;
       this.aiModels = modelsData || [];
@@ -330,10 +539,18 @@ export class ApiKeyView extends LitElement {
           governanceData.config.tool_enabled_overrides || {};
       }
     } catch (err: any) {
+      if (version !== this.generation) return;
+      this.apiKey = null;
+      if (session?.enabled) {
+        session.cache.invalidate('api-key', 'api-keys', 'api-keys.count');
+        this.error =
+          'This key is unavailable. Check your access and try again.';
+        return;
+      }
       console.error('Error loading API key data:', err);
       this.error = err.message || 'Failed to load API key details';
     } finally {
-      this.loading = false;
+      if (version === this.generation) this.loading = false;
     }
   }
 
@@ -354,6 +571,12 @@ export class ApiKeyView extends LitElement {
 
     try {
       await deleteApiKey(this.keyId);
+      currentConsoleSession()?.cache.invalidate(
+        'api-key',
+        'api-keys',
+        'api-keys.count',
+        'settings:API keys'
+      );
       Router.go(consoleHref('/console/settings/api-keys'));
     } catch (err: any) {
       console.error('Error revoking API key:', err);
@@ -375,14 +598,68 @@ export class ApiKeyView extends LitElement {
         .map((s) => s.trim())
         .filter(Boolean);
 
-      this.governance.config.allowed_models = allowed_models;
-      this.governance.config.tool_rules = this.scopedToolRules;
-      this.governance.config.tool_enabled_overrides = this.toolEnabledOverrides;
-
-      this.governance = await updateApiKeyGovernance(
-        this.keyId,
-        this.governance.config
-      );
+      const version = this.generation;
+      const previous = this.governance.config;
+      const proposed = {
+        ...previous,
+        allowed_models,
+        tool_rules: this.scopedToolRules,
+        tool_enabled_overrides: this.toolEnabledOverrides,
+      };
+      if (isNewConsole()) {
+        if (this.isRetired()) throw Error('Retired keys cannot be edited.');
+        const changedTools = Array.from(
+          new Set([
+            ...Object.keys(previous.tool_rules ?? {}),
+            ...Object.keys(previous.tool_enabled_overrides ?? {}),
+            ...Object.keys(this.scopedToolRules),
+            ...Object.keys(this.toolEnabledOverrides),
+          ])
+        ).filter(
+          (name) =>
+            previous.tool_enabled_overrides?.[name] !==
+              this.toolEnabledOverrides[name] ||
+            JSON.stringify(previous.tool_rules?.[name]) !==
+              JSON.stringify(this.scopedToolRules[name])
+        );
+        const accept = await confirmDialog({
+          title: 'What this allows',
+          message: `Models · ${previous.allowed_models?.join(', ') || 'All eligible models'} → ${allowed_models.join(', ') || 'All eligible models'}`,
+          detail:
+            (changedTools.length
+              ? 'Changed tools · ' +
+                changedTools
+                  .map(
+                    (name) =>
+                      name +
+                      ' (' +
+                      (this.toolEnabledOverrides[name] === false
+                        ? 'blocked'
+                        : this.toolEnabledOverrides[name]
+                          ? 'enabled'
+                          : 'inherited') +
+                      ')'
+                  )
+                  .join(', ') +
+                '. '
+              : '') +
+            'Requests outside the key scope or tool set stay blocked. Budget and approval rules still apply to the next call.',
+          confirmLabel: 'Save limits',
+        });
+        if (version !== this.generation) return;
+        if (!accept) {
+          this.governanceAllowedModels = (previous.allowed_models ?? []).join(
+            ', '
+          );
+          this.scopedToolRules = previous.tool_rules ?? {};
+          this.toolEnabledOverrides = previous.tool_enabled_overrides ?? {};
+          this.restrictDraft = false;
+          if (propagateError) throw Error('Changes discarded.');
+          return;
+        }
+      }
+      const updated = await updateApiKeyGovernance(this.keyId, proposed);
+      if (version === this.generation) this.governance = updated;
     } catch (err: any) {
       console.error('Error updating governance:', err);
       showToast(err.message || 'Failed to update governance policy', 'danger');
@@ -680,22 +957,14 @@ export class ApiKeyView extends LitElement {
   }
 
   render() {
-    // A key's activity and governance belong to its creator. An administrator
-    // following an assignment link only needs the independently authorized panel.
-    if (
-      this.keyId &&
-      new URLSearchParams(location.search).has('assign') &&
-      !this.apiKey
-    ) {
-      return html`<div class="container">
-        <view-header headerText="API key"></view-header>
-        <upstream-connections
-          kind="key"
-          .principalId=${this.keyId}
-        ></upstream-connections>
-        <a href="/console/settings/api-keys">Back to API keys</a>
-      </div>`;
-    }
+    if (this.loading && isNewConsole())
+      return html` <view-header
+          headerText=${this.apiKey?.name || 'API key'}
+        ></view-header>
+        <section class="settings-panel settings-body" aria-busy="true">
+          ${this.apiKey ? html`Your key · ${this.apiKey.activity_status} · Expires ${this.apiKey.expires_at || 'Never'}` : nothing}
+          <sl-skeleton></sl-skeleton><sl-skeleton></sl-skeleton>
+        </section>`;
     if (this.loading) {
       return html`
         <div class="loading-container">
@@ -704,6 +973,15 @@ export class ApiKeyView extends LitElement {
       `;
     }
 
+    if (this.assignmentTarget)
+      return html`<div class="container">
+        <view-header headerText="API key"></view-header>
+        ${this.renderRecovery()}
+        <sl-button href=${consoleHref('/console/settings/api-keys')}
+          >Back to API keys</sl-button
+        >
+      </div>`;
+
     if (this.error) {
       return html`
         <div class="container">
@@ -711,15 +989,9 @@ export class ApiKeyView extends LitElement {
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <strong>Error loading API key</strong><br />
             ${this.error}
-            ${
-              new URLSearchParams(location.search).has('assign')
-                ? html`<p>
-                    Ask the key owner and an account administrator to check the
-                    assignment.
-                  </p>`
-                : nothing
-            }
+            ${isNewConsole() ? html`<sl-button @click=${this.loadData}>Retry</sl-button>` : nothing}
           </sl-alert>
+          ${this.renderRecovery()}
           <div style="margin-top: var(--sl-spacing-medium)">
             <sl-button
               @click=${() => Router.go(consoleHref('/console/settings/api-keys'))}
@@ -736,9 +1008,6 @@ export class ApiKeyView extends LitElement {
     }
 
     const displayName = apiKeyDisplayName(this.apiKey.name);
-    const principal =
-      this.apiKey.id === this.keyId ? keyPrincipal(this.apiKey) : null;
-    const returnedToKey = new URLSearchParams(location.search).has('assign');
     return html`
       <div class="container">
         <view-header headerText=${displayName.name}>
@@ -773,7 +1042,32 @@ export class ApiKeyView extends LitElement {
                 </sl-alert>`
               : nothing
         }
-
+        ${
+          isNewConsole()
+            ? html` <section class="settings-panel">
+                <h2>What this allows</h2>
+                <div class="settings-row">
+                  <strong>Owner</strong><span>You</span
+                  ><small>Key ending in …${this.apiKey.id.slice(-6)}</small>
+                </div>
+                <div class="settings-row">
+                  <strong>Tool calls</strong
+                  ><span
+                    >${this.isRetired() ? 'Blocked' : this.apiKey.canCallTools ? 'Check tool rules' : this.apiKey.scopes?.includes('mcp:read') ? 'Discovery only' : 'Blocked'}</span
+                  ><small
+                    >${this.apiKey.tool_set_id ? 'Tools outside this set are excluded.' : 'Account rules apply.'}</small
+                  >
+                </div>
+                <div class="settings-row">
+                  <strong>Model requests</strong
+                  ><span
+                    >${this.isRetired() ? 'Blocked' : this.allowedEntries().length ? this.allowedEntries().length + ' selected' : 'Account limits'}</span
+                  ><small>Budget rules apply even for allowed models.</small>
+                </div>
+                ${this.renderSample()}
+              </section>`
+            : nothing
+        }
         <div class="layout">
           <div class="main-column">
             <sl-card class="details-card">
@@ -882,42 +1176,42 @@ export class ApiKeyView extends LitElement {
               </div>
             </sl-card>
 
+            ${this.renderAssignment()}
             ${
-              principal && this.keyId
-                ? principal !== this.keyId && returnedToKey
-                  ? html`<p role="status">
-                      This key now uses an agent assignment.
-                      <a
-                        href=${consoleHref('/console/agents/' + encodeURIComponent(principal) + '?tab=tools')}
-                        >Review the agent’s connections</a
-                      >
-                    </p>`
-                  : html`<upstream-connections
-                      .kind=${principal === this.keyId ? 'key' : 'agent'}
-                      .sourceKeyId=${this.keyId}
-                      .principalId=${principal}
-                    ></upstream-connections>`
-                : nothing
+              isNewConsole() &&
+              this.usageSummary &&
+              !this.usageSummary.usage_by_session?.length
+                ? html`<sl-card data-observer-empty>
+                    <h2 class="section-header">Session observer</h2>
+                    <p class="quiet-panel">
+                      No sessions used this key in the selected range. Sessions
+                      appear here once a call is made with it.
+                    </p>
+                  </sl-card>`
+                : html`<sl-card>
+                    <h2 class="section-header">Session observer</h2>
+                    <preloop-session-observer
+                      scope="api_key"
+                      .scopeId=${this.keyId || ''}
+                      .sessions=${this.usageSummary?.usage_by_session || []}
+                      layout="embedded"
+                      defaultReplayMode="timeline"
+                      .features=${{
+                        summaries: true,
+                        optimization:
+                          this.featureFlags.session_optimization === true,
+                        auditLinks: true,
+                        liveFollow: true,
+                      }}
+                    ></preloop-session-observer>
+                  </sl-card>`
             }
-            <sl-card>
-              <h2 class="section-header">Session observer</h2>
-              <preloop-session-observer
-                scope="api_key"
-                .scopeId=${this.keyId || ''}
-                .sessions=${this.usageSummary?.usage_by_session || []}
-                layout="embedded"
-                defaultReplayMode="timeline"
-                .features=${{
-                  summaries: true,
-                  optimization: this.featureFlags.session_optimization === true,
-                  auditLinks: true,
-                  liveFollow: true,
-                }}
-              ></preloop-session-observer>
-            </sl-card>
           </div>
 
-          <div class="sidebar">
+          <div
+            class="sidebar"
+            ?inert=${isNewConsole() && (this.isRetired() || this.updatingGovernance)}
+          >
             <sl-card>
               <h2 class="section-header">Allowed models and spend</h2>
               ${this.renderAllowlist()}

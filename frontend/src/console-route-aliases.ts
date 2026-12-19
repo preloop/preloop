@@ -1,9 +1,15 @@
 import { compilePath, normalizePath } from './router';
+import { personalAccessRequest } from './access-request-route';
 import type { Route, RouterLocation, RouterCommands } from './router';
 import type { CapabilityRoute } from './lazy-routes';
 import type { Capability } from './capabilities';
-import { isNewConsole } from './utils/console-preferences';
-import { runtimeSessionPathRedirect } from './utils/runtime-session-route';
+import {
+  classicInboxTarget,
+  isClassicConsoleKnown,
+  isNewConsole,
+  isNewHomePage,
+} from './utils/console-preferences';
+import { legacySessionReader } from './utils/runtime-session-route';
 
 /**
  * One page of today's console at its path in the new navigation.
@@ -89,6 +95,24 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     panel: 'files',
   },
   {
+    legacy: 'policies',
+    path: 'rules/tools-seen',
+    component: 'policies-view',
+    panel: 'tools-seen',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/access-rules',
+    component: 'policies-view',
+    panel: 'access-rules',
+  },
+  {
+    legacy: 'policies',
+    path: 'rules/governance',
+    component: 'policies-view',
+    panel: 'governance',
+  },
+  {
     legacy: 'cost/spend',
     path: 'spend/budgets',
     component: 'cost-view',
@@ -149,6 +173,12 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     component: 'compliance-device-view',
   },
   // May use
+  {
+    legacy: 'ai-models',
+    path: 'models/providers',
+    component: 'ai-models-view',
+    panel: 'providers',
+  },
   { legacy: 'ai-models', path: 'models', component: 'ai-models-view' },
   {
     legacy: 'ai-models/:modelId',
@@ -362,12 +392,24 @@ function substitute(
   );
 }
 
+/** Only the Tools directories own explicit setup links, even with an old tab. */
+export function toolsSetup(
+  params: URLSearchParams,
+  path = '/console/tools'
+): '' | 'mcp' | 'access' {
+  if (!/^\/console\/tools(?:\/tool-sets)?\/?$/.test(path)) return '';
+  const setup = params.get('setup');
+  return setup === 'mcp' || setup === 'access' ? setup : '';
+}
+
 /** Resolve both literal panel paths and old query links without changing history. */
 export function consolePanel(
   pathname: string,
   params: URLSearchParams
 ): string | undefined {
   const path = normalizePath(pathname);
+  const setup = toolsSetup(params, path);
+  if (setup) return setup === 'access' ? 'tool-sets' : 'mcp';
   const pinned = CONSOLE_ROUTE_ALIASES.find(
     (a) => a.panel && '/console/' + a.path === path
   );
@@ -413,9 +455,11 @@ export function consoleHref(href: string): string {
     );
     return '/console/spend' + url.search + url.hash;
   }
-  const panel = rest.startsWith('?')
-    ? consolePanel(path, new URLSearchParams(rest.split('#', 1)[0]))
+  const params = rest.startsWith('?')
+    ? new URLSearchParams(rest.split('#', 1)[0])
     : undefined;
+  if (params && toolsSetup(params, path)) return href;
+  const panel = params && consolePanel(path, params);
   for (const { alias, reverse } of matchers) {
     if (alias.panel && alias.panel !== panel) continue;
     if (
@@ -429,20 +473,78 @@ export function consoleHref(href: string): string {
   return href;
 }
 
+/** New-only pages fall back to their classic host after identity resolves. */
+export function classicConsoleTarget(
+  pathname: string,
+  search: string,
+  canViewUsers: boolean
+): string | undefined {
+  if (isNewHomePage(pathname)) return '/console';
+  switch (normalizePath(pathname)) {
+    case '/console/inbox':
+      return classicInboxTarget(search);
+    case '/console/inbox/approvals':
+      // The alias already has a classic leaf. Redirect only if access changed.
+      return classicInboxTarget(search, true) === '/console/inbox'
+        ? '/console/inbox'
+        : undefined;
+    case '/console/people/roles':
+    case '/console/settings/roles':
+      // The authorized Classic leaf opens the role catalogue.
+      return canViewUsers ? undefined : '/console';
+  }
+}
+
+/** Canonicalize directory bookmarks after the frame and route gates resolve. */
+export function directoryAliasTarget(
+  path: string,
+  search: string,
+  hash: string
+): string | undefined {
+  if (
+    !isNewConsole() ||
+    (path !== '/console/tools' &&
+      !/^\/console\/settings\/(users|teams|roles|invitations|access-grants|ci-identities)\/?$/.test(
+        path
+      ))
+  )
+    return;
+  const params = new URLSearchParams(search);
+  if (params.get('classic') === '1') return;
+  if (
+    path === '/console/tools' &&
+    (consolePanel(path, params) !== 'clients' ||
+      params.has('setup') ||
+      params.has('editor'))
+  )
+    return;
+  if (path.endsWith('/users') && params.has('user')) return;
+  if (path.endsWith('/invitations') && params.has('tab')) return;
+  const href = path + search + hash;
+  const target = consoleHref(href);
+  return target === href ? undefined : target;
+}
+
 /** New paths that only redirect, keeping the query and the hash. */
 function redirectAliases(): Route[] {
   return [
     {
-      // Select the session in the existing reader, keeping its position.
+      // The session case. With the new console off it hands the address to
+      // today's reader, keeping the position and the fragment.
       path: 'sessions/:sessionId',
+      component: 'session-case-view',
+      // Redirect at once only when the person's choice is known to be the
+      // old frame. On a cold load the case waits for the choice itself.
       action: (context: RouterLocation, commands: RouterCommands) =>
-        commands.redirect(
-          runtimeSessionPathRedirect(
-            String(context.params.sessionId),
-            context.search,
-            context.hash
-          )
-        ),
+        isClassicConsoleKnown()
+          ? commands.redirect(
+              legacySessionReader(
+                String(context.params.sessionId),
+                context.search,
+                context.hash
+              )
+            )
+          : undefined,
     },
   ];
 }
@@ -525,6 +627,26 @@ export function withConsoleAliases(children: readonly Route[]): Route[] {
             : legacy.action?.(context, commands);
       }
       aliases.push({ ...route, path: alias.path });
+      if (alias.path === 'people/roles') {
+        // Keep the guarded catalogue ahead of the person wildcard too.
+        const catalogue = children.find(
+          (child) => child.component === 'classic-roles-view'
+        );
+        if (catalogue) aliases.push({ ...catalogue, path: alias.path });
+      }
+    } else if (alias.path === 'people/access') {
+      // The hierarchy adapter is optional. Refused calls always have a return path.
+      const access = {
+        component: alias.component,
+        load: () => import('./views/authed/hierarchy/access-grants-view'),
+      };
+      aliases.push({ ...access, path: alias.path });
+      aliases.push({
+        ...access,
+        path: alias.legacy,
+        matchesSearch: (params) =>
+          isNewConsole() && !!personalAccessRequest(params),
+      });
     } else if (alias.capability) {
       // Without the capability, keep the address from being read as a
       // parameter of a sibling (people/access as a person id): it is a page

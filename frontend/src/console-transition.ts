@@ -195,10 +195,33 @@ export function navigateConsoleOutlet(
   return cancel;
 }
 
-/** First entry into an empty outlet has no outgoing layer to capture. */
-export function enterConsolePage(page: HTMLElement): () => void {
+/** Keep a tap visible while the destination module is loading. */
+export function pressConsoleLink(event: PointerEvent): void {
+  if (event.button || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const link = event.currentTarget as HTMLElement;
+  link.classList.add('pending');
+  const release = () => link.classList.remove('pending');
+  link.addEventListener('pointercancel', release, { once: true });
+  window.setTimeout(() => {
+    link.removeEventListener('pointercancel', release);
+    release();
+  }, 250);
+}
+
+/** Continue the outlet's entrance if the route module replaced a placeholder. */
+export function enterConsolePage(
+  page: HTMLElement,
+  start?: number
+): () => void {
   const preference = window.matchMedia(motion);
   if (preference.matches || !page.animate) return () => {};
+  const now = document.timeline.currentTime;
+  if (
+    start !== undefined &&
+    typeof now === 'number' &&
+    now - start >= navigation.duration
+  )
+    return () => {};
   const animation = page.animate(
     [
       { opacity: 0, transform: 'translateY(8px)' },
@@ -206,6 +229,8 @@ export function enterConsolePage(page: HTMLElement): () => void {
     ],
     navigation
   );
+  // Restarting at opacity zero hides a heading the user could already see.
+  if (start !== undefined) animation.startTime = start;
   const finish = (): void => {
     preference.removeEventListener('change', finish);
     animation.cancel();

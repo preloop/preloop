@@ -10,8 +10,7 @@ Lifecycle: ``pending`` (queued) -> ``running`` (a worker thread claimed it,
 (``result`` holds the serialized optimization response) or ``failed``
 (``error`` holds a user-facing message; detail goes to logs only). A partial
 unique index guarantees at most one active (pending/running) job per
-account/session pair, which is what makes double-click submission idempotent
-instead of double-spending on the model.
+account, session, reader and selection. Double submissions converge on one job.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Optional
 
-from sqlalchemy import DateTime, ForeignKey, Index, Text
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -59,13 +58,15 @@ class OptimizationJob(Base):
 
     __tablename__ = "optimization_job"
     __table_args__ = (
-        # At most one active job per (account, session): double-click and
+        # At most one active job per selection: double-click and
         # concurrent submits converge on the same row instead of spending the
         # model budget twice.
         Index(
             "uq_optimization_job_active",
             "account_id",
             "runtime_session_id",
+            "viewer_key",
+            "scope_key",
             unique=True,
             postgresql_where="status IN ('pending', 'running')",
         ),
@@ -84,6 +85,10 @@ class OptimizationJob(Base):
         nullable=False,
         index=True,
     )
+    viewer_key: Mapped[str] = mapped_column(String(64), server_default="")
+    scope_key: Mapped[str] = mapped_column(String(64), server_default="")
+    selection: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB)
+    verification_revision: Mapped[int] = mapped_column(server_default="0")
     status: Mapped[str] = mapped_column(
         SQLEnum(
             "pending",

@@ -8,7 +8,7 @@ Require or optionally request agents to explain *why* a tool is being called bef
 
 ## Overview
 
-Use **Ask agents why** in an approval workflow or in a tool rule’s **Decision** step after choosing **Ask**. This changes the account default immediately, even if you cancel the workflow or rule draft. The default starts at **Off**. **Optional** invites an explanation. **Required** rejects calls with a missing, blank or non-string reason.
+**Ask agents why** sets the account default. It starts at **Off**. **Optional** invites an explanation. **Required** rejects calls with a missing, blank or non-string reason.
 
 Preloop advertises `justification` on MCP tools that can require approval, including tools selected through a tool set. A conditional rule can match only once the arguments arrive, so the setting applies to every call of that tool. Refresh the client’s tool list after changing this setting.
 
@@ -51,11 +51,21 @@ tools:
 | `"off"` | Disable the account prompt for this tool |
 | *(omitted)* | Inherit the account default |
 
-### Via Web UI
+### Account default in the console
 
-1. Navigate to **Tools** → select a tool
-2. Open **Justification Settings** in the tool menu. Choose **Use account default**, **Off**, **Required** or **Optional**.
-3. Save
+- **New** · Open **Rules** → **Write a rule**, choose the tool and select **Continue**. In **Decision**, choose **Hold for approval**. Look for **Ask agents why** below the workflow controls. You can also find it when creating or editing a workflow under **Rules** → **Approval workflows**.
+- **Classic** · Open **Tools** → **MCP tools**, expand the server and tool, then choose **Add a rule**. In **Decision**, choose **Ask**. You can also open a workflow under **Tools** → **Approval workflows**.
+
+Changing **Ask agents why** saves immediately across the account. Cancelling the rule or workflow draft leaves that change in place. Viewing the default requires permission to view policies. Changing it requires permission to manage policies, even if you can already manage workflows.
+
+### Override one tool
+
+- **New** · In **Tools**, open the server and choose **Actions and details** for the tool.
+- **Classic** · In **Tools** → **MCP tools**, expand the server and then the tool.
+
+Open **Tool settings** → **Justification settings**. Choose **Off**, **Optional** or **Required** to override the account default. Choose **Use account default** to remove the override and follow future account changes. Select **Save**. If the save fails, your selection stays in the dialog so you can **Retry**.
+
+This menu requires tool management access and is unavailable for native tools, read-only rows and agent-specific rules.
 
 ---
 

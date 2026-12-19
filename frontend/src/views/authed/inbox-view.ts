@@ -1,0 +1,2726 @@
+import '../../components/pin-view';
+import {
+  InboxPriceReview,
+  priceReviewStyles,
+} from '../../components/inbox-price-review';
+import { inboxPin } from '../../console-pins';
+import {
+  InboxPolicyReview,
+  policyReviewStyles,
+} from '../../components/inbox-policy-review';
+import { policyReviews } from '../../components/policy-proposals';
+import '../../components/access-request-dialog';
+import type { AccessLaunch } from '../../components/access-request-dialog';
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
+import { repeat } from 'lit/directives/repeat.js';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
+import {
+  dismissAttentionItem,
+  getUserProfile,
+  restoreAttentionItem,
+} from '../../api';
+import { readLinkedFinding, type LinkedFinding } from '../../mcp-findings-api';
+import { LOCATION_CHANGED } from '../../router';
+import { legacyConsolePath } from '../../console-route-aliases';
+import { confirmDialog } from '../../components/confirm-dialog';
+import '../../components/inbox-access';
+import '../../components/permission-denied';
+import '../../components/inbox-notice';
+import '../../components/price-gap-dismissed';
+import type { NoticeDismissDetail } from '../../components/inbox-notice';
+import '../../components/inbox-summary';
+import { resetInboxStats } from '../../components/inbox-summary';
+import '../../components/spend-outlier-settings-dialog.ts';
+import '../../components/inbox-decision';
+import { decisionChip, timeLeft } from '../../components/inbox-decision';
+import '../../components/inbox-discovery';
+import '../../components/extension-bulk-review';
+import {
+  route,
+  type Key,
+  type Selection,
+} from '../../components/extension-evidence';
+import { skeletonStroke } from '../../components/console-route-skeleton';
+import {
+  INBOX_CHANGED_EVENT,
+  INBOX_KINDS,
+  INBOX_RANGES,
+  INBOX_STATUSES,
+  inboxFilters,
+  inboxHref,
+  matchedCount,
+  readDismissed,
+  cachedInboxCounts,
+  readInboxCounts,
+  readInboxPage,
+  refreshInboxCount,
+  type DismissedRow,
+  type InboxCounts,
+  type InboxFilters,
+  type InboxKind,
+  type InboxRange,
+  type InboxRow,
+} from '../../console-inbox-item';
+import {
+  bulkChoices,
+  extensionSelection,
+  bulkKind,
+  bulkName,
+  markNewSinceLastVisit,
+  runBulk,
+  type BulkChoice,
+} from '../../console-inbox-bulk';
+import {
+  CONSOLE_PAGE_SIZE,
+  ConsolePager,
+  type CursorSource,
+} from '../../console-paging';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { pageTitle } from '../../utils/page-title';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/select/select.js';
+import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/option/option.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
+import { currentConsoleSession } from '../../console-session';
+import { enterConsolePage } from '../../console-transition';
+import { hasPermission, type UserPermissions } from '../../permissions';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import consoleStyles from '../../styles/console-styles.css?inline';
+import { reducedMotionStyles } from '../../styles/reduced-motion';
+import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
+import { randomUuid } from '../../utils/random-uuid';
+
+/** Icons the mock uses per kind, from the product's icon set. */
+const KIND_ICON: Record<InboxKind, string> = {
+  approvals: 'shield',
+  questions: 'chat-left-text',
+  access: 'key',
+  discoveries: 'eye',
+  failures: 'exclamation-triangle',
+  limits: 'speedometer2',
+  assignments: 'arrow-right-circle',
+};
+
+/** Pages one Review next press may read while looking for a reviewable row. */
+const REVIEW_SCAN_PAGES = 2;
+
+const LIVE_TOPICS = [
+  'approvals',
+  'managed_agents',
+  'flow_executions',
+  'budget_health',
+];
+
+interface InboxReturn {
+  href: string;
+  id: string;
+  marker: string;
+  link: string;
+  top: number;
+  start: number;
+  expanded: string[];
+  filtersOpen: boolean;
+}
+
+const returnRows = new WeakMap<ConsoleReadCache, InboxReturn>();
+
+function rowSource(
+  filters: InboxFilters,
+  cache: ConsoleReadCache
+): CursorSource<InboxRow> {
+  return {
+    async page(cursor, limit, signal) {
+      const page = await readInboxPage(filters, cursor, limit, signal);
+      return { items: page.items, nextCursor: page.next_cursor };
+    },
+    async count(signal) {
+      const counts = await readInboxCounts(filters, signal, cache);
+      const matched = matchedCount(counts, filters);
+      return { matched, total: matched };
+    },
+  };
+}
+
+/** The right-hand fact of a closed row: deadline, age or decision. */
+function rowMeta(row: InboxRow): unknown {
+  if (row.state === 'decided') {
+    const status = String((row.evidence as { status?: string }).status ?? '');
+    return decisionChip(status);
+  }
+  if ((row.evidence as { own?: boolean }).own)
+    return html`<sl-badge class="chip" variant="neutral" pill
+      >Waiting on others</sl-badge
+    >`;
+  const left = timeLeft(row.deadline);
+  if (left) return html`<span class="when">${left}</span>`;
+  // A failure group is as fresh as its newest failure.
+  const newest = (row.evidence as { newest_at?: string }).newest_at;
+  const at = newest ?? row.requested_at;
+  return at
+    ? html`<time class="when" datetime=${at} title=${formatLocalDateTime(at)}
+        >${formatRelativeTime(at)}</time
+      >`
+    : nothing;
+}
+
+/**
+ * Inbox: the routed queue with Waiting and Decided.
+ *
+ * Same authorization, order, counts and decision state as Needs you on Home
+ * and the navigation badge, all from `GET /console/inbox`. The first page
+ * paints from the scoped cache and refreshes; rows page by 50 with counts
+ * from their own read.
+ */
+@customElement('inbox-view')
+export class InboxView extends LitElement {
+  /** Tests and the frame may pass a location; otherwise window.location. */
+  @property({ attribute: false }) location?: {
+    pathname: string;
+    search: string;
+  };
+
+  @state() private filters: InboxFilters = inboxFilters('/console/inbox', '');
+  @state() private proposalId: string | null = null;
+  @state() private counts?: InboxCounts;
+  @state() private filtersOpen = false;
+  @state() private countFailed = false;
+  @state() private expanded = new Set<string>();
+  @state() private dismissed: DismissedRow[] = [];
+  @state() private accessLaunch?: AccessLaunch;
+  @state() private windowStart = 0;
+  /** Review next cursor: the row it last showed, and whether it ran out. */
+  @state() private reviewAt?: string;
+  @state() private reviewEnd = false;
+  private reviewedPolicy?: string;
+  private prices = new InboxPriceReview(this, () =>
+    this.filters.state === 'waiting' &&
+    (!this.filters.kind || this.filters.kind === 'limits') &&
+    !this.filters.q &&
+    this.filters.range === '30d' &&
+    !this.lastLinked &&
+    !this.proposalId &&
+    this.permissions !== undefined &&
+    hasPermission(this.permissions, 'view_cost')
+      ? this.cache
+      : undefined
+  );
+  private policies = new InboxPolicyReview(this, () =>
+    this.showPolicyReviews &&
+    !this.filters.kind &&
+    this.proposalId === null &&
+    !this.lastLinked &&
+    this.canReviewPolicies
+      ? this.cache
+      : undefined
+  );
+  /** A visible status that is not the end: a failed or fruitless scan. */
+  @state() private reviewShown = false;
+  private reviewBusy = false;
+  /** A press is reading more pages: the visible and spoken busy cue. */
+  @state() private reviewLoading = false;
+  /**
+   * Ids that followed the row last shown, and its position, so the next
+   * press continues from the same place after a decided row leaves the list.
+   */
+  private reviewFollow: string[] = [];
+  private reviewPos = -1;
+  private reviewToken = 0;
+  /** The header is pinned to the top while the list scrolls under it. */
+  @state() private stuck = false;
+  private headerHeight = 0;
+  @state() private reviewSaid = '';
+  @state() private notice = '';
+  @state() private linkedFinding?: LinkedFinding;
+  @state() private findingId?: string;
+  private findingRead?: AbortController;
+  @state() private tick = 0;
+  /** Rows picked for a bulk decision, by id; kept across a partial failure. */
+  @state() private selected = new Map<string, InboxRow>();
+  private confirmation?: AbortController;
+  @state() private reviewing?: Selection[];
+  private reviewOpener?: HTMLElement;
+  @state() private bulkBusy = false;
+  @state() private bulkResult = '';
+  /** Waiting rows that arrived since the last visit: one dot each, once. */
+  @state() private fresh = new Set<string>();
+  @state() private spendAlerts = false;
+  @state() private permissions: UserPermissions = undefined;
+  /**
+   * A read was refused (lost access or a changed scope) and the scope's
+   * cache ended. Nothing more will load into it, so the page says so
+   * instead of showing placeholders that never fill.
+   */
+  @state() private accessEnded = false;
+
+  /** How Check again reloads when no newer session exists. Tests replace it. */
+  static reloadPage = (): void => window.location.reload();
+
+  private pager?: ConsolePager<InboxRow>;
+  private cache?: ConsoleReadCache;
+  private ownCache = false;
+  private cleanup: Array<() => void> = [];
+  private countAbort?: AbortController;
+  private liveTimer?: number;
+  private searchTimer?: number;
+  private openedFor = '';
+  private lastLinked: string | null = null;
+  private transitioned = false;
+  private markedFresh = false;
+  private returning = false;
+  private returnAbort?: AbortController;
+  private dismissedRead?: AbortController;
+  @state() private firstVisible = 0;
+  @state() private lastVisible = 18;
+  private frame = 0;
+  private observer = new ResizeObserver(() => this.scheduleWindow());
+  private heights = new Map<string, number>();
+  private scroller?: HTMLElement;
+  private estimate = 56;
+
+  private scrolled = false;
+  private onScroll = (): void => {
+    this.scrolled = true;
+    this.scheduleWindow();
+  };
+
+  /** Continue a scroll without shifting its anchor or replacing a focused form. */
+  private async extendWindow(
+    pager: ConsolePager<InboxRow>,
+    first: number
+  ): Promise<void> {
+    if (pager.loading || pager.pageFailed || !pager.ready) return;
+    const start = this.windowStart;
+    const end = start + 2 * CONSOLE_PAGE_SIZE;
+    if (pager.rows.length <= end && pager.hasMore) await pager.loadMore();
+    if (
+      this.pager !== pager ||
+      this.windowStart !== start ||
+      pager.rows.length <= end ||
+      first < CONSOLE_PAGE_SIZE
+    )
+      return;
+    const active = this.shadowRoot?.activeElement?.closest('article');
+    const leaving = pager.rows.slice(start, start + CONSOLE_PAGE_SIZE);
+    if (active && leaving.some((row) => row.id === active.dataset.id)) return;
+    const anchor = this.renderRoot.querySelector<HTMLElement>(
+      `article[data-id="${CSS.escape(pager.rows[start + first]?.id ?? '')}"]`
+    );
+    if (!anchor) return;
+    const top = anchor.getBoundingClientRect().top;
+    this.windowStart += CONSOLE_PAGE_SIZE;
+    this.includeRow(first - CONSOLE_PAGE_SIZE);
+    await this.updateComplete;
+    if (anchor.isConnected)
+      (this.scroller ?? window).scrollBy(
+        0,
+        anchor.getBoundingClientRect().top - top
+      );
+  }
+
+  /** On a cold route the parent may slot this view after connectedCallback. */
+  private bindViewport(): void {
+    const port =
+      this.assignedSlot?.closest<HTMLElement>('.main-content') ?? undefined;
+    if (port === this.scroller) return;
+    this.releaseScroller();
+    (this.scroller ?? window).removeEventListener('scroll', this.onScroll);
+    if (this.scroller) this.observer.unobserve(this.scroller);
+    this.scroller = port;
+    if (port) this.observer.observe(port);
+    (port ?? window).addEventListener('scroll', this.onScroll, {
+      passive: true,
+    });
+  }
+
+  /**
+   * Keep what scrolls into view (a revealed row, a control reached by Tab)
+   * clear of the pinned header, and draw its edge only once rows pass
+   * under it.
+   */
+  private syncHeader(): void {
+    const header = this.renderRoot.querySelector<HTMLElement>('header');
+    const port = this.scroller;
+    if (!header || !port) return;
+    const height = Math.ceil(header.getBoundingClientRect().height);
+    if (height !== this.headerHeight) {
+      this.headerHeight = height;
+      port.style.scrollPaddingTop = `${height}px`;
+    }
+    const top = `${-(parseFloat(getComputedStyle(port).paddingTop) || 0)}px`;
+    if (header.style.getPropertyValue('--inbox-header-top') !== top)
+      header.style.setProperty('--inbox-header-top', top);
+    const stuck =
+      port.scrollTop > 0 &&
+      header.getBoundingClientRect().top - port.getBoundingClientRect().top < 1;
+    if (stuck !== this.stuck) this.stuck = stuck;
+  }
+
+  private releaseScroller(): void {
+    if (this.headerHeight)
+      this.scroller?.style.removeProperty('scroll-padding-top');
+    this.headerHeight = 0;
+  }
+
+  private scheduleWindow = (): void => {
+    if (this.frame || !this.isConnected) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = 0;
+      this.syncHeader();
+      const list = this.renderRoot.querySelector<HTMLElement>('.list');
+      if (!list || !this.pager) return;
+      this.bindViewport();
+      const viewport = this.scroller?.getBoundingClientRect();
+      const top = (viewport?.top ?? 0) - list.getBoundingClientRect().top;
+      const bottom = top + (viewport?.height ?? window.innerHeight);
+      for (const row of list.querySelectorAll<HTMLElement>('article')) {
+        const height = row.offsetHeight;
+        if (!height || !row.dataset.id) continue;
+        this.heights.set(row.dataset.id, height);
+        if (!this.expanded.has(row.dataset.id)) this.estimate = height;
+      }
+      const rows = this.pager.rows.slice(
+        this.windowStart,
+        this.windowStart + 2 * CONSOLE_PAGE_SIZE
+      );
+      let offset = 0,
+        first = 0,
+        last = 0;
+      for (const row of rows) {
+        if (offset < bottom) last++;
+        offset += this.heights.get(row.id) ?? this.estimate;
+        if (offset < top) first++;
+      }
+      this.firstVisible = Math.max(0, first - 4);
+      this.lastVisible = last + 4;
+      if (this.scrolled && first > 0 && last + 3 >= rows.length)
+        void this.extendWindow(this.pager, first);
+      this.scrolled = false;
+    });
+  };
+
+  protected updated(): void {
+    this.scheduleWindow();
+  }
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    policyReviewStyles,
+    priceReviewStyles,
+    reducedMotionStyles,
+    css`
+      :host {
+        display: block;
+      }
+      .page {
+        padding: 0 0 var(--sl-spacing-3x-large);
+      }
+      /* Title and count on the left, actions on the right. The header stays
+         at the top of the page while the list scrolls under it, so Review
+         next is in reach however far a press has moved down the list. */
+      header {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        grid-auto-columns: auto;
+        align-items: start;
+        column-gap: var(--sl-spacing-medium);
+        position: sticky;
+        /* The page scroller pins sticky boxes inside its top padding; the
+           view sets this to minus that padding so the header meets the
+           top edge and nothing shows above it. */
+        top: var(--inbox-header-top, 0);
+        z-index: 2;
+        margin-top: calc(-1 * var(--sl-spacing-x-small));
+        padding: var(--sl-spacing-x-small) 0;
+        background: var(--console-page);
+      }
+      header.stuck {
+        box-shadow: 0 1px 0 var(--console-hairline);
+      }
+      /* A heading focused on arrival is a reading position, not a control. */
+      h1[tabindex]:focus,
+      h1[tabindex]:focus-visible {
+        outline: none;
+        box-shadow: none;
+      }
+      h1 {
+        margin: 0;
+        font-size: var(--console-text-h1);
+        font-weight: 600;
+        outline: none;
+      }
+      .state {
+        grid-area: 2 / 1;
+        margin-top: 4px;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        min-height: 1.5em;
+        min-inline-size: min(21ch, 100%);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        /* The words carry the busy state; the spinner would keep turning. */
+        .review-shown sl-spinner {
+          display: none;
+        }
+      }
+      .review-shown sl-spinner {
+        font-size: var(--console-text-meta);
+        --track-width: 2px;
+        vertical-align: -0.125em;
+        margin-inline-end: var(--sl-spacing-x-small);
+      }
+      /* Reserve the right edge for the secondary link while the first
+         page determines whether there is a primary action. */
+      .header-actions {
+        display: contents;
+      }
+      .header-actions > * {
+        flex-shrink: 0;
+        grid-row: 1 / span 2;
+      }
+      h1 {
+        grid-area: 1 / 1;
+      }
+      .header-actions sl-dropdown {
+        display: none;
+      }
+      header a {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--sl-input-height-medium);
+        color: var(--console-link-color);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .finding sl-button::part(base),
+        nav.tabs a,
+        header a {
+          min-height: 44px;
+        }
+      }
+      nav.tabs {
+        display: flex;
+        gap: var(--sl-spacing-large);
+        margin-top: var(--sl-spacing-large);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      nav.tabs a {
+        display: inline-flex;
+        align-items: center;
+        box-sizing: border-box;
+        padding: var(--sl-spacing-x-small) 0;
+        color: var(--console-meta-color);
+        text-decoration: none;
+        border-bottom: 2px solid transparent;
+        margin-bottom: -1px;
+      }
+      nav.tabs a[aria-current='page'] {
+        color: var(--sl-color-neutral-1000);
+        border-bottom-color: var(--sl-color-primary-600);
+      }
+      .filters {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        margin: var(--sl-spacing-medium) 0;
+      }
+      .filter-toggle {
+        display: none;
+      }
+      .choices {
+        display: contents;
+      }
+      .filters sl-select {
+        inline-size: 9rem;
+        min-inline-size: 0;
+      }
+      .filters sl-select[aria-label='Range'] {
+        inline-size: 6rem;
+      }
+      .filters sl-select[aria-label='Kind'],
+      .filters sl-select[aria-label='Tool'] {
+        inline-size: 12rem;
+      }
+      sl-option {
+        overflow-wrap: anywhere;
+      }
+      .filters input[type='search'] {
+        flex: 1 1 12rem;
+        min-width: 0;
+      }
+      /* Personal views revalidate on entry. Keep the space for Pin and
+         Unpin without making either action available before that check. */
+      .pin-slot {
+        display: flex;
+        flex: 0 0 7rem;
+        min-height: 2rem;
+      }
+      @media (min-width: 768px) {
+        .filters:has(.pin-slot) input[type='search'] {
+          flex-basis: 10rem;
+        }
+      }
+      .filters input {
+        font: inherit;
+        color: inherit;
+        background: var(--console-surface);
+        border: 1px solid var(--console-hairline);
+        border-radius: var(--sl-border-radius-medium);
+        padding: 6px 10px;
+        min-height: 34px;
+        box-sizing: border-box;
+      }
+      .count {
+        min-height: 1.5em;
+        min-inline-size: 13ch;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        white-space: nowrap;
+      }
+      .finding {
+        margin-top: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-medium);
+        border-radius: var(--sl-border-radius-large);
+        background: var(--console-surface);
+        font-size: var(--console-text-body);
+      }
+      .finding h2 {
+        font-size: var(--console-text-card-title);
+        margin: 0 0 var(--sl-spacing-small);
+      }
+      .finding [role='status'] {
+        color: var(--console-meta-color);
+      }
+      .list {
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-large);
+      }
+      /* The reduced-motion rule supplies a tiny duration even to elements
+         with no authored transition. Spacer heights must settle in this layout. */
+      .list > div[aria-hidden='true'] {
+        transition-property: none;
+      }
+      article + article {
+        border-top: 1px solid var(--console-hairline);
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 20px minmax(0, 1fr) auto 16px;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+        /* The hover and focus fill reaches past the text on both sides
+           while the text stays aligned with the rest of the list. */
+        --row-inset: var(--sl-spacing-small);
+        width: calc(100% + 2 * var(--row-inset));
+        margin-inline: calc(-1 * var(--row-inset));
+        padding: var(--sl-spacing-small) var(--row-inset);
+        border-radius: var(--sl-border-radius-medium);
+        background: none;
+        border: 0;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+      }
+      /* Hover tints; the row Review next last opened carries an accent
+         edge instead, so the two never look alike. */
+      .row:hover {
+        background: var(--console-hover-tint);
+      }
+      article.current .row {
+        box-shadow: inset 2px 0 0 var(--sl-color-primary-600);
+      }
+      .row:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: -2px;
+      }
+      .review-said {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .title {
+        font-size: var(--console-text-body);
+        overflow-wrap: anywhere;
+      }
+      .detail,
+      .when {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .detail {
+        overflow-wrap: anywhere;
+      }
+      .chevron {
+        transition: transform 120ms ease;
+      }
+      .row[aria-expanded='true'] .chevron {
+        transform: rotate(90deg);
+      }
+      .body {
+        padding: 0 0 var(--sl-spacing-medium) 0;
+      }
+      .advisory-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        align-items: center;
+        margin-top: var(--sl-spacing-small);
+      }
+      a {
+        color: var(--console-link-color);
+      }
+      .facts {
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-body);
+      }
+      .more {
+        gap: var(--sl-spacing-small);
+        display: flex;
+        justify-content: center;
+        padding: var(--sl-spacing-medium) 0;
+      }
+      .empty {
+        padding: var(--sl-spacing-2x-large) 0;
+        text-align: center;
+        color: var(--console-meta-color);
+      }
+      .list[aria-busy] {
+        min-height: 100vh;
+      }
+      .finding .stroke,
+      .skeleton-row .stroke,
+      .state .stroke {
+        display: block;
+        height: 1em;
+        background: var(--sl-color-neutral-100);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      .skeleton-row {
+        display: grid;
+        gap: 6px;
+        padding: var(--sl-spacing-small) 0;
+      }
+      [role='alert'] {
+        margin: var(--sl-spacing-small) 0;
+        font-size: var(--console-text-meta);
+      }
+      details.dismissed {
+        margin-top: var(--sl-spacing-large);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      details.dismissed li {
+        padding: var(--sl-spacing-x-small) 0;
+        list-style: none;
+      }
+      details.dismissed ul {
+        padding: 0;
+      }
+      .line {
+        display: flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+      }
+      .line .row {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .pick {
+        flex: 0 0 20px;
+        display: inline-flex;
+        justify-content: center;
+      }
+      article.picked {
+        background: var(--console-hover-tint);
+      }
+      .bulk {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        min-height: 34px;
+      }
+      .bulk .pick-all {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+        cursor: pointer;
+      }
+      .bulk .hint {
+        color: var(--console-meta-color);
+      }
+      .bulk-result {
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+      }
+      sl-button[variant='success']::part(base) {
+        background: color-mix(
+          in srgb,
+          var(--sl-color-success-500) 16%,
+          transparent
+        );
+        border-color: transparent;
+        color: var(--sl-color-success-800);
+      }
+      .dot {
+        display: inline-block;
+        inline-size: 8px;
+        block-size: 8px;
+        margin-inline-end: 6px;
+        border-radius: 50%;
+        background: var(--sl-color-primary-600);
+        vertical-align: middle;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+      }
+      @media (max-width: 767px) {
+        .page {
+          padding: 0 0 var(--sl-spacing-x-large);
+        }
+        header {
+          grid-template-columns: minmax(0, 1fr) repeat(2, auto);
+          column-gap: var(--sl-spacing-x-small);
+        }
+        /* Below the title and the actions, the count line has the full
+           width, so a status stays on one line instead of pushing the
+           list down. */
+        .state {
+          grid-column: 1 / -1;
+          grid-row: 2;
+          min-inline-size: 0;
+        }
+        .header-actions > * {
+          grid-row: 1;
+        }
+        .header-actions sl-dropdown {
+          display: inline-block;
+        }
+        .header-actions .approvals-link {
+          display: none;
+        }
+        .header-actions sl-button::part(base) {
+          min-height: 44px;
+          align-items: center;
+        }
+        nav.tabs {
+          margin-top: var(--sl-spacing-small);
+        }
+        .filters {
+          margin: var(--sl-spacing-small) 0;
+          gap: var(--sl-spacing-x-small);
+        }
+        .filters input[type='search'] {
+          flex-basis: 8rem;
+        }
+        .filter-toggle {
+          display: inline-block;
+        }
+        .choices {
+          display: none;
+        }
+        .choices.open {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: var(--sl-spacing-x-small);
+          flex-basis: 100%;
+        }
+        .filters .choices sl-select[aria-label] {
+          inline-size: 100%;
+        }
+        .count {
+          flex-basis: 100%;
+        }
+        .bulk .hint {
+          display: none;
+        }
+        .list {
+          padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        }
+        .row {
+          grid-template-columns: minmax(0, 1fr) auto 16px;
+          --row-inset: var(--sl-spacing-x-small);
+        }
+        .row > sl-icon:first-child {
+          display: none;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .pin-slot {
+          min-height: 44px;
+        }
+        .filters sl-select {
+          --sl-input-height-small: 44px;
+        }
+        sl-option::part(base),
+        sl-menu-item::part(base),
+        sl-button::part(base),
+        .empty a,
+        details.dismissed summary {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          min-height: 44px;
+          min-width: 44px;
+        }
+        .filters input,
+        .row,
+        .bulk .pick-all {
+          min-height: 44px;
+        }
+        .pick {
+          flex-basis: 44px;
+          min-height: 44px;
+          align-items: center;
+        }
+        .pick input,
+        .pick-all input {
+          inline-size: 20px;
+          block-size: 20px;
+        }
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    document.title = pageTitle('Inbox');
+
+    const session = currentConsoleSession();
+    if (session?.cache && !session.cache.disposed) {
+      this.cache = session.cache;
+    } else {
+      // A private cache for this element only, never shared across people.
+      const local = `inbox-${randomUuid()}`;
+      this.cache = new ConsoleReadCache({
+        person: local,
+        effectivePerson: local,
+        account: local,
+        scope: local,
+        accessRevision: local,
+      });
+      this.ownCache = true;
+    }
+    const saved = returnRows.get(this.cache);
+    this.returning = !!saved && saved.marker === history.state?.inboxReturn;
+    if (this.returning) {
+      // A slow cache miss must not undo newer keyboard, touch or scroll intent.
+      const controller = (this.returnAbort = new AbortController());
+      const cancel = () => controller.abort();
+      for (const event of ['keydown', 'pointerdown', 'touchstart', 'wheel'])
+        window.addEventListener(event, cancel, {
+          signal: controller.signal,
+          capture: true,
+          passive: true,
+        });
+      this.cleanup.push(cancel);
+    }
+    this.cleanup.push(
+      this.cache.onDispose(() => {
+        this.confirmation?.abort();
+        this.resetReview();
+        this.countAbort?.abort();
+        this.dismissedRead?.abort();
+        this.accessLaunch = undefined;
+        this.spendAlerts = false;
+        this.reviewing = undefined;
+        this.notice = this.bulkResult = '';
+        resetInboxStats();
+        this.counts = undefined;
+        this.dismissed = [];
+        this.selected = new Map();
+        this.permissions = undefined;
+        this.setFinding(undefined);
+        this.expanded = new Set();
+        this.accessEnded = true;
+        this.tick++;
+      })
+    );
+    window.addEventListener('scroll', this.onScroll, { passive: true });
+    this.observer.observe(this);
+    this.cleanup.push(() => {
+      (this.scroller ?? window).removeEventListener('scroll', this.onScroll);
+      this.scroller = undefined;
+      this.observer.disconnect();
+      cancelAnimationFrame(this.frame);
+      this.frame = 0;
+    });
+    this.readPermissions(session?.permissions);
+    window.addEventListener(LOCATION_CHANGED, this.onPopState);
+    this.cleanup.push(() =>
+      window.removeEventListener(LOCATION_CHANGED, this.onPopState)
+    );
+    window.addEventListener('hashchange', this.onPopState);
+    this.cleanup.push(() =>
+      window.removeEventListener('hashchange', this.onPopState)
+    );
+    this.readLocation();
+    const changed = () => this.onChanged();
+    window.addEventListener(INBOX_CHANGED_EVENT, changed);
+    window.addEventListener('popstate', this.onPopState);
+    this.cleanup.push(() =>
+      window.removeEventListener(INBOX_CHANGED_EVENT, changed)
+    );
+    this.cleanup.push(() =>
+      window.removeEventListener('popstate', this.onPopState)
+    );
+    for (const topic of LIVE_TOPICS) {
+      this.cleanup.push(
+        unifiedWebSocketManager.subscribe(topic, () => this.scheduleLive())
+      );
+    }
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.confirmation?.abort();
+    for (const release of this.cleanup.splice(0)) release();
+    this.pager?.disconnect();
+    this.pager = undefined;
+    this.dismissedRead?.abort();
+    this.countAbort?.abort();
+    clearTimeout(this.liveTimer);
+    clearTimeout(this.searchTimer);
+    this.setFinding(undefined);
+    this.permissions = undefined;
+    this.releaseScroller();
+    if (this.ownCache) this.cache?.dispose();
+  }
+
+  protected firstUpdated(): void {
+    const page = this.renderRoot.querySelector<HTMLElement>('.page');
+    if (page && !this.transitioned) {
+      this.transitioned = true;
+      this.cleanup.push(enterConsolePage(page));
+    }
+    if (!this.shadowRoot?.activeElement)
+      this.renderRoot
+        .querySelector<HTMLElement>('h1')
+        ?.focus({ preventScroll: true });
+  }
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('location') && this.location) this.readLocation();
+  }
+
+  private onPopState = (): void => this.readLocation();
+
+  /** The session's permissions, else the profile's (tests, cold loads). */
+  private readPermissions(known: UserPermissions): void {
+    if (known !== undefined) {
+      this.permissions = known;
+      return;
+    }
+    const cache = this.cache;
+    void getUserProfile()
+      .then((profile) => {
+        if (!this.isConnected || cache !== this.cache || cache?.disposed)
+          return;
+        this.permissions = profile.permissions ?? null;
+        this.loadFinding();
+      })
+      .catch(() => {
+        if (
+          this.isConnected &&
+          cache === this.cache &&
+          !cache?.disposed &&
+          this.findingId
+        )
+          this.linkedFinding = { status: 'failed' };
+      });
+  }
+
+  private get canManageBudgets(): boolean {
+    return (
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'manage_budgets')
+    );
+  }
+
+  private setFinding(id?: string, refresh = false): void {
+    if (!refresh && id === this.findingId) return;
+    this.findingRead?.abort();
+    this.findingRead = undefined;
+    this.findingId = id;
+    this.linkedFinding = undefined;
+    this.loadFinding();
+  }
+
+  private get registeredFinding(): InboxRow | undefined {
+    return this.findingId
+      ? this.pager?.rows.find((row) => row.id === 'mcp:' + this.findingId)
+      : undefined;
+  }
+
+  /** Let the routed page answer first. A report may also link settled
+   * inventory that was never a waiting item, as in classic Attention. */
+  private loadFinding(): void {
+    const id = this.findingId;
+    if (!id || !this.isConnected || this.cache?.disposed) return;
+    if (this.registeredFinding) {
+      this.findingRead?.abort();
+      this.findingRead = undefined;
+      this.linkedFinding = undefined;
+      return;
+    }
+    if (
+      this.permissions === undefined ||
+      this.findingRead ||
+      (!this.pager?.ready && !this.pager?.pageFailed) ||
+      this.pager?.loading
+    )
+      return;
+    const controller = (this.findingRead = new AbortController());
+    void readLinkedFinding(id, this.permissions, controller.signal).then(
+      (result) => {
+        if (!controller.signal.aborted && !this.cache?.disposed)
+          this.linkedFinding = result;
+      }
+    );
+  }
+
+  private retryFinding(): void {
+    if (this.permissions === undefined) this.readPermissions(undefined);
+    this.setFinding(this.findingId, true);
+  }
+
+  private findingContent(result: LinkedFinding): unknown {
+    switch (result.status) {
+      case 'failed':
+        return html`<div role="alert">
+          Could not load the server finding.
+          <sl-button size="small" @click=${this.retryFinding}>Retry</sl-button>
+        </div>`;
+      case 'forbidden':
+        return html`<div role="status">
+          You don’t have access to this server finding.
+        </div>`;
+      case 'unavailable':
+        return html`<div role="status">Server findings are unavailable.</div>`;
+      case 'ready': {
+        const { finding, truncated, limit, empty } = result;
+        if (!finding && !truncated)
+          return html`<div role="status">
+            ${
+              empty
+                ? 'No server findings were returned.'
+                : 'This server finding is unavailable.'
+            }
+          </div>`;
+        return html`${
+          finding
+            ? keyed(
+                finding.id,
+                html`<inbox-notice
+                  .finding=${finding}
+                  .permissions=${this.permissions}
+                ></inbox-notice>`
+              )
+            : nothing
+        }
+        ${
+          truncated
+            ? html`<div role="status">
+                ${finding ? '' : 'This finding wasn’t in the available results.'}
+                The server returns up to ${limit} findings. There may be more.
+              </div>`
+            : nothing
+        }`;
+      }
+    }
+  }
+
+  private renderFinding(): unknown {
+    if (!this.findingId || this.registeredFinding) return nothing;
+    const result = this.linkedFinding;
+    const finding = result?.status === 'ready' ? result.finding : undefined;
+    const title =
+      finding?.evidence_class === 'observed_call'
+        ? 'Observed MCP call'
+        : finding?.evidence_class === 'configured_route'
+          ? 'Configured MCP route'
+          : 'Server finding';
+    return html`<section
+      class="finding"
+      aria-label="Server finding"
+      aria-busy=${result ? 'false' : 'true'}
+    >
+      <h2>${title}</h2>
+      ${result ? this.findingContent(result) : skeletonStroke()}
+    </section>`;
+  }
+
+  private readLocation(): void {
+    const where = this.location ?? window.location;
+    // Spend links to its outlier alerts with this fragment: show the limits
+    // and open the alert settings for someone who may change them.
+    const spend = window.location.hash === '#spend-outliers';
+    const next = inboxFilters(where.pathname, where.search);
+    this.proposalId = new URLSearchParams(where.search).get('proposal');
+    const id = this.linkedItem();
+    const changedLink = this.lastLinked !== id;
+    this.lastLinked = id;
+    const previousPager = this.pager;
+    this.apply(spend ? { ...next, kind: 'limits' } : next, false);
+    if (
+      changedLink &&
+      previousPager === this.pager &&
+      this.pager?.ready &&
+      !this.returning
+    ) {
+      this.expanded = new Set();
+      this.openedFor = '';
+      this.onPage();
+    }
+    this.setFinding(id?.startsWith('mcp:') ? id.slice(4) : undefined);
+    const target = this.registeredFinding;
+    if (target && !this.expanded.has(target.id)) this.toggle(target);
+    if (spend) void this.openSpendAlertsWhenAllowed();
+  }
+
+  private linkedItem(): string | null {
+    const linked = new URLSearchParams(
+      (this.location ?? window.location).search
+    ).get('item');
+    if (linked) return linked;
+    const hash = window.location.hash;
+    try {
+      return hash.startsWith('#item-')
+        ? decodeURIComponent(hash.slice(6))
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async openSpendAlertsWhenAllowed(): Promise<void> {
+    if (this.permissions === undefined) {
+      const profile = await getUserProfile().catch(() => null);
+      if (!this.isConnected || this.cache?.disposed || !profile) return;
+      if (this.permissions === undefined)
+        this.permissions = profile.permissions ?? null;
+    }
+    if (this.canManageBudgets) this.spendAlerts = true;
+  }
+
+  /** Switch filters: restart paging and the independent count. */
+  private apply(next: InboxFilters, push: boolean): void {
+    if (
+      next.state !== 'decided' ||
+      (next.kind && !['approvals', 'questions'].includes(next.kind))
+    ) {
+      next = { ...next, status: undefined, tool: undefined };
+    }
+    const same =
+      this.pager &&
+      next.state === this.filters.state &&
+      next.kind === this.filters.kind &&
+      next.status === this.filters.status &&
+      next.tool === this.filters.tool &&
+      next.q === this.filters.q &&
+      next.range === this.filters.range;
+    this.filters = next;
+    if (push) {
+      this.lastLinked = null;
+      this.proposalId = null;
+      this.setFinding(undefined);
+      const href = inboxHref(next);
+      if (href !== window.location.pathname + window.location.search)
+        history.pushState(history.state, '', href);
+    }
+    if (same || this.cache?.disposed) return;
+    this.reviewing = undefined;
+    this.pager?.disconnect();
+    this.dismissedRead?.abort();
+    this.counts = cachedInboxCounts(next, this.cache!);
+    this.countFailed = false;
+    this.expanded = new Set();
+    this.selected = new Map();
+    this.bulkResult = '';
+    this.windowStart = 0;
+    this.resetReview();
+    this.heights.clear();
+    this.firstVisible = 0;
+    this.lastVisible = 18;
+    this.openedFor = '';
+    this.pager = new ConsolePager(
+      this.cache!,
+      {
+        resource: 'console.inbox',
+        filters: {
+          state: next.state,
+          kind: next.kind ?? '',
+          q: next.q,
+          status: next.status ?? '',
+          tool: next.tool ?? '',
+        },
+        range: next.range,
+        sort: next.state === 'decided' ? 'decided_at.desc' : 'urgency',
+      },
+      rowSource(next, this.cache!),
+      () => this.onPage()
+    );
+    void this.pager.refresh(this.returning);
+    void this.loadCounts();
+    if (next.state === 'waiting') void this.loadDismissed();
+  }
+
+  private rememberLink(event: MouseEvent): void {
+    if (
+      !this.cache ||
+      this.cache.disposed ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    )
+      return;
+    const path = event.composedPath();
+    const link = path.find(
+      (el): el is HTMLAnchorElement => el instanceof HTMLAnchorElement
+    );
+    if (
+      !link ||
+      link.origin !== location.origin ||
+      !link.pathname.startsWith('/console/') ||
+      link.hasAttribute('download') ||
+      (link.target && link.target !== '_self')
+    )
+      return;
+    const article = path.find(
+      (el) => el instanceof HTMLElement && el.tagName === 'ARTICLE'
+    ) as HTMLElement | undefined;
+    const id = article?.dataset.id;
+    if (id) {
+      // Popstate may mount the cached page before the shell sees the traversal.
+      // Keep the row identity in memory and only an opaque marker in history.
+      const marker = randomUuid();
+      history.replaceState({ ...history.state, inboxReturn: marker }, '');
+      returnRows.set(this.cache, {
+        href: inboxHref(this.filters),
+        id,
+        marker,
+        link: link.href,
+        top: link.getBoundingClientRect().top,
+        start: this.windowStart,
+        expanded: [...this.expanded],
+        filtersOpen: this.filtersOpen,
+      });
+    }
+  }
+
+  private onPage(): void {
+    const pager = this.pager;
+    if (!pager) return;
+    this.loadFinding();
+    // Waiting exposes the first actionable item. History only opens on
+    // request, including an explicit deep link or a scoped Back traversal.
+    const key = inboxHref(this.filters);
+    if (pager.ready && this.openedFor !== key && pager.rows.length) {
+      const saved =
+        this.returning && !this.returnAbort?.signal.aborted && this.cache
+          ? returnRows.get(this.cache)
+          : undefined;
+      const back = saved?.href === key ? saved : undefined;
+      const linked = back?.id ?? this.lastLinked;
+      const target = linked
+        ? pager.rows.find((row) => row.id === linked)
+        : this.filters.state === 'waiting' &&
+          pager.rows.find((row) => row.eligible);
+      if (target || !linked || !pager.hasMore) {
+        this.openedFor = key;
+        this.returning = false;
+      }
+      if (target) {
+        this.expanded = new Set(back?.expanded ?? [target.id]);
+        // The opened row counts as shown: the first Review next moves on.
+        if (target.eligible && this.filters.state === 'waiting')
+          this.markReviewed(target.id);
+        if (linked) {
+          const index = pager.rows.indexOf(target);
+          this.filtersOpen = back?.filtersOpen ?? this.filtersOpen;
+          this.windowStart =
+            back &&
+            index >= back.start &&
+            index < back.start + 2 * CONSOLE_PAGE_SIZE
+              ? back.start
+              : Math.floor(index / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
+          this.includeRow(index - this.windowStart);
+          requestAnimationFrame(() => {
+            if (
+              !this.isConnected ||
+              this.pager !== pager ||
+              this.cache?.disposed ||
+              (back && this.returnAbort?.signal.aborted) ||
+              !this.expanded.has(target.id)
+            )
+              return;
+            const article = this.renderRoot.querySelector<HTMLElement>(
+              `article[data-id="${CSS.escape(target.id)}"]`
+            );
+            const body = article?.querySelector('.body')?.firstElementChild;
+            const link =
+              back &&
+              Array.from(body?.shadowRoot?.querySelectorAll('a') ?? []).find(
+                (a) => a.href === back.link
+              );
+            const control = link ?? article?.querySelector<HTMLElement>('.row');
+            if (!control) return;
+            this.returnAbort?.abort();
+            this.bindViewport();
+            control.focus({ preventScroll: true });
+            if (link && back)
+              (this.scroller ?? window).scrollBy(
+                0,
+                link.getBoundingClientRect().top - back.top
+              );
+            control.scrollIntoView({ block: 'nearest' });
+          });
+        }
+      }
+    }
+    if (pager.ready && !this.markedFresh && this.filters.state === 'waiting') {
+      this.markedFresh = true;
+      this.fresh = markNewSinceLastVisit(pager.rows);
+    }
+    if (this.selected.size) {
+      // A row decided elsewhere or expired leaves the selection by itself.
+      const live = new Map(pager.rows.map((row) => [row.id, row]));
+      const kept = new Map<string, InboxRow>();
+      for (const id of this.selected.keys()) {
+        const row = live.get(id);
+        if (
+          row &&
+          bulkKind(row) &&
+          row.revision === this.selected.get(id)?.revision
+        )
+          kept.set(id, row);
+      }
+      this.selected = kept;
+    }
+    this.tick++;
+  }
+
+  private async loadCounts(): Promise<void> {
+    this.countAbort?.abort();
+    const controller = new AbortController();
+    this.countAbort = controller;
+    try {
+      const counts = await readInboxCounts(
+        this.filters,
+        controller.signal,
+        this.cache
+      );
+      if (controller.signal.aborted || this.cache?.disposed) return;
+      this.counts = counts;
+      this.countFailed = false;
+    } catch {
+      if (!controller.signal.aborted) this.countFailed = true;
+    }
+  }
+
+  private async loadDismissed(): Promise<void> {
+    this.dismissedRead?.abort();
+    const { signal } = (this.dismissedRead = new AbortController());
+    try {
+      const dismissed = await readDismissed(signal);
+      if (!signal.aborted && !this.cache?.disposed && this.isConnected)
+        this.dismissed = dismissed;
+    } catch {
+      if (!signal.aborted) this.dismissed = [];
+    }
+  }
+
+  private scheduleLive(): void {
+    if (this.liveTimer !== undefined) return;
+    this.liveTimer = window.setTimeout(() => {
+      this.liveTimer = undefined;
+      this.onChanged();
+    }, 1000);
+  }
+
+  private onChanged(): void {
+    resetInboxStats();
+    if (!this.isConnected || this.cache?.disposed) return;
+    this.cache?.invalidate('console.inbox', 'console.inbox.count');
+    void this.pager?.refresh();
+    this.setFinding(this.findingId, true);
+    void this.loadCounts();
+    if (this.filters.state === 'waiting') void this.loadDismissed();
+    if (
+      this.filters.q ||
+      this.filters.state === 'decided' ||
+      this.filters.range !== '30d'
+    )
+      void refreshInboxCount();
+  }
+
+  private toggle(row: InboxRow): void {
+    const next = new Set(this.expanded);
+    if (next.has(row.id)) next.delete(row.id);
+    else next.add(row.id);
+    this.heights.delete(row.id);
+    this.expanded = next;
+  }
+
+  private resetReview(): void {
+    this.reviewToken++;
+    this.reviewBusy = false;
+    this.reviewLoading = false;
+    this.reviewAt = undefined;
+    this.reviewedPolicy = undefined;
+    this.reviewFollow = [];
+    this.reviewPos = -1;
+    this.reviewEnd = false;
+    this.reviewShown = false;
+    this.reviewSaid = '';
+  }
+
+  /** Remember the row just shown and what followed it in the list. */
+  private markReviewed(id: string): void {
+    const rows = this.pager?.rows ?? [];
+    const index = rows.findIndex((row) => row.id === id);
+    this.reviewAt = id;
+    this.reviewPos = index;
+    this.reviewFollow = rows.slice(index + 1).map((row) => row.id);
+  }
+
+  /**
+   * Index of the row last shown. When it left the list (decided, then
+   * refreshed away) the press continues before the first row that followed
+   * it, so it never jumps back to the top of the queue.
+   */
+  private reviewAnchor(rows: InboxRow[]): number {
+    if (this.reviewAt === undefined) return -1;
+    const at = rows.findIndex((row) => row.id === this.reviewAt);
+    if (at >= 0) return at;
+    const position = new Map(rows.map((row, i) => [row.id, i]));
+    for (const id of this.reviewFollow) {
+      const next = position.get(id);
+      if (next !== undefined) return next - 1;
+    }
+    return Math.min(this.reviewPos, rows.length) - 1;
+  }
+
+  /**
+   * Review next: move to the next reviewable row after the one last shown,
+   * open it, scroll it into view and focus its first useful control without
+   * triggering it. Past the last row it says so, and the next press starts
+   * again from the first. In Decided it opens the latest row.
+   *
+   * One press runs at a time and reads at most REVIEW_SCAN_PAGES more pages.
+   * A failed or unfinished read is reported as unavailable, never as the end,
+   * and a filter or scope change during the press cancels it without focus.
+   */
+  private async reviewNext(): Promise<void> {
+    const pager = this.pager;
+    if (!pager || this.reviewBusy || this.cache?.disposed || !this.isConnected)
+      return;
+    const token = this.reviewToken;
+    const cache = this.cache;
+    // A refused read (lost access) disposes the cache: the press is over.
+    const live = (): boolean =>
+      this.pager === pager && this.reviewToken === token && !cache?.disposed;
+    if (this.filters.state === 'decided') {
+      const latest = pager.rows[0];
+      if (latest) await this.reveal(latest, 0, live);
+      return;
+    }
+    this.reviewBusy = true;
+    try {
+      // Do not advance the routed cursor or activate any decision control.
+      const policy = this.policies.preview?.first;
+      if (policy && (this.reviewEnd || this.reviewedPolicy !== policy.id)) {
+        const link = this.renderRoot.querySelector<HTMLAnchorElement>(
+          '[data-policy-review]'
+        );
+        if (link) {
+          if (this.reviewEnd && this.reviewedPolicy === policy.id)
+            this.resetReview();
+          this.reviewEnd = false;
+          this.reviewedPolicy = policy.id;
+          this.reviewShown = false;
+          this.reviewSaid = 'Reviewing a proposed policy change.';
+          link.focus({
+            preventScroll: true,
+            focusVisible: true,
+          } as FocusOptions);
+          link.scrollIntoView({ block: 'center' });
+          return;
+        }
+      }
+      const after = (): number => {
+        const from = this.reviewEnd ? -1 : this.reviewAnchor(pager.rows);
+        return pager.rows.findIndex((row, i) => i > from && row.eligible);
+      };
+      // Say at once that the press is working, and drop the stale
+      // "Reviewing ..." text, whenever it has to wait for a read.
+      const loading = (): void => {
+        this.reviewLoading = true;
+        this.reviewSaid = 'Loading more items…';
+      };
+      // A read already in flight (scrolling, refresh) may hold the next row.
+      if (pager.loading) {
+        loading();
+        await pager.settled();
+      }
+      // The status asked for another press after a failed read: retry it.
+      if (pager.pageFailed && this.reviewShown) {
+        loading();
+        await pager.retry();
+      }
+      if (!live()) return;
+      let index = after();
+      let reads = 0;
+      while (
+        index < 0 &&
+        pager.hasMore &&
+        !pager.pageFailed &&
+        reads < REVIEW_SCAN_PAGES
+      ) {
+        reads++;
+        loading();
+        await pager.loadMore();
+        if (pager.loading) await pager.settled();
+        if (!live()) return;
+        index = after();
+      }
+      const target = pager.rows[index];
+      if (!live()) return;
+      if (!target) {
+        if (pager.pageFailed) {
+          this.reviewSaid = 'Could not load more items.';
+        } else if (pager.hasMore) {
+          this.reviewSaid = 'None of the next items can be reviewed here.';
+        } else {
+          const remaining =
+            this.renderRoot.querySelector<HTMLAnchorElement>(
+              '[data-policy-all]'
+            );
+          if (remaining) {
+            remaining.focus({
+              preventScroll: true,
+              focusVisible: true,
+            } as FocusOptions);
+            remaining.scrollIntoView({ block: 'center' });
+          }
+          this.reviewEnd = true;
+          this.reviewSaid = remaining
+            ? 'Open all policy reviews to continue.'
+            : this.policies.visible && !this.policies.preview?.first
+              ? 'No more routed items. Check policy reviews separately.'
+              : 'No more items to review.';
+          return;
+        }
+        this.reviewShown = true;
+        return;
+      }
+      this.markReviewed(target.id);
+      this.reviewEnd = false;
+      this.reviewShown = false;
+      this.reviewSaid = `Reviewing ${target.title}`;
+      await this.reveal(target, index, live);
+    } finally {
+      if (this.reviewToken === token) {
+        this.reviewBusy = false;
+        this.reviewLoading = false;
+        if (!live()) this.reviewSaid = '';
+      }
+    }
+  }
+
+  /** Open a row inside the rendered window and focus its useful control. */
+  private async reveal(
+    target: InboxRow,
+    position: number,
+    live: () => boolean = () => true
+  ): Promise<void> {
+    if (
+      position < this.windowStart ||
+      position >= this.windowStart + 2 * CONSOLE_PAGE_SIZE
+    )
+      this.windowStart =
+        Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
+    this.includeRow(position - this.windowStart);
+    this.expanded = new Set([...this.expanded, target.id]);
+    await this.updateComplete;
+    if (!live()) return;
+    const article = this.renderRoot.querySelector<HTMLElement>(
+      `article[data-id="${CSS.escape(target.id)}"]`
+    );
+    if (!article) return;
+    const body = article.querySelector<
+      HTMLElement & {
+        focusDecision?: (options?: FocusOptions) => boolean | void;
+        updateComplete?: Promise<unknown>;
+      }
+    >('inbox-decision, inbox-access, inbox-discovery, inbox-notice');
+    if (body?.updateComplete) await body.updateComplete;
+    if (!live()) return;
+    article.scrollIntoView({ block: 'nearest' });
+    // A click on Review next leaves no keyboard modality, so ask for the
+    // focus ring explicitly: the person must see where they landed.
+    const options = { preventScroll: true, focusVisible: true } as FocusOptions;
+    if (body?.focusDecision?.(options) === false || !body?.focusDecision)
+      article.querySelector<HTMLElement>('.row')?.focus(options);
+  }
+
+  private onDecided(): void {
+    this.notice = '';
+    // Keep the decided row in place with its readback until the next read.
+    void this.loadCounts();
+    window.setTimeout(() => {
+      this.cache?.invalidate('console.inbox');
+      void this.pager?.refresh();
+    }, 1500);
+  }
+
+  private async dismiss(
+    row: InboxRow,
+    reason: 'expected' | 'snoozed' | 'fixed'
+  ): Promise<void> {
+    if (
+      !row.fingerprint ||
+      this.cache?.disposed ||
+      !this.isConnected ||
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'manage_agents')
+    )
+      return;
+    try {
+      await dismissAttentionItem(row.id, {
+        fingerprint: row.fingerprint,
+        reason,
+        ...(reason === 'snoozed' ? { snooze_days: 7 } : {}),
+      });
+      if (this.cache?.disposed || !this.isConnected) return;
+      this.cache?.invalidate('console.home.inbox');
+      window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+    } catch {
+      this.notice =
+        'Could not update this item. Check its state and try again.';
+    }
+  }
+
+  private async restore(row: DismissedRow): Promise<void> {
+    if (
+      this.cache?.disposed ||
+      !this.isConnected ||
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'manage_agents')
+    )
+      return;
+    try {
+      await restoreAttentionItem(row.id);
+      if (this.cache?.disposed || !this.isConnected) return;
+      this.cache?.invalidate('console.home.inbox');
+      window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+    } catch {
+      this.notice = 'Could not restore this item. Try again.';
+    }
+  }
+
+  private onKeydown(event: KeyboardEvent): void {
+    const target = event.composedPath()[0] as HTMLElement;
+    if (event.key === 'Escape' && this.selected.size) {
+      event.preventDefault();
+      this.clearSelection();
+      return;
+    }
+    if (event.key === 'x' && target.classList?.contains('row')) {
+      const id = target.closest('article')?.getAttribute('data-id');
+      const row = this.pager?.rows.find((item) => item.id === id);
+      if (row && bulkKind(row)) {
+        event.preventDefault();
+        this.toggleSelected(row);
+      }
+      return;
+    }
+    if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    if (!target.classList?.contains('row')) return;
+    const id = target.closest('article')?.dataset.id;
+    const rows = this.pager?.rows ?? [];
+    const index = rows.findIndex((row) => row.id === id);
+    const step = event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1;
+    const next = rows[index + step];
+    if (next) {
+      event.preventDefault();
+      const mounted = this.renderRoot.querySelector<HTMLElement>(
+        `article[data-id="${CSS.escape(next.id)}"] .row`
+      );
+      if (mounted) {
+        mounted.focus();
+        return;
+      }
+      const position = index + step;
+      if (
+        position < this.windowStart ||
+        position >= this.windowStart + 2 * CONSOLE_PAGE_SIZE
+      )
+        this.windowStart =
+          Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
+      this.includeRow(position - this.windowStart);
+      void this.updateComplete.then(() =>
+        this.renderRoot
+          .querySelector<HTMLElement>(
+            `article[data-id="${CSS.escape(next.id)}"] .row`
+          )
+          ?.focus()
+      );
+    }
+  }
+
+  private toggleSelected(row: InboxRow): void {
+    const next = new Map(this.selected);
+    if (next.has(row.id)) next.delete(row.id);
+    else next.set(row.id, row);
+    this.selected = next;
+    this.bulkResult = '';
+  }
+
+  private clearSelection(): void {
+    this.selected = new Map();
+    this.bulkResult = '';
+  }
+
+  /** Select every decidable row in view, or clear when all already are. */
+  private toggleAll(rows: readonly InboxRow[]): void {
+    const pickable = rows.filter((row) => bulkKind(row));
+    if (pickable.every((row) => this.selected.has(row.id))) {
+      this.clearSelection();
+      return;
+    }
+    this.selected = new Map(pickable.map((row) => [row.id, row]));
+    this.bulkResult = '';
+  }
+
+  /**
+   * Decide the selection after a confirm that names every row. Failed rows
+   * stay selected with the reason, so a retry takes only those.
+   */
+  private async decideSelection(
+    choice: BulkChoice,
+    opener: HTMLElement
+  ): Promise<void> {
+    const rows = [...this.selected.values()];
+    if (!rows.length || this.bulkBusy) return;
+    if (!bulkChoices(rows).includes(choice)) return;
+    if (choice === 'review') {
+      const session = currentConsoleSession();
+      if (
+        !session?.enabled ||
+        session.cache !== this.cache ||
+        !hasPermission(session.permissions, 'view_agents') ||
+        !hasPermission(session.permissions, 'manage_agents')
+      ) {
+        this.bulkResult = 'You cannot review these extensions here.';
+        return;
+      }
+      const keys = rows.map((row) => extensionSelection(row)!);
+      if (keys.length > 500 || new Set(keys.map(route)).size !== keys.length) {
+        this.bulkResult =
+          'Select up to 500 distinct definitions. Review different hashes of one definition together in its own review.';
+        return;
+      }
+      this.reviewOpener = opener;
+      this.reviewing = keys;
+      return;
+    }
+    const approve = choice === 'approve';
+    const noun = rows.length === 1 ? 'item' : 'items';
+    // Every selected call needs its full evidence, even beyond the name
+    // summary limit and when the row is outside the viewport.
+    const content = document.createElement('div');
+    content.dataset.inboxReview = '';
+    for (const row of rows) {
+      const title = document.createElement('h3');
+      title.textContent = bulkName(row);
+      content.append(title);
+      if (bulkKind(row) === 'approval') {
+        const facts = document.createElement('inbox-decision');
+        facts.row = row;
+        facts.reviewOnly = true;
+        content.append(facts);
+      }
+    }
+    const controller = (this.confirmation = new AbortController());
+    const confirmed = await confirmDialog({
+      content,
+      signal: controller.signal,
+      returnFocusOnCancel:
+        this.shadowRoot?.activeElement instanceof HTMLElement
+          ? this.shadowRoot.activeElement
+          : undefined,
+      title: `${approve ? 'Approve' : 'Deny'} ${rows.length} ${noun}?`,
+      message: approve
+        ? 'These calls run as soon as you confirm, each once.'
+        : 'These calls will not run.',
+      confirmLabel: approve ? 'Approve' : 'Deny',
+      variant: approve ? 'primary' : 'danger',
+    });
+    if (this.confirmation === controller) this.confirmation = undefined;
+    content.replaceChildren();
+    if (
+      !confirmed ||
+      !this.isConnected ||
+      this.cache?.disposed ||
+      controller.signal.aborted
+    )
+      return;
+    if (
+      rows.some((row) => this.selected.get(row.id)?.revision !== row.revision)
+    ) {
+      this.bulkResult = 'The selection changed. Review it again.';
+      return;
+    }
+    this.bulkBusy = true;
+    this.bulkResult = '';
+    try {
+      const { done, failed } = await runBulk(rows, choice);
+      if (!this.isConnected || this.cache?.disposed) return;
+      const verb = approve ? 'Approved' : 'Denied';
+      const parts: string[] = [];
+      if (done.length) parts.push(`${verb} ${done.length}.`);
+      if (failed.length) {
+        const reasons = new Map<string, string[]>();
+        for (const { row, message } of failed)
+          reasons.set(message, [
+            ...(reasons.get(message) ?? []),
+            bulkName(row),
+          ]);
+        parts.push(
+          `Could not ${approve ? 'approve' : 'deny'} ${failed.length}: ` +
+            [...reasons]
+              .map(([message, names]) => `${names.join(', ')} (${message})`)
+              .join('; ') +
+            '. They stay selected.'
+        );
+      }
+      this.bulkResult = parts.join(' ');
+      this.selected = new Map(failed.map(({ row }) => [row.id, row]));
+      if (done.length) this.onChanged();
+    } finally {
+      this.bulkBusy = false;
+    }
+  }
+
+  private onNoticeDismiss(event: CustomEvent<NoticeDismissDetail>): void {
+    void this.dismiss(event.detail.row, event.detail.reason);
+  }
+
+  private set<K extends keyof InboxFilters>(
+    key: K,
+    value: InboxFilters[K]
+  ): void {
+    this.apply({ ...this.filters, [key]: value }, true);
+  }
+
+  private sentence(): unknown {
+    if (this.showPolicyReviews && this.proposalId !== null)
+      return 'Policy reviews are separate from the Inbox count.';
+    const counts = this.counts;
+    if (!counts)
+      return this.countFailed ? 'Could not count the Inbox.' : skeletonStroke();
+    const { state, kind, q } = this.filters;
+    if (state === 'decided')
+      return counts.decided
+        ? `${counts.decided.toLocaleString()} decided in this range.`
+        : 'Nothing decided in this range.';
+    const preview = this.policies.preview;
+    const waiting =
+      (kind ? (counts.by_kind[kind] ?? 0) : counts.waiting) +
+      (preview?.count ?? 0);
+    if (counts.partial)
+      return waiting
+        ? `At least ${waiting.toLocaleString()} waiting. Some sources reached their limit.`
+        : 'Some sources reached their limit. The count is incomplete.';
+    if (this.policies.visible) {
+      if (waiting)
+        return `${!preview || preview.partial ? 'At least ' : ''}${waiting.toLocaleString()} waiting for you.`;
+      return preview?.failed
+        ? 'Could not check all waiting items.'
+        : skeletonStroke();
+    }
+    if (kind === 'approvals' && !waiting && !q)
+      return 'No approvals to decide.';
+    return waiting
+      ? `${waiting.toLocaleString()} waiting for you.`
+      : kind || q
+        ? 'No matching items waiting for you.'
+        : 'Nothing is waiting for you.';
+  }
+
+  private renderHeader(): unknown {
+    const decided = this.filters.state === 'decided';
+    const rows = this.pager?.rows ?? [];
+    const actionable = decided
+      ? rows.length > 0
+      : !!this.policies.preview?.first || rows.some((row) => row.eligible);
+    const approvals =
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'view_approvals');
+    const href = inboxHref({ ...this.filters, kind: 'approvals' });
+    // A press that is reading, failed, found nothing or reached the end says
+    // so in the line under the title, in place of the count (which the list
+    // repeats), so the tabs and the list below never move.
+    const policy = this.policies.preview?.first;
+    const end =
+      this.reviewEnd && (!policy || this.reviewedPolicy === policy.id);
+    const shown = this.reviewLoading || end || this.reviewShown;
+    const label = decided
+      ? 'Open latest'
+      : end
+        ? 'Back to first'
+        : this.reviewShown
+          ? this.pager?.pageFailed
+            ? 'Try again'
+            : 'Keep looking'
+          : 'Review next';
+    return html`<header class=${this.stuck ? 'stuck' : ''}>
+      <h1 tabindex="-1">Inbox</h1>
+      <div class="state">
+        <span role="status" class=${shown ? 'sr-only' : ''}
+          >${shown ? nothing : this.sentence()}</span
+        >${
+          shown
+            ? html`<span class="review-shown" aria-hidden="true"
+                >${this.reviewLoading ? html`<sl-spinner></sl-spinner>` : nothing}${this.reviewSaid}</span
+              >`
+            : nothing
+        }
+      </div>
+      <div class="review-said sr-only" role="status" aria-live="polite">
+        ${this.reviewSaid}
+      </div>
+      <div class="header-actions">
+        ${
+          actionable
+            ? html`<sl-button
+                variant="primary"
+                size="medium"
+                aria-busy=${this.reviewLoading ? 'true' : 'false'}
+                @click=${() => this.reviewNext()}
+                >${label}</sl-button
+              >`
+            : nothing
+        }
+        ${
+          approvals
+            ? html` <a
+                  class="approvals-link"
+                  href=${href}
+                  aria-current=${this.filters.kind === 'approvals' ? 'page' : 'false'}
+                  >All approvals</a
+                >
+                <sl-dropdown placement="bottom-end" hoist>
+                  <sl-button slot="trigger" aria-label="More">
+                    <sl-icon name="three-dots" label="More"></sl-icon>
+                  </sl-button>
+                  <sl-menu @sl-select=${() => this.set('kind', 'approvals')}
+                    ><sl-menu-item value="approvals"
+                      >All approvals</sl-menu-item
+                    ></sl-menu
+                  >
+                </sl-dropdown>`
+            : nothing
+        }
+      </div>
+    </header>`;
+  }
+
+  private renderTabs(): unknown {
+    const { state: current } = this.filters;
+    const tab = (value: 'waiting' | 'decided', label: string) =>
+      html`<a
+        href=${inboxHref({ ...this.filters, state: value })}
+        aria-current=${current === value ? 'page' : 'false'}
+        @click=${(event: MouseEvent) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          this.set('state', value);
+        }}
+        >${label}</a
+      >`;
+    return html`<nav class="tabs" aria-label="Inbox">
+      ${tab('waiting', 'Waiting')} ${tab('decided', 'Decided')}
+    </nav>`;
+  }
+
+  /** Whether any row in view can join a bulk decision. */
+  private get selecting(): boolean {
+    if (this.filters.state !== 'waiting') return false;
+    return (this.pager?.rows ?? []).some((row) => bulkKind(row));
+  }
+
+  private renderBulkBar(rows: readonly InboxRow[]): unknown {
+    if (!this.selecting) return nothing;
+    const count = this.selected.size;
+    const pickable = rows.filter((row) => bulkKind(row));
+    const all =
+      pickable.length > 0 && pickable.every((row) => this.selected.has(row.id));
+    const choices = bulkChoices([...this.selected.values()]);
+    return html`<div class="bulk" role="group" aria-label="Bulk decisions">
+        <label class="pick-all">
+          <input
+            type="checkbox"
+            .checked=${all}
+            .indeterminate=${count > 0 && !all}
+            @change=${() => this.toggleAll(rows)}
+          />
+          ${count ? `${count.toLocaleString()} selected` : 'Select decidable rows'}
+        </label>
+        ${
+          count
+            ? html`${choices.length ? nothing : html`<span role="status">Review extensions separately from held calls.</span>`}${choices.map(
+                  (choice) =>
+                    html`<sl-button
+                      size="small"
+                      variant=${choice === 'approve' ? 'success' : 'default'}
+                      ?loading=${this.bulkBusy}
+                      ?disabled=${this.bulkBusy}
+                      @click=${(e: Event) => this.decideSelection(choice, e.currentTarget as HTMLElement)}
+                      >${choice === 'review' ? 'Review' : choice === 'approve' ? 'Approve' : 'Deny'}
+                      ${count.toLocaleString()}</sl-button
+                    >`
+                )}
+                <sl-button
+                  size="small"
+                  variant="text"
+                  ?disabled=${this.bulkBusy}
+                  @click=${() => this.clearSelection()}
+                  >Clear</sl-button
+                >`
+            : html`<span class="hint">Press X on a row to select it.</span>`
+        }
+      </div>
+      ${
+        this.bulkResult
+          ? html`<div
+              class="bulk-result"
+              role=${this.bulkResult.includes('Could not') ? 'alert' : 'status'}
+            >
+              ${this.bulkResult}
+            </div>`
+          : nothing
+      }`;
+  }
+
+  private renderFilters(): unknown {
+    const pager = this.pager;
+    const shown = pager?.rows.length ?? 0;
+    const partial = this.counts?.partial && this.filters.state === 'waiting';
+    const matched = this.counts
+      ? matchedCount(this.counts, this.filters)
+      : undefined;
+    const hold =
+      this.filters.q.startsWith('governor-hold:') &&
+      this.filters.q === this.linkedItem();
+    const tools = new Set(this.counts?.tools ?? []);
+    if (this.filters.tool) tools.add(this.filters.tool);
+    const history =
+      this.filters.state === 'decided' &&
+      (!this.filters.kind ||
+        ['questions', 'approvals'].includes(this.filters.kind));
+    const active = [
+      this.filters.kind,
+      this.filters.status,
+      this.filters.tool,
+      this.filters.range !== '30d',
+    ].filter(Boolean).length;
+    // Shoelace option values cannot contain spaces. Keep the actual tool
+    // name intact in the label, URL, count and list requests.
+    const select = (
+      label: string,
+      value: string,
+      choices: readonly (readonly [string, string])[],
+      change: (value: string) => void
+    ) =>
+      html` <sl-select
+        aria-label=${label}
+        size="small"
+        hoist
+        .value=${encodeURIComponent(value)}
+        @sl-change=${(event: Event) => {
+          const value = (event.currentTarget as SlSelect).value;
+          if (typeof value === 'string') change(decodeURIComponent(value));
+        }}
+      >
+        ${choices.map(([key, text]) => html`<sl-option value=${encodeURIComponent(key)}>${text}</sl-option>`)}
+      </sl-select>`;
+    return html`<div class="filters">
+      ${
+        hold
+          ? html`<sl-button size="small" @click=${() => this.set('q', '')}
+              >Show all holds and limits</sl-button
+            >`
+          : html`<input
+              type="search"
+              aria-label="Search Inbox"
+              placeholder="Search Inbox"
+              maxlength="200"
+              .value=${this.filters.q}
+              @input=${(event: Event) => {
+                const value = (event.target as HTMLInputElement).value;
+                clearTimeout(this.searchTimer);
+                this.searchTimer = window.setTimeout(
+                  () => this.set('q', value.trim()),
+                  250
+                );
+              }}
+            />`
+      }
+      <sl-button
+        class="filter-toggle"
+        size="small"
+        aria-controls="inbox-choices"
+        aria-expanded=${String(this.filtersOpen)}
+        @click=${() => (this.filtersOpen = !this.filtersOpen)}
+        >Filters${active ? ` (${active})` : ''}</sl-button
+      >
+      <div
+        id="inbox-choices"
+        class=${this.filtersOpen ? 'choices open' : 'choices'}
+      >
+        ${select('Kind', this.filters.kind ?? '', [['', 'All kinds'], ...INBOX_KINDS], (value) => this.set('kind', (value || null) as InboxKind | null))}
+        ${
+          history
+            ? html`
+                ${select('Status', this.filters.status ?? '', [['', 'All statuses'], ...INBOX_STATUSES], (value) => this.set('status', value || undefined))}
+                ${select('Tool', this.filters.tool ?? '', [['', 'All tools'], ...[...tools].map((name) => [name, name] as const)], (value) => this.set('tool', value || undefined))}
+              `
+            : nothing
+        }
+        ${select(
+          'Range',
+          this.filters.range,
+          INBOX_RANGES.map((range) => [range, range]),
+          (value) => this.set('range', value as InboxRange)
+        )}
+      </div>
+      ${
+        this.filters.kind === 'limits' && this.canManageBudgets
+          ? html`<sl-button
+              size="small"
+              @click=${() => (this.spendAlerts = true)}
+              >Spend alerts</sl-button
+            >`
+          : nothing
+      }
+      ${
+        currentConsoleSession()?.enabled
+          ? html`<span class="pin-slot"
+              ><pin-view .pin=${inboxPin(this.filters)}></pin-view
+            ></span>`
+          : nothing
+      }
+      <span class="count" data-skeleton-count role="status" aria-live="polite"
+        >${
+          matched === undefined ||
+          (matched === 0 && this.policies.visible && !partial)
+            ? ''
+            : partial && matched === 0
+              ? 'Count incomplete'
+              : `${this.policies.preview?.first ? 'Other items · ' : ''}${Math.min(shown, matched).toLocaleString()} of ${partial ? 'at least ' : ''}${matched.toLocaleString()}`
+        }</span
+      >
+    </div>`;
+  }
+
+  private renderBody(row: InboxRow): unknown {
+    switch (row.kind) {
+      case 'approvals':
+      case 'questions':
+        return html`<inbox-decision .row=${row}></inbox-decision>`;
+      case 'access':
+        return html`<inbox-access
+          .row=${row}
+          @inbox-access-decide=${(
+            event: CustomEvent<{ requestId: string; approved: boolean }>
+          ) => {
+            if (
+              row.eligible &&
+              row.state === 'waiting' &&
+              event.detail.requestId === row.evidence.request_id
+            )
+              this.accessLaunch = {
+                request: event.detail.requestId,
+                decline: !event.detail.approved,
+              };
+          }}
+        ></inbox-access>`;
+      case 'discoveries':
+        return html`<inbox-discovery .row=${row}></inbox-discovery>`;
+      default:
+        return html`<inbox-notice
+          .row=${row}
+          .permissions=${this.permissions}
+        ></inbox-notice>`;
+    }
+  }
+
+  private includeRow(index: number): void {
+    this.firstVisible = Math.max(0, index - 4);
+    this.lastVisible = index + 14;
+  }
+
+  private renderRow(row: InboxRow, index: number): unknown {
+    const open = this.expanded.has(row.id);
+    // Keep active controls and in-progress forms mounted while scrolling.
+    if (
+      (index < this.firstVisible || index >= this.lastVisible) &&
+      !open &&
+      this.shadowRoot?.activeElement?.closest('article')?.dataset.id !== row.id
+    ) {
+      return html`<div
+        aria-hidden="true"
+        style=${'height:' + (this.heights.get(row.id) ?? this.estimate) + 'px'}
+      ></div>`;
+    }
+    const bodyId = `body-${row.id}`;
+    const pick = bulkKind(row);
+    const picked = this.selected.has(row.id);
+    return html`<article
+      data-id=${row.id}
+      aria-posinset=${this.windowStart + index + 1}
+      aria-setsize=${this.pager?.count?.matched ?? -1}
+      id=${`item-${row.id}`}
+      class=${[picked ? 'picked' : '', this.reviewAt === row.id && this.filters.state === 'waiting' ? 'current' : ''].join(' ').trim()}
+    >
+      <div class="line">
+        ${
+          this.selecting
+            ? html`<label class="pick"
+                >${
+                  pick
+                    ? html`<input
+                        type="checkbox"
+                        .checked=${picked}
+                        aria-label=${`Select ${row.title}`}
+                        @change=${() => this.toggleSelected(row)}
+                      />`
+                    : nothing
+                }</label
+              >`
+            : nothing
+        }
+        <button
+          type="button"
+          class="row"
+          aria-expanded=${open ? 'true' : 'false'}
+          aria-controls=${bodyId}
+          @click=${() => this.toggle(row)}
+        >
+          <sl-icon
+            name=${KIND_ICON[row.kind] ?? 'circle'}
+            aria-hidden="true"
+          ></sl-icon>
+          <span>
+            ${
+              this.fresh.has(row.id)
+                ? html`<span class="dot" title="New since your last visit"
+                    ><span class="sr-only">New. </span></span
+                  >`
+                : nothing
+            }<span class="title">${row.title}</span><br />
+            <span class="detail">${row.detail}</span>
+          </span>
+          <span class="meta">${rowMeta(row)}</span>
+          <sl-icon
+            class="chevron"
+            name="chevron-right"
+            aria-hidden="true"
+          ></sl-icon>
+        </button>
+      </div>
+      ${open ? html`<div class="body" id=${bodyId}>${this.renderBody(row)}</div>` : nothing}
+    </article>`;
+  }
+
+  private renderSkeleton(): unknown {
+    return html`<div
+      class="list"
+      aria-busy="true"
+      aria-label="Loading the Inbox"
+    >
+      ${[0, 1, 2].map(
+        () =>
+          html`<div class="skeleton-row" data-skeleton-row>
+            ${skeletonStroke()}${skeletonStroke()}
+          </div>`
+      )}
+    </div>`;
+  }
+
+  /** Move between two-page windows, mounting the destination before focus. */
+  private async moveWindow(direction: 1 | -1): Promise<void> {
+    const pager = this.pager;
+    if (!pager || pager.loading) return;
+    const end = Math.min(
+      this.windowStart + 2 * CONSOLE_PAGE_SIZE,
+      pager.rows.length
+    );
+    if (direction === 1 && end === pager.rows.length) await pager.loadMore();
+    if (pager !== this.pager || pager.pageFailed) return;
+    const target =
+      direction === 1 ? end : Math.max(0, this.windowStart - CONSOLE_PAGE_SIZE);
+    this.windowStart = Math.max(
+      0,
+      target - (direction === 1 ? CONSOLE_PAGE_SIZE : 0)
+    );
+    this.includeRow(target - this.windowStart);
+    await this.updateComplete;
+    const id = pager.rows[target]?.id;
+    const row = id
+      ? this.renderRoot.querySelector<HTMLElement>(
+          `article[data-id="${CSS.escape(id)}"] .row`
+        )
+      : null;
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private renderList(): unknown {
+    const pager = this.pager;
+    if (!pager) return this.renderSkeleton();
+    if (pager.pageFailed && !pager.rows.length)
+      return html`<div role="alert">
+        Could not load the Inbox.
+        <sl-button size="small" @click=${() => pager.retry()}>Retry</sl-button>
+      </div>`;
+    if (!pager.ready) return this.renderSkeleton();
+    if (!pager.rows.length) {
+      if (this.policies.visible) return nothing;
+      if (this.counts?.partial && this.filters.state === 'waiting')
+        return html`<p class="empty">No matches in the available items.</p>`;
+      if (
+        this.filters.state === 'waiting' &&
+        this.filters.kind === 'approvals' &&
+        !this.filters.q &&
+        this.filters.range === '30d'
+      ) {
+        if (!this.counts && !this.countFailed) return this.renderSkeleton();
+        const other = this.counts?.waiting;
+        return html`<div class="empty">
+          <p>
+            ${other ? `${other.toLocaleString()} other ${other === 1 ? 'item' : 'items'} waiting.` : 'Requests for you will appear here.'}
+          </p>
+          <a href="/console/inbox">Open Inbox</a>
+        </div>`;
+      }
+      const filtered = Boolean(
+        this.filters.kind ||
+        this.filters.status ||
+        this.filters.tool ||
+        this.filters.q ||
+        this.filters.range !== '30d'
+      );
+      return filtered
+        ? html`<div class="empty">
+            <p>Nothing matches these filters.</p>
+            <sl-button
+              size="small"
+              @click=${() =>
+                this.apply(
+                  {
+                    state: this.filters.state,
+                    kind: null,
+                    q: '',
+                    range: '30d',
+                  },
+                  true
+                )}
+              >Clear filters</sl-button
+            >
+          </div>`
+        : html`<div class="empty">
+            <p>
+              ${
+                this.filters.state === 'decided'
+                  ? 'Decisions you make will appear here.'
+                  : 'Requests for you will appear here.'
+              }
+            </p>
+            <a href="/console">Go Home</a>
+          </div>`;
+    }
+    const start = this.windowStart < pager.rows.length ? this.windowStart : 0;
+    const rows = pager.rows.slice(start, start + 2 * CONSOLE_PAGE_SIZE);
+    const more = pager.hasMore || start + rows.length < pager.rows.length;
+    return html`${
+        start > 0
+          ? html`<div class="more">
+              <sl-button size="small" @click=${() => this.moveWindow(-1)}
+                >Previous 50</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      ${this.renderBulkBar(rows)}
+      <div
+        class="list"
+        @click=${this.rememberLink}
+        @keydown=${this.onKeydown}
+        @inbox-decided=${() => this.onDecided()}
+        @inbox-notice-dismiss=${this.onNoticeDismiss}
+        @inbox-spend-alerts=${() => (this.spendAlerts = true)}
+      >
+        ${repeat(
+          rows,
+          (row) => row.id,
+          (row, index) => this.renderRow(row, index)
+        )}
+      </div>
+      ${
+        pager.pageFailed
+          ? html`<div role="alert">
+              Could not load more of the Inbox.
+              ${pager.staleSince ? html`Showing items from ${formatRelativeTime(new Date(pager.staleSince).toISOString())}.` : nothing}
+              <sl-button size="small" @click=${() => pager.retry()}
+                >Retry</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      ${
+        more
+          ? keyed(
+              start + rows.length,
+              html`<div class="more">
+                <sl-button
+                  size="small"
+                  ?disabled=${pager.loading && !pager.loadingMore}
+                  ?loading=${pager.loadingMore}
+                  @click=${() => this.moveWindow(1)}
+                  >Show ${CONSOLE_PAGE_SIZE} more</sl-button
+                >
+              </div>`
+            )
+          : nothing
+      }`;
+  }
+
+  private reviewDialog(): unknown {
+    const session = currentConsoleSession(),
+      selected = this.reviewing;
+    if (!session?.enabled || session.cache !== this.cache || !selected)
+      return nothing;
+    const refresh = (saved: Key[] = []) => {
+      if (
+        session.cache.disposed ||
+        currentConsoleSession()?.cache !== session.cache
+      )
+        return;
+      const keys = new Set(saved.map(route));
+      this.selected = new Map(
+        [...this.selected].filter(([, row]) => {
+          const item = extensionSelection(row);
+          return !item || !keys.has(route(item));
+        })
+      );
+      session.cache.invalidate(
+        'console.home.inbox',
+        'discovery.rule',
+        'device.evidence',
+        'extension.review'
+      );
+      window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+    };
+    return keyed(
+      selected,
+      html`<extension-bulk-review
+        .session=${session}
+        .selection=${selected}
+        @decisions-saved=${(e: CustomEvent<Key[]>) => refresh(e.detail)}
+        @decision-uncertain=${() => refresh()}
+        @review-close=${() => {
+          this.reviewing = undefined;
+          const opener = this.reviewOpener;
+          this.reviewOpener = undefined;
+          void this.updateComplete.then(() =>
+            (opener?.isConnected
+              ? opener
+              : this.renderRoot.querySelector<HTMLElement>('.pick input,h1')
+            )?.focus()
+          );
+        }}
+      ></extension-bulk-review>`
+    );
+  }
+
+  private renderDismissed(): unknown {
+    if (
+      this.filters.state !== 'waiting' ||
+      !this.dismissed.length ||
+      this.permissions === undefined ||
+      !hasPermission(this.permissions, 'manage_agents')
+    )
+      return nothing;
+    return html`<details class="dismissed">
+      <summary>Dismissed (${this.dismissed.length})</summary>
+      <ul>
+        ${this.dismissed.map(
+          (row) =>
+            html`<li>
+              ${row.title} ·
+              ${
+                row.reason === 'snoozed'
+                  ? `Snoozed until ${row.snooze_until ? formatLocalDateTime(row.snooze_until) : 'later'}`
+                  : row.reason === 'fixed'
+                    ? 'Marked fixed'
+                    : 'Expected'
+              }
+              ${row.dismissed_at ? html` · ${formatRelativeTime(row.dismissed_at)}` : nothing}
+              <sl-button
+                size="small"
+                variant="text"
+                @click=${() => this.restore(row)}
+                >Restore</sl-button
+              >
+            </li>`
+        )}
+      </ul>
+    </details>`;
+  }
+
+  /**
+   * Check again after a refused read. A newer live session (the frame
+   * already moved on) gets a fresh Inbox in place; otherwise the page is
+   * reloaded so access is read from scratch. Only the person's press does
+   * this: there is no automatic retry.
+   */
+  private recheck = (): void => {
+    const session = currentConsoleSession();
+    if (session && session.cache !== this.cache && this.parentNode) {
+      const fresh = document.createElement('inbox-view');
+      fresh.location = this.location;
+      this.replaceWith(fresh);
+      return;
+    }
+    InboxView.reloadPage();
+  };
+
+  private renderAccessEnded(): unknown {
+    return html`<div class="page">
+      <permission-denied
+        title="Inbox is not available"
+        message="The Inbox stopped answering for this account, so nothing more is shown. Your access may have changed. Nothing was decided. Check again, or ask an account admin."
+        focus-heading
+        .retry=${this.recheck}
+      ></permission-denied>
+    </div>`;
+  }
+
+  private get showPolicyReviews(): boolean {
+    return (
+      this.filters.state === 'waiting' &&
+      (!this.filters.kind || this.filters.kind === 'approvals') &&
+      (this.proposalId !== null ||
+        (!this.filters.q && this.filters.range === '30d'))
+    );
+  }
+
+  /** Only the Approvals routes have a separate page grant. */
+  private get canReviewPolicies(): boolean {
+    const { pathname } = this.location ?? window.location;
+    return (
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'manage_policies') &&
+      (legacyConsolePath(pathname) !== '/console/approvals' ||
+        hasPermission(this.permissions, 'view_approvals'))
+    );
+  }
+
+  render(): unknown {
+    void this.tick;
+    if (this.accessEnded) return this.renderAccessEnded();
+    const waiting = this.filters.state === 'waiting';
+    const native = (this.pager?.rows ?? []).some(
+      (row) =>
+        typeof (row.evidence as { arguments?: Record<string, unknown> })
+          .arguments?._preloop_native_delivery_warning === 'string'
+    );
+    return html`<div class="page">
+      ${this.renderHeader()} ${this.renderTabs()} ${this.reviewDialog()}
+      ${
+        waiting
+          ? html`<inbox-summary
+              mode="waiting"
+              ?native-warning=${native}
+            ></inbox-summary>`
+          : html`<inbox-summary mode="decided"></inbox-summary>`
+      }
+      ${
+        this.showPolicyReviews &&
+        this.permissions !== undefined &&
+        (this.proposalId !== null || this.filters.kind === 'approvals')
+          ? policyReviews(this.cache!, this.proposalId, this.canReviewPolicies)
+          : this.policies.render()
+      }
+      ${this.renderFinding()} ${this.prices.render()} ${this.renderFilters()}
+      ${
+        this.countFailed
+          ? html`<div role="alert">
+              Could not refresh the count.
+              <sl-button size="small" @click=${() => this.loadCounts()}
+                >Retry</sl-button
+              >
+            </div>`
+          : nothing
+      }
+      ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
+      ${this.renderDismissed()}
+      ${
+        this.filters.state === 'waiting'
+          ? html`<price-gap-dismissed
+              .permissions=${this.permissions}
+            ></price-gap-dismissed>`
+          : nothing
+      }
+      ${this.renderList()}
+      <spend-outlier-settings-dialog
+        ?open=${this.spendAlerts}
+        @spend-outlier-settings-hide=${() => (this.spendAlerts = false)}
+      ></spend-outlier-settings-dialog>
+      ${
+        this.accessLaunch
+          ? html`<access-request-dialog
+              .launch=${this.accessLaunch}
+              @access-close=${() => {
+                this.accessLaunch = undefined;
+                this.onChanged();
+              }}
+            ></access-request-dialog>`
+          : nothing
+      }
+    </div>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'inbox-view': InboxView;
+  }
+}

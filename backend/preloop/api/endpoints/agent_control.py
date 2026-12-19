@@ -18,11 +18,13 @@ from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from starlette import status
 from starlette.requests import Request
+from starlette.responses import Response
 
+from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT, filter_viewable
+from preloop.services.member_scope import ensure_session_visible
 from preloop.services.talk_capabilities import plugin_reports_capability
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth import get_current_active_user
@@ -52,6 +54,7 @@ from preloop.models.db.session import get_db_session
 from preloop.utils.redaction import redact_dict
 from preloop.schemas.agent_control import (
     AgentControlCommandResponse,
+    AgentControlReceipt,
     AgentControlCommandStatusResponse,
     AgentControlEnvelope,
     AgentControlEnvelopeType,
@@ -87,6 +90,8 @@ from preloop.services.agent_control_dispatch import (
     create_command_history_session,
     dispatch_operator_message,
     persist_and_deliver_command,
+    operator_still_authorized,
+    session_matches_agent,
     TERMINAL_SESSION_REASON,
     TERMINAL_SESSION_REASON_CODE,
     is_ended_subagent,
@@ -486,6 +491,7 @@ def _queue_prompt_for_hooks(
     current_user: models.User,
     text: str,
     reason: Optional[str],
+    binding: dict[str, str] | None,
 ) -> AgentControlCommandResponse:
     """Queue a prompt that the session's own hooks pick up.
 
@@ -500,6 +506,7 @@ def _queue_prompt_for_hooks(
         current_user: Operator who typed the line.
         text: Prompt text.
         reason: Why the prompt waits, shown to the operator.
+        binding: Private request identity to persist with the queued prompt.
 
     Returns:
         A ``queued`` response; ``note_id`` stays empty.
@@ -513,22 +520,15 @@ def _queue_prompt_for_hooks(
         current_user=current_user,
         payload=OperatorNoteCreate(text=text, runtime_session_id=session.id),
         route_session=False,
+        commit=False,
     )
-    # Followed, listed and cancelled like a queued command (never a note).
-    stored = crud_agent_control_command.get_by_command_id(
-        db, account_id=current_user.account_id, command_id=str(queued.command_id)
+    if binding and (
+        queued.managed_agent_id != agent.id or queued.runtime_session_id != session.id
+    ):
+        raise HTTPException(409, "Session control has changed.")
+    crud_agent_control_command.commit_hook_prompt(
+        db, note=queued, text=text, binding=binding
     )
-    if stored is not None and isinstance(stored.envelope, dict):
-        stored.envelope = {
-            **stored.envelope,
-            crud_agent_control_command_module.HOOK_PROMPT_KEY: True,
-            "payload": {
-                **(stored.envelope.get("payload") or {}),
-                "text": text,
-            },
-        }
-        flag_modified(stored, "envelope")
-        db.commit()
     envelope = AgentControlEnvelope(
         type="command",
         name="send_message",
@@ -557,7 +557,10 @@ def _queue_prompt_for_hooks(
         target_session_id=session.id,
         session_mode="existing",
         command_status="pending",
-        command_envelope=envelope,
+        command_envelope=envelope.model_copy(update={"payload": {}})
+        if binding
+        else envelope,
+        receipt=_receipt(queued) if binding else None,
         delivery_message=reason,
         delivery="queued",
         queue_position=1,
@@ -604,7 +607,8 @@ def _prompt_delivery(
         and not getattr(dispatched, "local_delivery", False)
         and getattr(dispatched, "subject", None) is None
     )
-    if not queued and session is not None:
+    forwarded = not queued
+    if forwarded and session is not None:
         from preloop.services.agent_control_dispatch import BUSY_TURN_STATES
 
         # The plugin takes a prompt mid-turn and runs it after the turn.
@@ -615,7 +619,7 @@ def _prompt_delivery(
     if not queued:
         return {"delivery": "immediate"}
     # Sent to the agent at once, which holds it until the running turn ends.
-    if crud_agent_control_command.mark_held_by_agent(
+    if forwarded and crud_agent_control_command.mark_held_by_agent(
         db,
         account_id=str(agent.account_id),
         managed_agent_id=str(agent.id),
@@ -977,7 +981,15 @@ async def _send_control_command(
             return None
         from preloop.utils.control_credentials import hydrate_control_credentials
 
-        return hydrate_control_credentials(record.envelope)
+        delivery = hydrate_control_credentials(record.envelope)
+        if delivery.pop("_client_request", None) is not None:
+            if record.status != "pending" or record.envelope.get("_write_started"):
+                return None
+            if not crud_agent_control_command.reserve_socket_write(
+                db, record=record, authorized=operator_still_authorized(db, record)
+            ):
+                return None
+        return delivery
 
     def mark(db: Session) -> None:
         if control_connection.authorize(db, connection) is not None:
@@ -2621,26 +2633,30 @@ def _resolve_session_mode(
     if request.target_session_id is None:
         return "current", None
 
+    return "existing", _resolve_existing_target(
+        db, account_id=account_id, agent=agent, target=request.target_session_id
+    )
+
+
+def _resolve_existing_target(
+    db: Session,
+    *,
+    account_id: str,
+    agent: models.ManagedAgent,
+    target: uuid.UUID,
+) -> models.RuntimeSession:
+    """Require the same exact session and agent pairing on sends and receipts."""
     target_session = crud_runtime_session.get_account_session(
         db,
         account_id=account_id,
-        runtime_session_id=str(request.target_session_id),
+        runtime_session_id=str(target),
     )
     if target_session is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Target runtime session not found",
         )
-    source_matches = (
-        target_session.session_source_type == agent.session_source_type
-        and target_session.session_source_id == agent.session_source_id
-    )
-    principal_matches = (
-        target_session.runtime_principal_type == agent.session_source_type
-        and str(target_session.runtime_principal_id).split(":", 1)[0]
-        == agent.session_source_id
-    )
-    if not source_matches and not principal_matches:
+    if not session_matches_agent(target_session, agent):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Target runtime session does not belong to this managed agent",
@@ -2661,7 +2677,7 @@ def _resolve_session_mode(
             status.HTTP_409_CONFLICT,
             {"code": "session_unavailable", "message": ENDED_SUBAGENT_REASON},
         )
-    return "existing", target_session
+    return target_session
 
 
 def _existing_session_identity(
@@ -2853,6 +2869,281 @@ async def _require_session_start_consent(
     )
 
 
+def _binding(
+    request: AgentControlSendMessageRequest, action: str = "send_message"
+) -> dict[str, str] | None:
+    """Bind the unmodified input, including text Herdr strips before dispatch."""
+    if request.client_request_id is None:
+        return None
+    content = request.model_dump(
+        mode="json",
+        exclude={
+            "runtime_session_id",
+            "client_request_id",
+            "consent_request_id",
+            "metadata",
+        },
+    )
+    digest = hashlib.sha256(
+        json.dumps([action, content], sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return {"id": str(request.client_request_id), "digest": digest}
+
+
+def _lock_admission(db: Session, key: str) -> None:
+    """Return a retryable conflict while another writer owns admission."""
+    if not crud_agent_control_command.try_admission_lock(db, key=key):
+        raise HTTPException(
+            409,
+            {"code": "admission_pending", "message": "Still checking this request."},
+        )
+
+
+def _find_request(
+    db: Session, user: models.User, request_id: str
+) -> models.AgentControlCommand | None:
+    """Serialize per account and sender, independent of the chosen route."""
+    _lock_admission(db, f"request:{user.account_id}:{user.id}:{request_id}")
+    return crud_agent_control_command.get_by_client_request_id(
+        db,
+        account_id=user.account_id,
+        created_by_user_id=user.id,
+        client_request_id=request_id,
+    )
+
+
+def _check_controller(
+    db: Session,
+    agent: models.ManagedAgent,
+    user: models.User,
+    target: uuid.UUID | None,
+    action: str,
+    takeover_command_id: str | None = None,
+    *,
+    keyed: bool = False,
+) -> None:
+    """Fence competing claims, releases and sends on this session only."""
+    if target is None:
+        return
+    _lock_admission(db, f"session:{agent.account_id}:{agent.id}:{target}")
+    latest = crud_agent_control_command.latest_session_action(
+        db, account_id=agent.account_id, agent_id=agent.id, session_id=target
+    )
+    if (takeover_command_id or (keyed and action == "release")) and (
+        latest is None
+        or (takeover_command_id and latest.command_id != takeover_command_id)
+        or latest.envelope.get("name") != "request_takeover"
+        or latest.created_by_user_id != user.id
+    ):
+        raise HTTPException(
+            409, {"code": "control_changed", "message": "Session control has changed."}
+        )
+    if latest is None:
+        return
+    if latest.status != "acked":
+        raise HTTPException(
+            409,
+            {
+                "code": "control_pending",
+                "message": "A control change is still pending.",
+            },
+        )
+    if latest.envelope.get("name") != "request_takeover":
+        return
+    if agent.control_session_mode == "local" and (
+        agent.control_last_heartbeat_at
+        and latest.acked_at
+        and agent.control_last_heartbeat_at.replace(tzinfo=UTC) > latest.acked_at
+    ):
+        # A more recent local heartbeat supersedes an old remote claim.
+        if takeover_command_id or (keyed and action == "release"):
+            raise HTTPException(
+                409,
+                {"code": "control_changed", "message": "Session control has changed."},
+            )
+        return
+    if latest.created_by_user_id != user.id:
+        raise HTTPException(
+            409, {"code": "control_conflict", "message": "Another person has control."}
+        )
+    if keyed and action == "request_takeover":
+        raise HTTPException(
+            409, {"code": "already_controlled", "message": "You already have control."}
+        )
+
+
+def _receipt(record: models.AgentControlCommand) -> AgentControlReceipt:
+    """Report only confirmed outcomes. A socket write is not a device result."""
+    envelope = record.envelope
+    payload = envelope.get("payload") or {}
+    result = crud_agent_control_command.command_result_payload(record) or {}
+    hook = crud_agent_control_command_module.is_hook_prompt(record)
+    expired = record.expires_at and record.expires_at <= datetime.now(UTC)
+    state: Any
+    if (
+        envelope.get("_write_started")
+        and record.status in {"pending", "expired", "failed"}
+        and not result
+    ):
+        state = "uncertain"
+    elif result.get("delivery") == "unknown":
+        state = "uncertain"
+    elif record.status in {"cancelled", "expired", "failed"}:
+        state = record.status
+    elif record.status == "undeliverable" or result.get("status") in {
+        "failed",
+        "error",
+    }:
+        state = "failed"
+    elif record.status == "pending" and expired:
+        state = "expired"
+    elif is_herdr_command(record) and record.status != "pending" and not result:
+        state = "uncertain" if expired else "pending"
+    elif hook and record.status == "delivered":
+        state = "confirmed"
+    elif record.status == "pending" or (
+        not result
+        and (
+            envelope.get("_held_by_agent")
+            or envelope.get("_prompt_delivery") == "queued"
+        )
+    ):
+        state = (
+            "queued" if envelope.get("name") == "send_message" or hook else "pending"
+        )
+    elif record.status == "acked" or result.get("delivery") == "sent":
+        state = "confirmed"
+    else:
+        state = "uncertain" if expired else "pending"
+    return AgentControlReceipt(
+        action="send_message" if hook else envelope["name"],
+        command_id=record.command_id,
+        target_session_id=payload.get("target_session_id"),
+        state=state,
+    )
+
+
+def _client_request_receipt(
+    db: Session,
+    *,
+    agent: models.ManagedAgent,
+    request: AgentControlSendMessageRequest,
+    current_user: models.User,
+    binding: dict[str, str] | None,
+    action: str = "send_message",
+) -> AgentControlCommandResponse | None:
+    """Return only the sender's matching receipt, never stored command content."""
+    if binding is None:
+        return None
+    record = _find_request(db, current_user, binding["id"])
+    if record is None:
+        return None
+    payload = record.envelope.get("payload") or {}
+    original = record.envelope.get("_client_request")
+    target = str(request.target_session_id) if request.target_session_id else None
+    mode: AgentControlSessionMode = (
+        "new" if request.start_new_session else "existing" if target else "current"
+    )
+    if original is None:
+        # Commands from the first implementation carried just the id.
+        matches = (
+            action == "send_message"
+            and payload.get("text") == request.message
+            and payload.get("session_mode") == mode
+            and payload.get("input_mode", "text") == request.input_mode
+            and bool(payload.get("interrupt")) == request.interrupt
+            and bool(payload.get("spawn_worktree")) == request.spawn_worktree
+            and [a.get("attachment_id") for a in payload.get("attachments", [])]
+            == request.attachment_ids
+        )
+    else:
+        matches = original == binding
+    if (
+        not matches
+        or record.managed_agent_id != agent.id
+        or payload.get("target_session_id") != target
+    ):
+        raise HTTPException(
+            409,
+            {
+                "code": "client_request_conflict",
+                "message": "This request id was already used.",
+            },
+        )
+    receipt = _receipt(record)
+    return AgentControlCommandResponse(
+        command_id=record.command_id,
+        managed_agent_id=agent.id,
+        runtime_session_id=record.runtime_session_id,
+        target_session_id=record.runtime_session_id
+        if request.start_new_session
+        else request.target_session_id,
+        session_mode=mode,
+        command_status=record.status,
+        expires_at=record.expires_at,
+        command_envelope=AgentControlEnvelope(
+            type="command",
+            name=action,
+            message_id=record.command_id,
+            account_id=current_user.account_id,
+            managed_agent_id=agent.id,
+            runtime_session_id=record.runtime_session_id,
+            session_source_type=agent.session_source_type,
+            session_source_id="",
+            timestamp=record.created_at.replace(tzinfo=UTC),
+            payload={},
+        ),
+        delivery="queued" if receipt.state == "queued" else "immediate",
+        deduplicated=True,
+        receipt=receipt,
+    )
+
+
+def _check_scope(
+    db: Session, user: models.User, agent: models.ManagedAgent, target: uuid.UUID | None
+) -> None:
+    """Apply the current resource and member scope to body and query targets."""
+    if not filter_viewable(db, user, VISIBLE_MANAGED_AGENT, [agent]):
+        raise HTTPException(404, "Managed agent not found")
+    if target:
+        ensure_session_visible(db, user, target)
+
+
+@router.get("/agents/{agent_id}/control/receipts/{client_request_id}")
+@require_permission("control_managed_agent")
+def get_control_receipt(
+    response: Response,
+    agent_id: uuid.UUID,
+    client_request_id: uuid.UUID,
+    target_session_id: uuid.UUID,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> AgentControlReceipt | None:
+    """Reconcile a lost response without sending a prompt or claiming control."""
+    response.headers["Cache-Control"] = "private, no-store"
+    ensure_permission_in_oss(db, current_user, "control_managed_agent")
+    agent = crud_managed_agent.get_visible_target(
+        db, account_id=current_user.account_id, agent_id=agent_id
+    )
+    if agent is None or agent.lifecycle_state != "active":
+        raise HTTPException(404, "Managed agent not found")
+    _check_scope(db, current_user, agent, target_session_id)
+    _resolve_existing_target(
+        db,
+        account_id=str(current_user.account_id),
+        agent=agent,
+        target=target_session_id,
+    )
+    record = _find_request(db, current_user, str(client_request_id))
+    if record is None:
+        return None
+    if record.managed_agent_id != agent.id or record.envelope["payload"].get(
+        "target_session_id"
+    ) != str(target_session_id):
+        raise HTTPException(404, "Receipt not found")
+    return _receipt(record)
+
+
 async def _route_managed_agent_prompt(
     *,
     agent_id: str,
@@ -2896,6 +3187,18 @@ async def _route_managed_agent_prompt(
         agent=agent,
         request=request,
     )
+    control_target = (
+        agent.runtime_session_id
+        if session_mode == "current"
+        else request.target_session_id
+    )
+    _check_scope(db, current_user, agent, control_target)
+    binding = _binding(request)
+    receipt = _client_request_receipt(
+        db, agent=agent, request=request, current_user=current_user, binding=binding
+    )
+    if receipt is not None:
+        return receipt
     native_target = target_session is not None and native_control_session(
         agent, target_session
     )
@@ -2930,6 +3233,22 @@ async def _route_managed_agent_prompt(
         )
     await _require_session_start_consent(
         db, agent=agent, request=request, current_user=current_user
+    )
+    # Owner consent can commit an audit record. Reacquire the transaction
+    # lock and recheck after that boundary before creating a command.
+    if binding and (target_session is None or request.spawn_worktree):
+        receipt = _client_request_receipt(
+            db, agent=agent, request=request, current_user=current_user, binding=binding
+        )
+        if receipt is not None:
+            return receipt
+    _check_controller(
+        db,
+        agent,
+        current_user,
+        control_target,
+        "send_message",
+        request.takeover_command_id,
     )
     herdr_target = None
     cancel_notes_for = None
@@ -2975,6 +3294,7 @@ async def _route_managed_agent_prompt(
                 current_user=current_user,
                 text=request.message,
                 reason=decision.reason,
+                binding=binding,
             )
         daemon_thread = decision.daemon_thread_id
         if daemon_thread and decision.agent.id != agent.id:
@@ -2991,6 +3311,7 @@ async def _route_managed_agent_prompt(
     metadata = dict(request.metadata)
     metadata.pop("daemon_thread_id", None)
     metadata.pop("daemon_connection_id", None)
+    metadata.pop("client_request_id", None)
     if daemon_thread:
         # The daemon uses the loaded thread's cwd and checks approval hooks
         # there. No new or resumed session directory may be supplied here.
@@ -3073,6 +3394,7 @@ async def _route_managed_agent_prompt(
                 agent=agent,
                 session=target_session,
                 target=herdr_target,
+                request_binding=binding,
                 text=request.message,
                 user_id=current_user.id,
                 source=_command_source(request.metadata),
@@ -3081,6 +3403,7 @@ async def _route_managed_agent_prompt(
             dispatched = await dispatch_operator_message(
                 db,
                 managed_agent=agent,
+                request_binding=binding,
                 text=request.message,
                 start_new_session=request.start_new_session,
                 target_session_id=request.target_session_id,
@@ -3171,7 +3494,7 @@ async def _route_managed_agent_prompt(
         _emit_operator_command_activity(
             account_id=str(current_user.account_id),
             runtime_session_id=str(history_session.id),
-            message=request.message,
+            message="" if binding else request.message,
             status="delivered" if local_delivery else "queued",
             command_id=envelope.message_id,
             author_display=author_display,
@@ -3190,7 +3513,11 @@ async def _route_managed_agent_prompt(
             event_type="managed_agent_command_sent",
             payload=redact_dict(
                 {
-                    **public_envelope.model_dump(mode="json"),
+                    **(
+                        {"message_id": envelope.message_id, "name": envelope.name}
+                        if binding
+                        else public_envelope.model_dump(mode="json")
+                    ),
                     "runtime_session_id": str(history_session.id)
                     if history_session
                     else None,
@@ -3203,6 +3530,36 @@ async def _route_managed_agent_prompt(
     identity_session = target_session
     if identity_session is None and request.start_new_session:
         identity_session = history_session
+    recorded = (
+        crud_agent_control_command.get_by_command_id(
+            db,
+            account_id=agent.account_id,
+            command_id=envelope.message_id,
+            managed_agent_id=agent.id,
+        )
+        if binding
+        else None
+    )
+    outcome = _receipt(recorded) if recorded else None
+    # Never label a failed or ambiguous socket write as queued.
+    delivery = (
+        {"delivery": "immediate"}
+        if outcome and outcome.state in {"uncertain", "cancelled", "failed", "expired"}
+        else _prompt_delivery(
+            db,
+            agent=agent,
+            dispatched=dispatched,
+            session=target_session,
+            account_id=current_user.account_id,
+            interrupt=request.interrupt,
+        )
+    )
+    if (
+        not herdr_target
+        and outcome is not None
+        and outcome.state in {"pending", "queued"}
+    ):
+        outcome.state = "queued" if delivery["delivery"] == "queued" else "pending"
     return AgentControlCommandResponse(
         command_id=envelope.message_id,
         managed_agent_id=agent.id,
@@ -3227,15 +3584,11 @@ async def _route_managed_agent_prompt(
         command_status=command_status,
         expires_at=expires_at,
         command_ttl_seconds=command_ttl_seconds,
-        command_envelope=public_envelope,
-        **_prompt_delivery(
-            db,
-            agent=agent,
-            dispatched=dispatched,
-            session=target_session,
-            account_id=current_user.account_id,
-            interrupt=request.interrupt,
-        ),
+        command_envelope=public_envelope.model_copy(update={"payload": {}})
+        if binding
+        else public_envelope,
+        receipt=outcome,
+        **delivery,
     )
 
 
@@ -3383,6 +3736,7 @@ def get_managed_agent_command_status(
     in the current account. A command belonging to another agent returns
     404. FastAPI runs this sync handler in the threadpool, off the event loop.
     """
+    ensure_permission_in_oss(db, current_user, "control_managed_agent")
     try:
         agent_uuid = uuid.UUID(agent_id)
     except ValueError:
@@ -3399,6 +3753,13 @@ def get_managed_agent_command_status(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Command not found"
         )
+    if "_client_request" in record.envelope:
+        agent = crud_managed_agent.get_visible_target(
+            db, account_id=current_user.account_id, agent_id=agent_uuid
+        )
+        if agent is None or record.created_by_user_id != current_user.id:
+            raise HTTPException(404, "Command not found")
+        _check_scope(db, current_user, agent, record.runtime_session_id)
     crud_agent_control_command.expire_stale(
         db,
         now=datetime.now(UTC),
@@ -3406,7 +3767,12 @@ def get_managed_agent_command_status(
         managed_agent_id=agent_uuid,
     )
     delivery_state, result_status = command_delivery_state(record)
-    if crud_agent_control_command_module.is_hook_prompt(record):
+    if record.status == "undeliverable":
+        delivery_state, terminal = "failed", True
+    elif crud_agent_control_command_module.is_hook_prompt(record) and record.status in {
+        "pending",
+        "delivered",
+    }:
         # The session's hooks take it at the next turn boundary; nothing
         # reports back after that, so handing it over is the end state.
         delivery_state = "queued" if record.status == "pending" else "delivered"
@@ -3422,7 +3788,7 @@ def get_managed_agent_command_status(
         terminal=terminal,
         result_status=result_status,
         prompt_delivery=(record.envelope or {}).get("_prompt_delivery"),
-        last_error=record.last_error,
+        last_error=None if "_client_request" in record.envelope else record.last_error,
         created_at=getattr(record, "created_at", None),
         delivered_at=record.delivered_at,
         acked_at=record.acked_at,
@@ -3464,10 +3830,15 @@ def get_runtime_session_control_mode(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Runtime session not found",
         )
+    ensure_session_visible(db, current_user, session.id)
     decision = resolve_session_control_mode(
         db, account_id=str(current_user.account_id), session=session
     )
     agent = decision.agent
+    if agent is not None and not filter_viewable(
+        db, current_user, VISIBLE_MANAGED_AGENT, [agent]
+    ):
+        raise HTTPException(404, "Runtime session not found")
     return RuntimeSessionControlResponse(
         runtime_session_id=session.id,
         mode=decision.mode,
@@ -3475,6 +3846,7 @@ def get_runtime_session_control_mode(
         reason=decision.reason,
         delivery=decision.delivery,
         delivery_preview=decision.preview(session),
+        herdr=decision.herdr_target is not None,
         send_path=decision.send_path,
         managed_agent_id=agent.id if agent is not None else None,
         agent_name=agent.display_name if agent is not None else None,
@@ -3502,6 +3874,9 @@ async def send_managed_agent_voice_transcript(
     )
     prompt_request = AgentControlSendMessageRequest(
         message=request.transcript,
+        client_request_id=request.client_request_id,
+        takeover_command_id=request.takeover_command_id,
+        attachment_ids=request.attachment_ids,
         working_directory=request.working_directory,
         consent_request_id=request.consent_request_id,
         metadata=request.metadata,
@@ -3547,6 +3922,7 @@ async def _route_session_action(
     """
     prompt = AgentControlSendMessageRequest(
         message=name,
+        client_request_id=request.client_request_id,
         consent_request_id=request.consent_request_id,
         metadata={**request.metadata, "command": name},
         target_session_id=request.target_session_id,
@@ -3597,6 +3973,26 @@ async def _route_session_action(
     await _require_session_start_consent(
         db, agent=agent, request=prompt, current_user=current_user
     )
+    control_target = (
+        agent.runtime_session_id
+        if session_mode == "current"
+        else request.target_session_id
+    )
+    _check_scope(db, current_user, agent, control_target)
+    binding = _binding(prompt, name)
+    receipt = _client_request_receipt(
+        db,
+        agent=agent,
+        request=prompt,
+        current_user=current_user,
+        binding=binding,
+        action=name,
+    )
+    if receipt is not None:
+        return receipt
+    _check_controller(
+        db, agent, current_user, control_target, name, keyed=binding is not None
+    )
     payload: dict[str, Any] = {
         "metadata": prompt.metadata,
         "session_mode": session_mode,
@@ -3614,6 +4010,7 @@ async def _route_session_action(
             agent=agent,
             envelope=envelope,
             source=_command_source(prompt.metadata),
+            request_binding=binding,
             created_by_user_id=current_user.id,
             require_delivery=True,
         )
@@ -3629,7 +4026,9 @@ async def _route_session_action(
             account_id=str(current_user.account_id),
             topic=ACCOUNT_TOPIC_AGENT_CONTROL,
             event_type=f"managed_agent_{name}",
-            payload=envelope.model_dump(mode="json"),
+            payload={"message_id": envelope.message_id}
+            if binding
+            else envelope.model_dump(mode="json"),
             managed_agent_id=str(agent.id),
             runtime_session_id=str(agent.runtime_session_id)
             if agent.runtime_session_id
@@ -3654,7 +4053,17 @@ async def _route_session_action(
         command_status=command_status,
         expires_at=expires_at,
         command_ttl_seconds=command_ttl_seconds,
-        command_envelope=envelope,
+        command_envelope=envelope.model_copy(update={"payload": {}})
+        if binding
+        else envelope,
+        receipt=AgentControlReceipt(
+            command_id=envelope.message_id,
+            target_session_id=request.target_session_id,
+            action="release" if name == "release" else "request_takeover",
+            state="pending",
+        )
+        if binding
+        else None,
     )
 
 

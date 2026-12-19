@@ -439,15 +439,21 @@ The agent sees only `search_tools` and `call_tool` when tools are available.
 It can look up schemas as it works, even if the client never refreshes its
 tool list.
 
-1. Open **Tools** and choose **All tools** or a [tool set](tool-sets.md).
-2. Choose **Connect an agent** and turn on **Discovery mode**.
-3. Copy the URL or use the updated setup command for your client.
+1. In the New UI, open **Agents → Connections → Connect an agent** for
+   personal setup or an existing agent key. For client commands, open
+   **Tools → More → Connect an agent**. In Classic, choose **All tools**
+   or an enabled [tool set](tool-sets.md) in **Tools**, then **Connect an agent**.
+2. Turn on **Discovery mode** for the selected endpoint. The switch starts
+   off. You can also use it beside a saved set's URL, in guided connection
+   setup or on a [managed agent](framework-agent.md) receipt with MCP access.
+3. Copy the updated URL or setup command. Keep the assigned set in the path
+   and supply any credential separately. Full CLI onboarding is independent
+   of this switch.
 
-You can also turn on **Discovery mode** beside the MCP URL on a saved tool
-set or after registering a custom agent. To give an application its own
-credential, choose **Custom agent or any MCP client** in **Connect an agent**.
-Select **MCP tools only** to skip model configuration. Choose a tool set or
-create one in the dialog, then copy the credential before the first call.
+Discovery mode changes how the client finds tools. It does not scan upstream
+servers, enable tools or change assignments. An unavailable set needs an
+administrator's attention. A key needs both `mcp:read` and `mcp:write` for
+discovery and tool calls.
 
 The setting travels with the URL. Use `https://example.com/mcp/v1/discovery`
 for the account or `https://example.com/mcp/v1/sets/support/discovery` for

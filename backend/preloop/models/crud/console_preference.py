@@ -23,6 +23,12 @@ class Preferences:
     frame: models.ConsolePreference | None
     account: models.ConsoleAccountPreference | None
 
+    def views(self, key: str | None) -> dict[str, Any]:
+        """Return just one membership's choices, even after rejoining an account."""
+        raw = self.account.views if self.account else None
+        scoped = raw.get(key) if key and isinstance(raw, dict) else None
+        return scoped if isinstance(scoped, dict) else {}
+
     @property
     def revision(self) -> str:
         """Bind even a first write to the effective account and membership."""
@@ -103,6 +109,18 @@ def update(
         raise StalePreferenceError
     if "new_console" in changes:
         choice = state.frame or models.ConsolePreference(person_id=user.person_id)
+        if choice.new_console and not changes["new_console"]:
+            from .agent_settings import cancel
+
+            for membership in db.scalars(
+                select(models.User).filter_by(person_id=user.person_id)
+            ):
+                cancel(
+                    db,
+                    membership.account_id,
+                    "The new console was turned off.",
+                    owner_id=membership.id,
+                )
         choice.new_console = changes["new_console"]
         choice.revision = (choice.revision or 0) + 1
         db.add(choice)
@@ -110,6 +128,13 @@ def update(
         row = state.account or models.ConsoleAccountPreference(
             person_id=user.person_id, account_id=user.account_id
         )
+        if "view_scope" in changes:
+            key = changes["view_scope"]
+            scoped = state.views(key).copy()
+            for field in ("pins", "usage_unit"):
+                if field in changes:
+                    scoped[field] = changes[field]
+            row.views = {**(row.views or {}), key: scoped}
         if "revealed" in changes:
             row.revealed = sorted(set(row.revealed or []).union(changes["revealed"]))
         if "sections" in changes:

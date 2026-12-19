@@ -39,6 +39,7 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
         void this.focusRow(this.rows.length - 1);
         break;
       case 'Enter':
+        this.lastFocused = row.id;
         this.activate(row, event);
         break;
       case ' ':
@@ -60,6 +61,9 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
       aria-rowindex=${index + 2}
       @keydown=${(event: KeyboardEvent) => this.navigate(event, index)}
       @click=${(event: MouseEvent) => {
+        // Pointer activation need not focus a link before the route detaches.
+        if ((event.target as Element).closest('.name a'))
+          this.lastFocused = row.id;
         if (
           window.getSelection()?.toString() ||
           event
@@ -73,6 +77,7 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
             )
         )
           return;
+        this.lastFocused = row.id;
         this.activate(this.rows[index], event);
       }}
       @focusin=${() => {

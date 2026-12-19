@@ -2299,6 +2299,17 @@ describe('ApprovalsView', () => {
       });
     }
 
+    it('keeps Decided when switching a direct approvals bookmark to classic', async () => {
+      history.replaceState(null, '', '/console/approvals?state=decided&q=test');
+      stubServer(60);
+      const element = await mountView();
+      expect(listCalls().at(-1)!.get('status')).to.equal('decided');
+      (element as any).handleStatusFilterChange({
+        target: { value: 'pending' },
+      });
+      expect(location.search).to.equal('?q=test');
+    });
+
     it('reads ?status=denied as the Denied filter instead of failing', async () => {
       window.history.replaceState(null, '', '?status=denied');
       stubServer(60);
@@ -2307,6 +2318,21 @@ describe('ApprovalsView', () => {
       expect(listCalls().at(-1)!.get('status')).to.equal('declined');
       expect((element as any).error).to.not.be.ok;
     });
+
+    for (const query of ['status=decided', 'state=decided', 'tab=decided']) {
+      it('shows history for a Decided bookmark with ' + query, async () => {
+        window.history.replaceState(null, '', '?' + query + '&q=notes#history');
+        stubServer(60);
+        const element = await mountView();
+        expect((element as any).statusFilter).to.equal('decided');
+        expect(listCalls().at(-1)!.get('status')).to.equal('decided');
+        expect(location.hash).to.equal('#history');
+        (element as any).handleStatusFilterChange({
+          target: { value: 'pending' },
+        });
+        expect(location.search + location.hash).to.equal('?q=notes#history');
+      });
+    }
 
     it('falls back to Pending for a status it does not know', async () => {
       window.history.replaceState(null, '', '?status=bogus');

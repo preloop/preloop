@@ -9,6 +9,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_api_key,
@@ -183,6 +184,23 @@ def execution_model_id(
     return str(flow_model_id) if flow_model_id else None
 
 
+def flow_runtime_owner(
+    db: Session, account: models.Account, owner_user_id: UUID | str | None = None
+) -> models.User | None:
+    """Resolve the runtime owner for token creation and read-only previews."""
+    if owner_user_id is not None:
+        owner = crud_user.get(db, id=owner_user_id)
+        if not owner or owner.account_id != account.id or not owner.is_active:
+            return None
+        return owner
+    if account.primary_user_id:
+        primary = crud_user.get(db, id=account.primary_user_id)
+        if primary and primary.is_active:
+            return primary
+    users = crud_user.get_by_account(db, account_id=str(account.id))
+    return next((user for user in users if user.is_active), None)
+
+
 def create_flow_runtime_token(
     db: Session,
     *,
@@ -191,7 +209,7 @@ def create_flow_runtime_token(
     attempt_id: Optional[UUID] = None,
     runtime_session_id: Optional[UUID] = None,
     ai_model_id: Any = None,
-    owner_user_id: UUID | None = None,
+    owner_user_id: UUID | str | None = None,
 ) -> tuple[Optional[str], Optional[UUID]]:
     """Mint a runtime (gateway and MCP) token scoped to one flow execution.
 
@@ -211,24 +229,23 @@ def create_flow_runtime_token(
             logger.warning("Account %s not found", account_id)
             return None, None
 
-        principal_user = None
-        if owner_user_id is not None:
-            principal_user = crud_user.get(db, id=owner_user_id)
+        builtin = getattr(flow, "builtin_agent", False) is True
+        if builtin:
+            from preloop.models.crud import agent_settings
+            from preloop.services.builtin_conversation import live_owner
+
+            if not owner_user_id or not execution_id or not attempt_id:
+                return None, None
+            thread = agent_settings.by_execution(db, account.id, execution_id)
             if (
-                not principal_user
-                or principal_user.account_id != account.id
-                or not principal_user.is_active
+                not thread
+                or thread.flow_id != flow.id
+                or str(thread.owner_user_id) != str(owner_user_id)
+                or str(ai_model_id or flow.ai_model_id) != str(flow.ai_model_id)
             ):
                 return None, None
-        if principal_user is None and account.primary_user_id:
-            principal_user = crud_user.get(db, id=account.primary_user_id)
-            if principal_user and not principal_user.is_active:
-                principal_user = None
-
-        if not principal_user:
-            users = crud_user.get_by_account(db, account_id=account_id)
-            principal_user = next((user for user in users if user.is_active), None)
-
+            live_owner(db, thread, attempt_id=attempt_id)
+        principal_user = flow_runtime_owner(db, account, owner_user_id)
         if not principal_user:
             logger.warning(
                 "No active users found for account %s, cannot create API token",
@@ -289,12 +306,20 @@ def create_flow_runtime_token(
                 "username": principal_user.username,
             },
         }
+        if builtin:
+            context_data["builtin_agent"] = True
+            context_data["conversation_id"] = str(thread.id)
+            context_data[SUMMARY_OPT_OUT] = True
         if summaries_disabled(trigger_details) or (
             isinstance(config, dict) and config.get(SUMMARY_OPT_OUT) is True
         ):
             context_data[SUMMARY_OPT_OUT] = True
         if strict_route:
             context_data["zdr_route"] = strict_route
+        if owner_user_id is not None:
+            # Distinguish an explicit conversation owner from a legacy flow's
+            # account fallback, even when both resolve to the same person.
+            context_data["conversation_owner_user_id"] = str(owner_user_id)
         if attempt_id is not None:
             context_data["runtime_attempt_id"] = str(attempt_id)
         from preloop.services.read_only_review import (
@@ -336,6 +361,21 @@ def create_flow_runtime_token(
             # Keep the Flow's model/MCP scope and execution principal while
             # enforcing the employee's native policy and lifecycle on every call.
             context_data["managed_agent_id"] = str(agent.id)
+        if runtime_session_id is not None:
+            if execution_id is None or flow_id is None:
+                return None, None
+            # Keep the account-first lock order used by admission and offboarding.
+            crud_account.lock_for_update(db, account_id=account.id)
+            if not crud_flow_execution.lock_runtime_source(
+                db,
+                account_id=account.id,
+                flow_id=flow_id,
+                execution_id=execution_id,
+                runtime_session_id=runtime_session_id,
+                attempt_id=attempt_id,
+                builtin=builtin,
+            ):
+                raise ValueError("Runtime source unavailable")
         api_key, token_key = crud_api_key.create_runtime_key(
             db,
             name=f"Flow Execution {execution_id_value or 'temp'}",

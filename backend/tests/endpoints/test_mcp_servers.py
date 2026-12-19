@@ -61,6 +61,33 @@ def mock_tool_scan():
         yield mock_scan
 
 
+def test_oauth_lookup_is_account_scoped(test_user: models.User) -> None:
+    """Reject malformed or unavailable targets before any provider action."""
+    from fastapi import HTTPException
+
+    from preloop.api.endpoints import mcp_servers
+
+    db = MagicMock(spec=Session)
+    target = uuid.uuid4()
+    with patch.object(mcp_servers.crud_mcp_server, "get") as lookup:
+        with pytest.raises(HTTPException) as invalid:
+            mcp_servers._oauth_server(db, "invalid", test_user)
+        assert invalid.value.status_code == 404
+        lookup.assert_not_called()
+        lookup.return_value = None
+        with pytest.raises(HTTPException) as missing:
+            mcp_servers._oauth_server(db, str(target), test_user)
+        assert missing.value.status_code == 404
+        lookup.assert_called_once_with(
+            db, id=target, account_id=str(test_user.account_id)
+        )
+        lookup.return_value = models.MCPServer(id=target)
+        assert (
+            mcp_servers._oauth_server(db, str(target).upper(), test_user)
+            is lookup.return_value
+        )
+
+
 def test_list_mcp_servers_empty(client: TestClient, db_session):
     """Test listing MCP servers when none exist."""
     response = client.get("/api/v1/mcp-servers")
@@ -1984,6 +2011,7 @@ def test_oauth_saves_working_transport_after_callback(
     mock_tool_scan.assert_awaited_once()
 
 
+@pytest.mark.parametrize("kind", ["agent", "key"])
 @pytest.mark.parametrize("authorized", [True, False])
 def test_machine_oauth_callback_requires_account_confirmation(
     client: TestClient,
@@ -1991,8 +2019,9 @@ def test_machine_oauth_callback_requires_account_confirmation(
     test_user: models.User,
     synthetic_oauth: list[httpx.Request],
     authorized: bool,
+    kind: str,
 ) -> None:
-    """Browser-bound OAuth returns to the key, inactive until admin confirmation."""
+    """Browser-bound OAuth returns to the caller, inactive until admin confirmation."""
     from urllib.parse import parse_qs, urlsplit
     from preloop.models import crud
 
@@ -2007,16 +2036,23 @@ def test_machine_oauth_callback_requires_account_confirmation(
             "status": "active",
         },
     )
-    key, _ = crud.crud_api_key.issue(
-        db_session,
-        obj_in={
-            "name": "Worker",
-            "account_id": test_user.account_id,
-            "user_id": test_user.id,
-            "scopes": ["mcp:read", "mcp:write"],
-        },
-    )
-    path = f"/api/v1/upstream-connections/{server.id}/assignments/key/{key.id}"
+    if kind == "agent":
+        from tests.api.test_effective_access import _agent
+
+        machine = _agent(db_session, test_user.account_id, test_user.id)
+        destination = f"/console/agents/{machine.id}?tab=credentials&assign={server.id}"
+    else:
+        machine, _ = crud.crud_api_key.issue(
+            db_session,
+            obj_in={
+                "name": "Worker",
+                "account_id": test_user.account_id,
+                "user_id": test_user.id,
+                "scopes": ["mcp:read", "mcp:write"],
+            },
+        )
+        destination = f"/console/settings/api-keys/{machine.id}?assign={server.id}"
+    path = f"/api/v1/upstream-connections/{server.id}/assignments/{kind}/{machine.id}"
     assert client.put(path, json={"mode": "service"}).status_code == 204
     ticket = client.post(path + "/authorize-token")
     assert ticket.status_code == 200
@@ -2038,9 +2074,7 @@ def test_machine_oauth_callback_requires_account_confirmation(
     assert "access_token" not in metadata
     if authorized:
         assert result.status_code == 302
-        assert result.headers["location"].endswith(
-            f"/console/settings/api-keys/{key.id}?assign={server.id}"
-        )
+        assert result.headers["location"].endswith(destination)
         assert metadata["state"] == "confirmation_required"
         assert (
             client.post(
@@ -2052,6 +2086,7 @@ def test_machine_oauth_callback_requires_account_confirmation(
         assert client.get(path).json()["state"] == "connected"
     else:
         assert result.status_code == 400
+        assert destination.replace("&", "&amp;") in result.text
         assert metadata["state"] == "reconnect_required"
         assert not any(r.url.path == "/token" for r in synthetic_oauth)
     assert (

@@ -1,256 +1,335 @@
-"""Resolve account event references without loading content or making auth decisions."""
+"""Narrow ownership projections for realtime delivery."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator, Sequence
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, Uuid, and_, case, cast, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud.flow_visibility import ordinary_flow, ordinary_session_id
-from preloop.models.crud.owner_consent import visible_approval
 
 
-def execution_scope(db: Session, execution_id: UUID) -> tuple[str, str] | None:
-    """Return the owning account and flow ids without loading execution content."""
-    flow, run = models.Flow, models.FlowExecution
-    row: tuple[UUID, UUID] | None = (
-        db.execute(
-            select(flow.account_id, flow.id)
-            .join(run, run.flow_id == flow.id)
-            .where(run.id == execution_id, ordinary_flow())
-        )
-        .tuples()
-        .one_or_none()
-    )
+def execution_scope(db: Session, execution_id: UUID) -> tuple[UUID, UUID] | None:
+    """Return the account and flow of a run eligible for account delivery."""
+    run, flow = models.FlowExecution, models.Flow
+    row: Sequence[Any] | None = db.execute(
+        select(flow.account_id, flow.id)
+        .join(run, run.flow_id == flow.id)
+        .where(run.id == execution_id, flow.builtin_agent.is_(False))
+    ).one_or_none()
     if row is None or row[0] is None:
         return None
-    return str(row[0]), str(row[1])
+    return row[0], row[1]
 
 
-@dataclass
-class EventLinks:
-    """Collect all asserted identities, so a second link cannot mask the first."""
-
-    flows: set[UUID] = field(default_factory=set)
-    executions: set[UUID] = field(default_factory=set)
-    sessions: set[UUID] = field(default_factory=set)
-    approvals: set[UUID] = field(default_factory=set)
-    legacy_names: set[UUID] = field(default_factory=set)
-    audits: set[UUID] = field(default_factory=set)
-    usages: set[UUID] = field(default_factory=set)
-    commands: set[str] = field(default_factory=set)
-    parents: dict[UUID, UUID] = field(default_factory=dict)
-
-    def __bool__(self) -> bool:
-        """Whether the notice has a relationship to resolve."""
-        return bool(
-            self.flows
-            or self.executions
-            or self.sessions
-            or self.approvals
-            or self.audits
-            or self.usages
-            or self.commands
+def retained_completion(
+    db: Session, account_id: UUID, execution_id: UUID, flow_id: UUID
+) -> bool:
+    """Allow a pruned run only when its ordinary parent is still verifiable."""
+    run, flow = models.FlowExecution, models.Flow
+    return (
+        db.scalar(
+            select(
+                select(flow.id)
+                .where(
+                    flow.id == flow_id,
+                    flow.account_id == account_id,
+                    flow.builtin_agent.is_(False),
+                    ~select(run.id).where(run.id == execution_id).exists(),
+                )
+                .exists()
+            )
         )
-
-    def add(self, fields: Mapping[Any, Any]) -> None:
-        """Collect a wire or stored projection. Reject malformed or private links.
-
-        Raises:
-            ValueError: A link is malformed, inconsistent or owner-only.
-        """
-        if (
-            fields.get("type") == "owner_consent"
-            or fields.get("action") == "owner_consent"
-            or fields.get("consent_owner_id") is not None
-        ):
-            raise ValueError("Owner-only notice")
-        if fields.get("tool_name") == "owner_consent":
-            # Only a matching, unbound legacy request can explain this name.
-            identity = fields.get("approval_request_id") or fields.get("approval_id")
-            self.legacy_names.add(UUID(str(identity)))
-        for key, target in (
-            ("flow_id", self.flows),
-            ("execution_id", self.executions),
-            ("flow_execution_id", self.executions),
-            ("runtime_session_id", self.sessions),
-            ("parent_session_id", self.sessions),
-            ("root_session_id", self.sessions),
-            ("history_session_id", self.sessions),
-            ("parent_execution_id", self.executions),
-            ("root_execution_id", self.executions),
-            ("retry_of_execution_id", self.executions),
-            ("resume_execution_id", self.executions),
-            ("resume_from_execution_id", self.executions),
-            ("resume_root_execution_id", self.executions),
-            ("approval_id", self.approvals),
-            ("approval_request_id", self.approvals),
-            ("audit_log_id", self.audits),
-            ("api_usage_id", self.usages),
-            ("retry_of_api_usage_id", self.usages),
-        ):
-            if (value := fields.get(key)) is not None:
-                target.add(UUID(str(value)))
-
-        if (flow_ids := fields.get("flow_ids")) is not None:
-            if not isinstance(flow_ids, list):
-                raise ValueError("Malformed flow list")
-            self.flows.update(UUID(str(value)) for value in flow_ids)
-
-        for key in ("execution_id", "flow_execution_id"):
-            if fields.get(key) is not None and fields.get("flow_id") is not None:
-                run, flow = UUID(str(fields[key])), UUID(str(fields["flow_id"]))
-                if self.parents.setdefault(run, flow) != flow:
-                    raise ValueError("Conflicting execution parents")
-
-        for key in ("session_source", "runtime_principal", "resource", "subject"):
-            kind = fields.get(f"{key}_type")
-            value = fields.get(f"{key}_id")
-            if kind == "flow_execution":
-                # Client, idle and per-run generations suffix the execution UUID.
-                source = str(value)
-                if source[36:37] in (":", "-"):
-                    source = source[:36]
-                self.executions.add(UUID(source))
-            elif kind == "flow":
-                self.flows.add(UUID(str(value)))
-            elif key in ("resource", "subject"):
-                if kind == "runtime_session":
-                    self.sessions.add(UUID(str(value)))
-                elif kind == "approval":
-                    self.approvals.add(UUID(str(value)))
-                elif kind == "model_gateway":
-                    self.usages.add(UUID(str(value)))
+        is True
+    )
 
 
-def can_share(db: Session, account_id: UUID, links: EventLinks) -> bool:
-    """Prove every named row exists in this account and is shareable.
+@contextmanager
+def routing_savepoint(db: Session) -> Iterator[None]:
+    """Keep an optional subscriber lookup separate from the retirement write."""
+    with db.begin_nested():
+        yield
 
-    Resolve compact audit, approval and usage references first. Only project
-    identity fields. Each query batches one kind of reference for all recipients.
-    """
 
-    def follow(ids: set[UUID] | set[str], query: Select[Any]) -> bool:
-        """Add the next set of links only if all requested rows were found."""
-        rows = db.execute(query).mappings().all()
-        if len(rows) != len(ids):
-            return False
-        for row in rows:
-            links.add(row)
-        return True
+def session_pruned(db: Session, session_id: UUID) -> bool:
+    """Distinguish a pruned session from one hidden by a visibility filter."""
+    session = models.RuntimeSession
+    return (
+        db.scalar(select(select(session.id).where(session.id == session_id).exists()))
+        is False
+    )
 
-    if links.audits:
-        audit = models.AuditLog
-        keys = (
-            "flow_id",
-            "execution_id",
-            "flow_execution_id",
-            "runtime_session_id",
-            "runtime_principal_type",
-            "runtime_principal_id",
-            "session_source_type",
-            "session_source_id",
-            "approval_id",
-            "approval_request_id",
-            "api_usage_id",
-            "tool_name",
-            "consent_owner_id",
+
+def _ordinary_run(account_id: UUID, execution_id: Any) -> Any:
+    """Check a correlated run without fetching logs or trigger details."""
+    run, flow = models.FlowExecution, models.Flow
+    return (
+        select(run.id)
+        .join(flow, flow.id == run.flow_id)
+        .where(
+            run.id == execution_id,
+            flow.account_id == account_id,
+            flow.builtin_agent.is_(False),
         )
-        if not follow(
-            links.audits,
+        .exists()
+    )
+
+
+def runtime_links(db: Session, account_id: UUID, session_id: UUID) -> dict | None:
+    """Resolve the runtime's principals and reject private indirect associations."""
+    from preloop.models.models.flow_execution import AGENT_CONTROL_BINDING_KEY
+
+    run = models.FlowExecution
+    binding_data = run.trigger_event_details[AGENT_CONTROL_BINDING_KEY]
+    # A dispatch may name only the historical runtime, without a receipt.
+    private_dispatch = (
+        select(run.id)
+        .join(models.Flow, models.Flow.id == run.flow_id)
+        .where(
+            models.Flow.account_id == account_id,
+            models.Flow.builtin_agent.is_(True),
+            or_(
+                binding_data["runtime_session_id"].astext == str(session_id),
+                binding_data["history_session_id"].astext == str(session_id),
+            ),
+        )
+        .exists()
+    )
+    runtime = models.RuntimeSession
+    binding, thread = models.SessionBinding, models.FlowConversation
+    usage, activity = models.ApiUsage, models.RuntimeSessionActivity
+    flow, command = models.Flow, models.AgentControlCommand
+    # Guard the UUID cast on historical principal text. Keep the indexed
+    # execution id unmodified, even for a source with a generation suffix.
+    principal = func.replace(
+        func.substring(
+            usage.runtime_principal_id, r"^([a-fA-F0-9-]{36}|[a-fA-F0-9]{32})(?:$|[:-])"
+        ),
+        "-",
+        "",
+    )
+    principal_id = case(
+        (principal.regexp_match("^[a-fA-F0-9]{32}$"), cast(principal, Uuid))
+    )
+    # A session may have a non-flow source and still carry governed activity.
+    # Check for a single disqualifying link instead of materializing its history.
+    unsafe_usage = (
+        select(usage.id)
+        .where(
+            usage.runtime_session_id == session_id,
+            or_(
+                usage.account_id != account_id,
+                and_(
+                    usage.flow_id.is_not(None),
+                    ~select(flow.id)
+                    .where(
+                        flow.id == usage.flow_id,
+                        flow.account_id == account_id,
+                        flow.builtin_agent.is_(False),
+                    )
+                    .exists(),
+                ),
+                and_(
+                    usage.flow_execution_id.is_not(None),
+                    ~_ordinary_run(account_id, usage.flow_execution_id),
+                ),
+                and_(
+                    usage.runtime_principal_type == "flow_execution",
+                    ~_ordinary_run(account_id, principal_id),
+                ),
+            ),
+        )
+        .exists()
+    )
+    unsafe_activity = (
+        select(activity.id)
+        .where(
+            activity.runtime_session_id == session_id,
+            activity.flow_execution_id.is_not(None),
+            or_(
+                activity.account_id != account_id,
+                ~_ordinary_run(account_id, activity.flow_execution_id),
+            ),
+        )
+        .exists()
+    )
+    unsafe_command = (
+        select(command.id)
+        .where(
+            command.runtime_session_id == session_id,
+            command.flow_execution_id.is_not(None),
+            ~_ordinary_run(account_id, command.flow_execution_id),
+        )
+        .exists()
+    )
+    row = (
+        db.execute(
+            select(
+                runtime.session_source_type,
+                runtime.session_source_id,
+                runtime.runtime_principal_type,
+                runtime.runtime_principal_id,
+                runtime.parent_session_id,
+                runtime.root_session_id,
+                binding.execution_id,
+                thread.flow_id,
+            )
+            .outerjoin(binding, binding.runtime_session_id == runtime.id)
+            .outerjoin(
+                thread,
+                and_(
+                    thread.account_id == account_id,
+                    thread.id == binding.conversation_id,
+                ),
+            )
+            .where(
+                runtime.id == session_id,
+                runtime.account_id == account_id,
+                or_(
+                    binding.id.is_(None),
+                    and_(binding.account_id == account_id, thread.id.is_not(None)),
+                ),
+                ~unsafe_usage,
+                ~unsafe_activity,
+                ~unsafe_command,
+                ~private_dispatch,
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None
+
+
+def ordinary_flows(db: Session, account_id: UUID, ids: set[UUID]) -> bool:
+    """Require every flow in a shared activity notice to exist in this account."""
+    flow = models.Flow
+    statement = select(flow.id).where(
+        flow.account_id == account_id,
+        flow.id.in_(ids),
+        flow.builtin_agent.is_(False),
+    )
+    return set(db.scalars(statement)) == ids
+
+
+def conversation_flow(db: Session, account_id: UUID, thread_id: UUID) -> UUID | None:
+    """Resolve a conversation without loading any turns."""
+    thread = models.FlowConversation
+    flow_id: UUID | None = db.scalar(
+        select(thread.flow_id).where(
+            thread.account_id == account_id, thread.id == thread_id
+        )
+    )
+    return flow_id
+
+
+def audit_links(db: Session, account_id: UUID, audit_id: UUID) -> dict | None:
+    """Read only routing identifiers from a stored audit receipt."""
+    audit = models.AuditLog
+    row = (
+        db.execute(
             select(
                 audit.resource_type,
                 audit.resource_id,
-                *(audit.details[k].astext.label(k) for k in keys),
-            ).where(audit.account_id == account_id, audit.id.in_(links.audits)),
-        ):
-            return False
-
-    if links.approvals:
-        approval = models.ApprovalRequest
-        query = select(approval.execution_id, approval.runtime_session_id).where(
-            approval.account_id == account_id,
-            approval.id.in_(links.approvals),
-            visible_approval(None),
+                audit.conversation_id,
+                *(
+                    audit.details[key].astext.label(key)
+                    for key in (
+                        "execution_id",
+                        "flow_execution_id",
+                        "flow_id",
+                        "runtime_session_id",
+                        "runtime_principal_type",
+                        "runtime_principal_id",
+                        "session_source_type",
+                        "session_source_id",
+                        "approval_id",
+                        "approval_request_id",
+                        "parent_execution_id",
+                        "root_execution_id",
+                        "retry_of_execution_id",
+                        "resume_execution_id",
+                        "resume_from_execution_id",
+                        "resume_root_execution_id",
+                        "parent_session_id",
+                        "root_session_id",
+                        "history_session_id",
+                        "retry_of_api_usage_id",
+                        "api_usage_id",
+                    )
+                ),
+            ).where(audit.account_id == account_id, audit.id == audit_id)
         )
-        if links.legacy_names:
-            query = query.where(
-                approval.id.not_in(links.legacy_names)
-                | (approval.tool_name == "owner_consent")
-            )
-        if not follow(links.approvals, query):
-            return False
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None
 
-    if links.usages:
-        usage = models.ApiUsage
-        if not follow(
-            links.usages,
+
+def approval_links(db: Session, account_id: UUID, approval_id: UUID) -> dict | None:
+    """Resolve a linked approval without reading arguments or votes."""
+    from .owner_consent import visible_approval
+
+    approval = models.ApprovalRequest
+    row = (
+        db.execute(
+            select(approval.execution_id, approval.runtime_session_id).where(
+                approval.account_id == account_id,
+                approval.id == approval_id,
+                visible_approval(None),
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None
+
+
+def usage_links(db: Session, account_id: UUID, usage_id: UUID) -> dict | None:
+    """Resolve a model call without reading usage or captured content."""
+    usage = models.ApiUsage
+    row = (
+        db.execute(
             select(
-                usage.flow_id,
                 usage.flow_execution_id,
+                usage.flow_id,
                 usage.runtime_session_id,
                 usage.runtime_principal_type,
                 usage.runtime_principal_id,
-            ).where(usage.account_id == account_id, usage.id.in_(links.usages)),
-        ):
-            return False
+            ).where(usage.account_id == account_id, usage.id == usage_id)
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None
 
-    if links.commands:
-        command = models.AgentControlCommand
-        if not follow(
-            links.commands,
+
+def ordinary_runs(db: Session, account_id: UUID, ids: set[UUID]) -> bool:
+    """Check all listed runner assignments in one query."""
+    run, flow = models.FlowExecution, models.Flow
+    statement: Select[Any] = (
+        select(run.id)
+        .join(flow, flow.id == run.flow_id)
+        .where(
+            flow.account_id == account_id,
+            run.id.in_(ids),
+            flow.builtin_agent.is_(False),
+        )
+    )
+    return set(db.scalars(statement)) == ids
+
+
+def command_links(db: Session, account_id: UUID, command_id: str) -> dict | None:
+    """Resolve a reply's routing links without loading the command body."""
+    command = models.AgentControlCommand
+    row = (
+        db.execute(
             select(command.flow_execution_id, command.runtime_session_id).where(
-                command.account_id == account_id,
-                command.command_id.in_(links.commands),
-            ),
-        ):
-            return False
-
-    if links.sessions:
-        session = models.RuntimeSession
-        target = next(iter(links.sessions)) if len(links.sessions) == 1 else None
-        if not follow(
-            links.sessions,
-            select(
-                session.session_source_type,
-                session.session_source_id,
-                session.runtime_principal_type,
-                session.runtime_principal_id,
-            ).where(
-                session.account_id == account_id,
-                session.id.in_(links.sessions),
-                ordinary_session_id(session.id, account_id, target_id=target),
-            ),
-        ):
-            return False
-
-    flow, run = models.Flow, models.FlowExecution
-    if links.executions:
-        rows = db.execute(
-            select(run.id, run.flow_id)
-            .join(flow, flow.id == run.flow_id)
-            .where(
-                run.id.in_(links.executions),
-                flow.account_id == account_id,
-                ordinary_flow(),
-            )
-        ).all()
-        if len(rows) != len(links.executions):
-            return False
-        for run_id, flow_id in rows:
-            if links.parents.get(run_id, flow_id) != flow_id:
-                return False
-            links.flows.discard(flow_id)
-
-    if links.flows:
-        ids = db.scalars(
-            select(flow.id).where(
-                flow.id.in_(links.flows), flow.account_id == account_id, ordinary_flow()
+                command.account_id == account_id, command.command_id == command_id
             )
         )
-        if set(ids) != links.flows:
-            return False
-    return True
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row is not None else None

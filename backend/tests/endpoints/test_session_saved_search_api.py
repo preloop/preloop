@@ -35,6 +35,7 @@ from preloop.schemas.session_saved_search import FILTER_UNRESOLVED_FLOW
 from preloop.schemas.session_search import DEGRADED_SEMANTIC_NOT_ENABLED
 
 SAVED_URL = "/api/v1/runtime-sessions/search/saved"
+VIEW_PARAMS = {"max_filters_version": "2"}
 BASE_AT = datetime(2026, 9, 1, 9, 0, tzinfo=timezone.utc)
 
 
@@ -133,7 +134,14 @@ def test_create_and_edit_snapshot_before_commit(client: TestClient) -> None:
             f"{SAVED_URL}/{created.json()['id']}", json={"query": "ledger"}
         )
         assert updated.status_code == 200 and updated.json()["query"] == "ledger"
-    assert [call[0] for call in order.mock_calls] == ["read", "commit"] * 2
+    # The edit reads the locked definition for validation, then snapshots the change.
+    assert [call[0] for call in order.mock_calls] == [
+        "read",
+        "commit",
+        "read",
+        "read",
+        "commit",
+    ]
 
 
 def test_an_unknown_filter_key_is_refused_at_save_time(client):

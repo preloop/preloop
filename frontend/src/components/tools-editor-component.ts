@@ -17,8 +17,9 @@ import {
 } from '@lit-labs/virtualizer/virtualize.js';
 import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
+import type SlDropdown from '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import './upstream-connections';
-import { incompleteSignIn } from '../utils/mcp-sign-in';
+import { incompleteSignIn, serverProblem } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
@@ -131,7 +132,7 @@ const GROUP_TOOL_LIMIT = 25;
 
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
-  @property({ attribute: false }) canManageConnections = false;
+  @property({ type: Boolean }) canManageDiscovery = false;
   @property({ attribute: false }) memberId?: string;
   @property({ attribute: false }) permissions: UserPermissions;
   private can(permission: string): boolean {
@@ -208,9 +209,10 @@ export class ToolsEditorComponent extends LitElement {
   @state() private collapsedGroups: Set<string> = new Set();
   private _hasAutoCollapsed = false;
 
-  // Inline-size containment would give the fixed, hoisted menu a different
-  // coordinate system from its anchor. Observe the available width instead.
+  // Floating UI treats a query container as the fixed menu's offset parent.
+  // Use the observed host width for wrapping, including in side columns.
   private directorySize = new FrameResizeObserver(([entry]) => {
+    this.toggleAttribute('data-narrow', entry.contentRect.width <= 600);
     if (!this.serverDirectory) return;
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
     const columns = Math.max(
@@ -219,6 +221,10 @@ export class ToolsEditorComponent extends LitElement {
     );
     if (this.style.getPropertyValue('--server-columns') !== String(columns)) {
       this.style.setProperty('--server-columns', String(columns));
+      // Reflow can move the trigger without resizing it.
+      this.renderRoot
+        .querySelector<SlDropdown>('.server-card sl-dropdown[open]')
+        ?.reposition();
     }
   });
 
@@ -307,6 +313,7 @@ export class ToolsEditorComponent extends LitElement {
     }
     :host {
       display: block;
+      contain: inline-size;
     }
     .tool-groups {
       display: flex;
@@ -666,6 +673,17 @@ export class ToolsEditorComponent extends LitElement {
       padding: 2rem;
       text-align: center;
       color: var(--console-meta-color);
+    }
+    :host([data-narrow]) {
+      .section-header,
+      .section-toggle,
+      .section-actions {
+        flex-wrap: wrap;
+      }
+      .section-meta,
+      .section-actions {
+        margin-left: 0;
+      }
     }
     @media (max-width: 600px) {
       .section-header {
@@ -1188,10 +1206,14 @@ export class ToolsEditorComponent extends LitElement {
     return html`<section class="connection" aria-label="Connection">
       ${
         server.connection_mode === 'per_member'
-          ? html`<upstream-connections
-                .serverId=${server.id}
-                .inventory=${this.mcpServers}
-              ></upstream-connections>
+          ? html`${
+                server.status !== 'disabled' && !server.is_shared
+                  ? html`<upstream-connections
+                      .serverId=${server.id}
+                      .inventory=${this.mcpServers}
+                    ></upstream-connections>`
+                  : nothing
+              }
               <h2>Discovery connection</h2>
               <p>This administrator connection lists tools for the account.</p>`
           : html`<h2>Connection</h2>`
@@ -1215,7 +1237,7 @@ export class ToolsEditorComponent extends LitElement {
         ${server.created_at ? html` · ${formatAbsoluteTime(server.created_at)}` : nothing}
         ${server.tool_prefix ? html` · Tool prefix <code>${server.tool_prefix}_</code>` : nothing}
       </p>
-      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
+      ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${serverProblem(server) || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly ||
         !canManageServer(
@@ -1224,7 +1246,7 @@ export class ToolsEditorComponent extends LitElement {
           server,
           'edit_mcp_servers'
         ) ||
-        (server.connection_mode === 'per_member' && !this.canManageConnections)
+        (server.connection_mode === 'per_member' && !this.canManageDiscovery)
           ? nothing
           : html`
               ${
@@ -1252,7 +1274,7 @@ export class ToolsEditorComponent extends LitElement {
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
     const canEdit =
-      (!discovery || this.canManageConnections) &&
+      (!discovery || this.canManageDiscovery) &&
       canManageServer(
         this.permissions,
         this.memberId,
@@ -1260,7 +1282,8 @@ export class ToolsEditorComponent extends LitElement {
         'edit_mcp_servers'
       );
     const canScan =
-      (!discovery || this.canManageConnections) &&
+      server?.status !== 'disabled' &&
+      (!discovery || this.canManageDiscovery) &&
       canManageServer(
         this.permissions,
         this.memberId,
@@ -1331,7 +1354,9 @@ export class ToolsEditorComponent extends LitElement {
                       : nothing
                   }
                   ${
-                    canEdit && server.auth_type === 'oauth'
+                    canEdit &&
+                    server.auth_type === 'oauth' &&
+                    server.status !== 'disabled'
                       ? html`
                           <sl-menu-item
                             data-testid=${discovery ? 'discovery-connect' : 'oauth-connect'}
@@ -1527,8 +1552,10 @@ export class ToolsEditorComponent extends LitElement {
                     group.type === 'mcp' &&
                     this.mode === 'global' &&
                     !readOnly &&
+                    this.can('manage_mcp_servers') &&
+                    server?.status !== 'disabled' &&
                     (server?.connection_mode !== 'per_member' ||
-                      this.canManageConnections) &&
+                      this.canManageDiscovery) &&
                     canManageServer(
                       this.permissions,
                       this.memberId,
@@ -1689,7 +1716,7 @@ export class ToolsEditorComponent extends LitElement {
                     role=${server.auth_type === 'oauth' ? 'status' : nothing}
                     class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
                     data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
-                    title=${incompleteSignIn(server) || server.last_error || nothing}
+                    title=${serverProblem(server) || nothing}
                     >${status}</span
                   >`
                 : nothing
@@ -1699,7 +1726,13 @@ export class ToolsEditorComponent extends LitElement {
             server.connection_mode !== 'per_member' &&
             incompleteSignIn(server) &&
             !readOnly &&
-            this.mode === 'global'
+            this.mode === 'global' &&
+            canManageServer(
+              this.permissions,
+              this.memberId,
+              server,
+              'edit_mcp_servers'
+            )
               ? html`<sl-button
                   size="small"
                   @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
@@ -1827,7 +1860,7 @@ export class ToolsEditorComponent extends LitElement {
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
-                    title=${incompleteSignIn(server) || server.last_error || ''}
+                    title=${serverProblem(server) || ''}
                     >${server.connection_mode === 'per_member' ? 'Server · error' : 'Cannot connect'}</sl-badge
                   >`
                 : ''

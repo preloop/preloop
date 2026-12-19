@@ -44,10 +44,47 @@ def observe(
     db.commit()
 
 
+def has_usable_grant(
+    db: Session, *, account_id: UUID, user_id: UUID, client_id: str
+) -> bool:
+    """Whether the client can still call tools, not merely whether it is listed.
+
+    A bound client stays listed after revocation; this requires a non-revoked,
+    unexpired access or refresh token at the member's current auth generation,
+    held by an active member.
+    """
+    now = int(time.time())
+    for token in (models.OAuthMCPAccessToken, models.OAuthMCPRefreshToken):
+        if db.scalar(
+            select(token.id)
+            .join(models.User, models.User.id == token.user_id)
+            .where(
+                token.account_id == account_id,
+                token.user_id == user_id,
+                token.client_id == client_id,
+                token.is_revoked.is_(False),
+                token.auth_generation >= models.User.auth_generation,
+                models.User.is_active.is_(True),
+                or_(token.expires_at.is_(None), token.expires_at > now),
+            )
+            .limit(1)
+        ):
+            return True
+    return False
+
+
 def list_connections(
     db: Session, *, account_id: UUID, user_id: UUID | None
 ) -> list[dict[str, Any]]:
     """List pairs with a usable access or refresh token, including older grants."""
+    query = connection_query(account_id=account_id, user_id=user_id)
+    return [dict(row) for row in db.execute(query).mappings()]
+
+
+def connection_query(
+    *, account_id: UUID, user_id: UUID | None, include_status: bool = False
+) -> Any:
+    """Share the exact usable and disconnected grant predicate with paged lists."""
     now = int(time.time())
 
     def active(token: Any) -> Any:
@@ -108,7 +145,23 @@ def list_connections(
             usage.updated_at.desc().nullslast(), grants.c.client_id, grants.c.user_id
         )
     )
-    return [dict(row) for row in db.execute(query).mappings()]
+    if include_status:
+        live = (
+            active(models.OAuthMCPAccessToken)
+            .union(active(models.OAuthMCPRefreshToken))
+            .subquery()
+        )
+        query = query.add_columns(
+            user.is_active.label("member_active"),
+            select(live.c.user_id)
+            .where(
+                live.c.user_id == grants.c.user_id,
+                live.c.client_id == grants.c.client_id,
+            )
+            .exists()
+            .label("usable"),
+        )
+    return query
 
 
 def revoke_connection(

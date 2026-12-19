@@ -43,6 +43,13 @@ describe('ConsoleWindowedList', () => {
       const el = await list(width);
       const root = el.shadowRoot!;
       const first = root.querySelector<HTMLElement>('tr.data')!;
+      const link = root.querySelector('.name a')!;
+      link.dispatchEvent(
+        new PointerEvent('pointerdown', { pointerType: 'touch' })
+      );
+      expect(link.classList.contains('pending')).to.be.true;
+      link.dispatchEvent(new PointerEvent('pointercancel'));
+      expect(link.classList.contains('pending')).to.be.false;
       expect(root.querySelectorAll('tr.data').length).to.be.lessThan(35);
       expect(root.querySelectorAll('[data-id="row-0"]')).to.have.length(1);
       expect(first.getAttribute('aria-rowindex')).to.equal('2');

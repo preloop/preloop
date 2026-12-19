@@ -44,14 +44,14 @@ describe('talk-window', () => {
     expect(talkWindowName('agent-1')).to.equal('preloop-talk-agent-1');
   });
 
-  it('defaults to a 520x720 popup offset from the opener', () => {
+  it('defaults to a 640x800 popup offset from the opener', () => {
     const geometry = readTalkWindowGeometry('agent-1');
     expect(geometry.width).to.equal(TALK_WINDOW_DEFAULT_WIDTH);
     expect(geometry.height).to.equal(TALK_WINDOW_DEFAULT_HEIGHT);
     const features = talkWindowFeatures(geometry);
     expect(features).to.contain('popup=yes');
-    expect(features).to.contain('width=520');
-    expect(features).to.contain('height=720');
+    expect(features).to.contain('width=640');
+    expect(features).to.contain('height=800');
     expect(features).to.contain(`left=${geometry.left}`);
     expect(features).to.contain(`top=${geometry.top}`);
   });

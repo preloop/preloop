@@ -415,6 +415,44 @@ describe('MCPServerForm', () => {
       expect((prefix as any)?.value).to.equal('');
     });
   });
+  it('saves a shared Classic edit without discovery access and requires the reviewed receipt', async () => {
+    const server = {
+      id: 'reports',
+      name: 'Reports',
+      url: 'https://example.com/mcp',
+      status: 'active',
+      auth_type: 'oauth',
+      connection_mode: 'shared',
+      connection_state: 'connected',
+      grant_revision: 'current',
+    };
+    const path = '/api/v1/mcp-servers/reports/reviewed';
+    const update = fetchStub.withArgs(path);
+    update
+      .onFirstCall()
+      .resolves(Response.json({ ...server, grant_revision: undefined }));
+    update
+      .onSecondCall()
+      .resolves(Response.json({ ...server, name: 'Exports' }));
+    const edit = await createForm(server);
+    edit['serverName'] = 'Exports';
+    await edit.handleSave();
+    expect(edit['errorMessage']).to.include('Refresh');
+    await edit.handleSave();
+    expect(writes()).to.have.length(1);
+    const fresh = await createForm(server);
+    fresh['serverName'] = 'Exports';
+    const receipt = oneEvent(fresh, 'server-updated');
+    await fresh.handleSave();
+    expect((await receipt).detail.server.name).to.equal('Exports');
+    expect(writes().map((call) => call.args[0])).to.deep.equal([path, path]);
+    expect(JSON.parse(update.secondCall.args[1].body)).to.include({
+      name: 'Exports',
+      connection_mode: 'shared',
+      expected_grant_revision: 'current',
+    });
+  });
+
   it('renames and prefixes a disabled server without enabling it or starting sign-in', async () => {
     const server = {
       id: 'disabled',

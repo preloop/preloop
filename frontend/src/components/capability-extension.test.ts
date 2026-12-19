@@ -1,4 +1,5 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import { invalidateApiCaches } from '../api';
 import './capability-extension';
 import type { CapabilityExtension } from './capability-extension';
 import type { Capability } from '../capabilities';
@@ -13,7 +14,10 @@ const none = new Set<Capability>();
 
 describe('capability-extension', () => {
   let api: MockApi;
-  beforeEach(() => signInForTest());
+  beforeEach(() => {
+    invalidateApiCaches();
+    signInForTest();
+  });
   afterEach(() => {
     api?.restore();
     localStorage.clear();

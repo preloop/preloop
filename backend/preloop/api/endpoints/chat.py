@@ -8,7 +8,7 @@ import time
 from urllib.parse import parse_qs, urlencode
 import secrets
 from datetime import datetime, timedelta
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from anyio import from_thread
@@ -154,11 +154,32 @@ def public_connection(
 def list_connections(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
+    cursor: UUID | None = None,
+    limit: Annotated[int | None, Query(ge=1, le=50)] = None,
+    q: Annotated[str, Query(max_length=200)] = "",
+    visibility: Literal["all", "linked", "notifications"] = "all",
+    count_only: bool = False,
 ) -> dict[str, Any]:
+    """Read the scoped workspace directory or count the same filtered set."""
     require_active_account(db, current_user)
-    connections = crud_chat.connections.get_multi(
-        db, account_id=str(current_user.account_id), limit=100
-    )
+    if visibility == "all" and limit is None and not (count_only or cursor or q):
+        connections = crud_chat.connections.get_multi(
+            db, account_id=str(current_user.account_id), limit=100
+        )
+    else:
+        page = crud_chat.page_connections(
+            db,
+            current_user.account_id,
+            current_user.id,
+            visibility=visibility,
+            search=q,
+            cursor=cursor,
+            limit=limit or 50,
+            count_only=count_only,
+        )
+        if isinstance(page, dict):
+            return page
+        connections = page
     states = crud_chat.connection_states(
         db, [item.id for item in connections], current_user.id
     )
@@ -525,6 +546,9 @@ def list_deliveries(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
     delivery_id: UUID | None = None,
+    cursor: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=50)] = 50,
+    count_only: bool = False,
 ) -> dict[str, Any]:
     """Show this member's delivery history, or poll one specific test."""
     connection = get_connection(db, connection_id, current_user)
@@ -544,10 +568,15 @@ def list_deliveries(
         account_id=current_user.account_id,
         connection_id=connection.id,
         user_id=current_user.id,
+        cursor=cursor,
+        limit=limit,
+        count_only=count_only,
         delivery_id=delivery_id,
         include_channels=can_view_decisions
         and has_permission(current_user, MANAGE_PERMISSION, db),
     )
+    if isinstance(rows, dict):
+        return rows
     request_ids = {
         row.id: UUID(request_id)
         for row in rows

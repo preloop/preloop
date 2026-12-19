@@ -226,6 +226,13 @@ describe('Run investigation', () => {
     expect(splits[1].textContent).to.contain('Unknown');
     expect(splits[2].textContent).to.contain('$0.00');
     expect(api.callsTo(path + '/session-1')).to.have.length(1);
+    panel.hideCost = true;
+    await panel.updateComplete;
+    expect(root.textContent).not.to.include('Small model');
+    panel.hideCost = false;
+    await panel.updateComplete;
+    expect(panel['spend'].has(panel['rows'][0])).to.equal(false);
+    expect(root.textContent).not.to.include('Small model');
   });
 
   it('drops the model split on a same-session cost refusal', async () => {

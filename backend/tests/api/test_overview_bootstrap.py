@@ -3,10 +3,13 @@
 import asyncio
 import json
 from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.endpoints.overview import (
@@ -29,6 +32,7 @@ async def test_overview_keeps_tenant_role_and_partial_failures() -> None:
     active = 0
     peak = 0
     seen: list[str] = []
+    restricted = {"users", "policies/notices/summary", "flows/executions"}
 
     async def identity(request: Request) -> str:
         token = request.headers.get("authorization", "")
@@ -50,7 +54,7 @@ async def test_overview_keeps_tenant_role_and_partial_failures() -> None:
         peak = max(peak, active)
         try:
             await asyncio.sleep(0.001)
-            if path == "users" and tenant != "tenant-admin":
+            if path in restricted and tenant != "tenant-admin":
                 raise HTTPException(403)
             if path == "trackers":
                 raise HTTPException(503)
@@ -79,13 +83,12 @@ async def test_overview_keeps_tenant_role_and_partial_failures() -> None:
             assert response.status_code == 200
             lines = [json.loads(line) for line in response.text.splitlines()]
             results = lines[1:]
-            assert len(results) == len(lines[0]["paths"]) == 33
+            assert len(results) == len(lines[0]["paths"]) == 32
             for result in results:
-                if result["url"].startswith("/api/v1/users?"):
-                    assert result["status"] == (
-                        200 if tenant == "tenant-admin" else 403
-                    )
-                elif result["url"] == "/api/v1/trackers":
+                path = result["url"].split("?")[0].removeprefix("/api/v1/")
+                if path in restricted and tenant != "tenant-admin":
+                    assert result["status"] == 403
+                elif path == "trackers":
                     assert result["status"] == 503
                 else:
                     assert result["status"] == 200
@@ -94,6 +97,98 @@ async def test_overview_keeps_tenant_role_and_partial_failures() -> None:
     assert 1 < peak <= 4
     assert active == 0
     assert all("bootstrap" not in path for path in seen)
+    assert "mcp-findings" not in seen
+
+
+def test_overview_reads_only_the_requested_attention_and_inventory_pages() -> None:
+    """Keep distinct session, approval, search and audit scopes in the full read."""
+    paths = overview_reads(
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, 1, tzinfo=timezone.utc),
+    )
+
+    def queries(path: str) -> list[str]:
+        prefix = f"/api/v1/{path}?"
+        return [url.removeprefix(prefix) for url in paths if url.startswith(prefix)]
+
+    start = "start_date=2026-10-01T00%3A00%3A00.000Z"
+    assert queries("approval-requests") == ["limit=100&status=pending", "limit=100"]
+    assert queries("runtime-sessions") == [
+        f"{start}&status=all&limit=20",
+        "start_date=2026-10-21T01%3A00%3A00.000Z&status=all&limit=100",
+    ]
+    assert queries("audit-logs/overview") == [f"{start}&exceptions_limit=12"]
+    assert queries("account/gateway-usage/search") == [
+        f"{start}&limit=100&include_total=false",
+        "limit=12&include_total=false",
+    ]
+    assert queries("flows/executions") == [
+        "part=page&limit=100",
+        "part=page&limit=25&status=FAILED",
+    ]
+    assert queries("policies/notices/summary") == ["days=7&include_blocks=true"]
+
+
+@pytest.mark.parametrize("view_cost", [True, False])
+def test_execution_page_keeps_row_scope_and_usage_mask(
+    monkeypatch: pytest.MonkeyPatch, view_cost: bool
+) -> None:
+    """Only the independent total may differ from the paginated response."""
+    from preloop.api.endpoints import flows
+    from preloop.models import models, schemas
+
+    user = Mock(spec=models.User, account_id=uuid4(), id=uuid4())
+    db = Mock()
+    now = datetime(2026, 10, 28, tzinfo=timezone.utc)
+    row = SimpleNamespace(
+        id=uuid4(),
+        flow_id=uuid4(),
+        flow=SimpleNamespace(name="Example flow"),
+        status="FAILED",
+        start_time=now,
+        created_at=now,
+        updated_at=now,
+        estimated_cost=2.5,
+        total_tokens=12,
+    )
+    page = Mock(return_value=[row])
+    count = Mock(return_value=37)
+    monkeypatch.setattr(flows.crud_flow_execution, "get_multi", page)
+    monkeypatch.setattr(flows.crud_flow_execution, "count", count)
+    monkeypatch.setattr(flows, "own_work_user_id", Mock(return_value=user.id))
+    can_read = Mock(return_value=view_cost)
+    monkeypatch.setattr(flows.work_selection, "holds_permission", can_read)
+    for name in (
+        "_project_models_used",
+        "_project_execution_runners",
+        "project_execution_totals",
+        "project_resume_lineage",
+    ):
+        monkeypatch.setattr(flows, name, Mock())
+
+    args = dict(db=db, current_user=user, limit=25, status=["FAILED"])
+    response = Response()
+    rows = flows.read_flow_executions(**args, response=response, part="page")
+    count.assert_not_called()
+    assert "X-Total-Count" not in response.headers
+    can_read.assert_called_once_with(db, user, "view_cost")
+    assert page.call_args.kwargs["account_id"] == user.account_id
+    assert page.call_args.kwargs["owner_user_id"] == user.id
+    assert page.call_args.kwargs["statuses"] == ["FAILED"]
+    projected = schemas.FlowExecutionListResponse.model_validate(rows[0])
+    assert projected.total_tokens == (12 if view_cost else None)
+    assert projected.estimated_cost == (2.5 if view_cost else None)
+
+    combined = flows.read_flow_executions(**args, response=response)
+    assert response.headers["X-Total-Count"] == "37"
+    assert projected == schemas.FlowExecutionListResponse.model_validate(combined[0])
+    assert page.call_args_list[0] == page.call_args_list[1]
+    total = Response()
+    assert flows.read_flow_executions(**args, response=total, part="count") == []
+    assert total.headers["X-Total-Count"] == "37"
+    assert page.call_count == count.call_count == 2
 
 
 def test_overview_manifest_has_fixed_rolling_attention_windows() -> None:
@@ -238,8 +333,6 @@ async def test_shell_reads_update_status_only_for_instance_admins(
     superuser: bool, listed: bool
 ) -> None:
     """Other users got a 403 for the update status on every refresh."""
-    from types import SimpleNamespace
-
     app = FastAPI()
     app.dependency_overrides[get_current_active_user] = lambda: SimpleNamespace(
         is_superuser=superuser
@@ -257,6 +350,11 @@ async def test_shell_reads_update_status_only_for_instance_admins(
     manifest = json.loads(response.text.splitlines()[0])["paths"]
     assert manifest[:2] == ["/api/v1/features", "/api/v1/auth/users/me"]
     assert ("/api/v1/version/status" in manifest) is listed
+    assert "/api/v1/approval-requests?status=pending" in manifest
+    assert (
+        "/api/v1/flows/executions?limit=10&status=PENDING&status=STARTING"
+        "&status=INITIALIZING&status=RUNNING"
+    ) in manifest
 
 
 def test_gateway_refresh_manifest_keeps_only_its_four_reads() -> None:

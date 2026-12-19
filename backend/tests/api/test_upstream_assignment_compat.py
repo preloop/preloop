@@ -5,7 +5,7 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Response
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -468,3 +468,211 @@ def test_reviewed_header_and_mode_check_before_update(
         switch["expected_connection_review"] = api.get(preview).json()["review"]
         assert api.put(reviewed, json=switch).status_code == 200
         assert server.connection_mode == "shared"
+
+
+def test_guided_edit_binds_both_reviews(
+    api: TestClient,
+    server: models.MCPServer,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A current settings revision cannot substitute for either affected group."""
+    path = f"/mcp-servers/{server.id}/reviewed"
+    impact = mcp_servers._impact(
+        db_session, test_user, server.name, server.tool_prefix, server.id
+    )
+    preview = api.get(f"/upstream-connections/{server.id}/mode-change").json()
+    payload = {
+        "status": "disabled",
+        "expected_grant_revision": str(server.grant_revision),
+        "expected_connection_review": preview["review"],
+    }
+    query = {"impact_revision": impact["revision"]}
+    with (
+        patch.object(mcp_servers.crud_mcp_server, "update") as update,
+        patch.object(db_session, "commit") as commit,
+    ):
+        for address in (path, path.removesuffix("/reviewed")):
+            stale = api.put(address, params={"impact_revision": "stale"}, json=payload)
+            assert stale.status_code == 409
+        changed = {**payload, "expected_connection_review": "0" * 64}
+        assert api.put(path, params=query, json=changed).status_code == 409
+        with patch.object(test_user, "_auth_api_key", object(), create=True):
+            assert api.put(path, params=query, json=payload).status_code == 403
+        update.assert_not_called()
+        commit.assert_not_called()
+    with (
+        patch.object(mcp_servers, "_evict_mcp_client"),
+        patch.object(mcp_servers, "log_config_change"),
+        patch.object(mcp_servers, "recompute_and_audit"),
+    ):
+        saved = api.put(path, params=query, json=payload)
+        assert saved.status_code == 200
+        assert saved.json()["status"] == "disabled"
+        assert saved.json()["grant_revision"] != payload["expected_grant_revision"]
+        assert api.put(path, params=query, json=payload).status_code == 409
+
+
+def test_reviewed_shared_edit_checks_owner_without_individual_admin(
+    api: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Own-server permission applies to shared edits, never to individual access."""
+    from preloop.utils import permissions
+
+    server = crud.crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "owner_user_id": test_user.id,
+            "name": "Shared",
+            "url": "https://example.com/mcp",
+            "auth_type": "none",
+            "connection_mode": "shared",
+        },
+    )
+    other = crud.crud_mcp_server.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "name": "Unowned",
+            "url": "https://example.com/other",
+            "auth_type": "none",
+            "connection_mode": "shared",
+        },
+    )
+    path = f"/mcp-servers/{server.id}/reviewed"
+    payload = {"name": "Renamed", "expected_grant_revision": str(server.grant_revision)}
+    with (
+        patch.object(permissions, "members_have_full_access", return_value=False),
+        patch.object(
+            permissions, "user_holds_permission", return_value=False
+        ) as allows,
+        patch.object(endpoint.tool_sets, "can_manage", return_value=False),
+        patch.object(mcp_servers, "_evict_mcp_client") as evict,
+        patch.object(mcp_servers, "log_config_change"),
+        patch.object(mcp_servers, "recompute_and_audit"),
+    ):
+        assert api.put(path, json=payload).status_code == 403
+        assert allows.call_args_list[0].args[2] == "edit_mcp_servers"
+        allows.side_effect = lambda db, user, permission: (
+            permission == "manage_own_mcp_servers"
+        )
+        denied = api.put(
+            f"/mcp-servers/{other.id}/reviewed",
+            json={**payload, "expected_grant_revision": str(other.grant_revision)},
+        )
+        assert denied.status_code == 403
+        switch = {**payload, "connection_mode": "per_member", "auth_type": "oauth"}
+        assert api.put(path, json=switch).status_code == 403
+        evict.assert_not_called()
+        result = api.put(path, json=payload)
+        assert result.status_code == 200
+        assert result.json()["name"] == "Renamed"
+        evict.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {"scopes": ["mcp:read"]},
+        {"context_data": {"read_only_review": True}},
+        {"context_data": {"managed_agent_id": str(uuid4())}},
+        {"context_data": {"runtime_principal": {"type": "managed_agent"}}},
+    ],
+)
+def test_reviewed_routes_recheck_standalone_key(
+    api: TestClient,
+    server: models.MCPServer,
+    key: models.ApiKey,
+    db_session: Session,
+    metadata: dict[str, object],
+) -> None:
+    """A key that lost call eligibility cannot reuse an earlier reviewed binding."""
+    path = f"/upstream-connections/{server.id}/assignments/key/{key.id}/reviewed"
+    guards = {
+        "expected_grant_revision": str(server.grant_revision),
+        "expected_assignment_id": None,
+    }
+    first = api.put(path, json={**guards, "mode": "service"})
+    assert first.status_code == 204
+    guards["expected_assignment_id"] = first.headers["X-Assignment-Id"]
+    crud.crud_api_key.update(db_session, db_obj=key, obj_in=metadata)
+    with (
+        patch.object(connections, "clear_machine") as clear,
+        patch.object(mcp_servers, "mint_authorize_token") as mint,
+    ):
+        assert api.post(path + "/authorize-token", json=guards).status_code == 404
+        assert api.put(path, json={**guards, "mode": "unassigned"}).status_code == 404
+        clear.assert_not_called()
+        mint.assert_not_called()
+
+
+@pytest.mark.parametrize(("scope", "expected"), [({}, "read"), ({"scope": ""}, "")])
+def test_reviewed_start_preserves_challenge_and_public_document(
+    api: TestClient,
+    server: models.MCPServer,
+    key: models.ApiKey,
+    scope: dict[str, str],
+    expected: str,
+) -> None:
+    """A reviewed service uses the verified document and honors explicit scope."""
+    path = f"/upstream-connections/{server.id}/assignments/key/{key.id}/reviewed"
+    guards = {
+        "expected_assignment_id": None,
+        "expected_grant_revision": str(server.grant_revision),
+    }
+    saved = api.put(path, json={**guards, "mode": "service"})
+    assert saved.status_code == 204
+    guards["expected_assignment_id"] = saved.headers["X-Assignment-Id"]
+    with (
+        patch("preloop.api.auth.jwt.create_access_token", return_value="inert") as mint,
+        patch(
+            "preloop.services.authentication_policy.request_authentication_context",
+            return_value={},
+        ),
+    ):
+        assert api.post(path + "/authorize-token", json=guards).status_code == 200
+    callback = "https://example.com/api/v1/mcp-servers/oauth/callback"
+    document = mcp_servers.client_metadata_url(callback)
+    metadata = {
+        "challenge_scope": "read",
+        "client_id_metadata_document_supported": True,
+        "registration_endpoint": "https://example.com/register",
+    }
+    with (
+        patch("jwt.decode", return_value=mint.call_args.args[0]),
+        patch("preloop.services.authentication_policy.authorize_authentication"),
+        patch.object(mcp_servers.crud_upstream_mcp_oauth, "_connection"),
+        patch.object(
+            mcp_servers.crud_upstream_mcp_oauth,
+            "_config",
+            return_value={"cimd_client_id": document, **scope},
+        ),
+        patch.object(mcp_servers, "_oauth_callback_uri", return_value=callback),
+        patch.object(mcp_servers, "discover", return_value=metadata),
+        patch.object(
+            mcp_servers.OAuthHTTP,
+            "public_client_document",
+            return_value={
+                "client_id": document,
+                "client_name": "Example",
+                "token_endpoint_auth_method": "none",
+                "redirect_uris": [callback],
+            },
+        ) as fetch,
+        patch.object(mcp_servers.OAuthHTTP, "post") as register,
+        patch.object(
+            mcp_servers, "_start_authorization", return_value=Response(status_code=204)
+        ) as start,
+    ):
+        url = f"/api/v1/mcp-servers/{server.id}/oauth/authorize?code=inert"
+        assert api.get(url).status_code == 204
+        fetch.assert_awaited_once_with(document)
+        register.assert_not_called()
+        snapshot, _, config = start.call_args.args[1:]
+        assert snapshot.assignment_id == guards["expected_assignment_id"]
+        assert config["client_id"] == document
+        assert config["scope"] == expected
+        assert start.call_args.kwargs["fallback_metadata"] == {
+            "registration_endpoint": metadata["registration_endpoint"]
+        }

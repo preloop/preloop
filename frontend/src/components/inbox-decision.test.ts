@@ -1,0 +1,514 @@
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { setViewport } from '@web/test-runner-commands';
+import { invalidateApiCaches } from '../api';
+import {
+  INBOX_COUNT_EVENT,
+  pendingDecision,
+  refreshInboxCount,
+  resetInboxCountForTest,
+  type InboxRow,
+} from '../console-inbox-item';
+import type { InboxDecision } from './inbox-decision';
+import { argumentLine, ruleFromCallHref, timeLeft } from './inbox-decision';
+import './inbox-decision';
+
+const base: InboxRow = {
+  id: 'approval:req-1',
+  kind: 'approvals',
+  priority: 0,
+  deadline: new Date(Date.now() + 4 * 60_000 - 1000).toISOString(),
+  requested_at: new Date().toISOString(),
+  decided_at: null,
+  revision: 'pending:0:1',
+  eligible: true,
+  title: 'Example agent asks to refund 240.00',
+  detail: 'Refunds over 100 need approval',
+  evidence: {
+    request_id: 'req-1',
+    agent: 'Example agent',
+    tool: 'stripe_create_refund',
+    server: 'Stripe',
+    can_approve: true,
+    arguments_complete: true,
+    arguments: {
+      amount: '240.00',
+      customer: 'cus_example',
+      reason: 'requested_by_customer',
+    },
+    rule: 'Refunds over 100 need approval.',
+    status: 'pending',
+    votes: [],
+    timeout_decision: 'decline',
+  },
+  case_id: 'req-1',
+  fingerprint: null,
+  state: 'waiting',
+};
+
+function row(
+  evidence: Record<string, unknown> = {},
+  extra: Partial<InboxRow> = {}
+): InboxRow {
+  return { ...base, ...extra, evidence: { ...base.evidence, ...evidence } };
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('inbox-decision', () => {
+  let fetchStub: sinon.SinonStub;
+  let answer: () => Promise<Response>;
+  const posts: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+  const mount = (value: InboxRow) =>
+    fixture<InboxDecision>(
+      html`<inbox-decision .row=${value}></inbox-decision>`
+    );
+
+  it('excludes internal keys from the facts and consequence without losing arguments', async () => {
+    const args = {
+      _preloop_source: 'internal',
+      _preloop_anthropic_auth_token: 'internal',
+      _preloop_origin: 'internal',
+      _permission_prompt_consumed: true,
+      _custom: 'keep',
+      _preloop_user_field: 'also keep',
+      enabled: false,
+      amount: 0,
+    };
+    const el = await mount(row({ arguments: args }));
+    const text = el.shadowRoot!.textContent!;
+    expect(text).not.to.include('_preloop_source');
+    expect(text).not.to.include('internal');
+    for (const fact of [
+      '_custom: keep',
+      '_preloop_user_field: also keep',
+      'enabled: false',
+      'amount: 0',
+    ])
+      expect(text).to.contain(fact);
+    expect(args._preloop_source).to.equal('internal');
+  });
+
+  const buttons = (el: InboxDecision) =>
+    Array.from(el.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'));
+  const button = (el: InboxDecision, label: string) =>
+    buttons(el).find((b) => b.textContent!.trim() === label)!;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    posts.length = 0;
+    resetInboxCountForTest();
+    answer = async () => json({ id: 'req-1', status: 'approved' });
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/console/inbox/count'))
+        return json({ waiting: 2, decided: 0, mine: 0, by_kind: {} });
+      if (init?.method === 'POST') {
+        posts.push({ url, body: JSON.parse(String(init.body)) });
+        return answer();
+      }
+      return json({});
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+    invalidateApiCaches();
+    resetInboxCountForTest();
+  });
+
+  it('leads with intent and keeps inspection results even for short arguments', async () => {
+    const el = await mount(
+      row({
+        tool: 'execute_sql',
+        reasoning: 'Check the number of orders.',
+        arguments: { query: 'SELECT count(*) FROM orders' },
+        inspection: {
+          language: 'sql',
+          argument: 'query',
+          complete: true,
+          statements: [{ kind: 'SELECT', relations: ['orders'] }],
+        },
+      })
+    );
+    const labels = [...el.shadowRoot!.querySelectorAll('dt')].map(
+      (e) => e.textContent
+    );
+    expect(labels.indexOf('Reason given')).to.be.lessThan(
+      labels.indexOf('Arguments')
+    );
+    const reader = el.shadowRoot!.querySelector('approval-request-content');
+    expect(reader?.shadowRoot?.textContent).to.contain('SELECT orders');
+    expect(posts).to.be.empty;
+  });
+
+  it('shows who, tool, complete arguments, rule and the consequence before acting', async () => {
+    const long = 'z'.repeat(3000);
+    const el = await mount(
+      row({ arguments: { amount: '240.00', note: long } })
+    );
+    const text = el.shadowRoot!.textContent!;
+    for (const label of ['Asked by', 'Tool', 'Arguments', 'Rule'])
+      expect(text).to.contain(label);
+    const content = el.shadowRoot!.querySelector(
+      'approval-request-content'
+    ) as HTMLElement & {
+      args: Record<string, unknown>;
+    };
+    expect(content.args.note).to.equal(long);
+    const consequence =
+      el.shadowRoot!.querySelector('.consequence')!.textContent!;
+    expect(consequence).to.contain(
+      'Approving lets Example agent run stripe_create_refund'
+    );
+    expect(consequence).to.contain('Denying prevents this call.');
+    expect(consequence).to.contain('Without a decision it expires in 4 min.');
+  });
+
+  it('offers the separate case suggestion only to a decider without direct authority', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    const permissions = ['view_approvals', 'manage_tools'];
+    setConsoleSession({ enabled: true, cache, permissions });
+    try {
+      const el = await mount(row({ status: 'approved' }, { state: 'decided' }));
+      const link = () =>
+        el.shadowRoot!.querySelector('a[href*="from_approval"]');
+      expect(link()).not.to.exist;
+      permissions.push('decide_approvals');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(link()?.textContent).to.contain('Propose a rule');
+      permissions.push('manage_policies');
+      el.requestUpdate();
+      await el.updateComplete;
+      expect(link()?.textContent).to.equal('Rule from this call');
+      expect(posts).to.be.empty;
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('drops a decision control with the membership that supplied it', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    try {
+      const el = await mount(row());
+      const stale = button(el, 'Approve');
+      setConsoleSession(null);
+      stale.click();
+      await el.updateComplete;
+      expect(posts).to.have.length(0);
+      expect(el.shadowRoot!.textContent).not.to.contain('240.00');
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('approves in one action and lowers the badge at once', async () => {
+    const counts: number[] = [];
+    window.addEventListener(INBOX_COUNT_EVENT, (e) =>
+      counts.push((e as CustomEvent<number>).detail)
+    );
+    await refreshInboxCount();
+    const el = await mount(row());
+    const decided = sinon.spy();
+    el.addEventListener('inbox-decided', decided);
+    let release!: (value: Response) => void;
+    answer = () => new Promise((resolve) => (release = resolve));
+    button(el, 'Approve').click();
+    await waitUntil(() => posts.length === 1);
+    expect(counts.at(-1)).to.equal(1);
+    release(json({ status: 'approved' }));
+    await waitUntil(() => decided.calledOnce);
+    expect(posts[0].url).to.contain('/approval-requests/req-1/approve');
+    expect(posts[0].body.approved).to.equal(true);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-badge')!.textContent).to.contain(
+      'Approved'
+    );
+  });
+
+  it('keeps desktop refusal available and links to the filtered record', async () => {
+    const root = (await mount(row({ can_approve: false }))).shadowRoot!;
+    expect(root.querySelector('sl-button[data-decide][disabled]')).to.exist;
+    expect(root.querySelector('sl-button:not([disabled])')).to.exist;
+    const decided = (
+      await mount(
+        row(
+          { status: 'approved', runtime_session_id: 'session-1' },
+          { state: 'decided', eligible: false }
+        )
+      )
+    ).shadowRoot!;
+    expect(decided.querySelector('a[href="/console/audit?approval_id=req-1"]'))
+      .to.exist;
+    expect(decided.querySelector('a[href="/console/sessions/session-1"]')).to
+      .exist;
+  });
+
+  it('never submits twice', async () => {
+    const el = await mount(row());
+    let release!: (value: Response) => void;
+    answer = () => new Promise((resolve) => (release = resolve));
+    button(el, 'Approve').click();
+    button(el, 'Approve').click();
+    button(el, 'Deny').click();
+    await el.updateComplete;
+    expect(posts).to.have.length(1);
+    expect(button(el, 'Deny').hasAttribute('disabled')).to.equal(true);
+    release(json({}));
+  });
+
+  it('requires a reason before deciding when the workflow asks for one', async () => {
+    const el = await mount(row({ require_reason: true }));
+    button(el, 'Deny').click();
+    await el.updateComplete;
+    expect(posts).to.have.length(0);
+    expect(
+      el.shadowRoot!.querySelector('[role="alert"]')!.textContent
+    ).to.contain('Add a reason before deciding.');
+    const box = el.shadowRoot!.querySelector('textarea')!;
+    expect(el.shadowRoot!.activeElement).to.equal(box);
+    box.value = 'Not this customer';
+    box.dispatchEvent(new Event('input'));
+    button(el, 'Deny').click();
+    await waitUntil(() => posts.length === 1);
+    expect(posts[0].url).to.contain('/decline');
+    expect(posts[0].body.comment).to.equal('Not this customer');
+  });
+
+  it('withholds both actions on missing or withheld facts', async () => {
+    for (const incomplete of [
+      { arguments: undefined },
+      { arguments_complete: false },
+      { arguments_complete: undefined },
+      { request_id: 'mismatched' },
+      { can_approve: undefined },
+      { my_vote: false },
+      { tool: '' },
+      { agent: '' },
+    ]) {
+      const el = await mount(row(incomplete));
+      expect(button(el, 'Approve')).not.to.exist;
+      expect(button(el, 'Deny')).not.to.exist;
+      expect(el.shadowRoot!.querySelector('a[data-case]')).to.exist;
+      expect(el.shadowRoot!.textContent).to.contain('incomplete');
+    }
+    expect(posts).to.be.empty;
+  });
+
+  it('keeps the reason hidden unless asked for', async () => {
+    const el = await mount(row());
+    expect(el.shadowRoot!.querySelector('textarea')).to.equal(null);
+    el.shadowRoot!.querySelector<HTMLElement>('.link-button')!.click();
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('textarea')).to.exist;
+  });
+
+  it('rolls back on a conflict and says the request changed', async () => {
+    const counts: number[] = [];
+    window.addEventListener(INBOX_COUNT_EVENT, (e) =>
+      counts.push((e as CustomEvent<number>).detail)
+    );
+    await refreshInboxCount();
+    answer = async () => json({ detail: 'Already decided' }, 409);
+    const el = await mount(row());
+    const refused = sinon.spy();
+    el.addEventListener('inbox-refused', refused);
+    button(el, 'Approve').click();
+    await waitUntil(() => refused.calledOnce);
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[role="alert"]')!.textContent
+    ).to.contain('This request changed. Review it again.');
+    expect(counts.at(-1)).to.equal(2);
+    expect(button(el, 'Approve')).to.exist;
+  });
+
+  it('says the request is no longer assigned on a refusal', async () => {
+    answer = async () => json({ detail: 'no' }, 403);
+    const el = await mount(row());
+    button(el, 'Deny').click();
+    await waitUntil(() => el.shadowRoot!.querySelector('[role="alert"]'));
+    expect(
+      el.shadowRoot!.querySelector('[role="alert"]')!.textContent
+    ).to.contain('This request is no longer assigned to you.');
+  });
+
+  it('never offers a decision on the requester’s own call', async () => {
+    const el = await mount(
+      row({ own: true, workflow: 'Refunds' }, { eligible: false })
+    );
+    expect(buttons(el)).to.have.length(0);
+    expect(el.shadowRoot!.textContent).to.contain('You asked for this call.');
+    expect(el.shadowRoot!.querySelector('a[data-case]')).to.exist;
+  });
+
+  it('answers a question with its structured response', async () => {
+    const el = await mount(
+      row(
+        {
+          question: 'Which region?',
+          options: ['eu', 'us'],
+          allow_free_text: false,
+        },
+        { kind: 'questions' }
+      )
+    );
+    const panel = el.shadowRoot!.querySelector('question-answer-panel')!;
+    panel.dispatchEvent(
+      new CustomEvent('question-answer', { detail: { selectedOption: 'eu' } })
+    );
+    await waitUntil(() => posts.length === 1);
+    expect(posts[0].body.selected_option).to.equal('eu');
+  });
+
+  it('shows partial votes and the remaining deciders', async () => {
+    const el = await mount(
+      row({
+        approvals_required: 2,
+        votes: [{ username: 'Jane Doe', approved: true }],
+      })
+    );
+    expect(el.shadowRoot!.textContent).to.contain('Jane Doe approved');
+    expect(el.shadowRoot!.textContent).to.contain('1 more approval needed');
+  });
+
+  it('reads back my vote while others still decide', async () => {
+    const el = await mount(
+      row(
+        { my_vote: true, status: 'pending' },
+        { state: 'decided', eligible: false }
+      )
+    );
+    expect(el.shadowRoot!.textContent).to.contain(
+      'You approved. Waiting on others.'
+    );
+    expect(buttons(el)).to.have.length(0);
+  });
+
+  it('keeps expiry distinct from denial', async () => {
+    const el = await mount(
+      row({ status: 'expired' }, { state: 'decided', eligible: false })
+    );
+    expect(el.shadowRoot!.querySelector('sl-badge')!.textContent).to.contain(
+      'Expired'
+    );
+  });
+
+  it('formats deadlines, argument lines and rule drafts', () => {
+    const now = Date.parse('2026-01-01T00:00:00Z');
+    expect(timeLeft('2026-01-01T00:03:30Z', now)).to.equal('4 min left');
+    expect(timeLeft('2026-01-01T03:00:00Z', now)).to.equal('3 h left');
+    expect(timeLeft('2025-12-31T23:00:00Z', now)).to.equal('Expired');
+    expect(argumentLine({ a: '240.00', b: null, c: { d: 1 } })).to.equal(
+      '240.00 · {"d":1}'
+    );
+    const evidence = base.evidence as never;
+    expect(ruleFromCallHref(evidence)).to.equal(
+      '/console/rule-editor?from_approval=req-1'
+    );
+    expect(
+      ruleFromCallHref({
+        ...(base.evidence as object),
+        arguments: { x: '[REDACTED:key]' },
+      } as never)
+    ).to.equal('/console/rule-editor?from_approval=req-1');
+    expect(
+      ruleFromCallHref({
+        ...(base.evidence as object),
+        tool: 'owner_consent',
+      } as never)
+    ).to.equal(null);
+  });
+
+  it('restores the published count when a decision is refused', () => {
+    const counts: number[] = [];
+    window.addEventListener(INBOX_COUNT_EVENT, (e) =>
+      counts.push((e as CustomEvent<number>).detail)
+    );
+    expect(fetchStub).to.exist;
+    const settle = pendingDecision();
+    settle(true);
+    settle(false);
+    expect(counts).to.deep.equal([]);
+  });
+  describe('compact touch targets', () => {
+    afterEach(() => setViewport({ width: 1280, height: 900 }));
+
+    const compact = (value: InboxRow) =>
+      fixture<InboxDecision>(
+        html`<inbox-decision compact .row=${value}></inbox-decision>`
+      );
+    const box = (el: Element) => el.getBoundingClientRect();
+    const overlaps = (a: DOMRect, b: DOMRect) =>
+      a.left < b.right &&
+      b.left < a.right &&
+      a.top < b.bottom &&
+      b.top < a.bottom;
+
+    for (const width of [360, 390])
+      it(`gives every compact link a 44 px target at ${width} px`, async () => {
+        await setViewport({ width, height: 844 });
+        const cases: InboxRow[] = [
+          row(),
+          row({ agent: '' }),
+          row({ own: true }),
+          row({ status: 'approved' }, { state: 'decided' }),
+        ];
+        for (const value of cases) {
+          const el = await compact(value);
+          await el.updateComplete;
+          const links = Array.from(
+            el.shadowRoot!.querySelectorAll<HTMLElement>(
+              '.actions a, .actions .link-button, .readback a'
+            )
+          );
+          expect(links.length).to.be.greaterThan(0);
+          if (value.evidence?.agent === '')
+            expect(el.shadowRoot!.textContent).to.contain(
+              'The request details are incomplete'
+            );
+          expect(el.shadowRoot!.querySelector('a[data-case]')).to.exist;
+          for (const link of links)
+            expect(box(link).height, link.textContent!).to.be.at.least(44);
+          const targets = [...links, ...buttons(el)].map(box);
+          const facts = el.shadowRoot!.querySelector('dl');
+          if (facts)
+            for (const t of targets)
+              expect(overlaps(t, box(facts))).to.equal(false);
+          for (let i = 0; i < targets.length; i++)
+            for (let j = i + 1; j < targets.length; j++)
+              expect(overlaps(targets[i], targets[j])).to.equal(false);
+          expect(el.scrollWidth).to.be.at.most(width);
+        }
+      });
+
+    it('keeps compact links text height on a wide fine-pointer screen', async () => {
+      await setViewport({ width: 1440, height: 900 });
+      const el = await compact(row());
+      const link = el.shadowRoot!.querySelector<HTMLElement>('a[data-case]')!;
+      expect(box(link).height).to.be.below(30);
+    });
+  });
+});

@@ -1,14 +1,24 @@
 # Choose an upstream connection mode
 
-In **Tools**, add an MCP server or open its **Connection → Edit connection**
-form. **Shared connection** uses one provider credential across the account
-and is the default for existing servers.
+In the New UI, open **Tools → Servers** and choose **Connect a server** or
+open a server and choose **More → Edit server**. In Classic, add an MCP
+server in **Tools** or open **Connection → Edit connection**.
+
+**Shared service connection** in New and **Shared connection** in Classic
+use one provider credential across the account. This is the default for
+existing servers.
 
 Choose **Each member signs in** for a server using provider OAuth, a bearer
 token, or an API key. The administrator's configured credential becomes the
-**Discovery connection**. It lists tools for the account. Members can connect
-immediately under **Tools → Your connections**. A member without a connection gets a sign-in
-link before rule evaluation.
+**Discovery connection**. It lists tools for the account. Saving that
+connection and completing a tool scan are separate steps. Check the last scan
+and any error on the server. An administrator with edit permission can
+reconnect discovery from the editor. Scanning also requires permission to
+manage servers. Disconnecting discovery leaves personal sign-ins separate.
+
+Members sign in under **Agents → Connections → My provider sign-ins** in New or **Tools →
+Your connections** in Classic. A member without a connection gets a
+[personal sign-in link](member-connections.md) before rule evaluation.
 
 Tool settings, tool sets, access rules and approvals still apply account-wide.
 The provider can deny operations for a particular member even when Preloop
@@ -17,7 +27,9 @@ Choose **Revoke** to remove a member's provider credential and assignments.
 
 ## Agents and API keys
 
-As an administrator, open **Agents → Credentials → Upstream connections** or
+An account administrator can review provider assignments for each server.
+In New, open **Agents → Connections** and expand the provider assignments
+for an eligible key. In Classic, open an agent’s **Credentials** tab or
 select a key under **Settings → API keys**. Each server lists the current
 choice, connection state and last use. **Tools → Connection** lists both
 members and machines for that server.
@@ -55,8 +67,13 @@ header** as their authentication method still use the raw key in
 
 Anyone who can run the caller can exercise the selected provider permissions.
 An unassigned agent or ordinary key cannot use its creator’s sign-in or the
-discovery credential. A bound agent uses the agent’s selection. Interactive
+discovery credential. A key bound to a managed agent uses the agent’s selection. Interactive
 client keys and personal OAuth clients use the signed-in member’s connection.
+
+An ordinary integration key without an interactive member binding needs an
+explicit assignment. A refused call can link directly to the assignment
+without exposing key activity or governance. A flow execution key also needs
+an assignment unless it has an authenticated managed-agent binding.
 
 Tool-call audit events show the upstream identity separately from the caller.
 Policy exports carry the mode and agent key header. Provider credentials and
@@ -88,6 +105,21 @@ Use the following operations under `/api/v1` from an interactive session.
 Keep the review fields from the same server and caller. A successful read or
 preview does not establish which server will handle the write.
 
+- **Connect a server** in the guided dialog with `create_mcp_servers`.
+  Preview the name, URL and optional tool prefix with `POST /mcp-servers/check`
+  without credentials. Send the reviewed settings to
+  `POST /mcp-servers/reviewed/create` with explicit `auth_type` and
+  `connection_mode`. Individual sign-in requires an account administrator.
+  The API checks the name and prefix before connection validation and again
+  under lock before saving. A conflict returns `409`. Choose a different name
+  or prefix and review again. Automatic discovery requires
+  `manage_mcp_servers` and waits for sign-in on OAuth servers.
+  A `201` response identifies the saved server. Check discovery separately
+  and retry a failed scan on that same server. If the receipt is missing or
+  does not match, refresh **Tools** or ask an account admin to check for
+  the server before creating another. On `404` or `405`, reopen the dialog
+  after updating the API. Older versions can ignore `?reviewed=true` on
+  the ordinary `POST /mcp-servers` used by Classic and API clients.
 - **Assign, replace or disconnect** with
   `PUT /upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed`.
   An account administrator supplies `expected_grant_revision` from the connection
@@ -113,8 +145,11 @@ preview does not establish which server will handle the write.
   apply. Individual connections require account administration. To switch
   modes or reset individual grants, include `expected_connection_review`
   from the `review` field of `GET /upstream-connections/{server_id}/mode-change`.
-  A header-only edit needs the revision alone. Success returns the updated
-  server with `200`.
+  Disabling a server with individual connections also requires this review.
+  A header-only edit needs the server revision alone. The guided editor also
+  sends the inventory preview's `revision` as the `impact_revision` query
+  parameter. If either review is stale, reopen the server and check the new
+  impact. Success returns the updated server with `200`.
 
 Missing required IDs or malformed fields return `422`. A stale expectation
 or missing review for a reset returns `409` before replacement. An unavailable

@@ -381,6 +381,7 @@ def _apply_attribution(
     for request in rows:
         user = users.get(_requester_id(request, agents, api_keys))
         request.requester_name = _user_display_name(user) if user is not None else None
+        request.requester_user_id = user.id if user is not None else None
         agent = agents.get(request.managed_agent_id)
         request.agent = (
             ApprovalAgentSummary(

@@ -9,7 +9,13 @@ import {
   readAttentionSummary,
 } from '../../utils/attention-summary';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './dashboard-control-plane-view';
 import { fleetHistoryHref } from '../../components/fleet-activity-card';
@@ -685,6 +691,8 @@ describe('DashboardView', () => {
           return json(toolsResponse);
         }
 
+        if (url === '/api/v1/runners') return json([]);
+
         if (url.startsWith('/api/v1/flows/executions')) {
           if (executionsGate) await executionsGate;
           return json(flowExecutionsResponse);
@@ -766,6 +774,7 @@ describe('DashboardView', () => {
     const url = new URL(window.location.href);
     url.searchParams.delete('onboard');
     history.replaceState(history.state, '', url);
+    setConsoleSession(null);
     fetchStub.restore();
     connectStub.restore();
     subscribeStub.restore();
@@ -1058,7 +1067,7 @@ describe('DashboardView', () => {
     expect(urls).to.include('/api/v1/flows/summary');
     // Raised from 10 in wave 6: the Inventory Flows tab counts runs and
     // failures per flow across the range, not the last five runs.
-    expect(urls).to.include('/api/v1/flows/executions?limit=100');
+    expect(urls).to.include('/api/v1/flows/executions?part=page&limit=100');
     expect(urls.some((url) => url.startsWith('/api/v1/approval-requests'))).to
       .be.true;
 
@@ -4524,6 +4533,95 @@ describe('DashboardView', () => {
       return element;
     }
 
+    function homeSession(permissions: string[]): ConsoleReadCache {
+      const cache = new ConsoleReadCache({
+        account: profileAccount,
+        person: 'overview-user',
+        effectivePerson: 'overview-user',
+        scope: 'home',
+        accessRevision: 'one',
+      });
+      setConsoleSession({ enabled: true, cache, permissions });
+      return cache;
+    }
+
+    async function mountHome(): Promise<DashboardView> {
+      const element = await fixture<DashboardView>(
+        html`<dashboard-view briefing steps-only></dashboard-view>`
+      );
+      await settleNextSteps(element);
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      return element;
+    }
+
+    it('keeps other Home steps when the budget list is forbidden', async () => {
+      mePermissions = ['manage_agents', 'manage_budgets'];
+      homeSession(mePermissions);
+      budgetPoliciesDenied = true;
+      const element = await mountHome();
+      expect(stepIdsOf(element)).to.include('grow-second-agent');
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+    });
+
+    it('drops a pinned Home budget step when management access ends', async () => {
+      budgetPoliciesResponse = [];
+      mePermissions = ['manage_agents', 'manage_budgets', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await mountHome();
+      expect(element['pinnedSteps'].has('setup-budget')).to.be.true;
+      element['permissions'] = ['manage_agents', 'view_cost'];
+      await element.updateComplete;
+      await nextStepsOf(element).updateComplete;
+      expect(stepIdsOf(element)).to.include('grow-second-agent');
+      expect(stepIdsOf(element)).not.to.include('setup-budget');
+      expect(element['pinnedSteps'].has('setup-budget')).to.be.false;
+    });
+
+    for (const change of ['refusal', 'scope', 'grant', 'profile', 'login']) {
+      it(`rejects stale Home budget actions after a ${change} change`, async () => {
+        mePermissions = ['view_agents', 'manage_budgets', 'view_cost'];
+        const cache = homeSession(mePermissions);
+        budgetPoliciesResponse.find(
+          (p) => p.subject_type === 'managed_agent'
+        ).current_spend_usd = 30;
+        guideResponse!.delivery_report_enabled = false;
+        const element = await mountHome();
+        const card = nextStepsOf(element);
+        card.expanded = true;
+        await card.updateComplete;
+        const pins = element['pinnedSteps'];
+        expect(pins.has('fix-budget')).to.be.true;
+        if (change === 'refusal') {
+          budgetPoliciesDenied = true;
+          await element['fetchBudgetSummary']();
+        } else if (change === 'login') {
+          localStorage.setItem('accessToken', 'other-inert');
+        } else if (change === 'profile') {
+          mePermissions = ['view_agents', 'view_cost'];
+          invalidateUserProfileCache();
+          await getUserProfile();
+        } else if (change === 'grant') {
+          setConsoleSession({
+            enabled: true,
+            cache,
+            permissions: ['view_agents', 'manage_budgets'],
+          });
+        } else {
+          homeSession(mePermissions);
+        }
+        element['openGuideTarget']({ action: 'open-budget-limits' });
+        expect(element['showBudgetDialog']).to.be.false;
+        element.requestUpdate();
+        await element.updateComplete;
+        await card.updateComplete;
+        expect(nextStepsOf(element) === card && card.expanded).to.be.true;
+        expect(pins.has('fix-budget')).to.be.false;
+        expect(stepIdsOf(element)).not.to.include('fix-budget');
+        expect(stepIdsOf(element)).to.include('grow-delivery-report');
+        expect(guidePatches).to.be.empty;
+      });
+    }
+
     /** An account with nothing yet, so the get-started takeover shows. */
     function emptyAccount(): void {
       agentsResponse = { ...agentsResponse, total: 0, items: [] };
@@ -5015,6 +5113,28 @@ describe('DashboardView', () => {
       } finally {
         await setViewport({ width: 800, height: 600 });
       }
+    });
+
+    it('keeps Next steps on the new Home only while no plan step shows', async () => {
+      budgetPoliciesResponse = [];
+      const element = await mountSettled();
+      expect(hasNextSteps(element)).to.be.true;
+      const headers: unknown[] = [];
+      element.addEventListener('briefing-header', (e) =>
+        headers.push((e as CustomEvent).detail)
+      );
+      element.briefing = true;
+      element.planShown = false;
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.true;
+      element.planShown = true;
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      element['lastUpdatedAt'] = '2026-01-01T00:00:00Z';
+      await element.updateComplete;
+      expect(headers.at(-1)).to.deep.include({
+        updatedAt: '2026-01-01T00:00:00Z',
+      });
     });
 
     it('puts Next steps first on a phone when it holds a fix step', async () => {

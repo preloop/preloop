@@ -40,6 +40,8 @@ CONFIG = {
 
 @pytest.fixture
 def storage():
+    from preloop.models import crud
+
     engine = create_engine(os.environ["DATABASE_URL"])
     factory = sessionmaker(engine)
     with factory() as db:
@@ -55,6 +57,18 @@ def storage():
         )
         db.add(user)
         db.flush()
+        edit = crud.crud_permission.get_by_name(db, name="edit_mcp_servers")
+        assert edit is not None and edit.is_active
+        crud.crud_role.create(
+            db,
+            obj_in={
+                "account_id": account.id,
+                "name": "MCP server editor",
+                "role_permissions": [models.RolePermission(permission_id=edit.id)],
+                "user_roles": [models.UserRole(user_id=user.id)],
+            },
+            commit=False,
+        )
         server = crud_mcp_server.create(
             db,
             obj_in=dict(
@@ -1026,8 +1040,10 @@ def test_service_authorization_and_abandoned_member_sign_in(storage: tuple) -> N
             connections.member_metadata(db, server, user_id)["sign_in_error"]
             == "expired"
         )
+        user = crud.crud_user.get(db, id=user_id)
+        assert user is not None
         assert (
-            connections.member_states(db, [server], user_id)[server.id].sign_in_error
+            connections.member_states(db, user, [server.id])[server.id].sign_in_error
             == "expired"
         )
         assigned = connections.assignments(db, server, api_key_id=key.id)[0]
@@ -1215,7 +1231,9 @@ def test_member_cannot_change_shared_transport(storage: tuple) -> None:
             )
 
 
-@pytest.mark.parametrize("change", ["assignment", "role", "visibility"])
+@pytest.mark.parametrize(
+    "change", ["assignment", "role", "visibility", "scope", "unbound"]
+)
 def test_dedicated_sign_in_rechecks_binding_after_exchange(
     storage: tuple, change: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1234,7 +1252,7 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
         crud_mcp_server.update(
             db, db_obj=server, obj_in={"connection_mode": "per_member"}
         )
-        key, _ = crud.crud_api_key.issue(
+        key = crud.crud_api_key.create(
             db,
             obj_in={
                 "name": "Example service",
@@ -1263,15 +1281,35 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
             db, server_id, account_id, user_id, service_id=row.id
         )
         assert snapshot.assignment_id
-        store.begin(
-            db,
-            snapshot,
-            user_id=user_id,
-            state="pending",
-            browser_nonce="browser",
-            verifier="verifier",
-            config=CONFIG,
-        )
+        with monkeypatch.context() as legacy:
+            if change == "unbound":
+                import json
+                from preloop.models.crud import upstream_mcp_oauth
+
+                encrypt = upstream_mcp_oauth.encrypt_value
+
+                def unbound(value: str) -> str:
+                    """Emulate an older dedicated start lacking assignment proof."""
+                    context = json.loads(value)
+                    context.pop("assignment_id", None)
+                    return encrypt(json.dumps(context))
+
+                legacy.setattr(upstream_mcp_oauth, "encrypt_value", unbound)
+            store.begin(
+                db,
+                snapshot,
+                user_id=user_id,
+                state="pending",
+                browser_nonce="browser",
+                verifier="verifier",
+                config=CONFIG,
+            )
+        if change == "unbound":
+            with pytest.raises(OAuthContextError, match="assignment missing"):
+                store.consume(
+                    db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
+                )
+            return
         callback = store.consume(
             db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
         )
@@ -1295,6 +1333,9 @@ def test_dedicated_sign_in_rechecks_binding_after_exchange(
                     service_id=row.id,
                     assignment_id=snapshot.assignment_id,
                 )
+        elif change == "scope":
+            crud.crud_api_key.update(db, db_obj=key, obj_in={"scopes": ["mcp:read"]})
+            assert connections.service_assignment_id(db, server, row) is None
         elif change == "visibility":
             monkeypatch.setattr(
                 "preloop.plugins.account_hooks.filter_viewable", lambda *_: []

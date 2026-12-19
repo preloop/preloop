@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import replace
 from datetime import datetime, time, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models.crud import (
+    crud_account,
     crud_ai_model,
     crud_api_usage,
     crud_budget_policy,
@@ -33,14 +35,14 @@ from preloop.models.crud import (
     crud_runtime_session_optimization_result,
     crud_tool_configuration,
 )
-from preloop.models.schemas.tool_configuration import (
-    ToolConfigurationCreate,
-    ToolConfigurationUpdate,
-)
 from preloop.models.models.account import Account
 from preloop.models.models.ai_model import AIModel
 from preloop.models.models.budget import BudgetPeriod
 from preloop.models.models.user import User
+from preloop.models.schemas.tool_configuration import (
+    ToolConfigurationCreate,
+    ToolConfigurationUpdate,
+)
 from preloop.schemas.gateway_usage import (
     GatewayTokenUsage,
     RuntimeSessionOptimizationActionListResponse,
@@ -52,11 +54,11 @@ from preloop.schemas.gateway_usage import (
     RuntimeSessionOptimizationSuggestion,
     RuntimeSessionSummary,
 )
-from preloop.services.analytics_history import history_cutoff, require_session_history
 from preloop.services.account_governance_cache import (
     invalidate_account_governance_cache,
 )
 from preloop.services.analytics_detail_policy import should_degrade_gateway_analytics
+from preloop.services.analytics_history import history_cutoff, require_session_history
 from preloop.services.builtin_tool_optimizer import (
     BUILTIN_USAGE_WINDOW_DAYS,
     UnusedBuiltinPartition,
@@ -74,21 +76,27 @@ from preloop.services.context_optimization import (
     CONTEXT_OPTIMIZATION_KEY,
     MIN_TOOL_RESULT_CAP,
 )
+from preloop.services.model_gateway_auth import (
+    NO_BEARER_TOKEN,
+    ModelGatewayAuthContext,
+)
+from preloop.services.model_pricing import estimate_ai_model_usage_cost
+from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
+from preloop.services.openai_gateway import OpenAIGatewayService
+from preloop.services.optimization_gating import authorize_analysis_model
+from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
+from preloop.services.session_optimization_scope import (
+    ScopedAnalysis,
+    selected_payload,
+    verification_target,
+    worker_rows,
+)
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPES,
     get_subject_governance,
     set_subject_governance,
 )
-from preloop.services.model_gateway_auth import (
-    NO_BEARER_TOKEN,
-    ModelGatewayAuthContext,
-)
-from preloop.services.optimization_gating import authorize_analysis_model
-from preloop.services.model_pricing import estimate_ai_model_usage_cost
-from preloop.services.model_runtime_resolver import resolve_ai_model_runtime
-from preloop.services.openai_gateway import OpenAIGatewayService
-from preloop.services.runtime_session_explorer import RuntimeSessionExplorerService
 from preloop.services.tool_schema_tokens import estimate_tool_schema_tokens
 from preloop.services.tool_usage_stats import ToolUsageStatsService
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
@@ -189,6 +197,13 @@ class SessionOptimizationService:
                 generated_at=datetime.now(timezone.utc),
                 suggestions=[],
             )
+        rows = None
+        if isinstance(request, ScopedAnalysis):
+            rows = worker_rows(
+                self.db, account, current_user, runtime_session_id, request
+            )
+            request.turns = {str(r.id): (str(r.turn_id), r.turn) for r in rows}
+            request.event_ids = list(request.turns)
         fast_model = self._resolve_optimization_model(
             account=account, model_id=request.model_id
         )
@@ -226,8 +241,38 @@ class SessionOptimizationService:
             runtime_session_id=runtime_session_id,
             event_ids=request.event_ids or None,
             limit=GATEWAY_EVENT_LOAD_LIMIT,
+            activity_rows=rows,
         )
+        if isinstance(request, ScopedAnalysis):
+            gateway_events = [
+                replace(
+                    event,
+                    payload=selected_payload(event.payload, request.selection.sources),
+                )
+                for event in gateway_events
+            ]
         profile = build_profile_from_events(runtime_session_id, gateway_events)
+        if isinstance(request, ScopedAnalysis):
+            if profile is None:
+                raise HTTPException(422, "No captured requests for these turns.")
+            costs = [e.payload.get("estimated_cost") for e in gateway_events]
+            request.metered = all(isinstance(cost, (int, float)) for cost in costs)
+            summary.estimated_cost = (
+                sum(float(cost or 0) for cost in costs) if request.metered else 0
+            )
+            summary.cost_is_known = request.metered
+            summary.summary = summary.session_reference = None
+            summary.total_requests = len(gateway_events)
+            summary.failed_requests = (
+                profile.retry_profile.failed_requests if profile.retry_profile else 0
+            )
+            summary.successful_requests = len(gateway_events) - summary.failed_requests
+            summary.token_usage = GatewayTokenUsage(
+                prompt_tokens=profile.total_prompt_tokens,
+                completion_tokens=profile.total_completion_tokens,
+                total_tokens=profile.total_prompt_tokens
+                + profile.total_completion_tokens,
+            )
         suggestions = self._local_optimization_suggestions(
             summary, profile, account=account
         )
@@ -268,6 +313,11 @@ class SessionOptimizationService:
                     self._finalize_response(
                         response, account=account, summary=summary, profile=profile
                     )
+                    if isinstance(request, ScopedAnalysis):
+                        # Scoped results live on the viewer-bound job. Never expose
+                        # them through the legacy account-wide latest-result read.
+                        self._bind_verification(request, response, rows or [])
+                        return response
                     self._store_cached_response(
                         account=account,
                         runtime_session_id=runtime_session_id,
@@ -299,6 +349,9 @@ class SessionOptimizationService:
         self._finalize_response(
             response, account=account, summary=summary, profile=profile
         )
+        if isinstance(request, ScopedAnalysis):
+            self._bind_verification(request, response, rows or [])
+            return response
         # Cache the deterministic fallback too. Without this, sessions whose
         # model pass is unavailable (capped, errored, or no default model) are
         # never persisted, so the panel finds no cached result and re-prompts to
@@ -311,6 +364,21 @@ class SessionOptimizationService:
             response=response,
         )
         return response
+
+    @staticmethod
+    def _bind_verification(
+        request: ScopedAnalysis,
+        response: RuntimeSessionOptimizationResponse,
+        rows: list[Any],
+    ) -> None:
+        """Advertise verification only for a real change to a captured call."""
+        for suggestion in response.suggestions:
+            match = verification_target(rows, suggestion.model_dump())
+            if match:
+                event_id = match[0].event_id
+                request.verifiable.add(suggestion.id)
+                if not suggestion.evidence_event_ids:
+                    suggestion.evidence_event_ids = [event_id]
 
     def _finalize_response(
         self,
@@ -1804,6 +1872,7 @@ class SessionOptimizationService:
         *,
         account: Account,
         runtime_session_id: str,
+        offset: int = 0,
     ) -> RuntimeSessionOptimizationActionListResponse:
         """Return applied actions for one session with measured outcomes.
 
@@ -1820,6 +1889,7 @@ class SessionOptimizationService:
             start_date=history_cutoff(self.db, account=account),
             account_id=account.id,
             runtime_session_id=runtime_session_id,
+            offset=offset,
         )
         return RuntimeSessionOptimizationActionListResponse(
             items=[self._applied_action_to_schema(row, account=account) for row in rows]
@@ -1870,14 +1940,13 @@ class SessionOptimizationService:
         for tool_name in tool_names:
             overrides[tool_name] = False
         config["tool_enabled_overrides"] = overrides
-        account.meta_data = set_subject_governance(
+        updated = set_subject_governance(
             account.meta_data or {},
             subject_type=subject_type,
             subject_id=subject_id,
             config=config,
         )
-        self.db.add(account)
-        self.db.commit()
+        crud_account.update(self.db, db_obj=account, obj_in={"meta_data": updated})
         invalidate_account_governance_cache(str(account.id))
         return {
             "subject_type": subject_type,
@@ -2034,14 +2103,13 @@ class SessionOptimizationService:
         settings_dict = dict(config.get(CONTEXT_OPTIMIZATION_KEY) or {})
         settings_dict.update(updates)
         config[CONTEXT_OPTIMIZATION_KEY] = settings_dict
-        account.meta_data = set_subject_governance(
+        updated = set_subject_governance(
             account.meta_data or {},
             subject_type=subject_type,
             subject_id=subject_id,
             config=config,
         )
-        self.db.add(account)
-        self.db.commit()
+        crud_account.update(self.db, db_obj=account, obj_in={"meta_data": updated})
         invalidate_account_governance_cache(str(account.id))
         return {
             "subject_type": subject_type,
@@ -2108,10 +2176,9 @@ class SessionOptimizationService:
         ]
         if existing:
             policy = existing[0]
-            policy.hard_limit_usd = hard_limit
-            self.db.add(policy)
-            self.db.commit()
-            self.db.refresh(policy)
+            crud_budget_policy.update(
+                self.db, db_obj=policy, obj_in={"hard_limit_usd": hard_limit}
+            )
         else:
             policy = crud_budget_policy.create(
                 self.db,

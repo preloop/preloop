@@ -22,17 +22,17 @@ from preloop.sync.services.event_bus import get_task_publisher
 from preloop.sync.services.realtime_publisher import PERSISTED_FLAG
 from preloop.models.db.session import get_db_session as get_db
 from preloop.services.execution_event_cost import (
-    EventAccess,
+    Delivery,
     ExecutionRecipient,
-    cost_event_scope,
-    without_execution_cost,
+    delivery_scope,
 )
-from preloop.services.realtime_visibility import can_share_event
 from preloop.services.account_realtime import (
     ACCOUNT_REALTIME_TOPICS,
     ACCOUNT_TOPIC_PRESENCE,
     PRESENCE_PERSON_SUBJECTS,
 )
+from preloop.services.execution_visibility import without_live_usage
+from preloop.services.realtime_visibility import matches_subject
 
 from preloop.sync.tasks import notify_admins
 
@@ -372,9 +372,9 @@ async def persist_execution_log(execution_id: str, log_data: dict) -> None:
     NATS runs each subscription's callbacks in its own worker. Waiting here
     pauses only the persister, not the client reader or realtime subscriptions.
     """
-    from preloop.services.execution_realtime import log_entry
+    from preloop.services.execution_realtime import persistence_entry
 
-    await get_log_queue().put(log_entry(execution_id, log_data))
+    await get_log_queue().put(persistence_entry(execution_id, log_data))
 
 
 @dataclass(frozen=True)
@@ -433,6 +433,7 @@ class WebSocketManager:
         self.active_connections: Dict[str, WebSocket] = {}
         self.connection_accounts: Dict[str, str] = {}  # connection_id -> account_id
         self.approval_visibility: Dict[str, bool] = {}
+        self.approval_recipients: Dict[str, str] = {}
         # connection_id -> may see other people's presence (view_users)
         self.presence_visibility: Dict[str, bool] = {}
         # connection_id -> authenticated user id, for the own-row exception
@@ -621,15 +622,14 @@ class WebSocketManager:
     @classmethod
     def resolve_topic(cls, data: dict) -> Optional[str]:
         """Resolve a routing topic from one outgoing message."""
+        message_type = data.get("type")
+        if isinstance(message_type, str) and message_type.startswith("approval_"):
+            return "approvals"
         explicit_topic = cls.normalize_topic(data.get("topic"))
         if explicit_topic:
             return explicit_topic
-
-        message_type = data.get("type")
         if not message_type:
             return None
-        if message_type.startswith("approval_"):
-            return "approvals"
         if message_type.startswith("runner_"):
             return "runners"
         if message_type == "activity_update":
@@ -689,6 +689,7 @@ class WebSocketManager:
         if connection_id in self.connection_accounts:
             del self.connection_accounts[connection_id]
         self.approval_visibility.pop(connection_id, None)
+        self.approval_recipients.pop(connection_id, None)
         self.presence_visibility.pop(connection_id, None)
         self.connection_users.pop(connection_id, None)
         self.execution_recipients.pop(connection_id, None)
@@ -705,16 +706,14 @@ class WebSocketManager:
             message: Message to broadcast
             account_id: If provided, only send to connections with matching account_id
         """
-        # Structured updates must pass through the same checks as the relay.
-        if message.lstrip().startswith("{"):
+        if message.lstrip().startswith(("{", "[")):
             try:
                 data = json.loads(message)
             except ValueError:
-                # A truncated frame may still contain private identifiers.
                 return
-            await self.broadcast_json(data, account_id=account_id)
+            if isinstance(data, dict):
+                await self.broadcast_json(data, account_id=account_id)
             return
-
         sent_count = 0
         for connection_id, connection in list(self.active_connections.items()):
             # If account_id is specified, only send to connections with matching account
@@ -759,7 +758,19 @@ class WebSocketManager:
         """
         # Skip logging for high-frequency message types when no one is listening
         # to avoid log spam that can crash the pod
+        if not self.active_connections:
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("No active realtime connections")
+            return
         msg_type = data.get("type", "unknown")
+        # Freeze the audience before routing can yield to another login.
+        connections = [
+            (key, socket, self.execution_recipients.get(key))
+            for key, socket in self.active_connections.items()
+        ]
+        scope = await delivery_scope(data, account_id)
+        if scope is None:
+            return
         high_freq_types = {
             "agent_log_line",
             "token_usage_update",
@@ -798,42 +809,33 @@ class WebSocketManager:
                         f"Broadcasting {msg_type} to account_id={account_id}, "
                         f"matching_connections=0"
                     )
-                    return
         else:
             logger.info(
                 f"Broadcasting {msg_type} to all {len(self.active_connections)} connections"
             )
 
-        if not self.active_connections:
-            return
-
         topic = self.resolve_topic(data)
-        encoded = json.dumps(data)
-        public = without_execution_cost(data)
-        scope = None
-        if public is data:
-            if not await can_share_event(data, account_id):
-                return
-            connections = list(self.active_connections.items())
-        else:
-            connections = list(self.active_connections.items())
-            scope = await cost_event_scope(data, account_id)
-            if scope is None:
-                return
-            masked = json.dumps(public)
-
         sent_count = 0
-        for connection_id, connection in connections:
+        encoded = json.dumps(data)
+        public = without_live_usage(data)
+        masked = None
+        for connection_id, connection, recipient in connections:
             if self.active_connections.get(connection_id) is not connection:
                 continue
             if account_id is not None:
                 conn_account = self.connection_accounts.get(connection_id)
                 if conn_account != account_id:
                     continue
-            if topic == "approvals" and not self.approval_visibility.get(
-                connection_id, False
-            ):
-                continue
+            if topic == "approvals":
+                if not self.approval_visibility.get(connection_id, False):
+                    continue
+                owner = data.get("consent_owner_id")
+                if owner is not None or data.get("tool_name") == "owner_consent":
+                    if (
+                        not owner
+                        or self.approval_recipients.get(connection_id) != owner
+                    ):
+                        continue
             if topic == ACCOUNT_TOPIC_PRESENCE and not self._accepts_presence(
                 connection_id, data
             ):
@@ -844,27 +846,28 @@ class WebSocketManager:
             if stream is not None and not stream.accepts(data, topic):
                 continue
             message = encoded
-            if scope is not None:
-                recipient = self.execution_recipients.get(connection_id)
+            if scope.execution_id or scope.account_notice or stream is not None:
                 if recipient is None or str(recipient.account_id) != account_id:
                     continue
-                access = await recipient.event_access(
-                    scope, stream.runtime_session_id if stream else None
+                decision = await recipient.delivery(
+                    scope,
+                    attached=stream.runtime_session_id if stream else None,
+                    metered=public is not data,
                 )
-                if access is EventAccess.MASKED:
-                    message = masked
-                elif access is not EventAccess.FULL:
-                    continue
-                # The connection may have closed or changed while waiting for
-                # an earlier recipient or for this recipient's authorization.
+                # Disconnect and reauthentication can race a slow lookup.
                 if (
-                    self.active_connections.get(connection_id) is not connection
+                    decision not in (Delivery.FULL, Delivery.PROJECT)
+                    or self.active_connections.get(connection_id) is not connection
                     or self.connection_accounts.get(connection_id) != account_id
                     or self.execution_recipients.get(connection_id) is not recipient
                     or self.session_streams.get(connection_id) is not stream
                     or not self._accepts_topic(connection_id, topic)
                 ):
                     continue
+                if decision is Delivery.PROJECT:
+                    if masked is None:
+                        masked = json.dumps(public)
+                    message = masked
             try:
                 await connection.send_text(message)
                 sent_count += 1
@@ -946,18 +949,8 @@ async def nats_consumer(manager: "WebSocketManager"):
         try:
             data = json.loads(msg.data.decode())
 
-            # Extract account_id for filtering
             account_id = data.get("account_id")
-
-            # Only unscoped activity has a legacy global audience. Reject
-            # inconsistent routing before considering the socket registry.
-            if msg.subject.startswith("flow-updates."):
-                run = data.get("execution_id")
-                if not run or msg.subject != f"flow-updates.{run}":
-                    return
-            if msg.subject.startswith("account-updates.") and (
-                msg.subject != f"account-updates.{account_id}"
-            ):
+            if not matches_subject(msg.subject, data):
                 return
             if account_id:
                 await manager.broadcast_json(data, account_id=str(account_id))
@@ -965,7 +958,7 @@ async def nats_consumer(manager: "WebSocketManager"):
                 await manager.broadcast_json(data)
 
         except json.JSONDecodeError:
-            error_msg = f"Received non-JSON message from NATS: {msg.data.decode()}"
+            error_msg = "Received a malformed realtime message."
             logger.warning("Received non-JSON NATS message: bytes=%s", len(msg.data))
             _spawn_admin_alert(
                 subject="[Preloop Alert] Malformed NATS Message Dropped",
@@ -975,7 +968,7 @@ async def nats_consumer(manager: "WebSocketManager"):
             logger.error(f"Error processing NATS message: {type(e).__name__}")
             _spawn_admin_alert(
                 subject="[Preloop Alert] NATS Message Processing Failed",
-                message=f"An exception occurred while processing a NATS message: {str(e)}",
+                message=f"Realtime message processing failed: {type(e).__name__}",
             )
 
     async def persistence_handler(msg: Msg):

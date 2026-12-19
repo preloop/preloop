@@ -45,21 +45,33 @@ flow from the preset) to use it.
 
 ## GitHub review triggers and progress
 
-With required review publication, Preloop manages review progress for the
-standard reviewer and saved copies that retain both stock reaction steps.
-You can add repository review criteria without losing this behavior.
-Preloop adds 👀 when it posts the pending status and removes the reaction it created
-when the run ends. Missing reaction permissions do not prevent review.
-The model starts by reading the PR. Its PR update tool accepts review fields
-and a changed description. A progress notice cannot satisfy the review gate.
+### Custom criteria and managed reactions
 
-After a successful run with a GitHub review receipt, editing only the title
-or description does not start another review of the same PR head and base
-branch on that flow. Select **Run again** if the new description changes
-what you want reviewed. New commits, base branch changes and ready-for-review
-events still follow the configured triggers. Custom prompts keep their
-existing trigger behavior. Editing the reaction steps themselves leaves
-the agent responsible for reactions.
+When the flow requires review publication and allows PR writes, Preloop
+manages progress for the standard reviewer. A saved copy marked as customized
+also qualifies if it still tracks its source preset and keeps the reviewer
+marker and both stock reaction steps. Use **Review instructions** to add
+criteria without changing the prompt template.
+
+Preloop tries to add 👀 after posting the pending status. When the run ends,
+it removes only the reaction it created. Missing reaction permissions do not
+prevent review. The model starts by reading the PR. Its PR update tool accepts
+review fields and a changed description. A progress notice cannot satisfy the
+review gate.
+
+### Title and description edits
+
+If you edit only the PR title or description, Preloop skips another review
+only when the saved prompt is **not marked as customized** and the same flow
+has a successful run with a GitHub review receipt for that PR, head commit
+and base branch.
+
+If the prompt is marked as customized, those edits follow the flow's
+configured triggers even when Preloop manages reactions. New commits, base
+branch changes and ready-for-review events also follow those triggers.
+
+To request another review after an edit, select **Run again** on the
+successful run. This reuses the original trigger and may post another review.
 
 ## Issue coverage
 

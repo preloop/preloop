@@ -17,7 +17,7 @@ from preloop.plugins.account_hooks import (
 from preloop.schemas.gateway_usage import ManagedAgentSummary
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.services.member_scope import own_work_user_id
-from preloop.utils.permissions import user_holds_permission
+from preloop.utils import permissions
 
 
 def agent_fact_allowed(db: Session, user: models.User, permission: str) -> bool:
@@ -25,7 +25,7 @@ def agent_fact_allowed(db: Session, user: models.User, permission: str) -> bool:
     context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
     return (
         user.is_active
-        and user_holds_permission(db, user, permission)
+        and permissions.user_holds_permission(db, user, permission)
         and authorize(context, permission).allowed
     )
 
@@ -37,7 +37,7 @@ def require_agent_reader(db: Session, user: models.User, account_id: UUID) -> No
         or user.account_id != account_id
         or not user.is_active
         or not crud.crud_managed_agent.active_reader(db, user=user)
-        or not user_holds_permission(db, user, "view_agents")
+        or not permissions.user_holds_permission(db, user, "view_agents")
     ):
         raise HTTPException(403, "Agent access unavailable")
 

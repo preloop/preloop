@@ -1,3 +1,9 @@
+import { pageTitle } from '../../utils/page-title';
+import { serverTranscriptionAllowed } from '../../utils/speech-capture';
+import { consoleSessionReady } from '../../console-session';
+import { replaceRoute } from '../../utils/runtime-session-route';
+import { talkAliasTarget } from '../../utils/session-window';
+import { sessionDocumentTitle } from '../../utils/session-title';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/session-resume-info';
 import {
@@ -64,6 +70,7 @@ import {
   unifiedWebSocketManager,
 } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
+import { currentConsoleSession } from '../../console-session';
 import type {
   AgentControlCommandResponse,
   FlowGatewayEvent,
@@ -218,7 +225,10 @@ export class AgentTalkView extends LitElement {
       );
   }
 
-  private sendConversationMessage = async (message: string): Promise<void> => {
+  private sendConversationMessage = async (
+    message: string,
+    source: 'typed' | 'voice' = 'typed'
+  ): Promise<void> => {
     if (
       message !== this.conversationRequestText ||
       !this.conversationRequestId
@@ -229,7 +239,11 @@ export class AgentTalkView extends LitElement {
     this.setConversation(
       await conversationRequest<FlowConversation>(
         `flow-conversations/${this.conversationId}/messages`,
-        { message, request_id: this.conversationRequestId }
+        {
+          message,
+          request_id: this.conversationRequestId,
+          input_source: source,
+        }
       )
     );
     this.conversationRequestId = null;
@@ -271,6 +285,39 @@ export class AgentTalkView extends LitElement {
       marker: null,
     };
   }
+
+  /**
+   * A Preloop agent thread in its session window: the same held cards and
+   * receipts as the panel, kept in step through the shared hints. Ordinary
+   * flow conversations use their own transcript without reading agent events.
+   */
+  private get agentActivity(): boolean {
+    return (
+      !!currentConsoleSession()?.enabled &&
+      this.conversation?.builtin_agent === true
+    );
+  }
+
+  private renderAgentActivity(thread: FlowConversation): unknown {
+    if (!this.agentActivity) return nothing;
+    void import('../../components/preloop-agent-panel');
+    return html`<preloop-agent-activity
+        conversation-id=${thread.id}
+        account=${currentConsoleSession()?.cache.scope.account ?? ''}
+        person=${currentConsoleSession()?.cache.scope.effectivePerson ?? ''}
+      ></preloop-agent-activity>
+      <agent-dictation
+        scope=${JSON.stringify([currentConsoleSession()?.cache.scope, thread.id])}
+        ?serverTranscription=${serverTranscriptionAllowed()}
+      ></agent-dictation>`;
+  }
+
+  private dictateConversation = async (): Promise<string | null> => {
+    await import('../../components/agent-dictation');
+    const dialog = this.renderRoot.querySelector('agent-dictation') as
+      (HTMLElement & { open(): Promise<string | null> }) | null;
+    return dialog ? dialog.open() : null;
+  };
 
   private renderConversation() {
     const thread = this.conversation;
@@ -344,8 +391,10 @@ export class AgentTalkView extends LitElement {
             </div>`
           : nothing
       }
+      ${this.renderAgentActivity(thread)}
       <talk-composer
         .sendMessage=${this.sendConversationMessage}
+        .dictate=${this.agentActivity ? this.dictateConversation : null}
         .transportDisabled=${!conversationCanSend(thread) || Boolean(this.error)}
         .transportPlaceholder=${conversationPlaceholder(thread)}
         .transportLabel=${thread.flow_name || 'the agent'}
@@ -670,6 +719,16 @@ export class AgentTalkView extends LitElement {
       void this.loadConversation();
       return;
     }
+    // A cold old Talk link that names a session: once the person's frame
+    // choice resolves to the new console, hand the entry to the case.
+    if (this.pinnedSessionId && this.closest('console-shell'))
+      void consoleSessionReady().then((session) => {
+        const target =
+          session?.enabled && this.isConnected
+            ? talkAliasTarget(location.pathname, location.search, location.hash)
+            : null;
+        if (target) void replaceRoute(target);
+      });
     void this.load();
     this.connectRealtime();
     if (this.windowMode) {
@@ -853,10 +912,21 @@ export class AgentTalkView extends LitElement {
    * them, so it names the agent and the session, not the product.
    */
   private syncDocumentTitle(): void {
-    document.title = talkWindowTitle(
-      this.agent?.display_name || 'Agent',
-      this.sessionSubject
-    );
+    // A pinned session gets the shared session title, with its herdr tab
+    // label and short id, so two windows of one agent read apart.
+    const agentName = this.agent?.display_name || 'Agent';
+    document.title = this.currentSession
+      ? pageTitle(
+          sessionDocumentTitle(
+            {
+              ...this.currentSession,
+              title: this.sessionSubject || null,
+            },
+            agentName,
+            ''
+          )
+        )
+      : talkWindowTitle(agentName, this.sessionSubject);
   }
 
   /**

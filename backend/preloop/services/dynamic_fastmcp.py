@@ -18,7 +18,7 @@ import logging
 import threading
 import uuid
 from contextvars import ContextVar
-from typing import Any, Callable, Dict, Iterable, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
 
 import httpx
 import httpx2
@@ -73,7 +73,11 @@ from preloop.services.mcp_tool_collisions import (
 )
 from preloop.models.db.session import get_db_session as get_db
 from preloop.api.endpoints.tools import BUILTIN_TOOLS, TOOL_NAME_ALIASES
-from preloop.tools.builtin_defs import BUILTIN_TOOL_ANNOTATIONS
+from preloop.tools.builtin_defs import (
+    BUILTIN_TOOL_ANNOTATIONS,
+    BRIDGE_SCHEMAS,
+    CODE_MODE,
+)
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.services import kill_switch as kill_switch_service
 from preloop.services.approval_intent import (
@@ -95,6 +99,9 @@ from preloop.services.sensitive_data.storage import (
     cached_config as apply_storage_redaction_config,
 )
 from preloop.utils.redaction import redact_dict
+
+if TYPE_CHECKING:
+    from preloop.services.management_tools import ManagementBridge
 
 logger = logging.getLogger(__name__)
 
@@ -1949,6 +1956,8 @@ class DynamicFastMCP(FastMCP):
         self._user_context_provider: Optional[Callable[[], Optional[UserContext]]] = (
             None
         )
+        # Only the application host can bind live per-person admission.
+        self.management_bridge: ManagementBridge | None = None
         # Track proxied tool -> server mapping for routing
         self._proxied_tool_servers: Dict[str, str] = {}
         self._proxied_tool_server_names: Dict[str, str] = {}
@@ -2118,6 +2127,16 @@ class DynamicFastMCP(FastMCP):
             f"Filtering tools for user {user_context.username}, has_tracker={user_context.has_tracker}"
         )
 
+        bridge_names: set[str] = set()
+        if self.management_bridge is not None:
+            admission = await self.management_bridge.admit(user_context)
+            if admission:
+                bridge_names = {
+                    name
+                    for name in BRIDGE_SCHEMAS
+                    if admission.enabled(user_context, name)
+                }
+
         # Start with empty list
         available_tools = []
 
@@ -2130,6 +2149,7 @@ class DynamicFastMCP(FastMCP):
             with_builtin_annotations(t)
             for t in default_tools
             if not t.name.startswith("account_")
+            and (t.name not in BRIDGE_SCHEMAS or t.name in bridge_names)
             and (not surface or surface.allows(None, t.name))
         ]
         if getattr(user_context, "github_reviewer", False) is True:
@@ -2184,7 +2204,11 @@ class DynamicFastMCP(FastMCP):
 
         if (
             surface is None
+            and self.management_bridge is None
             and user_context.mcp_tools_cache is not None
+            and not any(
+                tool.name in BRIDGE_SCHEMAS for tool in user_context.mcp_tools_cache
+            )
             and getattr(user_context, "credential_type", "legacy")
             != "restricted_runtime"
         ):
@@ -3183,7 +3207,14 @@ async def proxied_tool_wrapper({params_str}):
 
         # Check even on FastMCP re-entry and approval replay. Scope grants do
         # not replace the account, tool, runtime or policy checks below.
-        if not self._api_key_scope_allowed("mcp:write"):
+        # A bridge read needs only read authority. The broker additionally
+        # checks write authority for every operation with a mutating class.
+        bridge_read = (
+            name in BRIDGE_SCHEMAS
+            and self.management_bridge is not None
+            and self._api_key_scope_allowed("mcp:read")
+        )
+        if not bridge_read and not self._api_key_scope_allowed("mcp:write"):
             denial = "Access denied: API key requires mcp:write"
             self._record_attributed_refusal(name, arguments, denial)
             return _tool_error_result(denial)
@@ -3206,6 +3237,12 @@ async def proxied_tool_wrapper({params_str}):
         # and will record the outcome. Running this body again records a
         # second succeeded row for one client request (the timeline shows
         # every MCP call twice, ~10ms apart).
+        caller = self._get_current_user_context()
+        if (
+            getattr(caller, "builtin_agent", False) is True
+            and name not in BRIDGE_SCHEMAS
+        ):
+            return _tool_error_result("This tool is unavailable to the Preloop agent.")
         if not run_middleware:
             dispatch_arguments = (
                 self._remap_wrapper_arguments(name, arguments)
@@ -3410,6 +3447,8 @@ async def proxied_tool_wrapper({params_str}):
         is_proxied = listed and name in (
             proxy_names if proxy_names is not None else self._proxied_tool_servers
         )
+        if bridge_read and is_proxied and not self._api_key_scope_allowed("mcp:write"):
+            return await _refuse("Access denied: API key requires mcp:write")
         if proxy_names is None:
             proxy_names = self._proxied_tool_server_names
         scope_server_name = proxy_names.get(name) if is_proxied else BUILTIN_SERVER_NAME
@@ -3848,7 +3887,17 @@ async def proxied_tool_wrapper({params_str}):
                 args_outcome and args_outcome.action == "require_approval"
             ):
                 action = "require_approval"
-                approval_workflow_id = await run_db_off_loop(
+                pinned = (
+                    user_context.tool_surface.write_workflows.get(
+                        (
+                            uuid.UUID(snapshot.client_config["server_id"]),
+                            snapshot.upstream_name,
+                        )
+                    )
+                    if snapshot and user_context.tool_surface
+                    else None
+                )
+                approval_workflow_id = pinned or await run_db_off_loop(
                     lambda: _resolve_approval_workflow_id(user_context.account_id, None)
                 )
                 reason = f"{set_name} requires approval for {set_rule}"
@@ -3946,6 +3995,11 @@ async def proxied_tool_wrapper({params_str}):
                         "tool_set_caller": user_context.set_approval_caller(),
                     }
                 )
+
+            # Planning cannot file requests or notify a workflow. Never skip
+            # an outer approval rule to run the dry run.
+            if name == CODE_MODE and _rule_workflow_id_var.get(None):
+                return await _refuse("Dry run requires independent approval.")
 
             # Gate even builtins without their own wrapper (e.g. approval polling).
             # This runs before FastMCP opens the wrapper's progress context.
@@ -5855,6 +5909,19 @@ async def otlp_tool_session_id(user_context: Any) -> Optional[str]:
     return str(session_id) if session_id is not None else None
 
 
+def flow_tool_names(tools: Any) -> list[str]:
+    """Read both current and legacy names from an execution's tool list."""
+    names = []
+    for tool in tools:
+        if isinstance(tool, str):
+            names.append(tool)
+        elif isinstance(tool, dict):
+            name = tool.get("tool_name") or tool.get("name")
+            if name:
+                names.append(name)
+    return names
+
+
 def flow_allowed_tool_names(
     allowed_flow_tools: Any, context: UserContext | None = None
 ) -> set[str]:
@@ -5865,6 +5932,8 @@ def flow_allowed_tool_names(
     agree on ``search`` / ``search_issues``.
     """
     allowed = {str(name) for name in (allowed_flow_tools or [])}
+    if getattr(context, "builtin_agent", False) is True:
+        return allowed.intersection(BRIDGE_SCHEMAS)
     if (
         context
         and getattr(context, "runtime_principal_type", None) == "flow_execution"
@@ -5965,17 +6034,7 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             # Combine allowed_mcp_tools with tool names from allowed_mcp_servers
             allowed_mcp_tools = api_key.context_data.get("allowed_mcp_tools")
             if allowed_mcp_tools is not None:
-                # Extract tool names from the allowed_mcp_tools list
-                # This could be a list of strings or a list of dicts with "name" or "tool_name" key
-                allowed_flow_tools = []
-                for tool in allowed_mcp_tools:
-                    if isinstance(tool, str):
-                        allowed_flow_tools.append(tool)
-                    elif isinstance(tool, dict):
-                        # Support both "tool_name" (from DB schema) and "name" (legacy)
-                        tool_name = tool.get("tool_name") or tool.get("name")
-                        if tool_name:
-                            allowed_flow_tools.append(tool_name)
+                allowed_flow_tools = flow_tool_names(allowed_mcp_tools)
 
                 logger.info(
                     f"Flow execution context: execution_id={flow_execution_id}, "
@@ -6080,6 +6139,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             f"runtime_principal={runtime_principal_type}:{runtime_principal_id}"
         )
 
+        user_context.builtin_agent = bool(
+            api_key and (api_key.context_data or {}).get("builtin_agent") is True
+        )
         return user_context
     finally:
         db.close()

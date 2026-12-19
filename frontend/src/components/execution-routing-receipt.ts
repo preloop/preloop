@@ -1,6 +1,8 @@
+import { currentConsoleSession } from '../console-session';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { fetchWithAuth } from '../api';
+import { hasPermission } from '../permissions';
+import { fetchWithAuth, isTokenRefresh } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { formatLocalDateTime } from '../utils/date';
 
@@ -10,13 +12,16 @@ interface RequestRoute {
   model_alias: string | null;
   requested_model: string | null;
   model: string | null;
+  store?: boolean | null;
   provider: string | null;
   upstream_provider: string | null;
   upstream_request_id: string | null;
+  gateway_request_id?: string | null;
   status_code: number;
   is_retry: boolean | null;
   gateway_attempt: number | null;
   upstream_retries: number | null;
+  transport_attempts?: number | null;
   endpoint_host: string | null;
   managed: boolean | null;
   credential_reference: string | null;
@@ -38,6 +43,15 @@ interface Receipt {
 const pageSize = 20;
 const unknown = 'Not recorded';
 
+function recordedCount(value: unknown, minimum = 0): number | string {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= minimum &&
+    value < 1_000_000_000
+    ? value
+    : unknown;
+}
+
 /** Load historical routing facts on demand without requesting a transcript. */
 @customElement('execution-routing-receipt')
 export class ExecutionRoutingReceipt extends LitElement {
@@ -47,6 +61,7 @@ export class ExecutionRoutingReceipt extends LitElement {
   @state() private failed = false;
   private skip = 0;
   private generation = 0;
+  private request?: AbortController;
 
   static styles = css`
     :host {
@@ -87,6 +102,18 @@ export class ExecutionRoutingReceipt extends LitElement {
       gap: 0.5rem;
       margin: 0.5rem 0 0;
     }
+    .attempts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem 1rem;
+    }
+    .attempts div {
+      display: flex;
+      gap: 0.35rem;
+    }
+    .attempts dd {
+      font-weight: 600;
+    }
     dt,
     p {
       color: var(--sl-color-neutral-600);
@@ -111,28 +138,62 @@ export class ExecutionRoutingReceipt extends LitElement {
     }
   `;
 
-  protected willUpdate(changes: PropertyValues<this>) {
+  private unbindScope?: () => void;
+  @state() private expired = false;
+  private expire = (event?: Event): void => {
+    if (event && isTokenRefresh(event)) return;
+    this.expired = true;
+    this.reset();
+  };
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    const session = currentConsoleSession();
+    this.expired = !hasPermission(session?.permissions, 'view_flows');
+    this.unbindScope = session?.cache.onDispose(this.expire);
+    window.addEventListener('auth-change', this.expire);
+    if (this.hasUpdated && this.renderRoot.querySelector('details')?.open)
+      void this.load(0);
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener('auth-change', this.expire);
+    this.unbindScope?.();
+    this.reset();
+    super.disconnectedCallback();
+  }
+
+  private reset(): void {
+    this.generation++;
+    this.request?.abort();
+    this.receipt = undefined;
+    this.loading = this.failed = false;
+    this.skip = 0;
+  }
+
+  protected willUpdate(changes: PropertyValues<this>): void {
     if (changes.has('executionId')) {
-      this.generation++;
-      this.receipt = undefined;
-      this.loading = this.failed = false;
-      this.skip = 0;
+      this.reset();
       if (this.renderRoot.querySelector('details')?.open) void this.load(0);
     }
   }
 
   private async load(skip: number) {
-    if (!this.executionId) return;
+    const id = this.executionId;
+    if (!id || !this.isConnected || this.expired) return;
     const generation = ++this.generation;
+    this.request?.abort();
+    const request = (this.request = new AbortController());
     this.loading = true;
     this.failed = false;
     try {
       const result = await fetchWithAuth(
-        `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(this.executionId)}/routing-receipt?skip=${skip}&limit=${pageSize}`
+        `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(this.executionId)}/routing-receipt?skip=${skip}&limit=${pageSize}`,
+        { signal: request.signal }
       );
       if (!result.ok) throw new Error();
       const page: Receipt = await result.json();
-      if (generation !== this.generation) return;
+      if (generation !== this.generation || id !== this.executionId) return;
       if (
         page.execution_id !== this.executionId ||
         !Array.isArray(page.requests)
@@ -141,7 +202,7 @@ export class ExecutionRoutingReceipt extends LitElement {
       this.receipt = page;
       this.skip = skip;
     } catch {
-      if (generation === this.generation) {
+      if (generation === this.generation && id === this.executionId) {
         this.receipt = undefined;
         this.failed = true;
       }
@@ -159,7 +220,18 @@ export class ExecutionRoutingReceipt extends LitElement {
         : request.purpose.replace(/_/g, ' ');
     const toggle = (flag: unknown) =>
       flag === true ? 'On' : flag === false ? 'Off' : unknown;
-    const fields = [
+    const gatewayId = request.gateway_request_id;
+    const attempts: [string, number | string][] = [
+      ['Gateway attempt', recordedCount(request.gateway_attempt, 1)],
+      ['Upstream retries', recordedCount(request.upstream_retries)],
+    ];
+    if (request.strict === true) {
+      attempts.push([
+        'Transport attempts',
+        recordedCount(request.transport_attempts),
+      ]);
+    }
+    const fields: [string, unknown][] = [
       ['Requested model', request.requested_model],
       ['Model alias', request.model_alias],
       ['Model sent', request.model],
@@ -175,7 +247,14 @@ export class ExecutionRoutingReceipt extends LitElement {
       ],
       ['Credential reference', request.credential_reference],
       ['Reported provider', request.upstream_provider],
+      [
+        'Gateway request ID',
+        typeof gatewayId === 'string' && /^[0-9a-f]{32}$/.test(gatewayId)
+          ? gatewayId
+          : unknown,
+      ],
       ['Upstream request ID', request.upstream_request_id],
+      ['Response storage requested', toggle(request.store)],
       ['Strict review privacy', toggle(request.strict)],
       [
         'Fallback policy',
@@ -191,21 +270,17 @@ export class ExecutionRoutingReceipt extends LitElement {
     if (Array.isArray(policy?.only) && policy.only.length) {
       fields.push(['Allowed providers', policy.only.join(', ')]);
     }
+    const fact = ([name, value]: [string, unknown]) =>
+      html`<div>
+        <dt>${name}</dt>
+        <dd>${value ?? unknown}</dd>
+      </div>`;
     return html`<li>
       <strong>#${this.skip + index + 1} · ${label}</strong>
       · ${formatLocalDateTime(request.timestamp)} · HTTP ${request.status_code}
       ${request.is_retry ? ' · Client retry' : ''}
-      ${request.gateway_attempt ? ` · Attempt ${request.gateway_attempt}` : ''}
-      · Upstream retries ${request.upstream_retries ?? unknown}
-      <dl>
-        ${fields.map(
-          ([name, value]) =>
-            html`<div>
-              <dt>${name}</dt>
-              <dd>${value ?? unknown}</dd>
-            </div>`
-        )}
-      </dl>
+      <dl class="attempts">${attempts.map(fact)}</dl>
+      <dl>${fields.map(fact)}</dl>
       ${
         policy && Object.keys(policy).length
           ? html`<details>
@@ -218,6 +293,7 @@ export class ExecutionRoutingReceipt extends LitElement {
   }
 
   protected render() {
+    if (this.expired) return nothing;
     const page = this.receipt;
     return html`<details
       @toggle=${(event: Event) => {
@@ -247,7 +323,14 @@ export class ExecutionRoutingReceipt extends LitElement {
                 <p>
                   ${page.client_retries} client retries ·
                   ${page.upstream_retries} recorded upstream retries. Retries
-                  and provider changes alone cannot confirm a fallback.
+                  and provider changes alone cannot confirm a fallback. Response
+                  storage reflects the prepared request’s
+                  <code>store</code> flag.
+                  ${
+                    page.requests.some((request) => request.strict === true)
+                      ? 'Transport attempts count dispatches. A dispatch does not confirm provider receipt or retention.'
+                      : 'The flag does not confirm provider receipt or retention.'
+                  }
                 </p>
                 <ol>
                   ${page.requests.map((request, index) => this.row(request, index))}

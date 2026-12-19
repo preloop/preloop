@@ -179,6 +179,8 @@ def test_model_usage_projections(
     """Role and policy govern every spend field independently of model reads."""
     if access != "oss":
         monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    else:
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     user = test_user if access in {"owner", "veto"} else test_viewer_user
     if access in {"foreign", "local"}:
         _custom_grant(db_session, user, test_user if access == "foreign" else user)
@@ -213,6 +215,18 @@ def test_model_usage_projections(
         assert row["token_usage"]["total_tokens"] == 55
 
     denied = access in {"viewer", "veto", "foreign"}
+    directory = _read(client, "/directory")
+    assert directory["items"][0]["cost"] == summary["estimated_cost"]
+    for result in (
+        directory,
+        directory["items"][0],
+        page,
+        search,
+        _read(client, "/directory?count_only=true"),
+        _read(client, f"/{model.id}/interactions?limit=0"),
+        _read(client, f"/{model.id}/interactions?query=absent"),
+    ):
+        assert result["cost_withheld"] is denied
     rows = [
         overview["models"][0],
         usage["models"][0],
@@ -336,6 +350,9 @@ def test_model_interaction_excerpts(
     """Search and excerpt only permitted lines from an existing indexed reply."""
     if restricted:
         monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    else:
+        # The same viewer sees generated charges only under OSS membership.
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     model = _model(db_session, test_viewer_user)
     _receipt(db_session, test_viewer_user, model, 16.78)
     client = _reader(db_session, test_viewer_user)

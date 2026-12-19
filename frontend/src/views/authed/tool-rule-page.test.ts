@@ -1,6 +1,10 @@
 import { memberToken, renewMember } from '../../test-helpers/member-token';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  startTestSession,
+  endTestSession,
+} from '../../test-helpers/console-session';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -82,6 +86,7 @@ describe('Shared rule page', () => {
           'view_tools',
           'manage_policies',
           'view_policies',
+          'view_approvals',
         ],
       },
       features: { features: { policy_simulation: true } },
@@ -130,7 +135,7 @@ describe('Shared rule page', () => {
           overrides['auth/users/me'] = {
             id: 'viewer',
             account_id: 'account',
-            permissions: ['manage_tools', 'manage_policies'],
+            permissions: ['manage_tools', 'manage_policies', 'view_approvals'],
           };
         const page = await mount('from_approval=call&step=check');
         const root = page.shadowRoot!;
@@ -268,6 +273,7 @@ describe('Shared rule page', () => {
             'manage_tools',
             'view_tools',
             'manage_policies',
+            'view_approvals',
             ...(allowed ? ['manage_approval_workflows'] : []),
           ],
         };
@@ -311,11 +317,12 @@ describe('Shared rule page', () => {
       );
     return JSON.parse(request!.args[1].body);
   }
-  function reader(extra: string[] = []): void {
+  function reader(extra: string[] = [], person_id?: string): void {
     overrides.features = { features: { rbac: true } };
     overrides['auth/users/me'] = {
       id: 'reader',
       account_id: 'account',
+      person_id,
       permissions: [
         'view_tools',
         'view_policies',
@@ -352,6 +359,37 @@ describe('Shared rule page', () => {
       .getCalls()
       .find((call) => String(call.args[0]).endsWith('/policies/proposals'));
     return JSON.parse(post!.args[1].body);
+  }
+
+  for (const enabled of [false, true]) {
+    it(`keeps an advanced rule through a 401 profile renewal (new frame ${enabled})`, async () => {
+      localStorage.setItem('accessToken', memberToken(1, 'viewer'));
+      localStorage.setItem('refreshToken', 'initial');
+      const cache = startTestSession(enabled, 'viewer');
+      try {
+        const page = await mount(url + '&editor=advanced&step=check');
+        const me = fetch.withArgs('/api/v1/auth/users/me');
+        me.onCall(me.callCount).resolves(Response.json({}, { status: 401 }));
+        const renew = fetch
+          .withArgs('/api/v1/auth/refresh')
+          .callsFake(async () =>
+            Response.json({
+              access_token: memberToken(2, 'viewer'),
+              refresh_token: 'next',
+            })
+          );
+        click(page, 'Save rule');
+        await settled(page);
+        expect(renew.calledOnce).to.be.true;
+        expect(cache.disposed).to.be.false;
+        expect(writes()).to.deep.equal([
+          'auth/refresh',
+          'tool-configurations/configured/access-rules',
+        ]);
+      } finally {
+        endTestSession();
+      }
+    });
   }
 
   it('retains the focused rule draft across membership renewal', async () => {
@@ -800,6 +838,71 @@ describe('Shared rule page', () => {
       expect(go.called).to.be.false;
     });
   }
+  for (const enabled of [false, true]) {
+    it(`retires a proposal after scope disposal (new frame ${enabled})`, async () => {
+      const cache = startTestSession(enabled);
+      try {
+        reader(['view_approvals']);
+        const page = await mount(url + '&editor=advanced&step=check');
+        const submit =
+          page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+        expect(submit.textContent).to.contain('Propose change');
+        cache.dispose();
+        submit.click();
+        await settled(page);
+        expect(writes()).to.deep.equal([]);
+        expect(page.shadowRoot!.textContent).not.to.contain('proposal-one');
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('retires the advanced proposal when the same host opens the native editor', async () => {
+    startTestSession(true);
+    try {
+      reader(['view_approvals']);
+      const page = await mount(url + '&editor=advanced&step=check');
+      const submit =
+        page.shadowRoot!.querySelector<HTMLButtonElement>('footer .primary')!;
+      expect(submit.textContent).to.contain('Propose change');
+      enter(page, url);
+      submit.click();
+      await page.updateComplete;
+      expect(page.shadowRoot!.querySelector('write-rule')).to.exist;
+      expect(page['ready']).to.be.false;
+      expect(writes()).to.deep.equal([]);
+    } finally {
+      endTestSession();
+    }
+  });
+
+  for (const mismatch of ['account', 'person']) {
+    it(`keeps a different ${mismatch} out of a shared editor on first load`, async () => {
+      startTestSession(
+        true,
+        'reader',
+        mismatch === 'account' ? 'other' : 'account'
+      );
+      try {
+        reader(['view_approvals'], mismatch === 'person' ? 'other' : undefined);
+        const page = await fixture<ToolRulePage>(
+          html`<tool-rule-page></tool-rule-page>`
+        );
+        enter(page, url + '&editor=advanced&step=check');
+        await waitUntil(() =>
+          page.shadowRoot!.textContent!.includes('session changed')
+        );
+        expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
+        expect(
+          fetch.getCalls().some((c) => String(c.args[0]).endsWith('/tools'))
+        ).to.be.false;
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
   it('rejects a renewed write instead of replaying the old edit as another user', async () => {
     reader(['view_approvals']);
     const page = await mount(url + '&step=check');
@@ -888,6 +991,70 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal([]);
     expect(page.shadowRoot!.textContent).to.contain('workflow');
   });
+
+  for (const enabled of [false, true]) {
+    for (const change of ['login', 'scope', 'tool', 'unchanged']) {
+      it(`ties generated coverage to the embedded review (${change}, new frame: ${enabled})`, async () => {
+        const cache = startTestSession(enabled);
+        try {
+          const page = await fixture<ToolRulePage>(
+            html`<tool-rule-page></tool-rule-page>`
+          );
+          const target = {
+            ...tool,
+            source: 'mcp' as const,
+            description: '',
+            has_approval_condition: false,
+            access_rules: [],
+          };
+          page.openScoped(target, [], undefined, true);
+          await page.updateComplete;
+          input(page.shadowRoot!.querySelector('textarea')!, 'Block refunds');
+          let release!: (response: Response) => void;
+          fetch
+            .withArgs('/api/v1/policies/generate')
+            .returns(new Promise<Response>((resolve) => (release = resolve)));
+          const pending = page['propose']();
+          await waitUntil(() => writes().length === 1);
+          if (change === 'login')
+            localStorage.setItem('accessToken', 'other-session');
+          if (change === 'scope') cache.dispose();
+          if (change === 'tool')
+            page.openScoped({ ...target, name: 'other' }, [], undefined, true);
+          const match = {
+            server: tool.source_name,
+            tool: tool.name,
+            action: 'deny',
+          };
+          release(
+            Response.json({
+              yaml: 'tools: []',
+              warnings: [],
+              tool_matches: [match],
+              changes: [
+                {
+                  ...match,
+                  rules: [{ new: true, expression: 'true', action: 'deny' }],
+                },
+              ],
+            })
+          );
+          await pending;
+          await page.updateComplete;
+          expect(
+            !!page.shadowRoot!.querySelector('.tool-matches, details pre')
+          ).to.equal(change === 'unchanged');
+          expect(page['ready']).to.equal(
+            change === 'tool' || change === 'unchanged'
+          );
+          expect(writes()).to.eql(['policies/generate']);
+        } finally {
+          endTestSession();
+        }
+      });
+    }
+  }
+
   it('identifies a missing generated workflow and keeps the risk for a revised Allow', async () => {
     reader(['view_approvals']);
     const target = { tool: tool.name, server: tool.source_name };

@@ -1,7 +1,7 @@
 """Sequenced execution updates and bounded lifecycle-only projections."""
 
 import logging
-import uuid
+from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
@@ -12,9 +12,9 @@ from preloop.utils.execution_credentials import CredentialMasker
 logger = logging.getLogger(__name__)
 
 
-def log_entry(execution_id: str, log_data: dict) -> tuple[str, dict]:
-    """Use the same replay identity for local and relayed log storage."""
-    persistence_id = str(uuid.uuid4())
+def persistence_entry(execution_id: str, log_data: dict) -> tuple[str, dict]:
+    """Give local and relayed writes the same replay identity."""
+    persistence_id = str(uuid4())
     payload = log_data.get("payload") or {}
     container_id, ordinal = (
         payload.get("docker_container_id"),

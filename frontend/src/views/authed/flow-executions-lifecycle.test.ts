@@ -47,6 +47,12 @@ describe('execution request lifecycle', () => {
     });
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), window.location.origin);
+      if (url.pathname.endsWith('/auth/users/me'))
+        return Response.json({
+          id: 'member',
+          account_id: 'a',
+          permissions: null,
+        });
       if (url.pathname.endsWith('/flows/executions')) {
         // Ignore cancellation to exercise responses already buffered on abort.
         return new Promise<Response>((finish) =>

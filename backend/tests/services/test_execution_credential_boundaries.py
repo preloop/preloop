@@ -31,8 +31,10 @@ async def test_streamed_line_reuses_fresh_masking_snapshot_for_delivery() -> Non
     subject = FlowExecutionOrchestrator(
         db=db, flow_id=uuid4(), trigger_event_data={}, nats_client=nats
     )
-    subject.flow = SimpleNamespace(account_id=uuid4())
-    subject.execution_log = SimpleNamespace(id=uuid4())
+    subject.flow = SimpleNamespace(
+        account_id=uuid4(), id=subject.flow_id, builtin_agent=False
+    )
+    subject.execution_log = SimpleNamespace(id=uuid4(), flow_id=subject.flow_id)
     subject.execution_logger = MagicMock()
     later = "synthetic-later-credential-987654321"
 
@@ -47,9 +49,7 @@ async def test_streamed_line_reuses_fresh_masking_snapshot_for_delivery() -> Non
                 CredentialMasker.from_values([TOKEN, later]),
             ],
         ) as lookup,
-        patch(
-            "preloop.services.realtime_visibility.can_share_event", return_value=True
-        ),
+        patch("preloop.services.realtime_visibility.event_visible", return_value=True),
         patch("preloop.services.execution_realtime.run_db_async", side_effect=run_db),
         patch(
             "preloop.services.execution_realtime.crud_realtime.allocate_sequence",
@@ -460,8 +460,10 @@ async def test_large_live_event_truncates_normalized_payload() -> None:
     subject = FlowExecutionOrchestrator(
         db=db, flow_id=uuid4(), trigger_event_data={}, nats_client=nats
     )
-    subject.flow = SimpleNamespace(account_id=uuid4())
-    subject.execution_log = SimpleNamespace(id=uuid4())
+    subject.flow = SimpleNamespace(
+        account_id=uuid4(), id=subject.flow_id, builtin_agent=False
+    )
+    subject.execution_log = SimpleNamespace(id=uuid4(), flow_id=subject.flow_id)
     subject.NATS_MAX_PAYLOAD_BYTES = 4096
 
     async def run_db(operation: Callable[[Any], Any]) -> Any:
@@ -472,9 +474,7 @@ async def test_large_live_event_truncates_normalized_payload() -> None:
             "preloop.models.crud.execution_credentials.for_execution",
             return_value=CredentialMasker.from_values([TOKEN]),
         ),
-        patch(
-            "preloop.services.realtime_visibility.can_share_event", return_value=True
-        ),
+        patch("preloop.services.realtime_visibility.event_visible", return_value=True),
         patch("preloop.services.execution_realtime.run_db_async", side_effect=run_db),
         patch(
             "preloop.services.execution_realtime.crud_realtime.allocate_sequence",

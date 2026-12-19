@@ -135,6 +135,8 @@ def test_session_cost_visibility(
     user = test_viewer_user if access in {"viewer", "oss"} else test_user
     if access != "oss":
         monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    else:
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     assert has_permission(user, "view_runtime_sessions", db)
     assert has_permission(user, "view_cost", db) == (access != "viewer")
     allowed = access in {"owner", "oss"}
@@ -456,9 +458,17 @@ def test_model_session_list(
     path = f"/ai-models/{model.id}/runtime-sessions"
     assert _reader(db, test_user).get(path).status_code == 404
     client = _reader(db, user)
-    assert client.get(path).json()["items"][0]["estimated_cost"] == 12.34
+    # Compare OSS membership and the viewer role on the same model.
+    monkeypatch.setattr(permissions, "_plugin_require_permission", None)
+    listed = client.get(path).json()
+    assert listed["items"][0]["estimated_cost"] == 12.34
+    assert listed["items"][0]["cost_is_known"] and not listed["cost_withheld"]
+    count = client.get(path, params={"limit": 0}).json()
+    assert count["total"] == 1 and not count["items"] and not count["cost_withheld"]
     monkeypatch.setattr(permissions, "_plugin_require_permission", object())
     assert has_permission(user, "view_ai_models", db)
+    assert client.get(path, params={"limit": 0}).json()["cost_withheld"]
+    assert client.get(path, params={"sort": "-cost"}).status_code == 403
     reply = client.get(path)
     assert reply.status_code == 200
     (row,) = reply.json()["items"]

@@ -1,4 +1,3 @@
-import { html, type TemplateResult } from 'lit';
 import {
   currentUserProfile,
   getUserProfile,
@@ -13,7 +12,6 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import type { ManagedAgentSummary } from '../../types';
-import { formatUsd, formatUsdExact } from '../../utils/money';
 import {
   type ConsoleSnapshotScope,
   getConsoleSnapshotScope,
@@ -71,7 +69,8 @@ export async function readAgentAccess(): Promise<AgentAccess> {
 
 /** A permission revision can retire a mounted frame without a sign-out. */
 export function watchAgentAccess(
-  reset: (reason?: 'refresh' | 'cost') => void
+  reset: (reason?: 'refresh' | 'cost') => void,
+  retire?: () => void
 ): () => void {
   const stopAuth = onApiCachesInvalidated(reset);
   let stopped = false;
@@ -106,6 +105,9 @@ export function watchAgentAccess(
           frame.permissions.includes('view_cost');
       reset(costOnly ? 'cost' : undefined);
     });
+    // Cancel old reads immediately. Decide whether to retain the editor once
+    // the replacement frame has been published, before the next render.
+    retire?.();
   }
   function bindFrame(): void {
     const next = currentConsoleSession();
@@ -117,7 +119,7 @@ export function watchAgentAccess(
   }
   const stopPreferences = subscribeConsolePreferences((reason) => {
     bindFrame();
-    if (reason === 'revoked') reset();
+    if (reason === 'reset') reset();
   });
   return () => {
     stopped = true;
@@ -145,61 +147,6 @@ export function visibleAgent(
   };
 }
 
-interface SpendFigure {
-  amount: number | null;
-  complete: boolean;
-  text: string;
-  title: string;
-}
-
 export function agentUsageRead(agent: ManagedAgentSummary): boolean {
   return !agent.is_shared && agent.usage_computed !== false;
-}
-
-/** Keep the sort key and subscription arithmetic consistent with the figure. */
-export function spendFigure(
-  amount: number | null | undefined,
-  unpriced?: number | null
-): SpendFigure {
-  if (unpriced === null || (unpriced ?? 0) > 0) {
-    const title =
-      unpriced === null
-        ? 'Price coverage was not checked'
-        : 'Some requests have no price';
-    return typeof amount === 'number' && Number.isFinite(amount) && amount > 0
-      ? {
-          amount,
-          complete: false,
-          text: amount < 0.01 ? 'Partial' : `≥ ${formatUsd(amount)}`,
-          title: `${formatUsdExact(amount)} · ${title}`,
-        }
-      : unavailable(unpriced === null ? 'Unchecked' : 'Unpriced', title);
-  }
-  // Old responses omit the coverage field. A numeric zero is still a price.
-  if (typeof amount !== 'number' || !Number.isFinite(amount))
-    return unavailable('—', 'Spend unavailable');
-  return {
-    amount,
-    complete: true,
-    text: formatUsd(amount),
-    title: formatUsdExact(amount),
-  };
-}
-
-function unavailable(text: string, title: string): SpendFigure {
-  return { amount: null, complete: false, text, title };
-}
-
-export function agentSpend(agent: ManagedAgentSummary): SpendFigure {
-  if (agent.is_shared)
-    return unavailable('Shared', 'Shared agent without usage');
-  if (agent.cost_withheld)
-    return unavailable('Withheld', 'Spend is restricted');
-  if (!agentUsageRead(agent))
-    return unavailable('Not read', 'Usage was not read');
-  return spendFigure(agent.estimated_cost, agent.cost_unpriced_requests);
-}
-
-export function renderSpend(figure: SpendFigure): TemplateResult {
-  return html`<span title=${figure.title}>${figure.text}</span>`;
 }

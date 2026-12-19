@@ -1,3 +1,4 @@
+import { pinControl, readPinOptions } from './pin-view';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
@@ -665,6 +666,18 @@ export class ExtensionInventory extends LitElement {
   ];
 
   protected willUpdate(changes: PropertyValues): void {
+    if (
+      !this.hasUpdated &&
+      !this.fingerprint &&
+      !this.agentKind &&
+      !this.finding
+    ) {
+      const o = readPinOptions('extensions');
+      this.stateFilter =
+        o.state === 'waiting' ? 'needs_decision' : o.state || '';
+      this.sourceFilter = o.source_kind || '';
+      this.capabilityFilter = o.capability || '';
+    }
     if (changes.has('initialFilter') && this.initialFilter) {
       const value =
         this.initialFilter === 'not_allowed'
@@ -2196,6 +2209,7 @@ export class ExtensionInventory extends LitElement {
             }}
           />
         </label>
+        ${!this.fingerprint && !this.agentKind && !this.finding ? pinControl('extensions', { state: this.stateFilter === 'needs_decision' ? 'waiting' : this.stateFilter, source_kind: this.sourceFilter, capability: this.capabilityFilter }) : nothing}
         <sl-select
           size="small"
           label="Approval state"

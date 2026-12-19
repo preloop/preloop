@@ -8,11 +8,17 @@ import { sessionReporter } from './scripts/ci-browser-tests.mjs';
 import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
+import { createModuleRequestDiagnostics } from './scripts/module-request-diagnostics.mjs';
+import { MODULE_RELAY_ENV, relayOrigin, relayTestModules } from './scripts/module-relay.mjs';
 
 const headed = process.env.HEADED === 'true';
 const concurrency = testConcurrency();
 const retryTests = process.env.PRELOOP_CI_TEST_RETRY === '1';
-const reports = [];
+// Set by scripts/ci-browser-tests.mjs on its transport retry pass only (#3238).
+const relayModules = process.env[MODULE_RELAY_ENV] === '1';
+// Aggregate counts of failed test-server module requests (#3238).
+const moduleRequests = createModuleRequestDiagnostics();
+const reports = [moduleRequests.reporter()];
 if (process.env.PRELOOP_BROWSER_TIMINGS) {
   reports.push(timingReporter(process.env.PRELOOP_BROWSER_TIMINGS));
 }
@@ -63,6 +69,10 @@ const cssInlinePlugin = {
 const browser = playwrightLauncher({
   product: 'chromium',
   launchOptions: { headless: !headed },
+  createPage: async ({ config, context }) => {
+    const page = moduleRequests.observe(await context.newPage());
+    return relayModules ? relayTestModules(page, relayOrigin(config)) : page;
+  },
 });
 
 // The default port finder releases its probe socket before WTR listens.
@@ -86,7 +96,7 @@ const dynamicPortPlugin = {
 export default {
   ...(concurrency === undefined ? {} : { concurrency }),
   ...(dynamicPort ? { port: 0, testsStartTimeout: 60_000 } : {}),
-  ...(reports.length ? { reporters: [defaultReporter(), ...reports] } : {}),
+  reporters: [defaultReporter(), ...reports],
   plugins: [
     ...(dynamicPort ? [dynamicPortPlugin] : []),
     cssInlinePlugin,

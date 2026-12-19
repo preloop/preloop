@@ -4,7 +4,17 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Mapping,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 from sqlalchemy import (
     ColumnElement,
@@ -21,13 +31,15 @@ from sqlalchemy import (
     literal_column,
     or_,
     true,
+    tuple_,
     union,
 )
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Row
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 from sqlalchemy.orm import (
     Session,
+    Query,
     contains_eager,
     defer,
     joinedload,
@@ -302,6 +314,341 @@ def _parse_iso(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+#: Raw statuses per outcome bucket of the grouped runs view. Anything not
+#: listed (PENDING, QUEUED, INITIALIZING, the parked states...) is waiting.
+RUN_OUTCOME_STATUSES: Dict[str, Tuple[str, ...]] = {
+    "running": ("RUNNING", "STARTING", "RESUMING"),
+    "succeeded": ("SUCCEEDED", "COMPLETED"),
+    "failed": ("FAILED", "TIMEOUT", "TIMED_OUT", "ERROR", "ABORTED"),
+    "cancelled": ("STOPPED", "CANCELLED", "CANCELED"),
+    "skipped": ("SKIPPED",),
+}
+#: Fixed display order of outcome groups.
+RUN_OUTCOME_ORDER = (
+    "waiting",
+    "running",
+    "failed",
+    "cancelled",
+    "succeeded",
+    "skipped",
+)
+RUN_GROUP_DIMENSIONS = ("flow", "outcome", "cause")
+# The single-run command also accepts work awaiting dispatch.
+STOPPABLE_RUN_STATES = ("PENDING", "INITIALIZING", "STARTING", "RUNNING")
+RUN_FILTER_STATES = frozenset(
+    {
+        *STOPPABLE_RUN_STATES,
+        "WAITING_FOR_HUMAN",
+        "SUCCEEDED",
+        "FAILED",
+        "TIMEOUT",
+        "TIMED_OUT",
+        "STOPPED",
+        "CANCELLED",
+        "SKIPPED",
+    }
+)
+
+
+def run_outcome_expression() -> ColumnElement[str]:
+    """SQL outcome bucket of an execution's raw status."""
+    status = FlowExecution.status
+    return case(
+        *[
+            (status.in_(values), literal(key))
+            for key, values in RUN_OUTCOME_STATUSES.items()
+        ],
+        else_=literal("waiting"),
+    )
+
+
+def run_cause_expression() -> ColumnElement[str]:
+    """SQL cause key: the category of a failed run, ``unknown`` or ``none``."""
+    return case(
+        (
+            FlowExecution.status.in_(RUN_OUTCOME_STATUSES["failed"]),
+            func.coalesce(FlowExecution.failure_category, literal("unknown")),
+        ),
+        else_=literal("none"),
+    )
+
+
+@dataclass(frozen=True)
+class RunGroupFilter:
+    """The shared filter and snapshot of every grouped runs read.
+
+    Attributes:
+        account_id: Only runs of this account's own flows.
+        as_of: Snapshot upper bound on ``start_time`` (naive UTC).
+        owner_user_id: Member scope: only runs of flows this user created.
+        visible_flow_ids: Per-row authorizer result, when one is installed.
+        search: Flow name or subject text, case-insensitive.
+        flow_id: A linked flow, intersected with the visible scope.
+        runner_id: Only runs held or recorded on this runner.
+        tracker_id: Only runs of flows triggered by this tracker.
+        exact_status: Legacy status within an outcome bucket.
+        active_only: Limit a Stop preview to live attempts.
+        cause: Stored failure category, including unknown.
+        outcomes: Outcome buckets to keep; empty keeps all.
+        include_skipped: Keep pre-check skips.
+        started_after: Inclusive lower bound on ``start_time``.
+        started_before: Exclusive upper bound on ``start_time``.
+    """
+
+    account_id: Any
+    as_of: datetime
+    owner_user_id: Any = None
+    visible_flow_ids: Optional[Tuple[Any, ...]] = None
+    search: Optional[str] = None
+    flow_id: Optional[uuid.UUID] = None
+    runner_id: Any = None
+    tracker_id: Optional[str] = None
+    outcomes: Tuple[str, ...] = ()
+    exact_status: str | None = None
+    cause: str | None = None
+    active_only: bool = False
+    include_skipped: bool = True
+    started_after: Optional[datetime] = None
+    started_before: Optional[datetime] = None
+
+    def range_only(self) -> "RunGroupFilter":
+        """The same scope and time range without the other filters."""
+        return RunGroupFilter(
+            account_id=self.account_id,
+            as_of=self.as_of,
+            owner_user_id=self.owner_user_id,
+            visible_flow_ids=self.visible_flow_ids,
+            started_after=self.started_after,
+            started_before=self.started_before,
+        )
+
+
+def _run_group_key(by: str) -> ColumnElement[Any]:
+    """The SQL group key of one grouping dimension."""
+    if by == "flow":
+        return cast(FlowExecution.flow_id, String)
+    if by == "outcome":
+        return run_outcome_expression()
+    if by == "cause":
+        return run_cause_expression()
+    raise ValueError(f"Unknown run grouping {by!r}")
+
+
+def _run_filter_clauses(run_filter: RunGroupFilter) -> List[ColumnElement[bool]]:
+    """WHERE clauses for a grouped runs read; the caller joins ``Flow``."""
+    clauses: List[ColumnElement[bool]] = [
+        Flow.account_id == run_filter.account_id,
+        Flow.builtin_agent.is_(False),
+        FlowExecution.start_time <= run_filter.as_of,
+    ]
+    if run_filter.owner_user_id is not None:
+        clauses.append(Flow.created_by_user_id == run_filter.owner_user_id)
+    if run_filter.visible_flow_ids is not None:
+        clauses.append(FlowExecution.flow_id.in_(run_filter.visible_flow_ids))
+    if run_filter.started_after is not None:
+        clauses.append(FlowExecution.start_time >= run_filter.started_after)
+    if run_filter.started_before is not None:
+        clauses.append(FlowExecution.start_time < run_filter.started_before)
+    if run_filter.outcomes:
+        clauses.append(run_outcome_expression().in_(run_filter.outcomes))
+    if run_filter.active_only:
+        clauses.append(FlowExecution.status.in_(STOPPABLE_RUN_STATES))
+    if run_filter.cause:
+        clauses.append(run_cause_expression() == run_filter.cause)
+    if run_filter.exact_status:
+        states = (
+            ("TIMEOUT", "TIMED_OUT")
+            if run_filter.exact_status in ("TIMEOUT", "TIMED_OUT")
+            else (run_filter.exact_status,)
+        )
+        clauses.append(FlowExecution.status.in_(states))
+    if (
+        not run_filter.include_skipped
+        and run_filter.exact_status != "SKIPPED"
+        and run_filter.outcomes != ("skipped",)
+    ):
+        clauses.append(FlowExecution.status != "SKIPPED")
+    if run_filter.flow_id is not None:
+        clauses.append(FlowExecution.flow_id == run_filter.flow_id)
+    if run_filter.runner_id is not None:
+        clauses.append(FlowExecution.runner_id == run_filter.runner_id)
+    if run_filter.tracker_id:
+        clauses.append(Flow.trigger_event_source == str(run_filter.tracker_id))
+    if run_filter.search and run_filter.search.strip():
+        pattern = f"%{run_filter.search.strip()}%"
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        clauses.append(
+            or_(Flow.name.ilike(pattern), subject["text"].astext.ilike(pattern))
+        )
+    return clauses
+
+
+def _run_tool_count() -> Any:
+    """Match the parsed, streamed and activity totals used by the case."""
+    from preloop.services.execution_metrics import TOOL_CALL_LOG_TYPES
+
+    log = models.FlowExecutionLog
+    activity = models.RuntimeSessionActivity
+    parsed: ColumnElement[list[dict[str, Any]]] = FlowExecution.mcp_usage_logs
+    parsed_count = case(
+        (func.jsonb_typeof(parsed) == "array", func.jsonb_array_length(parsed)),
+        else_=0,
+    )
+    call_id: ColumnElement[str] = log.metadata_["call_id"].astext
+    duplicate: ColumnElement[bool] = parsed.contains(
+        func.jsonb_build_array(func.jsonb_build_object("call_id", call_id))
+    )
+    streamed = (
+        select(
+            func.count(func.distinct(func.coalesce(call_id, cast(log.id, String))))
+            - func.count(func.distinct(case((duplicate, call_id))))
+        )
+        .where(
+            log.execution_id == FlowExecution.id, log.log_type.in_(TOOL_CALL_LOG_TYPES)
+        )
+        .correlate(FlowExecution)
+        .scalar_subquery()
+    )
+    recorded = (
+        select(func.count(activity.id))
+        .where(
+            activity.flow_execution_id == FlowExecution.id,
+            activity.activity_type == "tool_call",
+        )
+        .correlate(FlowExecution)
+        .scalar_subquery()
+    )
+    return func.greatest(
+        FlowExecution.tool_calls_count, parsed_count + streamed, recorded
+    )
+
+
+def _run_model_alias(account_id: Any) -> Any:
+    """Pick the leading serving alias, including usage attributed via a session."""
+    from preloop.models.crud.api_usage import exclude_customer_overhead_condition
+
+    usage = models.ApiUsage
+    session = models.RuntimeSession
+    source = (
+        select(session.id)
+        .where(
+            session.account_id == account_id,
+            session.session_source_type == "flow_execution",
+            session.session_source_id == cast(FlowExecution.id, String),
+        )
+        .correlate(FlowExecution)
+    )
+    alias = (
+        select(usage.model_alias)
+        .where(
+            or_(
+                usage.flow_execution_id == FlowExecution.id,
+                and_(
+                    usage.flow_execution_id.is_(None),
+                    usage.runtime_session_id.in_(source),
+                ),
+            ),
+            usage.action_type == "model_gateway",
+            usage.model_alias.isnot(None),
+            exclude_customer_overhead_condition(),
+        )
+        .group_by(usage.model_alias)
+        .order_by(func.count().desc(), usage.model_alias)
+        .limit(1)
+        .correlate(FlowExecution)
+        .scalar_subquery()
+    )
+    return func.coalesce(alias, FlowExecution.recorded_model_identifier)
+
+
+def _run_member_order(sort: str, run_filter: RunGroupFilter, subject: Any) -> list[Any]:
+    """Resolve a bounded list of signed column ids to stable SQL ordering."""
+    from preloop.models.crud.api_usage import exclude_replay_usage_condition
+
+    usage = models.ApiUsage
+    fields: dict[str, Any] = {
+        "started": FlowExecution.start_time,
+        "flow": Flow.name,
+        "subject": subject,
+        "status": FlowExecution.status,
+        "duration": case(
+            (FlowExecution.status == "SKIPPED", None),
+            else_=func.coalesce(FlowExecution.end_time, run_filter.as_of)
+            - FlowExecution.start_time,
+        ),
+    }
+    aggregates = {
+        "tokens": func.coalesce(
+            func.nullif(func.sum(usage.total_tokens), 0),
+            func.sum(usage.prompt_tokens) + func.sum(usage.completion_tokens),
+        ),
+        "tokens-in": func.sum(usage.prompt_tokens),
+        "tokens-out": func.sum(usage.completion_tokens),
+        "tokens-cached": func.sum(usage.cache_read_tokens),
+        "cost": case(
+            (func.count(usage.id) > 0, func.sum(usage.estimated_cost)),
+            else_=func.nullif(FlowExecution.estimated_cost, 0),
+        ),
+    }
+    order = []
+    used: set[str] = set()
+    for part in sort.split(","):
+        column = part.removeprefix("-")
+        if column in used:
+            raise ValueError("Duplicate run sort")
+        used.add(column)
+        if column == "model":
+            field = _run_model_alias(run_filter.account_id)
+        elif column == "tools":
+            field = _run_tool_count()
+        elif column in aggregates:
+            field = (
+                select(aggregates[column])
+                .where(
+                    usage.flow_execution_id == FlowExecution.id,
+                    usage.action_type == "model_gateway",
+                    exclude_replay_usage_condition(),
+                )
+                .correlate(FlowExecution)
+                .scalar_subquery()
+            )
+        elif column in fields:
+            field = fields[column]
+        else:
+            raise ValueError("Invalid run sort")
+        order.append(
+            (field.desc() if part.startswith("-") else field.asc()).nullslast()
+        )
+    return [*order, FlowExecution.id.desc()]
+
+
+@dataclass(frozen=True)
+class RunGroupRow:
+    """One aggregated run group."""
+
+    key: str
+    runs: int
+    failed: int
+    affected_flows: int
+    estimated_cost: float
+    priced_runs: int
+    latest_id: uuid.UUID
+    latest_flow_id: uuid.UUID
+    latest_flow_name: Optional[str]
+    latest_subject: Optional[str]
+    latest_subject_url: Optional[str]
+    latest_start_time: datetime
+
+
+class ConversationRun(NamedTuple):
+    """The fields used to recover a conversation after a disconnect."""
+
+    flow_id: uuid.UUID
+    status: str
+    error_message: str | None
+    cli_session: dict[str, Any] | None
+
+
 class CRUDFlowExecution(CRUDBase[FlowExecution]):
     """CRUD operations for FlowExecution model."""
 
@@ -522,11 +869,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return (
             db.query(Flow)
             .join(FlowExecution, FlowExecution.flow_id == Flow.id)
-            .filter(
-                ordinary_flow(),
-                FlowExecution.id == execution_uuid,
-                Flow.id == flow_uuid,
-            )
+            .filter(FlowExecution.id == execution_uuid, Flow.id == flow_uuid)
             .first()
         )
 
@@ -547,26 +890,143 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         query = db.query(FlowExecution).filter(FlowExecution.id == id)
         if refresh:
             query = query.populate_existing()
-        query = query.join(Flow).filter(ordinary_flow())
         if account_id:
-            query = query.filter(Flow.account_id == account_id)
+            query = query.join(Flow).filter(Flow.account_id == account_id)
+            query = self._private_execution(db, query)
         return query.first()
 
+    def conversation_start_failed(
+        self, db: Session, thread: models.FlowConversation
+    ) -> bool:
+        """Check the authorized owner's current launch without loading run content.
+
+        Preparation already sets the attempt id and requests launch. The hosted
+        runtime records its launch name before start and its reference afterwards.
+        """
+        run, flow = models.FlowExecution, models.Flow
+        event = run.trigger_event_details
+        query = (
+            db.query(run)
+            .join(flow, flow.id == run.flow_id)
+            .filter(
+                flow.account_id == thread.account_id,
+                flow.builtin_agent.is_(True),
+                run.flow_id == thread.flow_id,
+                run.id == thread.execution_id,
+                event["_conversation_id"].astext == str(thread.id),
+                event["_conversation_owner_user_id"].astext
+                == str(thread.owner_user_id),
+                event["_session_thread_id"].astext == str(thread.id),
+                run.status == "FAILED",
+                run.end_time.is_not(None),
+                run.runtime_launch_name.is_(None),
+                run.agent_session_reference.is_(None),
+                run.stop_requested_at.is_(None),
+                run.park_request_id.is_(None),
+            )
+        )
+        return (
+            self._private_execution(db, query).with_entities(run.id).first() is not None
+        )
+
+    def conversation_page_executions(
+        self, db: Session, rows: list[models.FlowConversation]
+    ) -> dict[uuid.UUID, ConversationRun]:
+        """Fetch only lifecycle fields for the already authorized page."""
+        if not rows:
+            return {}
+        run = models.FlowExecution
+        query = (
+            db.query(run)
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .filter(
+                models.Flow.account_id == rows[0].account_id,
+                tuple_(run.flow_id, run.id).in_(
+                    [(row.flow_id, row.execution_id) for row in rows]
+                ),
+            )
+        )
+        projected = self._private_execution(db, query).with_entities(
+            run.id, run.flow_id, run.status, run.error_message, run.cli_session
+        )
+        return {key: ConversationRun(*fields) for key, *fields in projected}
+
     @staticmethod
-    def _repair_stop_projection() -> Any:
-        """Only controller repairs can supply a reason on lightweight rows."""
-        details = FlowExecution.trigger_event_details
-        return with_expression(
-            FlowExecution.repair_stop_reason,
-            case(
-                (
-                    and_(
-                        details["type"].astext == "implementation_feedback",
-                        details["_resume"]["thread_id"].astext != "",
-                    ),
-                    FlowExecution.result["continuation"]["stop_reason"].astext,
-                )
+    def _private_execution(
+        db: Session, query: Query[FlowExecution]
+    ) -> Query[FlowExecution]:
+        """Filter legacy execution reads using the authenticated subject only."""
+        from .agent_settings import history_owner
+
+        subject = db.info.get("artifact_reader")
+        if not isinstance(subject, dict):
+            return query
+        owner = history_owner(db, subject["account_id"])
+        if not owner:
+            return query.filter(Flow.builtin_agent.is_(False))
+        user_id, host = owner
+        thread = models.FlowConversation
+        message = models.FlowConversationMessage
+        owned = (
+            select(message.execution_id)
+            .join(thread, thread.id == message.conversation_id)
+            .where(
+                thread.account_id == subject["account_id"],
+                thread.owner_user_id == user_id,
+                thread.flow_id == host,
+                message.execution_id.is_not(None),
+            )
+        )
+        return query.filter(
+            or_(
+                Flow.builtin_agent.is_(False),
+                and_(Flow.id == host, FlowExecution.id.in_(owned)),
+            )
+        )
+
+    @staticmethod
+    def retry_projection() -> tuple[Any, ...]:
+        """Classify a snapshot without loading full trigger or result documents.
+
+        A publisher link alone also occurs on conversations. Only the feedback
+        controller can decide whether a stopped attempt is still current.
+        """
+        event = FlowExecution.trigger_event_details
+        resume = event["_resume"]
+        thread = resume["thread_id"].astext
+        continuation = FlowExecution.result["continuation"]
+        reason = continuation["stop_reason"].astext
+        feedback = event["type"].astext == "implementation_feedback"
+        parked = or_(
+            event["_answers"]["resumed_from_execution_id"].astext.is_not(None),
+            event["_children"]["resumed_from_execution_id"].astext.is_not(None),
+        )
+        controller = and_(feedback, thread != "")
+        manual = and_(
+            controller,
+            FlowExecution.status.in_(("FAILED", "TIMED_OUT")),
+            continuation["thread_id"].astext == thread,
+            continuation["state"].astext == "stopped",
+            reason.in_(("repair_runtime_failed", "turn_budget_exhausted")),
+        )
+        kind = case(
+            (parked, "blocked"),
+            (manual, "manual_repair"),
+            (
+                or_(
+                    feedback,
+                    thread.is_not(None),
+                    resume["resume_root"].astext.is_not(None),
+                ),
+                "blocked",
             ),
+            else_="ordinary",
+        )
+        return (
+            with_expression(
+                FlowExecution.repair_stop_reason, case((controller, reason))
+            ),
+            with_expression(FlowExecution.retry_kind, kind),
         )
 
     @staticmethod
@@ -595,14 +1055,13 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .options(defer(models.FlowExecution.workspace_snapshot, raiseload=True))
             .join(models.Flow)
             .filter(
-                ordinary_flow(),
                 models.FlowExecution.id == id,
                 models.Flow.account_id == account_id,
             )
         )
         if refresh:
             query = query.populate_existing()
-        return query.first()
+        return self._private_execution(db, query).first()
 
     def get_flow_id(self, db: Session, id: Any) -> Optional[uuid.UUID]:
         """Read the parent id for callers that authorize the flow separately."""
@@ -694,6 +1153,94 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .first()
         )
         return None if row is None else row[0]
+
+    def first_and_latest_attempts(
+        self, db: Session, *, flow_id: Any, account_id: Any
+    ) -> tuple[Optional[Any], Optional[Any]]:
+        """Return the first and the latest attempt of a flow that was not skipped.
+
+        Only the columns a setup receipt shows are loaded.
+
+        Args:
+            db: Database session.
+            flow_id: Flow id.
+            account_id: Account that must own the flow.
+
+        Returns:
+            ``(first, latest)`` rows with ``id``, ``status``, ``result`` and
+            ``start_time``; both None before the first attempt.
+        """
+        columns = (
+            FlowExecution.id,
+            FlowExecution.status,
+            FlowExecution.result,
+            FlowExecution.start_time,
+        )
+        base: Query[Any] = (
+            db.query(*columns)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                FlowExecution.flow_id == flow_id,
+                Flow.account_id == account_id,
+                FlowExecution.status != "SKIPPED",
+            )
+        )
+        first = base.order_by(
+            FlowExecution.start_time.asc(), FlowExecution.id.asc()
+        ).first()
+        latest = base.order_by(
+            FlowExecution.start_time.desc(), FlowExecution.id.desc()
+        ).first()
+        return first, latest
+
+    def first_run_id(self, db: Session, *, flow_id: uuid.UUID) -> str | None:
+        """Return the earliest non-skipped case for a visible flow."""
+        first = (
+            db.query(self.model.id)
+            .filter(
+                self.model.flow_id == flow_id, self.model.status != self.STATUS_SKIPPED
+            )
+            .order_by(self.model.start_time.asc(), self.model.id.asc())
+            .first()
+        )
+        return str(first[0]) if first else None
+
+    def recent_ids(
+        self,
+        db: Session,
+        *,
+        flow_id: Any,
+        account_id: Any,
+        since: datetime,
+        limit: int = 20,
+    ) -> List[str]:
+        """Return ids of a flow's runs started since ``since``, newest first.
+
+        A run's calls carry its execution id as their runtime principal, so
+        these ids find what the flow itself called recently.
+
+        Args:
+            db: Database session; read only.
+            flow_id: Flow id.
+            account_id: Account that must own the flow.
+            since: Oldest start time considered.
+            limit: Most ids returned.
+
+        Returns:
+            Execution ids as strings.
+        """
+        ids: Iterable[uuid.UUID] = db.scalars(
+            select(self.model.id)
+            .join(Flow, Flow.id == self.model.flow_id)
+            .where(
+                self.model.flow_id == flow_id,
+                Flow.account_id == account_id,
+                self.model.start_time >= literal(since),
+            )
+            .order_by(self.model.start_time.desc(), self.model.id.desc())
+            .limit(limit)
+        )
+        return [str(value) for value in ids]
 
     def purge_workspace_snapshots(self, db: Session, *, cutoff: Any) -> int:
         """Release terminal and orphaned snapshots; recent active runs retain state."""
@@ -1061,7 +1608,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .join(Flow, Flow.id == FlowExecution.flow_id)
             .filter(
                 FlowExecution.id == execution_id,
-                ordinary_flow(),
                 Flow.account_id == account_id,
             )
             .with_for_update(of=FlowExecution)
@@ -1145,7 +1691,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         execution = (
             db.query(FlowExecution)
-            .filter(ordinary_execution(), FlowExecution.id == execution_id)
+            .filter(FlowExecution.id == execution_id)
             .populate_existing()
             .with_for_update(key_share=True)
             .first()
@@ -1262,9 +1808,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             .options(defer(models.FlowExecution.workspace_snapshot, raiseload=True))
             .filter(models.FlowExecution.id == id)
         )
-        query = query.join(Flow).filter(ordinary_flow())
         if account_id:
-            query = query.filter(Flow.account_id == account_id)
+            query = query.join(models.Flow).filter(models.Flow.account_id == account_id)
         if refresh:
             query = query.populate_existing()
         return query.first()
@@ -1296,11 +1841,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 db.query(FlowExecution)
                 .options(defer(models.FlowExecution.workspace_snapshot, raiseload=True))
                 .join(Flow, Flow.id == FlowExecution.flow_id)
-                .filter(
-                    ordinary_flow(),
-                    FlowExecution.id == execution_id,
-                    Flow.account_id == account_id,
-                )
+                .filter(FlowExecution.id == execution_id, Flow.account_id == account_id)
                 .populate_existing()
                 .with_for_update(of=FlowExecution)
                 .one_or_none()
@@ -1407,7 +1948,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         execution = (
             db.query(models.FlowExecution)
-            .filter(ordinary_execution(), models.FlowExecution.id == execution_id)
+            .filter(models.FlowExecution.id == execution_id)
             .populate_existing()
             .with_for_update()
             .one_or_none()
@@ -1447,7 +1988,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         execution = (
             db.query(models.FlowExecution)
-            .filter(ordinary_execution(), models.FlowExecution.id == execution_id)
+            .filter(models.FlowExecution.id == execution_id)
             .populate_existing()
             .with_for_update()
             .one_or_none()
@@ -1480,7 +2021,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         execution = (
             db.query(models.FlowExecution)
-            .filter(ordinary_execution(), models.FlowExecution.id == execution_id)
+            .filter(models.FlowExecution.id == execution_id)
             .populate_existing()
             .with_for_update()
             .one_or_none()
@@ -1729,7 +2270,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         execution = (
             db.query(models.FlowExecution)
-            .filter(ordinary_execution(), models.FlowExecution.id == execution_id)
+            .filter(models.FlowExecution.id == execution_id)
             .populate_existing()
             .with_for_update()
             .one_or_none()
@@ -1776,6 +2317,62 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         }
         db.flush()
 
+    def current_completion_claim(
+        self,
+        db: Session,
+        *,
+        delivery_id: uuid.UUID,
+        endpoint_id: uuid.UUID,
+        claimed_at: datetime,
+        attempt: int,
+    ) -> tuple[models.WebhookDelivery, models.WebhookEndpoint] | None:
+        """Reauthorize the same pending claim after waiting for a send slot."""
+        from .ci_subscription import is_ci_endpoint
+
+        row, target = models.WebhookDelivery, models.WebhookEndpoint
+        current = db.execute(
+            select(row, target)
+            .join(target, target.id == row.endpoint_id)
+            .where(
+                row.id == delivery_id,
+                row.endpoint_id == endpoint_id,
+                row.status == "pending",
+                row.claimed_at == claimed_at,
+                row.attempt_count == attempt - 1,
+            )
+            .execution_options(populate_existing=True)
+            .with_for_update(of=row)
+        ).one_or_none()
+        if current is None:
+            return None
+        delivery, endpoint = current
+        if not self.check_claimed_completion(db, delivery=delivery, endpoint=endpoint):
+            return None
+        if not endpoint.active or is_ci_endpoint(endpoint):
+            return None
+        return delivery, endpoint
+
+    def check_claimed_completion(
+        self,
+        db: Session,
+        *,
+        delivery: models.WebhookDelivery,
+        endpoint: models.WebhookEndpoint,
+    ) -> bool:
+        """Record a denial before a claim can be parked or materialized."""
+        from preloop.services.event_webhooks.visibility import (
+            WITHHELD_REASON,
+            completion_allowed,
+        )
+
+        if completion_allowed(db, delivery, endpoint.account_id):
+            return True
+        # Keep history and deduplication intact. No receiver was contacted.
+        delivery.status = "dead"
+        delivery.claimed_at = None
+        delivery.last_error = WITHHELD_REASON
+        return False
+
     def prepare_completion_delivery(
         self,
         db: Session,
@@ -1783,7 +2380,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         delivery: models.WebhookDelivery,
         endpoint: models.WebhookEndpoint,
         now: datetime,
-        blocked: set[uuid.UUID] | None = None,
     ) -> bool:
         """Defer a durable finished event until capture has settled.
 
@@ -1796,27 +2392,19 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             delivery: Claimed delivery row.
             endpoint: Delivery's endpoint.
             now: Worker observation time.
-            blocked: Ineligible ids computed for this claim batch.
 
         Returns:
             Whether the refreshed envelope is ready for delivery.
         """
         from preloop.config import settings
         from preloop.models.crud.ci_subscription import is_ci_endpoint
-        from preloop.models.crud.completion_visibility import (
-            blocked_completions,
-            withhold_completion,
-        )
         from preloop.services.event_webhooks.emitters import (
             flow_execution_finished_data,
         )
         from preloop.services.event_webhooks.events import EVENT_FLOW_EXECUTION_FINISHED
         from preloop.services.review_completion_evidence import result_availability
 
-        if blocked is None:
-            blocked = blocked_completions(db, [delivery])
-        if delivery.id in blocked:
-            withhold_completion(delivery)
+        if not self.check_claimed_completion(db, delivery=delivery, endpoint=endpoint):
             return False
         if delivery.event_type != EVENT_FLOW_EXECUTION_FINISHED:
             return True
@@ -2973,7 +3561,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
-                self._repair_stop_projection(),
+                *self.retry_projection(),
                 self._park_resume_projection(),
                 *self._precheck_projection(),
                 joinedload(FlowExecution.flow).load_only(Flow.id, Flow.name),
@@ -3624,7 +4212,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                         "resume_root"
                     ].astext,
                 ),
-                self._repair_stop_projection(),
+                *self.retry_projection(),
                 self._park_resume_projection(),
                 *self._precheck_projection(),
             )
@@ -3742,10 +4330,14 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         filters: Optional[Dict[str, Any]] = None,
     ):
         """The list filters, shared by the page query and its count."""
-        # Counts, searches and pages must use the same parent scope.
-        query = query.join(Flow).filter(ordinary_flow())
+        # Filter by account_id through the Flow relationship. Search reads the
+        # flow name, so it needs the same join even without an account.
+        if account_id or search or owner_user_id:
+            query = query.join(Flow)
         if account_id:
-            query = query.filter(Flow.account_id == account_id)
+            query = query.filter(
+                Flow.account_id == account_id, Flow.builtin_agent.is_(False)
+            )
         if owner_user_id:
             # A run belongs to the member who created its flow.
             query = query.filter(Flow.created_by_user_id == owner_user_id)
@@ -3988,6 +4580,12 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         exec_stats = (
             db.query(
                 self.model.flow_id,
+                func.count(self.model.id)
+                .filter(self.model.status != self.STATUS_SKIPPED)
+                .label("lifetime_runs"),
+                func.count(self.model.id)
+                .filter(self.model.status.in_(FAILURE_STATUSES))
+                .label("lifetime_failed"),
                 func.count(self.model.id).label("total_execs"),
                 func.sum(
                     case(
@@ -4163,6 +4761,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         class FlowStatResponse:
             def __init__(self, row: Any) -> None:
                 self.flow_id = row.flow_id
+                self.lifetime_runs = row.lifetime_runs
+                self.lifetime_failed = row.lifetime_failed
                 self.total_execs = row.total_execs
                 self.running_execs = row.running_execs
                 self.last_seen_at = row.last_seen_at
@@ -4172,6 +4772,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 self.unpriced_requests = (
                     int(all_time.unpriced_requests) if all_time else None
                 )
+                self.has_priced_usage = self.estimated_cost is not None
+                self.lifetime_unpriced = self.unpriced_requests
                 self.since = start_date
                 window = window_map.get(key)
                 self.runs = window["runs"] if window else 0
@@ -4388,7 +4990,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 models.FlowExecution,
                 models.FlowExecution.flow_id == models.Flow.id,
             )
-            .filter(ordinary_flow(), models.FlowExecution.id == execution_id)
+            .filter(models.FlowExecution.id == execution_id)
             .scalar()
         )
         if account_id is None:
@@ -4435,7 +5037,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return (
             db.query(FlowExecution.id)
             .filter(
-                ordinary_execution(),
                 FlowExecution.id == execution_id,
                 FlowExecution.orchestrator_worker_id == worker_id,
             )
@@ -4451,7 +5052,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         count = (
             db.query(FlowExecution)
             .filter(
-                ordinary_execution(),
                 FlowExecution.id == execution_id,
                 FlowExecution.orchestrator_worker_id == worker_id,
                 FlowExecution.external_effect_claimed_at.is_(None),
@@ -4659,20 +5259,25 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         compute_seconds: int,
         kind: str = PARK_KIND_HUMAN,
         commit: bool = True,
-    ) -> None:
+    ) -> bool:
         """Record that the runtime is released and the run is genuinely parked.
 
         ``compute_seconds`` is the agent wall clock this park chain has spent
         so far. Time spent waiting (for a human, or for a child) is never
         added to it, which is what makes the flow's timeout budget pause
         while parked.
+
+        Returns:
+            True if this update matched exactly one execution and any requested
+            commit succeeded. With ``commit=False`` the caller owns the transaction.
         """
-        db.query(models.FlowExecution).filter(
+        query = db.query(models.FlowExecution).filter(
             models.FlowExecution.id == execution_id,
             models.FlowExecution.status.notin_(tuple(self.TERMINAL_EXECUTION_STATUSES)),
             models.FlowExecution.stop_requested_at.is_(None),
             models.FlowExecution.parked_at.is_(None),
-        ).update(
+        )
+        count = query.update(
             {
                 models.FlowExecution.status: self.parked_status_for_kind(kind),
                 models.FlowExecution.parked_at: datetime.now(timezone.utc),
@@ -4682,6 +5287,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         )
         if commit:
             db.commit()
+        return count == 1
 
     def claim_parked_for_resume(
         self, db: Session, *, execution_id: Any, approval_request_id: Any
@@ -4702,7 +5308,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         count = (
             db.query(models.FlowExecution)
             .filter(
-                ordinary_execution(),
                 models.FlowExecution.id == execution_id,
                 models.FlowExecution.status == self.WAITING_FOR_HUMAN_STATUS,
                 models.FlowExecution.park_request_id == approval_request_id,
@@ -4792,7 +5397,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         count = (
             db.query(models.FlowExecution)
             .filter(
-                ordinary_execution(),
                 models.FlowExecution.id == execution_id,
                 models.FlowExecution.status == self.WAITING_FOR_CHILDREN_STATUS,
                 models.FlowExecution.park_request_id == wait_id,
@@ -4845,7 +5449,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return (
             db.query(FlowExecution)
             .filter(
-                ordinary_execution(),
                 FlowExecution.status == self.WAITING_FOR_CHILDREN_STATUS,
                 FlowExecution.stop_requested_at.is_(None),
             )
@@ -5405,7 +6008,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return (
             db.query(FlowExecution)
             .filter(
-                ordinary_execution(),
                 FlowExecution.park_request_id == approval_request_id,
                 FlowExecution.status == self.WAITING_FOR_HUMAN_STATUS,
             )
@@ -5419,7 +6021,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         return (
             db.query(FlowExecution)
             .filter(
-                ordinary_execution(),
                 FlowExecution.status == self.WAITING_FOR_HUMAN_STATUS,
                 FlowExecution.park_expires_at.isnot(None),
                 FlowExecution.park_expires_at <= now,
@@ -5979,21 +6580,91 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         failed = set(row[3] or []) & ARTIFACT_TRANSFER_FAILURES
         return row[0], row[1], row[2], bool(failed)
 
+    def lock_runtime_source(
+        self,
+        db: Session,
+        *,
+        account_id: uuid.UUID | str,
+        flow_id: uuid.UUID | str,
+        execution_id: uuid.UUID,
+        runtime_session_id: uuid.UUID | None = None,
+        attempt_id: uuid.UUID | None = None,
+        builtin: bool | None = None,
+    ) -> bool:
+        """Keep the worker's stored binding stable through the current write.
+
+        A recovered monitor can maintain a run independently of reader access.
+        For a session credential, also match the session and launch attempt
+        after the worker's intervening commits.
+
+        Args:
+            db: Transaction that will write the session or credential.
+            account_id: Account expected to own the flow.
+            flow_id: Flow selected for launch or recovery.
+            execution_id: Run being maintained.
+            runtime_session_id: Canonical session for credential preparation.
+            attempt_id: Launch attempt when the credential is attempt-bound.
+            builtin: Expected flow marker for a session credential.
+
+        Returns:
+            Whether the matching rows are locked until the transaction ends.
+        """
+        query = (
+            select(FlowExecution.id)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(
+                FlowExecution.id == execution_id,
+                Flow.id == flow_id,
+                Flow.account_id == account_id,
+            )
+        )
+        if runtime_session_id is not None:
+            runtime = models.RuntimeSession
+            query = query.join(runtime, runtime.account_id == Flow.account_id).where(
+                runtime.id == runtime_session_id,
+                runtime.session_source_type == "flow_execution",
+                runtime.session_source_id == str(execution_id),
+                Flow.builtin_agent.is_(builtin),
+            )
+            if attempt_id is not None:
+                query = query.where(FlowExecution.runtime_attempt_id == attempt_id)
+        with db.no_autoflush:
+            return db.scalar(query.with_for_update(read=True)) is not None
+
     def record_runtime_attempt(
         self,
         db: Session,
         *,
+        account_id: uuid.UUID | str,
+        flow_id: uuid.UUID | str,
         execution_id: Any,
         attempt_id: uuid.UUID,
         launch_name: str | None = None,
     ) -> None:
-        """Persist the credential scope and runtime name before launch."""
-        db.query(FlowExecution).filter(FlowExecution.id == execution_id).update(
-            {
-                FlowExecution.runtime_attempt_id: attempt_id,
-                FlowExecution.runtime_launch_name: launch_name,
-            }
+        """Persist the credential scope and runtime name before launch.
+
+        Raises:
+            ValueError: The execution no longer matches the worker's flow and account.
+        """
+        parent = (
+            select(Flow.id)
+            .where(Flow.id == flow_id, Flow.account_id == account_id)
+            .with_for_update(read=True)
+            .scalar_subquery()
         )
+        count = (
+            db.query(FlowExecution)
+            .execution_options(autoflush=False)
+            .filter(FlowExecution.id == execution_id, FlowExecution.flow_id == parent)
+            .update(
+                {
+                    FlowExecution.runtime_attempt_id: attempt_id,
+                    FlowExecution.runtime_launch_name: launch_name,
+                }
+            )
+        )
+        if count != 1:
+            raise ValueError("Runtime source unavailable")
         db.commit()
 
     def claim_terminal_effects(self, db: Session, *, execution_id: Any) -> bool:
@@ -6092,7 +6763,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             db.query(FlowExecution)
             .filter(
                 FlowExecution.id == execution_id,
-                ordinary_execution(),
                 self._active_or_unconfirmed_stop(),
                 self._recovery_eligible(),
                 or_(
@@ -6264,7 +6934,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             db.query(FlowExecution)
             .options(joinedload(FlowExecution.flow))
             .filter(
-                ordinary_execution(),
                 self._active_or_unconfirmed_stop(),
                 self._recovery_eligible(),
                 or_(
@@ -6287,10 +6956,428 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
     ) -> List[FlowExecution]:
         """List executions currently claimed by ``worker_id``."""
         query = db.query(FlowExecution).filter(
-            ordinary_execution(), FlowExecution.orchestrator_worker_id == worker_id
+            FlowExecution.orchestrator_worker_id == worker_id
         )
         if active_only:
             query = query.filter(
                 FlowExecution.status.in_(self.ACTIVE_ORCHESTRATOR_STATUSES)
             )
         return query.order_by(FlowExecution.start_time.asc()).all()
+
+    #: Statuses of runs that wait for a runner and have not started yet.
+    WAITING_FOR_RUNNER_STATUSES = ("PENDING", "QUEUED", "INITIALIZING")
+
+    def count_waiting_by_flow(
+        self, db: Session, *, flow_ids: List[Any]
+    ) -> Dict[str, int]:
+        """Runs of these flows that have not started on a runner yet.
+
+        Args:
+            db: Database session.
+            flow_ids: Flows to count; an empty list reads nothing.
+
+        Returns:
+            Waiting run count by flow id (string), only for flows with some.
+        """
+        if not flow_ids:
+            return {}
+        rows: list[Row[Any, int]] = (
+            db.query(FlowExecution.flow_id, func.count(FlowExecution.id))
+            .filter(
+                FlowExecution.flow_id.in_(flow_ids),
+                FlowExecution.status.in_(self.WAITING_FOR_RUNNER_STATUSES),
+            )
+            .group_by(FlowExecution.flow_id)
+            .all()
+        )
+        return {str(flow_id): int(count) for flow_id, count in rows}
+
+    def run_groups(
+        self,
+        db: Session,
+        *,
+        run_filter: RunGroupFilter,
+        by: str,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> List[RunGroupRow]:
+        """One page of run groups, aggregated in SQL.
+
+        Counts, distinct flows, cost and the latest run of every group come
+        from one statement: a window picks each group's newest row and a
+        GROUP BY folds the rest, so no run is loaded into Python.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+            by: ``flow``, ``outcome`` or ``cause``.
+            offset: Groups to skip (the decoded cursor).
+            limit: Groups to return.
+
+        Returns:
+            The page of groups in the dimension's display order.
+        """
+        key = _run_group_key(by).label("key")
+        outcome = run_outcome_expression()
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        rank = (
+            func.row_number()
+            .over(
+                partition_by=_run_group_key(by),
+                order_by=(FlowExecution.start_time.desc(), FlowExecution.id.desc()),
+            )
+            .label("rank")
+        )
+        base = (
+            select(
+                key,
+                FlowExecution.id.label("id"),
+                FlowExecution.flow_id.label("flow_id"),
+                FlowExecution.start_time.label("start_time"),
+                FlowExecution.estimated_cost.label("cost"),
+                (outcome == literal("failed")).label("is_failed"),
+                Flow.name.label("flow_name"),
+                subject["text"].astext.label("subject"),
+                subject["url"].astext.label("subject_url"),
+                rank,
+            )
+            .select_from(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(*_run_filter_clauses(run_filter))
+            .cte("runs")
+        )
+        aggregate = (
+            select(
+                base.c.key,
+                func.count().label("runs"),
+                func.count().filter(base.c.is_failed).label("failed"),
+                func.count(func.distinct(base.c.flow_id)).label("affected_flows"),
+                func.coalesce(func.sum(base.c.cost), 0).label("cost"),
+                func.count().filter(base.c.cost > 0).label("priced_runs"),
+            )
+            .group_by(base.c.key)
+            .subquery("groups")
+        )
+        latest = select(base).where(base.c.rank == 1).subquery("latest")
+        statement = select(
+            aggregate,
+            latest.c.id,
+            latest.c.flow_id,
+            latest.c.flow_name,
+            latest.c.subject,
+            latest.c.subject_url,
+            latest.c.start_time,
+        ).join(latest, latest.c.key == aggregate.c.key)
+        if by == "outcome":
+            order = case(
+                *[
+                    (aggregate.c.key == value, index)
+                    for index, value in enumerate(RUN_OUTCOME_ORDER)
+                ],
+                else_=len(RUN_OUTCOME_ORDER),
+            )
+            statement = statement.order_by(order, aggregate.c.key)
+        elif by == "cause":
+            statement = statement.order_by(
+                aggregate.c.failed.desc(),
+                latest.c.start_time.desc(),
+                aggregate.c.key,
+            )
+        else:
+            statement = statement.order_by(latest.c.start_time.desc(), aggregate.c.key)
+        rows = db.execute(statement.offset(max(offset, 0)).limit(limit)).all()
+        return [
+            RunGroupRow(
+                key=str(row.key),
+                runs=int(row.runs),
+                failed=int(row.failed),
+                affected_flows=int(row.affected_flows),
+                estimated_cost=float(row.cost or 0),
+                priced_runs=int(row.priced_runs),
+                latest_id=row.id,
+                latest_flow_id=row.flow_id,
+                latest_flow_name=row.flow_name,
+                latest_subject=row.subject,
+                latest_subject_url=row.subject_url,
+                latest_start_time=row.start_time,
+            )
+            for row in rows
+        ]
+
+    def run_group_counts(
+        self, db: Session, *, run_filter: RunGroupFilter
+    ) -> Dict[str, int]:
+        """Matched runs and the number of groups per dimension, in one query.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+
+        Returns:
+            ``matched``, ``flow``, ``outcome`` and ``cause``.
+        """
+        row = db.execute(
+            select(
+                func.count().label("matched"),
+                func.count(func.distinct(FlowExecution.flow_id)).label("flow"),
+                func.count(func.distinct(run_outcome_expression())).label("outcome"),
+                func.count(func.distinct(run_cause_expression())).label("cause"),
+            )
+            .select_from(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .where(*_run_filter_clauses(run_filter))
+        ).one()
+        return {
+            "matched": int(row.matched),
+            "flow": int(row.flow),
+            "outcome": int(row.outcome),
+            "cause": int(row.cause),
+        }
+
+    def _group_member_query(
+        self, db: Session, *, run_filter: RunGroupFilter, by: str, key: str
+    ) -> Any:
+        """Runs of one group under the shared filter, joined to their flow."""
+        return (
+            db.query(FlowExecution)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(*_run_filter_clauses(run_filter))
+            .filter(_run_group_key(by) == key)
+        )
+
+    def run_group_members(
+        self,
+        db: Session,
+        *,
+        run_filter: RunGroupFilter,
+        by: str,
+        key: str,
+        after: Optional[Tuple[datetime, uuid.UUID]] = None,
+        limit: int = 50,
+        sort: str = "-started",
+        offset: int = 0,
+    ) -> List[FlowExecution]:
+        """One page of a group's runs. Default to the newest-first keyset.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+            by: Grouping dimension.
+            key: Group key.
+            after: ``(start_time, id)`` of the last row of the previous page.
+            limit: Rows to return.
+            sort: Optional signed member column.
+            offset: Position in an explicitly sorted group.
+
+        Returns:
+            Executions with ``trigger_subject``/``trigger_subject_url``
+            projected and the flow name loaded.
+        """
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        query = self._group_member_query(
+            db, run_filter=run_filter, by=by, key=key
+        ).options(
+            load_only(
+                *(
+                    getattr(FlowExecution, name)
+                    for name in (
+                        "id",
+                        "flow_id",
+                        "status",
+                        "failure_category",
+                        "start_time",
+                        "end_time",
+                        "estimated_cost",
+                        "runner_id",
+                        "agent_session_reference",
+                        "ai_model_id",
+                        "agent_type",
+                        "recorded_model_identifier",
+                        "tool_calls_count",
+                        "total_tokens",
+                        "queued_reason",
+                        "routing_reason",
+                        "parked_at",
+                        "park_expires_at",
+                        "error_message",
+                    )
+                )
+            ),
+            contains_eager(FlowExecution.flow).load_only(
+                *(
+                    getattr(Flow, name)
+                    for name in (
+                        "id",
+                        "name",
+                        "account_id",
+                        "retired_at",
+                        "is_enabled",
+                        "publication_mode",
+                    )
+                )
+            ),
+            with_expression(FlowExecution.trigger_subject, subject["text"].astext),
+            with_expression(FlowExecution.trigger_subject_url, subject["url"].astext),
+            with_expression(FlowExecution.trigger_subject_ci, subject["ci"].astext),
+            with_expression(
+                FlowExecution.trigger_subject_ci_url, subject["ci_url"].astext
+            ),
+            with_expression(
+                FlowExecution.resume_of,
+                FlowExecution.trigger_event_details["_resume"]["resume_root"].astext,
+            ),
+            *self.retry_projection(),
+            self._park_resume_projection(),
+            *self._precheck_projection(),
+        )
+        if sort == "-started":
+            if after is not None:
+                from sqlalchemy import tuple_
+
+                query = query.filter(
+                    tuple_(FlowExecution.start_time, FlowExecution.id)
+                    < tuple_(literal(after[0]), literal(after[1]))
+                )
+            return list(
+                query.order_by(
+                    FlowExecution.start_time.desc(), FlowExecution.id.desc()
+                ).limit(limit)
+            )
+        order = _run_member_order(sort, run_filter, subject["text"].astext)
+        return list(query.order_by(*order).offset(offset).limit(limit))
+
+    def count_run_group_members(
+        self, db: Session, *, run_filter: RunGroupFilter, by: str, key: str
+    ) -> int:
+        """How many runs one group holds under the shared filter."""
+        return int(
+            self._group_member_query(db, run_filter=run_filter, by=by, key=key)
+            .with_entities(func.count(FlowExecution.id))
+            .scalar()
+            or 0
+        )
+
+    def run_group_member_ids(
+        self,
+        db: Session,
+        *,
+        run_filter: RunGroupFilter,
+        by: Optional[str],
+        key: Optional[str],
+        limit: int,
+    ) -> List[uuid.UUID]:
+        """Ids of every run a scoped selection names, newest first, capped.
+
+        Args:
+            db: Database session.
+            run_filter: Scope, snapshot and filters.
+            by: Grouping dimension, or None for the whole filter.
+            key: Group key, or None for the whole filter.
+            limit: Most ids to return.
+
+        Returns:
+            Run ids.
+        """
+        query = (
+            db.query(FlowExecution.id)
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(*_run_filter_clauses(run_filter))
+        )
+        if by is not None and key is not None:
+            query = query.filter(_run_group_key(by) == key)
+        rows = (
+            query.order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
+            .limit(limit)
+            .all()
+        )
+        return [row[0] for row in rows]
+
+    def selection_targets(
+        self, db: Session, *, account_id: Any, ids: List[Any], owner_user_id: Any
+    ) -> List[Any]:
+        """Runs among ``ids`` that the caller may see, with their flow name.
+
+        Args:
+            db: Database session.
+            account_id: Caller's account; runs of other accounts are dropped.
+            ids: Requested run ids.
+            owner_user_id: Member scope, or None.
+
+        Returns:
+            Rows of ``(id, status, flow_id, flow_name, subject)``.
+        """
+        if not ids:
+            return []
+        subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
+        query = (
+            db.query(
+                FlowExecution.id,
+                FlowExecution.status,
+                FlowExecution.flow_id,
+                Flow.name,
+                subject["text"].astext,
+            )
+            .join(Flow, Flow.id == FlowExecution.flow_id)
+            .filter(
+                Flow.account_id == account_id,
+                Flow.builtin_agent.is_(False),
+                FlowExecution.id.in_(ids),
+            )
+        )
+        if owner_user_id is not None:
+            query = query.filter(Flow.created_by_user_id == owner_user_id)
+        return list(query.all())
+
+    def flow_run_summary(
+        self, db: Session, *, flow_ids: List[Any], since: datetime | None = None
+    ) -> Dict[str, Dict[str, Any]]:
+        """Total runs and the newest run of each flow, in one statement.
+
+        Args:
+            db: Database session.
+            flow_ids: Flows to summarise.
+            since: Count non-skipped runs in this window. Keep the latest run overall.
+
+        Returns:
+            ``{flow_id: {"total_runs", "id", "status", "start_time"}}``;
+            flows that never ran are absent.
+        """
+        if not flow_ids:
+            return {}
+        count = (
+            func.count().filter(
+                FlowExecution.start_time >= since, FlowExecution.status != "SKIPPED"
+            )
+            if since is not None
+            else func.count()
+        )
+        ranked = (
+            select(
+                FlowExecution.flow_id,
+                FlowExecution.id,
+                FlowExecution.status,
+                FlowExecution.start_time,
+                count.over(partition_by=FlowExecution.flow_id).label("total"),
+                func.row_number()
+                .over(
+                    partition_by=FlowExecution.flow_id,
+                    order_by=(
+                        FlowExecution.start_time.desc(),
+                        FlowExecution.id.desc(),
+                    ),
+                )
+                .label("rank"),
+            )
+            .where(FlowExecution.flow_id.in_(flow_ids))
+            .subquery()
+        )
+        rows = db.execute(select(ranked).where(ranked.c.rank == 1)).all()
+        return {
+            str(row.flow_id): {
+                "total_runs": int(row.total),
+                "id": row.id,
+                "status": row.status,
+                "start_time": row.start_time,
+            }
+            for row in rows
+        }

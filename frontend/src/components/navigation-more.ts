@@ -2,21 +2,23 @@ import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
-import { Router, router } from '../router';
+import { Router, warmDestination } from '../router';
 import { revealEntry, setShowEverything } from '../utils/console-preferences';
-import { purposes, type Revealable, type Sidebar } from './navigation-growth';
+import type { Revealable, Sidebar } from './navigation-growth';
 
-/** Warm only the permitted route's module. Never run its navigation action. */
-export function warmDestination(href: string): void {
-  // Match with the query too: a route may pick its page by search params.
-  const url = new URL(href, window.location.origin);
-  const routes = router.match(url.pathname, url.search)?.chain;
-  const page = routes?.[routes.length - 1];
-  if (!page?.load || page.component === 'not-found-view') return;
-  void page.load().catch(() => {
-    // The foreground navigation owns the error surface and retry.
-  });
-}
+const purposes: Record<Revealable, string> = {
+  agents: 'Whatever acts through Preloop, with its connections and extensions.',
+  people: 'Members, teams, roles and what each may reach.',
+  devices: 'Machines that run agents, and which are covered.',
+  tools: 'MCP servers, tool sets and native tools.',
+  models: 'Models and providers agents may call.',
+  rules: 'What is allowed, held for approval or denied, and who is asked.',
+  flows: 'Agents that run on an event, with their trackers and runners.',
+  runs: 'Every flow run, grouped by flow, outcome or cause.',
+  sessions: 'Every agent session, live and past.',
+  spend: 'What it cost, budgets and gateway traffic.',
+  reports: 'Delivery, weekly review and compliance.',
+};
 
 /** Dormant places share the sidebar's order. Opening one is not a pin. */
 @customElement('navigation-more')

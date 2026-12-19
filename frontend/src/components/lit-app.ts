@@ -2,12 +2,20 @@ import { withWeeklyReportRoutes } from '../weekly-report-routes';
 import { REST_API_PREFIX } from '../api-path';
 import { installSupportAssistant } from '../support-loader';
 import { runtimeSessionPathRedirect } from '../utils/runtime-session-route';
-import { beginOverviewShell } from '../utils/overview-bootstrap';
+import { talkAliasTarget } from '../utils/session-window';
 import {
   isNewConsole,
+  consoleRouteSuffix,
   prepareConsoleFrame,
+  returningToOverview,
 } from '../utils/console-preferences';
-import { consoleHref, withConsoleAliases } from '../console-route-aliases';
+import {
+  classicConsoleTarget,
+  consoleHref,
+  directoryAliasTarget,
+  withConsoleAliases,
+} from '../console-route-aliases';
+import { INBOX_PATHS, inboxRoutes } from '../console-inbox-item';
 import { consumeLoginReturn } from '../utils/login-return';
 import { releaseBlogFallback } from '../release-blog';
 import { LitElement, html, css } from 'lit';
@@ -21,7 +29,7 @@ import {
 import { loadCapabilities, NO_CAPABILITIES } from '../capabilities';
 import { consoleRouteLoaders } from './console-route-loaders';
 import { publicRouteLoaders } from './public-route-loaders';
-import { consoleRouteLoadingRenderer } from '../console-loading';
+import { routeLoadingRenderer } from './route-loading';
 import { getBrandConfig, isSaaS, isSelfHosted } from '../brand-config';
 import {
   pagesFromRuntimeConfig,
@@ -58,7 +66,40 @@ function consoleRedirect(destination: string, tab?: string): Route['action'] {
  */
 export function consoleChildRoutes(): Route[] {
   return [
+    // The new frame's Home; the old frame keeps today's dashboard.
+    {
+      path: '',
+      component: 'briefing-view',
+      matchesSearch: () => isNewConsole(),
+      // The switch runs the router's draft guard before saving. Keep that
+      // handoff independent of the New Home module and its private reads.
+      action: (_, commands) =>
+        returningToOverview() ? commands.component('route-loading') : undefined,
+    },
     { path: '', component: 'dashboard-view' },
+    {
+      path: 'delivery',
+      component: 'delivery-definition-view',
+      matchesSearch: () => isNewConsole(),
+    },
+    { path: 'delivery', action: consoleRedirect('/console') },
+    {
+      path: 'map',
+      component: 'home-map',
+      matchesSearch: () => isNewConsole(),
+    },
+    // The old frame has no Map page; its launcher lives on the dashboard.
+    { path: 'map', action: consoleRedirect('/console') },
+    {
+      path: 'start',
+      component: 'start-view',
+      matchesSearch: () => isNewConsole(),
+    },
+    {
+      path: 'plan',
+      component: 'rollout-plan',
+      matchesSearch: () => isNewConsole(),
+    },
     {
       path: 'trackers',
       children: [
@@ -137,22 +178,53 @@ export function consoleChildRoutes(): Route[] {
       path: '/delivery-reports/:reportId',
       component: 'delivery-report-view',
     },
+    { path: '/agent', component: 'agent-conversations-view' },
     { path: '/agents', component: 'agents-view' },
     // Before ':agentId' would not matter to Vaadin Router (it matches
     // the full path), but keeping the more specific route first is how
     // the file reads elsewhere.
-    { path: '/agents/:agentId/talk', component: 'agent-talk-view' },
     {
+      // In the new console an old Talk link that names a session opens its
+      // case in Live with the composer focused. Without a session the Talk
+      // page still resolves the latest one or offers New session.
+      path: '/agents/:agentId/talk',
+      component: 'agent-talk-view',
+      action: (context, commands) => {
+        if (!isNewConsole()) return undefined;
+        const target = talkAliasTarget(
+          context.pathname,
+          context.search,
+          context.hash
+        );
+        return target ? commands.redirect(target) : undefined;
+      },
+    },
+    {
+      // A hosted thread's old Talk link opens its case (`thread-<id>`) in
+      // Live with the composer focused. The old frame keeps the Talk page.
       path: '/flow-conversations/:conversationId/talk',
       component: 'agent-talk-view',
+      action: (context, commands) => {
+        if (!isNewConsole()) return undefined;
+        const target = talkAliasTarget(
+          context.pathname,
+          context.search,
+          context.hash
+        );
+        return target ? commands.redirect(target) : undefined;
+      },
     },
     { path: '/agents/:agentId', component: 'agent-detail-view' },
     {
       path: '/onboarding',
-      action: (_context, commands) => {
-        // Legacy onboarding page removed; agents onboard from the
+      action: (context, commands) => {
+        // The new frame's Start owns onboarding; the old frame keeps the
         // Agents page (or the dashboard get-started wizard).
-        return commands.redirect('/console/agents');
+        return commands.redirect(
+          (isNewConsole() ? '/console/start' : '/console/agents') +
+            context.search +
+            context.hash
+        );
       },
     },
     // Cost is a nav group like Audit and Settings: Spend answers "what
@@ -235,8 +307,14 @@ export function consoleChildRoutes(): Route[] {
       path: 'settings/subscriptions',
       component: 'subscriptions-view',
     },
-    { path: 'settings/roles', component: 'roles-view' },
     { path: 'settings/users', component: 'user-management-view' },
+    {
+      path: 'settings/roles',
+      component: 'roles-view',
+      matchesSearch: (params) =>
+        isNewConsole() && params.get('editor') !== 'custom',
+    },
+    { path: 'settings/roles', component: 'classic-roles-view' },
     {
       path: 'settings/users/:userId',
       component: 'user-detail-view',
@@ -262,6 +340,16 @@ export function consoleChildRoutes(): Route[] {
     { path: 'approval/:requestId', component: 'approval-view' },
     { path: 'authorize', component: 'oauth-consent-view' },
     {
+      path: 'governance/findings/:findingId',
+      action: (context, commands) => {
+        if (!isNewConsole() && !context.pathname.includes('/reports/'))
+          return commands.component('not-found-view');
+        const params = new URLSearchParams(context.search);
+        params.set('weekly', 'unavailable');
+        return commands.redirect('/console/rules?' + params + context.hash);
+      },
+    },
+    {
       path: 'governance',
       action: async (context, commands) => {
         // Policy-match lists also work without the optional review plugin.
@@ -277,6 +365,11 @@ export function consoleChildRoutes(): Route[] {
         ) {
           await import('../views/authed/governance-view');
           return commands.component('governance-view');
+        }
+        if (isNewConsole() || context.pathname.includes('/reports/')) {
+          const params = new URLSearchParams(context.search);
+          params.set('weekly', 'unavailable');
+          return commands.redirect('/console/rules?' + params + context.hash);
         }
         return commands.redirect(
           consoleHref('/console/policies') + context.search + context.hash
@@ -428,7 +521,7 @@ export class LitApp extends LitElement {
     router.setOutlet(outlet);
     // Route chunks are fetched on demand, so the router needs somewhere to say
     // "still loading" and somewhere to offer a retry when a chunk never lands.
-    router.setLoadingRenderer(consoleRouteLoadingRenderer);
+    router.setLoadingRenderer(routeLoadingRenderer);
 
     // Note: Page view tracking is handled in main.ts to avoid duplication
     // and ensure all navigation methods are tracked
@@ -691,15 +784,25 @@ export class LitApp extends LitElement {
             }
           }
 
-          // Match again after boot if the bare Sessions default changed.
-          // No child module, guard or instance runs for the provisional match.
+          // The frame can change the matching leaf. Resolve it before any
+          // provisional child guard runs or a child instance is attached.
           if (!localStorage.getItem('accessToken')) return;
           if (!router.getOutlet()?.querySelector('console-shell')) {
-            beginOverviewShell();
             void consoleRouteLoaders['console-shell']().catch(() => undefined);
-            // Warm the already matched module while the reads are in flight.
-            // Sessions is ambiguous until the member's preference is known.
-            if (context.pathname !== '/console/sessions')
+            // Warm only unambiguous destinations during the identity read.
+            const path = context.pathname.replace(/^\/console\/?|\/$/g, '');
+            if (
+              path &&
+              context.route.component !== 'session-case-view' &&
+              ![
+                'sessions',
+                'start',
+                'plan',
+                'people/roles',
+                'settings/roles',
+                ...INBOX_PATHS,
+              ].includes(path)
+            )
               void context.route.load?.().catch(() => undefined);
           }
           const frame = await prepareConsoleFrame();
@@ -709,14 +812,43 @@ export class LitApp extends LitElement {
               localStorage.getItem('accessToken') ? '/console' : '/login'
             );
           }
-          if (frame.profile?.enroll_only)
+          // Keep the requested URL until the shell can verify membership.
+          if (!frame.profile) return;
+          if (frame.profile.enroll_only)
             return commands.redirect('/enroll-sign-in');
+          if (!isNewConsole()) {
+            const fallback = classicConsoleTarget(
+              context.pathname,
+              context.search,
+              !!frame.profile &&
+                frame.features?.features?.rbac === true &&
+                hasAnyPermission(frame.profile.permissions ?? null, [
+                  'view_users',
+                ])
+            );
+            if (fallback)
+              return commands.redirect(
+                fallback +
+                  consoleRouteSuffix(
+                    context.search,
+                    accessToken ? '' : context.hash
+                  )
+              );
+          }
+          const resolved = router.match(context.pathname, context.search);
+          const directory = directoryAliasTarget(
+            context.pathname,
+            context.search,
+            accessToken ? '' : context.hash
+          );
           if (
-            context.pathname === '/console/sessions' &&
-            !router
-              .match(context.pathname, context.search)
-              ?.chain.includes(context.route)
-          ) {
+            directory &&
+            resolved &&
+            resolved.chain[resolved.chain.length - 1]?.component !==
+              'not-found-view'
+          )
+            return commands.redirect(directory);
+          if (resolved && !resolved.chain.includes(context.route)) {
             return commands.redirect(
               context.pathname +
                 context.search +
@@ -727,7 +859,10 @@ export class LitApp extends LitElement {
         // Today's pages, then each again at its path in the new navigation
         // (prepended, so the local wildcard stays last). One parent, one
         // registry: both frames route through the same children.
-        children: withConsoleAliases(consoleChildRoutes()),
+        children: [
+          ...inboxRoutes(),
+          ...withConsoleAliases(consoleChildRoutes()),
+        ],
       },
       // Must stay last: Vaadin Router matches in order, so a catch-all above
       // any real route would swallow it.

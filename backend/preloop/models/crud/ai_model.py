@@ -1005,6 +1005,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
         *,
         db_obj: AIModel,
         obj_in: Dict,
+        model_only: bool = False,
     ) -> AIModel:
         """Update an AIModel. If setting a model as default, ensure others are not."""
         obj_data = self._normalize_model_kind_fields(dict(obj_in))
@@ -1154,7 +1155,8 @@ class CRUDAIModel(CRUDBase[AIModel]):
             obj_data=obj_data,
             account_id=db_obj.account_id,
             secret_name=f"AI Model Credential: {obj_data.get('name', db_obj.name)}",
-            existing_secret_id=db_obj.credentials_secret_id,
+            # A reviewed single-model replacement must never mutate a sibling.
+            existing_secret_id=None if model_only else db_obj.credentials_secret_id,
         )
 
         updated = super().update(db, db_obj=db_obj, obj_in=obj_data)

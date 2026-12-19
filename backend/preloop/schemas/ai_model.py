@@ -1197,6 +1197,9 @@ class AIModelGatewayUsageSummaryResponse(BaseModel):
     model_identifier: str
     period_start: datetime
     period_end: datetime
+    unpriced_requests: int = 0
+    review_runs: int | None = None
+    cost_per_review: float | None = None
     total_requests: int = 0
     successful_requests: int = 0
     failed_requests: int = 0

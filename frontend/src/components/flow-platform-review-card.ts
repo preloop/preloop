@@ -189,6 +189,8 @@ export class FlowPlatformReviewCard extends LitElement {
   @property({ attribute: false }) flow: any = null;
   /** Whether the viewer may edit flows; otherwise the card is read-only. */
   @property({ type: Boolean }) editable = false;
+  @property({ attribute: false }) checkAccess?: (atSubmit?: boolean) => boolean;
+  private saveGeneration = 0;
 
   @state() private trackers: any[] | null = null;
   @state() private loadingTrackers = true;
@@ -212,6 +214,12 @@ export class FlowPlatformReviewCard extends LitElement {
     void this.loadTrackers();
   }
 
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.saveGeneration++;
+    this.saving = false;
+  }
+
   private async loadTrackers(): Promise<void> {
     this.loadingTrackers = true;
     try {
@@ -225,6 +233,14 @@ export class FlowPlatformReviewCard extends LitElement {
   }
 
   willUpdate(changed: Map<string, unknown>): void {
+    if (
+      (changed.has('editable') && !this.editable) ||
+      (changed.has('flow') && this.flow?.id !== this.draftFlowId)
+    ) {
+      this.saveGeneration++;
+      this.saving = this.saved = false;
+      this.error = '';
+    }
     if (changed.has('flow') && this.flow) {
       const id = String(this.flow.id ?? '');
       // Reset the draft when another flow is shown or after a save.
@@ -448,7 +464,18 @@ export class FlowPlatformReviewCard extends LitElement {
   }
 
   private async save(): Promise<void> {
-    if (!this.flow?.id || this.blocker) return;
+    if (!this.flow?.id || !this.dirty || this.saving || this.blocker) return;
+    const source = this.flow;
+    const draft = this.draft;
+    const check = this.checkAccess;
+    const generation = this.saveGeneration;
+    const current = (atSubmit = false) =>
+      this.isConnected &&
+      this.editable &&
+      this.flow === source &&
+      generation === this.saveGeneration &&
+      check?.(atSubmit) !== false;
+    if (!current(true)) return;
     this.saving = true;
     this.error = '';
     this.saved = false;
@@ -469,11 +496,15 @@ export class FlowPlatformReviewCard extends LitElement {
       const updated = await updateFlow(
         this.flow.id,
         { git_clone_config: config },
-        { revision: this.flow.revision }
+        { revision: source.revision, noReplay: true }
       );
+      if (!current()) return;
       this.flow = updated;
-      this.draft = this.storedBlock();
-      this.saved = true;
+      // Input remains live while saving. Keep subsequent, unsubmitted edits.
+      if (this.draft === draft) {
+        this.draft = this.storedBlock();
+        this.saved = true;
+      }
       this.dispatchEvent(
         new CustomEvent('flow-updated', {
           detail: { flow: updated },
@@ -482,14 +513,15 @@ export class FlowPlatformReviewCard extends LitElement {
         })
       );
     } catch (error) {
-      if (error instanceof FlowRevisionConflictError && this.flow?.id) {
-        await this.adoptLatestAfterConflict(this.flow.id);
+      if (!current()) return;
+      if (error instanceof FlowRevisionConflictError) {
+        await this.adoptLatestAfterConflict(source.id, current);
         return;
       }
       this.error =
         error instanceof Error ? error.message : 'Failed to save the flow';
     } finally {
-      this.saving = false;
+      if (generation === this.saveGeneration) this.saving = false;
     }
   }
 
@@ -498,9 +530,13 @@ export class FlowPlatformReviewCard extends LitElement {
    * applies the same change on top of the latest version instead of
    * failing again on the stale revision.
    */
-  private async adoptLatestAfterConflict(flowId: string): Promise<void> {
+  private async adoptLatestAfterConflict(
+    flowId: string,
+    current: () => boolean
+  ): Promise<void> {
     try {
       const latest = await getFlow(flowId);
+      if (!current()) return;
       this.flow = latest;
       this.dispatchEvent(
         new CustomEvent('flow-updated', {
@@ -514,6 +550,7 @@ export class FlowPlatformReviewCard extends LitElement {
         'saved. The card now uses the latest saved flow and keeps your ' +
         'changes here: check them and select Save again.';
     } catch {
+      if (!current()) return;
       this.error =
         'This flow was changed after this card loaded, so nothing was ' +
         'saved. Reload the page to see the latest version.';
@@ -832,6 +869,7 @@ export class FlowPlatformReviewCard extends LitElement {
 
   render() {
     if (!this.flow) return nothing;
+    const generation = this.saveGeneration;
     const checks = this.checks;
     const enabled = this.draft.enabled;
     const mode = platformReviewMode(this.draft);
@@ -971,7 +1009,9 @@ export class FlowPlatformReviewCard extends LitElement {
                   data-action="save"
                   ?disabled=${!this.dirty || Boolean(this.blocker)}
                   ?loading=${this.saving}
-                  @click=${() => this.save()}
+                  @click=${() => {
+                    if (generation === this.saveGeneration) void this.save();
+                  }}
                   >Save</sl-button
                 >
                 <sl-button

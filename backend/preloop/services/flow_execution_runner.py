@@ -283,6 +283,15 @@ async def run_existing_execution(
     await orchestrator.run()
 
 
+def _preserve_resumed_stop(
+    reported: str, stored_status: str | None, execution: models.FlowExecution | None
+) -> str:
+    """Keep a guarded stop when the writer or its refreshed row confirms it."""
+    if stored_status is None:
+        stored_status = getattr(execution, "status", None)
+    return "STOPPED" if stored_status == "STOPPED" else reported
+
+
 async def resume_existing_execution(
     orchestrator: FlowExecutionOrchestrator,
     session_reference: str,
@@ -351,17 +360,20 @@ async def _resume_existing_execution(
             orchestrator.flow = crud_flow.get(
                 orchestrator.db, id=orchestrator.execution_log.flow_id
             )
-        await orchestrator._update_execution_log(
+        stored_status = await orchestrator._update_execution_log(
             status="FAILED",
             error_message=message,
             failure_category="verification_blocked",
             end_time=datetime.now(timezone.utc),
         )
+        outcome = _preserve_resumed_stop(
+            "FAILED", stored_status, orchestrator.execution_log
+        )
         await orchestrator.settle_commit_status(
-            "FAILED", error_message=message, result=saved_result
+            outcome, error_message=message, result=saved_result
         )
         await orchestrator._notify_terminal(
-            status="FAILED",
+            status=outcome,
             result=saved_result,
         )
         orchestrator._sync_runtime_session(ended_at=datetime.now(timezone.utc))
@@ -492,6 +504,9 @@ async def _resume_existing_execution(
         mcp_usage_logs=agent_result.get("mcp_usage_logs"),
         result=merged_result,
         end_time=datetime.now(timezone.utc),
+    )
+    final_status = _preserve_resumed_stop(
+        final_status, stored_status, orchestrator.execution_log
     )
     # The worker that started the run set the pending commit status;
     # the worker that finishes it replaces it (a stop that landed first

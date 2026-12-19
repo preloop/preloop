@@ -117,7 +117,9 @@ def test_waiting_routing(
     preview = "/api/v1/approval-requests?inbox=true"
     assert client.get(count).json()["count"] == 1
     crud.crud_team.add_member(db_session, team_id=team, user_id=test_user.id)
-    assert client.get(count).json()["count"] == 2
+    totals = client.get(count).json()
+    assert totals["count"] == 2
+    assert totals["waiting"] == totals["by_kind"]["approvals"] == 3
     assert {row["tool_name"] for row in client.get(preview).json()} == {"team", "open"}
     crud.crud_team.remove_member(db_session, team_id=team, user_id=test_user.id)
     assert client.get(count).json()["count"] == 1
@@ -141,7 +143,7 @@ def test_waiting_scope(
     headers = {"Authorization": f"Bearer {token}"}
     response = client.get(path, headers=headers)
     assert response.status_code == 200
-    assert response.json() == {
+    assert {key: response.json()[key] for key in ("scope", "count", "next_expiry")} == {
         "scope": scope_key(test_user, test_viewer_user.id),
         "count": 0,
         "next_expiry": None,
@@ -149,4 +151,11 @@ def test_waiting_scope(
     monkeypatch.setattr(
         account_hooks, "_authorizer", lambda *args: account_hooks.Decision("deny")
     )
-    assert client.get(path, headers=headers).status_code == 403
+    # A member without approval access can still have other Inbox sources.
+    denied = client.get(path, headers=headers)
+    assert denied.status_code == 200
+    assert denied.json()["waiting"] == denied.json()["count"] == 0
+    assert (
+        client.get("/api/v1/approval-requests?inbox=true", headers=headers).status_code
+        == 403
+    )

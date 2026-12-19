@@ -1,3 +1,4 @@
+import { sendKeys } from '@web/test-runner-commands';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -6,6 +7,13 @@ import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { Router } from '../../../router';
 import { getAccountRuntimeSessionActivityTimeline } from '../../../api';
+import {
+  beginConsoleSession,
+  setConsoleSession,
+  settleConsoleSession,
+} from '../../../console-session';
+import { ConsoleReadCache } from '../../../console-read-cache';
+import { priceQuery, sameModelId } from '../model-data';
 
 import { unifiedWebSocketManager } from '../../../services/unified-websocket-manager';
 import '../../../setup-tests';
@@ -188,10 +196,16 @@ describe('AIModelDetailView', () => {
             onOverrideDelete?.();
             return new Response(null, { status: 204 });
           }
-          return new Response(JSON.stringify({ id: 'override-1' }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
+          return new Response(
+            JSON.stringify({
+              id: 'override-1',
+              ...overrideWrites.at(-1)!.body,
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          );
         }
 
         if (url.startsWith('/api/v1/ai-models/model-1/owner-flow-use')) {
@@ -243,7 +257,7 @@ describe('AIModelDetailView', () => {
           if (summaryGate) await summaryGate;
           return new Response(
             JSON.stringify({
-              ai_model_id: 'model-1',
+              ai_model_id: modelPayload.id,
               model_name: 'Claude Sonnet Primary',
               provider_name: 'Anthropic',
               model_identifier: 'claude-sonnet-4',
@@ -662,17 +676,23 @@ describe('AIModelDetailView', () => {
     expect(text).not.to.contain('private');
   });
 
-  it('offers a content-free route check only on an eligible Codex model', async () => {
+  function configureCodexRoute(): void {
     Object.assign(modelPayload, {
       provider_name: 'openai-codex',
       credential_type: 'oauth_openai_codex',
       api_endpoint: 'https://chatgpt.com/backend-api/codex',
+      endpoint_type: 'direct',
+      runner_id: null,
       route: {
         requested_model: 'example',
         credential_source: 'account',
         openrouter: false,
       },
     });
+  }
+
+  it('offers a content-free route check only on an eligible Codex model', async () => {
+    configureCodexRoute();
     for (const [alias, enabled, expected] of [
       ['openai/example', true, 'openai/example'],
       ['unsafe $(example)', true, 'ALIAS'],
@@ -694,6 +714,57 @@ describe('AIModelDetailView', () => {
         `preloop models private-review-preflight ${expected} --credential-file /absolute/path/to/permission_hook.json`
       );
       expect(hint!.textContent).to.contain('store: false');
+    }
+  });
+
+  it('limits New pricing preflight to direct account routes with the saved alias', async () => {
+    setNewConsoleForTest(true);
+    try {
+      for (const changes of [
+        {},
+        { endpoint_type: 'runner' },
+        { runner_id: 'runner' },
+        { is_shared: true },
+        { is_built_in: true },
+      ]) {
+        configureCodexRoute();
+        Object.assign(
+          modelPayload,
+          { is_shared: false, is_built_in: false },
+          changes
+        );
+        modelPayload.meta_data.gateway.model_alias = 'openai/saved';
+        setConsoleSession({
+          enabled: true,
+          permissions: ['view_ai_models'],
+          cache: new ConsoleReadCache({
+            person: 'member',
+            effectivePerson: 'member',
+            account: 'account',
+            scope: 'own',
+            accessRevision: '1',
+          }),
+        });
+        const el = await fixture<AIModelDetailView>(
+          html`<ai-model-detail-view
+            .modelId=${'model-1'}
+          ></ai-model-detail-view>`
+        );
+        const root = el.shadowRoot!;
+        await waitUntil(() => !!root.querySelector('[data-model-route]'));
+        expect(root.querySelector('.model-tabs')).to.exist;
+        const hint = root.querySelector('[data-private-review]');
+        if (Object.keys(changes).length) expect(!!hint).to.equal(false);
+        else
+          expect(hint?.querySelector('code')?.textContent).to.contain(
+            'private-review-preflight openai/saved '
+          );
+        el.remove();
+      }
+      expect(modelWrites).to.be.empty;
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
     }
   });
 
@@ -1137,9 +1208,12 @@ describe('AIModelDetailView', () => {
     const element = (await fixture(
       html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
     )) as AIModelDetailView;
+    // The model can load before the profile enables the routing button.
     await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
+      () =>
+        !element['loading'] &&
+        element['editPermissions'].allows('edit_ai_models'),
+      'AI model or edit permission did not become available',
       { timeout: 5000 }
     );
 
@@ -1723,6 +1797,1141 @@ describe('AIModelDetailView', () => {
     );
     // A fetched price is a proposal. Nothing is written until somebody saves.
     expect(overrideWrites).to.have.length(0);
+  });
+
+  describe('current price editor', () => {
+    const originalUrl = location.href;
+    /** The element that holds keyboard focus, through open shadow roots. */
+    const focused = (): Element | null => {
+      let active = document.activeElement;
+      while (active?.shadowRoot?.activeElement)
+        active = active.shadowRoot.activeElement;
+      return active;
+    };
+    /** The host sl-button that holds focus, if focus is inside one. */
+    const focusedButton = (): Element | null => {
+      const active = focused();
+      const host = (active?.getRootNode() as ShadowRoot | null)?.host;
+      return active?.localName === 'sl-button'
+        ? active
+        : host?.localName === 'sl-button'
+          ? host
+          : null;
+    };
+    const q = (element: AIModelDetailView, id: string) =>
+      element.shadowRoot!.querySelector(
+        `[data-testid="${id}"]`
+      ) as HTMLElement & {
+        disabled?: boolean;
+        loading?: boolean;
+        updateComplete: Promise<unknown>;
+      };
+    /** A reply the test releases by hand. */
+    const deferred = () => {
+      let release!: (response: Response) => void;
+      const reply = new Promise<Response>((resolve) => (release = resolve));
+      return { reply, release };
+    };
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+    let cache: ConsoleReadCache | null = null;
+    afterEach(() => {
+      history.replaceState(null, '', originalUrl);
+      setConsoleSession(null);
+      cache = null;
+      resetConsolePreferencesForTest();
+    });
+
+    /** Mount in the old frame or the new one, with editing allowed. */
+    function setupFrame(redesigned: boolean | null): void {
+      featureFlags = { model_price_overrides: true };
+      pricingResponse.fetch_supported = true;
+      pricingResponse.fetch_provider_label = 'OpenRouter';
+      cache = new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'abcd0000-0000-4000-8000-000000000004',
+        scope: 'own',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled: !!redesigned, permissions: null, cache });
+      if (redesigned !== null) setNewConsoleForTest(redesigned);
+      fetchStub
+        .withArgs(sinon.match(/ai-models\/model-2/))
+        .callsFake((url: string) => {
+          const alias = 'sample/second';
+          if (url.endsWith('/pricing'))
+            return Promise.resolve(
+              json({
+                ...pricingResponse,
+                ai_model_id: 'model-2',
+                model_alias: alias,
+                price: { input_per_1m: 11 },
+              })
+            );
+          if (url.endsWith('/model-2'))
+            return Promise.resolve(
+              json({
+                ...modelPayload,
+                id: 'model-2',
+                name: 'Second model',
+                meta_data: { gateway: { model_alias: alias } },
+              })
+            );
+          return fetchStub(url.replace('model-2', 'model-1'));
+        });
+    }
+
+    async function mountIn(redesigned: boolean): Promise<AIModelDetailView> {
+      setupFrame(redesigned);
+      const element = await mountModel();
+      expect(element['redesigned']).to.equal(redesigned);
+      return element;
+    }
+
+    describe('pricing return links', () => {
+      async function returnLink(
+        back?: string,
+        modern = true
+      ): Promise<HTMLElement> {
+        const path = modern ? '/console/models/' : '/console/ai-models/';
+        const params = new URLSearchParams({ pricing: 'edit' });
+        if (back !== undefined) params.set('back', back);
+        history.replaceState(null, '', path + 'model-1?' + params);
+        const element = await mountIn(modern);
+        await waitUntil(() => element['pricingEditOpen']);
+        await element.updateComplete;
+        return element.shadowRoot!.querySelector<HTMLElement>(
+          modern
+            ? 'view-header a[slot="top"]'
+            : 'view-header [slot="top"] sl-button'
+        )!;
+      }
+
+      for (const path of ['/console/spend/gateway', '/console/cost/gateway']) {
+        it(`returns by keyboard to Gateway traffic from ${path}`, async () => {
+          const filters =
+            '?range=last-7&result=unpriced&q=sample%2Fmodel#request-1';
+          const link = await returnLink(path + filters);
+          const href = '/console/spend/gateway' + filters;
+          expect(link.textContent!.trim()).to.equal('Back to Gateway traffic');
+          expect(link.getAttribute('href')).to.equal(href);
+          expect(link.tabIndex).to.equal(0);
+          let activated = false;
+          link.addEventListener('click', (event) => {
+            event.preventDefault();
+            activated = true;
+          });
+          link.focus();
+          expect(focused()).to.equal(link);
+          await sendKeys({ press: 'Enter' });
+          expect(activated).to.be.true;
+          expect(overrideWrites).to.be.empty;
+        });
+      }
+
+      it('keeps the case label for a run with Gateway in its query', async () => {
+        const back = '/console/runs/run-1?q=/console/spend/gateway#step-2';
+        const link = await returnLink(back);
+        expect(link.textContent!.trim()).to.equal('Back to case');
+        expect(link.getAttribute('href')).to.equal(back);
+      });
+
+      for (const back of [
+        undefined,
+        'https://example.com/console/spend/gateway',
+        '/console/spend/gateway/extra',
+        '/console/api-usage',
+      ]) {
+        it(`falls back to Models for ${back ?? 'a missing return'}`, async () => {
+          const link = await returnLink(back);
+          expect(link.textContent!.trim()).to.equal('Back to models');
+          expect(link.getAttribute('href')).to.equal('/console/models');
+        });
+      }
+
+      it('keeps Classic Gateway returns on Models', async () => {
+        const link = await returnLink('/console/cost/gateway', false);
+        expect(link.textContent!.trim()).to.equal('Back to models');
+        expect(link.getAttribute('href')).to.equal('/console/ai-models');
+      });
+
+      it('preserves a permitted Classic Spend return', async () => {
+        const back = '/console/cost/spend?range=last-7#prices';
+        const link = await returnLink(back, false);
+        expect(link.textContent!.trim()).to.equal('Back to Spend');
+        expect(link.getAttribute('href')).to.equal(back);
+      });
+    });
+
+    async function openByKeyboard(element: AIModelDetailView): Promise<void> {
+      // Pricing can render before the profile confirms edit permission.
+      await waitUntil(() => {
+        const edit = q(element, 'edit-price');
+        return !!edit && !edit.disabled;
+      }, 'Edit price did not become available');
+      const edit = q(element, 'edit-price');
+      await edit.updateComplete;
+      edit.focus();
+      edit.click();
+      await waitUntil(() => element['pricingEditOpen']);
+      await element.updateComplete;
+      const input = q(element, 'price-input');
+      await input.updateComplete;
+      expect(focused() === input.shadowRoot!.querySelector('input')).to.be.true;
+    }
+
+    const uuid = 'abcd0000-0000-4000-8000-000000000001';
+    const upper = uuid.toUpperCase();
+    const other = 'abcd0000-0000-4000-8000-000000000002';
+
+    it('matches only complete, supported UUID spellings or exact opaque IDs', () => {
+      const compact = upper.replace(/-/g, '');
+      for (const id of [upper, compact, `{${upper}}`, `urn:uuid:${upper}`]) {
+        expect(sameModelId(id, uuid)).to.be.true;
+        expect(sameModelId(uuid, id)).to.be.true;
+        expect(sameModelId(other, id)).to.be.false;
+      }
+      for (const invalid of [
+        null,
+        undefined,
+        0,
+        [uuid],
+        '',
+        ' ',
+        uuid + '\n',
+        ' ' + upper,
+        upper.slice(1),
+        upper.replace('-', ''),
+        upper + '0',
+        `{${compact}}`,
+        `urn:uuid:${compact}`,
+        `URN:UUID:${upper}`,
+      ]) {
+        expect(sameModelId(uuid, invalid)).to.be.false;
+        expect(sameModelId(invalid, uuid)).to.be.false;
+      }
+      expect(sameModelId(null, null)).to.be.false;
+      expect(sameModelId('', '')).to.be.false;
+      expect(sameModelId('Model-A', 'Model-A')).to.be.true;
+      expect(sameModelId('Model-A', 'model-a')).to.be.false;
+      expect(sameModelId('Z' + upper.slice(1), 'z' + uuid.slice(1))).to.be
+        .false;
+    });
+
+    /** The UUID path parameter serializes back to lowercase in API replies. */
+    function serveModel(route: string): void {
+      modelPayload.id = uuid;
+      modelPayload.account_id = cache!.scope.account;
+      pricingQuote.ai_model_id = uuid;
+      Object.assign(pricingResponse, {
+        ai_model_id: uuid,
+        model_alias: modelPayload.meta_data.gateway.model_alias,
+        source: 'override',
+        override_id: 'abcd0000-0000-4000-8000-000000000003',
+        price: {
+          input_per_1m: 2.5,
+          output_per_1m: 8.75,
+          cached_input_per_1m: 0.25,
+          request_price: 0.004,
+        },
+      });
+      const path = '/api/v1/ai-models/' + encodeURIComponent(route);
+      fetchStub
+        .withArgs(sinon.match(path))
+        .callsFake((url: string) =>
+          fetchStub(url.replace(path, '/api/v1/ai-models/model-1'))
+        );
+    }
+
+    async function mountUuid(route = upper): Promise<AIModelDetailView> {
+      serveModel(route);
+      const element = await fixture<AIModelDetailView>(
+        html`<ai-model-detail-view .modelId=${route}></ai-model-detail-view>`
+      );
+      await waitUntil(
+        () => !!element['error'] || element['priceOverridesEnabled']
+      );
+      expect(element['error']).to.be.null;
+      expect(element['model']?.id).to.equal(uuid);
+      expect(element['pricing']?.ai_model_id).to.equal(uuid);
+      return element;
+    }
+
+    for (const choice of [null, false, true]) {
+      const frame = choice === null ? 'unset' : choice ? 'on' : 'off';
+      for (const [label, route] of [
+        ['upper', upper],
+        ['mixed', uuid.replace('abcd', 'aBcD')],
+        ['lower', uuid],
+      ]) {
+        it(`opens the ${label} case UUID price link with the switch ${frame}`, async () => {
+          setupFrame(choice);
+          const path = choice ? '/console/models/' : '/console/ai-models/';
+          history.replaceState(null, '', path + route + '?pricing=edit');
+          const element = await mountUuid(route);
+          await waitUntil(() => element['pricingEditOpen']);
+          expect(element['priceDraft']).to.include({
+            input: '2.5',
+            output: '8.75',
+            cachedInput: '0.25',
+            request: '0.004',
+          });
+          const input = q(element, 'price-input');
+          Object.assign(input, { value: '17' });
+          input.dispatchEvent(new CustomEvent('sl-input'));
+          await element['loadData']();
+          expect(element['priceDraft'].input).to.equal('17');
+          q(element, 'price-cancel').click();
+          await element.updateComplete;
+          await openByKeyboard(element);
+          expect(element['priceDraft'].input).to.equal('2.5');
+          expect(overrideWrites).to.be.empty;
+        });
+      }
+    }
+
+    it('keeps Edit price hidden until the old frame receives edit permission', async () => {
+      const profile = deferred();
+      fetchStub.withArgs(sinon.match('/auth/users/me')).returns(profile.reply);
+      const element = await mountIn(false);
+      expect(q(element, 'edit-price')).to.not.exist;
+
+      const opening = openByKeyboard(element);
+      profile.release(
+        json({
+          id: 'member',
+          account_id: 'account',
+          permissions: ['view_ai_models', 'edit_ai_models'],
+        })
+      );
+      await opening;
+      expect(q(element, 'price-form')).to.exist;
+      expect(overrideWrites).to.be.empty;
+    });
+
+    for (const redesigned of [false, true]) {
+      const frame = redesigned ? 'new' : 'old';
+
+      it(`keeps an uppercase UUID read-only without edit permission in the ${frame} frame`, async () => {
+        setupFrame(redesigned);
+        setConsoleSession({
+          enabled: redesigned,
+          permissions: ['view_ai_models'],
+          cache: cache!,
+        });
+        history.replaceState(null, '', '?pricing=edit');
+        const element = await mountUuid();
+        expect(element['pricing']?.price.request_price).to.equal(0.004);
+        expect(element['canEditPrice']).to.be.false;
+        expect(!!q(element, 'price-form')).to.be.false;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`returns focus to Edit price after Cancel in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        q(element, 'price-cancel').focus();
+        q(element, 'price-cancel').click();
+        await waitUntil(
+          () => focusedButton() === q(element, 'edit-price'),
+          'focus did not return to Edit price'
+        );
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`closes on Escape and returns focus in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        const input = q(element, 'price-input');
+        input.focus();
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await waitUntil(
+          () => focusedButton() === q(element, 'edit-price'),
+          'focus did not return to Edit price'
+        );
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`keeps a focus the person chose elsewhere in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        const elsewhere = document.createElement('button');
+        document.body.append(elsewhere);
+        try {
+          element['closePriceEditor']();
+          elsewhere.focus();
+          await element.updateComplete;
+          await new Promise((r) => setTimeout(r, 50));
+          expect(document.activeElement).to.equal(elsewhere);
+        } finally {
+          elsewhere.remove();
+        }
+      });
+
+      it(`returns focus to Edit price after a save in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        sinon.stub(Router, 'go');
+        try {
+          await openByKeyboard(element);
+          element['setPriceField']('input', '4');
+          element['setPriceField']('effectiveFrom', '2026-08-01');
+          await element.updateComplete;
+          q(element, 'save-price').focus();
+          q(element, 'save-price').click();
+          await waitUntil(() => overrideWrites.length > 0);
+          await waitUntil(
+            () => focusedButton() === q(element, 'edit-price'),
+            'focus did not return to Edit price'
+          );
+        } finally {
+          (Router.go as sinon.SinonStub).restore();
+        }
+      });
+
+      it(`ignores a provider price that arrives after Cancel in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        await element.updateComplete;
+        // Save cannot look ready while a fetch may still replace the numbers.
+        expect(q(element, 'save-price').disabled).to.equal(true);
+        q(element, 'price-cancel').click();
+        await element.updateComplete;
+        expect(element['pricingEditOpen']).to.equal(false);
+        gate.release(json(pricingQuote));
+        await new Promise((r) => setTimeout(r, 50));
+        await element.updateComplete;
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(element['pricingFetching']).to.equal(false);
+        expect(element['pricingNotice']).to.equal(null);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`ignores a provider price that arrives after Cancel and reopen in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        q(element, 'price-cancel').click();
+        await element.updateComplete;
+        await openByKeyboard(element);
+        element['setPriceField']('input', '9');
+        gate.release(json(pricingQuote));
+        await new Promise((r) => setTimeout(r, 50));
+        await element.updateComplete;
+        expect(element['priceDraft'].input).to.equal('9');
+        expect(element['pricingFetching']).to.equal(false);
+        expect(q(element, 'save-price').disabled).to.not.equal(true);
+      });
+
+      it(`ignores a failed provider fetch after Cancel in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        q(element, 'price-cancel').click();
+        await element.updateComplete;
+        gate.release(json({ detail: 'Provider unavailable' }, 502));
+        await new Promise((r) => setTimeout(r, 50));
+        expect(element['pricingError']).to.equal(null);
+        expect(element['pricingFetching']).to.equal(false);
+      });
+
+      it(`holds Cancel while a save is in flight in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing-overrides/))
+          .callsFake((_url: unknown, init?: RequestInit) => {
+            overrideWrites.push({
+              url: String(_url),
+              method: (init?.method || 'GET').toUpperCase(),
+              body: init?.body ? JSON.parse(String(init.body)) : null,
+            });
+            return gate.reply;
+          });
+        await openByKeyboard(element);
+        element['setPriceField']('input', '4');
+        element['setPriceField']('effectiveFrom', '2026-08-01');
+        await element.updateComplete;
+        q(element, 'save-price').click();
+        await waitUntil(() => element['pricingSaving']);
+        await element.updateComplete;
+        // The write has gone out; Cancel cannot claim to take it back.
+        expect(q(element, 'price-cancel').disabled).to.equal(true);
+        element['closePriceEditor']();
+        const input = q(element, 'price-input');
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await element.updateComplete;
+        expect(element['pricingEditOpen']).to.equal(true);
+        gate.release(json({ detail: 'Conflict' }, 409));
+        await waitUntil(() => !element['pricingSaving']);
+        await element.updateComplete;
+        // A refused save keeps the draft for another try.
+        expect(element['pricingEditOpen']).to.equal(true);
+        expect(element['priceDraft'].input).to.equal('4');
+        expect(q(element, 'price-cancel').disabled).to.not.equal(true);
+      });
+
+      /** Hold every override write until the test releases it. */
+      const holdSaves = () => {
+        const gates: Array<ReturnType<typeof deferred>> = [];
+        fetchStub
+          .withArgs(sinon.match(/pricing-overrides/))
+          .callsFake((url: unknown, init?: RequestInit) => {
+            overrideWrites.push({
+              url: String(url),
+              method: (init?.method || 'GET').toUpperCase(),
+              body: init?.body ? JSON.parse(String(init.body)) : null,
+            });
+            const gate = deferred();
+            gates.push(gate);
+            return gate.reply;
+          });
+        return gates;
+      };
+      const startSave = async (element: AIModelDetailView, value: string) => {
+        await openByKeyboard(element);
+        element['setPriceField']('input', value);
+        element['setPriceField']('effectiveFrom', '2026-08-01');
+        await element.updateComplete;
+        const finished = element['savePrice']();
+        await waitUntil(() => element['pricingSaving']);
+        return { finished };
+      };
+      /** The detail resets while the same model comes back (A to B to A). */
+      const resetSameModel = async (element: AIModelDetailView) => {
+        element['resetDetail']();
+        expect(element.modelId).to.equal('model-1');
+        await element.updateComplete;
+      };
+      const settle = async (element: AIModelDetailView) => {
+        await new Promise((r) => setTimeout(r, 50));
+        await element.updateComplete;
+      };
+
+      for (const reply of [
+        'matching',
+        'model',
+        'alias',
+        'account',
+        'override',
+      ]) {
+        it(`checks the override reply before offering history in the ${frame} frame (${reply})`, async () => {
+          setupFrame(redesigned);
+          const element = await mountUuid();
+          await openByKeyboard(element);
+          await element['fetchProviderPrice']();
+          expect(element['priceDraft'].input).to.equal('2.75');
+          element['setPriceField']('effectiveFrom', '2026-08-01');
+          const gates = holdSaves();
+          const saved = element['savePrice']();
+          await waitUntil(() => gates.length === 1);
+          const { body } = overrideWrites[0];
+          expect(body.input_price_per_1k).to.equal(0.00275);
+          expect(body.ai_model_id.toLowerCase()).to.equal(uuid);
+          gates[0].release(
+            json({
+              ...body,
+              id: reply === 'override' ? other : pricingResponse.override_id,
+              account_id: reply === 'account' ? other : cache!.scope.account,
+              ai_model_id: reply === 'model' ? other : uuid,
+              model_alias:
+                reply === 'alias'
+                  ? body.model_alias.toUpperCase()
+                  : body.model_alias,
+            })
+          );
+          await saved;
+          await element.updateComplete;
+          expect(!!element['pricingNotice']).to.equal(reply === 'matching');
+          const offer = redesigned
+            ? element.shadowRoot!.querySelector('model-price-history')
+            : q(element, 'reprice-offer');
+          expect(!!offer).to.equal(reply === 'matching');
+          expect(repriceCalls).to.be.empty;
+        });
+      }
+
+      it(`rejects a different UUID on price and detail refresh in the ${frame} frame`, async () => {
+        setupFrame(redesigned);
+        const element = await mountUuid();
+        await openByKeyboard(element);
+        pricingResponse.ai_model_id = other;
+        await element['loadData']();
+        await waitUntil(() => !element['pricing']);
+        expect(cache!.peek(priceQuery(upper))).to.be.undefined;
+        expect(element['pricingEditOpen']).to.be.false;
+        pricingResponse.ai_model_id = uuid;
+        modelPayload.id = other;
+        await element['loadData']();
+        await waitUntil(() => !!element['error']);
+        expect(element['model']).to.be.null;
+        expect(element['canEditPrice']).to.be.false;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`ignores the canonical Save reply after Back from a UUID link in the ${frame} frame`, async () => {
+        setupFrame(redesigned);
+        serveModel(upper);
+        const outlet = await fixture<HTMLDivElement>(html`<div></div>`);
+        const router = new Router(outlet);
+        const path = redesigned ? '/console/models/' : '/console/ai-models/';
+        try {
+          await router.setRoutes(
+            [{ path: path + ':modelId', component: 'ai-model-detail-view' }],
+            true
+          );
+          await router.render(path + 'model-2', { history: 'push' });
+          const element = outlet.firstElementChild as AIModelDetailView;
+          await waitUntil(() => element['canEditPrice']);
+          await router.render(path + upper, { history: 'push' });
+          await waitUntil(() => element['canEditPrice']);
+          const gates = holdSaves();
+          const { finished } = await startSave(element, '17');
+          history.back();
+          await waitUntil(() => element['pricing']?.ai_model_id === 'model-2');
+          expect(element['pricingEditOpen']).to.be.false;
+          await openByKeyboard(element);
+          gates[0].release(
+            json({
+              ...overrideWrites[0].body,
+              ai_model_id: uuid,
+              id: pricingResponse.override_id,
+            })
+          );
+          await finished;
+          expect(element['priceDraft'].input).to.equal('11');
+          expect(element['pricingNotice']).to.be.null;
+          expect(element['repriceSince']).to.be.null;
+          expect(overrideWrites).to.have.length(1);
+        } finally {
+          router.unsubscribe();
+        }
+      });
+
+      it(`focuses the input on Enter and follows form order in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        q(element, 'edit-price').focus();
+        await sendKeys({ press: 'Enter' });
+        await element.updateComplete;
+        expect(
+          focused() ===
+            q(element, 'price-input').shadowRoot!.querySelector('input')
+        ).to.be.true;
+        await sendKeys({ press: 'Tab' });
+        expect(focused()).to.equal(
+          q(element, 'price-output').shadowRoot!.querySelector('input')
+        );
+        await sendKeys({ press: 'Escape' });
+        expect(focusedButton()).to.equal(q(element, 'edit-price'));
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`leaves a deliberate focus change during opening in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const elsewhere = await fixture<HTMLButtonElement>(
+          html`<button>Elsewhere</button>`
+        );
+        q(element, 'edit-price').click();
+        elsewhere.focus();
+        await element.updateComplete;
+        await q(element, 'price-input').updateComplete;
+        expect(focused()).to.equal(elsewhere);
+      });
+
+      it(`binds a cold detail to the resolved ${frame} scope`, async () => {
+        beginConsoleSession();
+        let element: AIModelDetailView;
+        try {
+          element = await fixture<AIModelDetailView>(
+            html`<ai-model-detail-view
+              modelId="model-1"
+            ></ai-model-detail-view>`
+          );
+          setupFrame(redesigned);
+        } finally {
+          settleConsoleSession();
+        }
+        await waitUntil(() => element['canEditPrice']);
+        await openByKeyboard(element);
+        setConsoleSession(null);
+        await element.updateComplete;
+        expect(element['pricingEditOpen']).to.be.false;
+        expect(element['pricing']).to.be.null;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`drops drafts on Back and Forward in a reused ${frame} detail`, async () => {
+        setupFrame(redesigned);
+        const outlet = await fixture<HTMLDivElement>(html`<div></div>`);
+        const router = new Router(outlet);
+        const path = redesigned ? '/console/models/' : '/console/ai-models/';
+        try {
+          await router.setRoutes(
+            [{ path: path + ':modelId', component: 'ai-model-detail-view' }],
+            true
+          );
+          await router.render(path + 'model-2', { history: 'push' });
+          const element = outlet.firstElementChild as AIModelDetailView;
+          const ready = async (id: string) => {
+            await waitUntil(
+              () =>
+                element['model']?.id === id &&
+                element['pricing']?.ai_model_id === id &&
+                element['canEditPrice']
+            );
+            await element.updateComplete;
+            expect(outlet.firstElementChild).to.equal(element);
+          };
+          await ready('model-2');
+          await router.render(path + 'model-1', { history: 'push' });
+          await ready('model-1');
+          await openByKeyboard(element);
+          element['setPriceField']('input', '17');
+          const staleSave = q(element, 'save-price');
+          const staleInput = q(element, 'price-input');
+          history.back();
+          await ready('model-2');
+          expect(!!q(element, 'price-form')).to.be.false;
+          await openByKeyboard(element);
+          staleInput.dispatchEvent(new CustomEvent('sl-input'));
+          staleSave.click();
+          expect(element['priceDraft'].input).to.equal('11');
+          element['setPriceField']('input', '22');
+          history.forward();
+          await ready('model-1');
+          // A deep link may open a fresh editor on Forward.
+          if (!element['pricingEditOpen']) await openByKeyboard(element);
+          expect(element['priceDraft'].input).to.equal('3');
+          expect(overrideWrites).to.be.empty;
+        } finally {
+          router.unsubscribe();
+        }
+      });
+
+      it(`keeps the next model loading when the prior Save succeeds in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gates = holdSaves();
+        const { finished } = await startSave(element, '17');
+        const next = deferred();
+        const read = fetchStub
+          .withArgs(sinon.match(/model-2\/pricing$/))
+          .returns(next.reply);
+        element.onBeforeEnter({ params: { modelId: 'model-2' } });
+        await waitUntil(() => read.called);
+        gates[0].release(json(overrideWrites[0].body));
+        await finished;
+        next.release(
+          json({
+            ...pricingResponse,
+            ai_model_id: 'model-2',
+            model_alias: 'sample/second',
+          })
+        );
+        await waitUntil(() => !!element['pricing'] || !!element['priceIssue']);
+        expect(element['priceIssue']).to.equal('');
+        expect(element['pricing']?.ai_model_id).to.equal('model-2');
+        expect(element['pricingNotice']).to.be.null;
+        expect(overrideWrites).to.have.length(1);
+      });
+
+      it(`keeps a draft across a matching refresh and updates its original override in the ${frame} frame`, async () => {
+        pricingResponse.override_id = 'override-1';
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        element['setPriceField']('input', '17');
+        await element['loadPricing']();
+        await element.updateComplete;
+        expect(element['priceDraft'].input).to.equal('17');
+        expect(overrideWrites).to.be.empty;
+        q(element, 'save-price').click();
+        await waitUntil(() => !element['pricingSaving']);
+        expect(overrideWrites).to.have.length(1);
+        expect(overrideWrites[0].method).to.equal('PUT');
+        expect(overrideWrites[0].url).to.match(
+          /pricing-overrides\/override-1$/
+        );
+        expect(overrideWrites[0].body).to.include({
+          ai_model_id: 'model-1',
+          model_alias: pricingResponse.model_alias,
+          input_price_per_1k: 0.017,
+        });
+        expect(element['pricingNotice']).to.contain('Price saved');
+      });
+
+      it(`drops a delayed quote after switching identity in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub.withArgs(sinon.match(/pricing\/fetch/)).returns(gate.reply);
+        const pending = element['fetchProviderPrice']();
+        setConsoleSession({
+          enabled: redesigned,
+          permissions: null,
+          cache: new ConsoleReadCache({
+            ...cache!.scope,
+            effectivePerson: 'second',
+          }),
+        });
+        expect(element['pricingFetching']).to.be.false;
+        gate.release(json(pricingQuote));
+        await pending;
+        expect(element['pricingEditOpen']).to.be.false;
+        expect(element['pricingNotice']).to.be.null;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`refuses a different model returned during a ${frame} refresh`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        modelPayload.id = 'model-2';
+        await element['loadData']();
+        await element.updateComplete;
+        expect(element['model']).to.be.null;
+        expect(element['pricingEditOpen']).to.be.false;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      for (const success of [false, true]) {
+        it(`ignores a late ${success ? 'successful' : 'failed'} Save after changing routes in the ${frame} frame`, async () => {
+          const element = await mountIn(redesigned);
+          const gates = holdSaves();
+          const { finished } = await startSave(element, '17');
+          element.onBeforeEnter({ params: { modelId: 'model-2' } });
+          await waitUntil(() => element['pricing']?.ai_model_id === 'model-2');
+          expect(!!q(element, 'price-form')).to.be.false;
+          expect(element['pricingSaving']).to.be.false;
+          await startSave(element, '12');
+          gates[0].release(
+            success
+              ? json(overrideWrites[0].body)
+              : json({ detail: 'Conflict' }, 409)
+          );
+          await finished;
+          expect(element['pricingSaving']).to.be.true;
+          expect(element['pricingError']).to.be.null;
+          expect(element['pricingNotice']).to.be.null;
+          expect(element['priceDraft'].input).to.equal('12');
+          expect(
+            overrideWrites.map(({ body }) => [
+              body.ai_model_id,
+              body.model_alias,
+              body.input_price_per_1k,
+            ])
+          ).to.deep.equal([
+            ['model-1', pricingResponse.model_alias, 0.017],
+            ['model-2', 'sample/second', 0.012],
+          ]);
+          gates[1].release(json({ detail: 'Conflict' }, 409));
+          await waitUntil(() => !element['pricingSaving']);
+          expect(element['priceDraft'].input).to.equal('12');
+          expect(element['pricingError']).to.include('Conflict');
+        });
+      }
+
+      for (const change of [
+        'alias',
+        'model alias',
+        'owner',
+        'override',
+        'gateway',
+        'permission',
+        'capability',
+        'scope',
+        'identity',
+        'model',
+      ]) {
+        it(`refuses a stale Save before rendering a change to ${change} in the ${frame} frame`, async () => {
+          const element = await mountIn(redesigned);
+          await openByKeyboard(element);
+          element['setPriceField']('input', '17');
+          const save = q(element, 'save-price');
+          if (change === 'permission') {
+            setConsoleSession({
+              enabled: redesigned,
+              permissions: ['view_ai_models'],
+              cache: cache!,
+            });
+          } else if (change === 'scope' || change === 'identity') {
+            const next = new ConsoleReadCache({
+              ...cache!.scope,
+              [change === 'scope' ? 'account' : 'effectivePerson']: 'second',
+            });
+            setConsoleSession({
+              enabled: redesigned,
+              permissions: null,
+              cache: next,
+            });
+          } else if (change === 'capability') {
+            element['priceOverridesEnabled'] = false;
+          } else if (change === 'gateway') {
+            element['model'] = {
+              ...modelPayload,
+              meta_data: { gateway: { model_alias: 'changed' } },
+            };
+          } else if (
+            change === 'model' ||
+            change === 'model alias' ||
+            change === 'owner'
+          ) {
+            const field =
+              change === 'model'
+                ? 'id'
+                : change === 'owner'
+                  ? 'account_id'
+                  : 'alias';
+            element['model'] = { ...modelPayload, [field]: 'changed' };
+          } else {
+            element['pricing'] = {
+              ...pricingResponse,
+              [change === 'alias' ? 'model_alias' : 'override_id']: 'changed',
+            };
+          }
+          save.click();
+          await element.updateComplete;
+          expect(!!q(element, 'price-form')).to.be.false;
+          expect(element['priceDraft'].input).not.to.equal('17');
+          expect(overrideWrites).to.be.empty;
+        });
+      }
+
+      it(`discards a pending fetch when the alias changes in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub.withArgs(sinon.match(/pricing\/fetch/)).returns(gate.reply);
+        const pending = element['fetchProviderPrice']();
+        element['pricing'] = { ...pricingResponse, model_alias: 'changed' };
+        await element.updateComplete;
+        expect(element['pricingFetching']).to.be.false;
+        gate.release(json(pricingQuote));
+        await pending;
+        expect(element['pricingEditOpen']).to.be.false;
+        expect(element['pricingNotice']).to.be.null;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`ignores a Save after permission loss in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gates = holdSaves();
+        const { finished } = await startSave(element, '17');
+        setConsoleSession({
+          enabled: redesigned,
+          permissions: ['view_ai_models'],
+          cache: cache!,
+        });
+        gates[0].release(json(overrideWrites[0].body));
+        await finished;
+        expect(element['pricingNotice']).to.be.null;
+        expect(element['pricingEditOpen']).to.be.false;
+        expect(element['pricingSaving']).to.be.false;
+        expect(element['repriceSince']).to.be.null;
+      });
+
+      it(`rejects a quote and Save reply for a different model in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        pricingQuote.ai_model_id = 'model-2';
+        await element['fetchProviderPrice']();
+        expect(element['pricingEditOpen']).to.be.false;
+        expect(element['pricingNotice']).to.be.null;
+        const gates = holdSaves();
+        await startSave(element, '17');
+        gates[0].release(
+          json({ ...overrideWrites[0].body, ai_model_id: 'model-2' })
+        );
+        await waitUntil(() => !element['pricingSaving']);
+        expect(element['pricingNotice']).to.be.null;
+        expect(element['repriceSince']).to.be.null;
+        expect(overrideWrites).to.have.length(1);
+      });
+
+      it(`cannot edit a price returned for another model in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        await openByKeyboard(element);
+        pricingResponse.ai_model_id = 'model-2';
+        await element['loadData']();
+        await waitUntil(() => !element['pricing'] || !!element['priceIssue']);
+        await element.updateComplete;
+        expect(!!q(element, 'price-form')).to.be.false;
+        expect(!!q(element, 'edit-price')).to.be.false;
+        expect(element['pricing']).to.be.null;
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`ignores an earlier price read after leaving and returning to the same ${frame} model`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/model-1\/pricing$/))
+          .returns(gate.reply);
+        const pending = element['loadPricing']();
+        await waitUntil(
+          () =>
+            fetchStub
+              .getCalls()
+              .filter((call) =>
+                String(call.args[0]).endsWith('model-1/pricing')
+              ).length === 2
+        );
+        fetchStub
+          .withArgs(sinon.match(/model-1\/pricing$/))
+          .callsFake(async () => json(pricingResponse));
+        element.onBeforeEnter({ params: { modelId: 'model-2' } });
+        await waitUntil(() => element['pricing']?.ai_model_id === 'model-2');
+        element.onBeforeEnter({ params: { modelId: 'model-1' } });
+        await waitUntil(() => element['pricing']?.ai_model_id === 'model-1');
+        gate.release(json({}, 500));
+        await pending;
+        expect(element['pricing']?.price.input_per_1m).to.equal(3);
+      });
+
+      it(`drops a provider price that arrives after the detail resets in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gate = deferred();
+        fetchStub
+          .withArgs(sinon.match(/pricing\/fetch/))
+          .callsFake(() => gate.reply);
+        await openByKeyboard(element);
+        q(element, 'fetch-price').click();
+        await waitUntil(() => element['pricingFetching']);
+        await resetSameModel(element);
+        expect(element['pricingFetching']).to.equal(false);
+        gate.release(json(pricingQuote));
+        await settle(element);
+        expect(element['pricingEditOpen']).to.equal(false);
+        expect(element['priceDraft'].input).to.equal('');
+        expect(element['pricingNotice']).to.equal(null);
+        expect(overrideWrites).to.be.empty;
+      });
+
+      it(`drops a save error that arrives after the detail resets in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gates = holdSaves();
+        await startSave(element, '4');
+        await resetSameModel(element);
+        expect(element['pricingSaving']).to.equal(false);
+        gates[0].release(json({ detail: 'Conflict' }, 409));
+        await settle(element);
+        expect(element['pricingError']).to.equal(null);
+        expect(element['pricingEditOpen']).to.equal(false);
+      });
+
+      it(`keeps a newer pending save when an older one settles in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const gates = holdSaves();
+        await startSave(element, '4');
+        await resetSameModel(element);
+        // The same model loads again before the first save settles.
+        void element['loadData']();
+        await waitUntil(
+          () => element['pricing'] !== null && !element['loading']
+        );
+        await element.updateComplete;
+        await startSave(element, '5');
+        expect(overrideWrites).to.have.length(2);
+        gates[0].release(json({ detail: 'Conflict' }, 409));
+        await settle(element);
+        // The older reply neither clears the newer pending save nor reports.
+        expect(element['pricingSaving']).to.equal(true);
+        expect(element['pricingError']).to.equal(null);
+        expect(element['priceDraft'].input).to.equal('5');
+        gates[1].release(json({ id: 'override-1', ...overrideWrites[1].body }));
+        await waitUntil(() => !element['pricingSaving']);
+        expect(overrideWrites).to.have.length(2);
+      });
+
+      it(`neither reports nor navigates for a save accepted after the detail resets in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const go = sinon.stub(Router, 'go');
+        sinon
+          .stub(element as any, 'spendHandoff')
+          .returns('/console/spend?model=x');
+        try {
+          const gates = holdSaves();
+          await startSave(element, '4');
+          await resetSameModel(element);
+          gates[0].release(
+            json({ id: 'override-1', ...overrideWrites[0].body })
+          );
+          await settle(element);
+          expect(go.called).to.equal(false);
+          expect(element['pricingNotice']).to.equal(null);
+          expect(element['pricingEditOpen']).to.equal(false);
+          expect(overrideWrites).to.have.length(1);
+        } finally {
+          go.restore();
+        }
+      });
+
+      it(`does not navigate when the detail changes while the saved price reloads in the ${frame} frame`, async () => {
+        const element = await mountIn(redesigned);
+        const go = sinon.stub(Router, 'go');
+        sinon
+          .stub(element as any, 'spendHandoff')
+          .returns('/console/spend?model=x');
+        const reload = deferred();
+        try {
+          await startSave(element, '4');
+          fetchStub
+            .withArgs(sinon.match(/ai-models\/model-1\/pricing$/))
+            .callsFake(() => reload.reply);
+          await waitUntil(() =>
+            fetchStub
+              .getCalls()
+              .some((c) =>
+                /ai-models\/model-1\/pricing$/.test(String(c.args[0]))
+              )
+          );
+          await resetSameModel(element);
+          reload.release(json(pricingResponse));
+          await settle(element);
+          expect(go.called).to.equal(false);
+          expect(element['pricingSaving']).to.equal(false);
+        } finally {
+          go.restore();
+        }
+      });
+    }
+
+    it('offers no editor and no fetch for a model this person cannot edit', async () => {
+      featureFlags = {};
+      pricingResponse.fetch_supported = true;
+      const element = await mountModel();
+      expect(q(element, 'edit-price')).to.not.exist;
+      expect(q(element, 'price-cancel')).to.not.exist;
+      expect(overrideWrites).to.be.empty;
+    });
   });
 
   it('saves a typed price per million as an override per thousand', async () => {

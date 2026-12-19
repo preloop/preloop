@@ -6,6 +6,7 @@ import {
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
 import { answerConfirmDialog } from '../../utils/test-confirm-dialog';
+import { readAttentionSummary } from '../../utils/attention-summary';
 
 import { invalidateApiCaches } from '../../api';
 import {
@@ -1782,7 +1783,11 @@ describe('AttentionView', () => {
       };
       const list = fetchStub.withArgs(url + '?offset=0');
       list.onFirstCall().resolves(json([review]));
-      list.resolves(json([]));
+      let release!: (response: Response) => void;
+      list
+        .onSecondCall()
+        .returns(new Promise<Response>((resolve) => (release = resolve)));
+      list.callsFake(async () => json([]));
       const post = fetchStub
         .withArgs(url + '/change-1/' + decision)
         .resolves(json({}));
@@ -1802,11 +1807,20 @@ describe('AttentionView', () => {
       expect(diff.textContent).to.contain('allow');
       expect(root.querySelector('.row-approve')).not.to.exist;
       const variant = decision === 'apply' ? 'primary' : 'danger';
+      // The refresh started before confirmation and still contains this item.
+      const stale = el['fetchAll']();
+      await waitUntil(() => list.calledTwice);
       diff
         .querySelector<HTMLElement>(`sl-button[variant="${variant}"]`)!
         .click();
       await answerConfirmDialog(true);
       await waitUntil(() => text(el).includes('Nothing needs you right now.'));
+      expect(readAttentionSummary()?.total).to.equal(0);
+      release(json([review]));
+      await stale;
+      await el.updateComplete;
+      expect(root.querySelector('policy-proposals')).to.be.null;
+      expect(readAttentionSummary()?.total).to.equal(0);
       expect(post.calledOnce).to.equal(true);
       expect(post.firstCall.args[1].method).to.equal('POST');
     });
@@ -1828,10 +1842,10 @@ describe('AttentionView', () => {
     expect(el.shadowRoot!.querySelector('sl-card[id]')).to.not.exist;
   });
 
-  // Wave 8: a $0 price is a question with one sensible answer, so the row
-  // offers that answer directly instead of a menu.
-  it('dismisses a zero-priced model in one click', async () => {
-    permissions = ['manage_agents'];
+  const zeroPricedRow = '[data-item-id="pricing:zero-priced"]';
+
+  async function mountZeroPriced(grants: string[]): Promise<AttentionView> {
+    permissions = grants;
     usageByModel = [
       {
         ai_model_id: 'model-2',
@@ -1850,10 +1864,24 @@ describe('AttentionView', () => {
       },
     ];
     const el = await mount();
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('.updated-at'),
+      'initial attention reads finished'
+    );
+    return el;
+  }
 
-    const row = el.shadowRoot!.querySelector(
-      '[data-item-id="pricing:zero-priced"]'
-    ) as HTMLElement;
+  it('hides zero-priced models from managers without cost access', async () => {
+    const el = await mountZeroPriced(['manage_agents']);
+    expect(el.shadowRoot!.querySelector(zeroPricedRow)).to.not.exist;
+    expect(text(el)).not.to.contain(usageByModel[0].model_alias);
+    expect(dismissalWrites).to.be.empty;
+  });
+
+  // Reading costs and dismissing the question require separate permissions.
+  it('dismisses a zero-priced model in one click', async () => {
+    const el = await mountZeroPriced(['view_cost', 'manage_agents']);
+    const row = el.shadowRoot!.querySelector(zeroPricedRow) as HTMLElement;
     expect(row, 'zero-priced row').to.exist;
     expect(row.textContent!.replace(/\s+/g, ' ')).to.contain(
       '1 model with $0 requests'
@@ -1868,10 +1896,19 @@ describe('AttentionView', () => {
     expect(quick.textContent!.trim()).to.equal('Expected');
     quick.click();
     await waitUntil(() => dismissalWrites.length > 0, 'dismissal written');
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('#dismissed'),
+      'refreshed dismissals rendered'
+    );
 
+    expect(el.shadowRoot!.querySelector(zeroPricedRow)).to.not.exist;
+    expect(dismissalWrites).to.have.length(1);
     expect(dismissalWrites[0].method).to.equal('PUT');
     expect(dismissalWrites[0].url).to.contain('pricing%3Azero-priced');
     expect(dismissalWrites[0].body.reason).to.equal('expected');
+    expect(dismissalWrites[0].body.fingerprint).to.equal(
+      `zero:${usageByModel[0].model_alias}`
+    );
   });
 
   /**
@@ -2120,36 +2157,6 @@ describe('AttentionView', () => {
     }
     const last = headers[headers.length - 1].getBoundingClientRect();
     expect(Math.round(last.right)).to.be.at.most(PHONE_WIDTH);
-  });
-
-  it('links a zero-priced model to its pricing editor', async () => {
-    usageByModel = [
-      {
-        ai_model_id: 'model-2',
-        model_alias: 'local/qwen-3-coder',
-        provider_name: 'ollama',
-        request_count: 12,
-        token_usage: {
-          prompt_tokens: 4,
-          completion_tokens: 4,
-          total_tokens: 40,
-        },
-        estimated_cost: 0,
-        unpriced_request_count: 0,
-        zero_priced_request_count: 12,
-        last_request_at: new Date(Date.now() - 60_000).toISOString(),
-      },
-    ];
-    const el = await mount();
-
-    const row = el.shadowRoot!.querySelector(
-      '[data-item-id="pricing:zero-priced"]'
-    ) as HTMLElement;
-    const link = row.querySelector(
-      'a[href="/console/ai-models/model-2?pricing=edit"]'
-    ) as HTMLAnchorElement;
-    expect(link, 'edit price link').to.exist;
-    expect(link.textContent!.trim()).to.equal('Review price');
   });
 
   describe('Needs you', () => {

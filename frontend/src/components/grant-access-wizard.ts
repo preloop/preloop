@@ -1,6 +1,13 @@
+import { accessChanged, accessRead } from '../services/people-access';
+import { currentConsoleSession, type ConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
+import { DirectoryError, invalidateTools, request } from './tool-directory';
+import type { AllowsState } from './what-this-allows';
+import './what-this-allows';
+import { isNewConsole } from '../utils/console-preferences';
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { getRoles, getTeams } from '../api';
+import { getRoles, getTeams, reviewedWriteCurrent } from '../api';
 import type { Role, Team } from '../types';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import {
@@ -24,6 +31,7 @@ import {
   toolSetRequest,
   ToolSetRequestError,
   type Caller,
+  type MemberAccess,
   type SetInput,
   type SetMember,
   type ToolSet,
@@ -31,18 +39,17 @@ import {
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 
-/** Tag of the optional preview element published by #3198. */
-export const PREVIEW_TAG = 'effective-access-preview';
-
-/** Contract of the #3198 element; every property is set by this wizard. */
-export interface PreviewElement extends HTMLElement {
-  subject: { kind: 'member' | 'agent' | 'client'; id: string };
-  toolSetId: string;
-  toolId: string;
-  arguments: Record<string, unknown>;
-}
+import './effective-access-preview';
 
 type Step = 'who' | 'scope' | 'details' | 'plan' | 'result';
+
+const STEP_LABELS: Record<Step, string> = {
+  who: 'Step 1 of 4 · Who',
+  scope: 'Step 2 of 4 · Tools',
+  details: 'Step 3 of 4 · Details',
+  plan: 'Step 4 of 4 · Review',
+  result: 'Result',
+};
 
 const READ_MODES: [ReadMode, string, string][] = [
   ['as_selected', 'As selected', 'Every selected tool, with its own rules.'],
@@ -77,6 +84,8 @@ export class GrantAccessWizard extends LitElement {
   @property({ attribute: false }) servers: { id: string; name: string }[] = [];
   @property({ attribute: false }) sets: ToolSet[] = [];
   @property({ attribute: false }) initialSetId = '';
+  /** The New Tools directory supplies a scope instead of a loaded catalogue. */
+  @property({ attribute: false }) session?: ConsoleSession;
 
   @state() private step: Step = 'who';
   @state() private draft: GrantDraft = emptyDraft('person');
@@ -85,13 +94,24 @@ export class GrantAccessWizard extends LitElement {
   @state() private teams: Team[] = [];
   @state() private forbidden = false;
   @state() private loadError = '';
+  @state() private loading = false;
   @state() private busy = false;
   @state() private error = '';
   @state() private progress: GrantProgress = { done: [] };
+  private invitationReview?: () => boolean;
   @state() private revoked = false;
   @state() private copied = false;
-  private previewKey = '';
-  private previewElement: PreviewElement | null = null;
+  @state() private comparison?: {
+    current_id: string | null;
+    current: string;
+    proposed: string;
+    revision: string;
+  };
+  @state() private fresh = false;
+  private read?: AbortController;
+  private readonly lifetime = new AbortController();
+  private dispose?: () => void;
+  private createdSet = false;
   /** One-time secret: rendered once, never persisted or logged. */
   @state() private token = '';
 
@@ -128,6 +148,16 @@ export class GrantAccessWizard extends LitElement {
         background: var(--sl-input-background-color);
         color: var(--sl-input-color);
         flex: 1;
+      }
+      .scope-choice,
+      .scope-choice select,
+      [data-reassign] {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .scope-choice ~ .issues {
+        margin-top: var(--sl-spacing-small);
+        color: var(--console-help-color);
       }
       small,
       .meta {
@@ -170,37 +200,261 @@ export class GrantAccessWizard extends LitElement {
         justify-content: flex-end;
         margin-top: 1rem;
       }
+      [data-console-form] {
+        font-size: var(--console-text-body);
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      [data-console-form] small {
+        font-size: var(--console-text-meta);
+      }
+      [data-console-form]::part(title) {
+        font-size: var(--console-stat-value);
+        font-weight: 600;
+      }
+      [data-console-form]::part(header) {
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      [data-console-form]::part(footer) {
+        border-top: 1px solid var(--console-hairline);
+      }
+      [data-console-form] footer {
+        flex-wrap: wrap;
+        margin: 0;
+      }
+      [data-console-form] footer > sl-button:first-child:not(:only-child) {
+        margin-inline-end: auto;
+      }
+      [data-console-form] table {
+        font-size: var(--console-text-meta);
+      }
+      [data-console-form] [slot='label'] {
+        display: block;
+      }
+      [data-console-form] fieldset,
+      [data-console-form] label > * {
+        min-width: 0;
+      }
+      [data-console-form] label {
+        align-items: center;
+      }
+      [data-console-form] label:has(input[type='radio']) {
+        padding-block: var(--sl-spacing-x-small);
+        cursor: pointer;
+      }
+      [data-console-form] input {
+        accent-color: var(--console-action);
+      }
+      [data-console-form] [slot='label'] small {
+        font-weight: 400;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        [data-console-form] {
+          --body-spacing: var(--sl-spacing-medium);
+          --header-spacing: var(--sl-spacing-medium);
+          --footer-spacing: var(--sl-spacing-medium);
+          --sl-input-height-medium: 44px;
+          --sl-input-height-small: 44px;
+        }
+        [data-console-form]
+          :is(label, select, input:not([type='checkbox'], [type='radio'])) {
+          min-height: 44px;
+          box-sizing: border-box;
+        }
+        [data-console-form]::part(close-button) {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        .scope-choice label,
+        [data-console-form]
+          label:has(
+            select,
+            code,
+            input:not([type='checkbox'], [type='radio'])
+          ) {
+          display: grid;
+          gap: var(--sl-spacing-2x-small);
+        }
+        [data-console-form] table {
+          table-layout: fixed;
+        }
+      }
     `,
   ];
 
   connectedCallback(): void {
     super.connectedCallback();
     this.draft = emptyDraft('person', this.initialSetId);
+    if (isNewConsole()) {
+      this.dispose = currentConsoleSession()?.cache.onDispose(() => {
+        this.read?.abort();
+        this.close();
+      });
+    }
     void this.loadChoices();
   }
 
   disconnectedCallback(): void {
+    this.lifetime.abort();
+    this.read?.abort();
+    this.dispose?.();
     this.token = '';
     super.disconnectedCallback();
   }
 
   private async loadChoices(): Promise<void> {
+    this.loading = !!this.session;
+    this.loadError = '';
     try {
-      const [callers, roles, teams] = await Promise.all([
-        toolSetRequest<Caller[]>('/callers', 'GET'),
-        getRoles().then((r) => r.roles),
+      const { signal } = this.lifetime;
+      const [callers, roles, teams, catalogue] = await Promise.all([
+        this.session
+          ? request<Caller[]>('/tool-sets/callers', {
+              signal,
+              cache: 'no-store',
+            })
+          : toolSetRequest<Caller[]>('/callers', 'GET'),
+        this.session
+          ? request<{ roles: Role[] }>('/roles', { signal })
+              .then((r) => r.roles)
+              .catch((error: unknown) => {
+                // Instances without role management can still register an agent.
+                if (error instanceof DirectoryError && error.status === 404)
+                  return [];
+                throw error;
+              })
+          : getRoles().then((r) => r.roles),
         getTeams()
           .then((t) => t.teams)
           .catch(() => [] as Team[]),
+        this.session ? this.loadCatalogue() : null,
       ]);
+      if (!this.current()) return;
+      if (catalogue) {
+        if (
+          ![callers, roles, catalogue.sets, catalogue.tools].every(
+            Array.isArray
+          )
+        )
+          throw new Error('Could not load access choices.');
+        this.sets = catalogue.sets;
+        this.servers = catalogue.servers;
+        this.tools = catalogue.tools;
+      }
       this.callers = callers;
       this.roles = roles;
-      this.teams = teams;
+      this.teams = teams ?? [];
     } catch (error) {
-      if (error instanceof ToolSetRequestError && error.status === 403)
+      if (!this.current()) return;
+      if (
+        (error instanceof ToolSetRequestError ||
+          error instanceof DirectoryError) &&
+        [401, 403].includes(error.status)
+      )
         this.forbidden = true;
       else this.loadError = (error as Error).message;
+    } finally {
+      this.loading = false;
+      if (this.session) {
+        await this.updateComplete;
+        this.focusChoice();
+      }
     }
+  }
+
+  private focusChoice(): void {
+    if (this.session && this.current() && this.step === 'who')
+      this.renderRoot
+        .querySelector<HTMLElement>('input[name=path]:checked, [data-retry]')
+        ?.focus();
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (!this.session || !changed.has('step')) return;
+    if (this.step === 'who') this.focusChoice();
+    else {
+      const first = this.renderRoot.querySelector<HTMLElement>(
+        'fieldset select, fieldset input, [data-summary]'
+      );
+      first?.focus();
+    }
+  }
+
+  private current(): boolean {
+    return (
+      !this.session ||
+      (this.isConnected &&
+        !this.lifetime.signal.aborted &&
+        !this.session.cache.disposed &&
+        currentConsoleSession()?.cache === this.session.cache &&
+        isNewConsole() &&
+        hasPermission(this.session.permissions, 'view_tools'))
+    );
+  }
+
+  private async loadCatalogue(): Promise<{
+    sets: ToolSet[];
+    tools: GrantTool[];
+    servers: { id: string; name: string }[];
+  }> {
+    const { signal } = this.lifetime;
+    const [sets, tools, servers] = await Promise.all([
+      request<ToolSet[]>('/tool-sets', { signal }),
+      request<GrantTool[]>('/tools/summary', { signal }),
+      hasPermission(this.session?.permissions, 'view_mcp_servers')
+        ? request<{ id: string; name: string }[]>('/mcp-servers', { signal })
+        : [],
+    ]);
+    // Keep only labels, never server configuration or sign-in data.
+    const labels = new Map(servers.map(({ id, name }) => [id, name]));
+    for (const t of tools)
+      if (
+        t.source === 'mcp' &&
+        t.source_id &&
+        t.source_name &&
+        !labels.has(t.source_id)
+      )
+        labels.set(t.source_id, t.source_name);
+    return {
+      sets,
+      tools,
+      servers: Array.from(labels, ([id, name]) => ({ id, name })),
+    };
+  }
+
+  private async checkAccess(): Promise<boolean> {
+    if (!this.session) return true;
+    if (!this.current()) return false;
+    this.busy = true;
+    try {
+      const mine = await request<MemberAccess>('/tool-sets/mine', {
+        signal: this.lifetime.signal,
+        cache: 'no-store',
+      });
+      this.forbidden = mine.can_manage !== true;
+      return this.current() && !this.forbidden;
+    } catch (error) {
+      if (error instanceof DirectoryError && [401, 403].includes(error.status))
+        this.forbidden = true;
+      else this.error = 'Could not verify access. Try again.';
+      return false;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private changed(): void {
+    if (this.session) {
+      invalidateTools(this.session.cache);
+      this.session.cache.invalidate(
+        'tool.set.mine',
+        '/tool-sets/mine',
+        '/tools/summary'
+      );
+    }
+    if (isNewConsole()) accessChanged();
   }
 
   private patch(patch: Partial<GrantDraft>): void {
@@ -234,25 +488,166 @@ export class GrantAccessWizard extends LitElement {
     this.token = '';
     this.dispatchEvent(
       new CustomEvent('grant-access-closed', {
-        detail: { applied: this.progress.done.length > 0 },
+        detail: { applied: this.createdSet || this.progress.done.length > 0 },
         bubbles: true,
         composed: true,
       })
     );
   }
 
+  private get subjectId(): string {
+    return this.draft.path === 'person'
+      ? this.draft.memberId
+      : this.draft.agentId;
+  }
+
+  private summary(): TemplateResult | typeof nothing {
+    if (!this.session) return nothing;
+    const d = this.draft;
+    const person = d.path === 'person';
+    const subject = this.subjectId
+      ? this.callers.find(
+          (c) =>
+            c.kind === (person ? 'users' : 'agents') && c.id === this.subjectId
+        )?.name
+      : person
+        ? d.inviteEmail
+        : d.newAgentName;
+    const team =
+      person && !this.subjectId && this.teams.find((t) => t.id === d.teamId);
+    return html`<p tabindex="-1" data-summary>
+      <strong>${subject}</strong> · ${this.scope?.name}
+      ${team ? html` · Team ${team.name}` : nothing}
+      ${!person && this.connections.length ? html`<small>Upstream connections · ${this.connections.join(', ')}</small>` : nothing}
+    </p>`;
+  }
+
+  private get needsReview(): boolean {
+    if (!isNewConsole() || this.draft.newScope) return false;
+    return this.subjectId
+      ? !this.comparison?.revision || !this.fresh
+      : this.draft.path === 'person' && !this.fresh;
+  }
+
+  private async review(): Promise<void> {
+    if (!this.current()) return;
+    this.invitationReview =
+      isNewConsole() && this.draft.path === 'person' && !this.draft.memberId
+        ? reviewedWriteCurrent()
+        : undefined;
+    this.step = 'plan';
+    this.error = '';
+    this.comparison = undefined;
+    this.fresh = false;
+    if (!isNewConsole() || !this.subjectId || this.draft.newScope) return;
+    this.read?.abort();
+    const controller = (this.read = new AbortController());
+    this.busy = true;
+    try {
+      const current = await accessRead<
+        NonNullable<GrantAccessWizard['comparison']>
+      >('/access-bindings/preview', controller.signal, 'POST', {
+        action: 'assign',
+        kind: this.draft.path === 'person' ? 'users' : 'agents',
+        subject_id: this.subjectId,
+        tool_set_id: this.draft.toolSetId,
+      });
+      if (controller.signal.aborted) return;
+      this.comparison = current;
+      if (!this.progress.done.includes('bind')) {
+        this.patch({
+          previousToolSetId: current.current_id,
+          previousToolSetName: current.current,
+        });
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) this.error = (error as Error).message;
+    } finally {
+      if (!controller.signal.aborted) this.busy = false;
+    }
+  }
+
   private async apply(): Promise<void> {
-    if (this.busy) return;
+    if (
+      this.busy ||
+      this.needsReview ||
+      this.progress.invitationUnconfirmed ||
+      this.forbidden ||
+      this.step !== 'plan' ||
+      this.blocking().length
+    )
+      return;
+    if (
+      this.session &&
+      (!(await this.checkAccess()) ||
+        !this.current() ||
+        this.needsReview ||
+        this.blocking().length)
+    )
+      return;
+    if (
+      this.invitationReview &&
+      (!isNewConsole() || !this.invitationReview())
+    ) {
+      this.error = 'Access changed. Review access again.';
+      return;
+    }
+    if (isNewConsole() && this.draft.newScope) {
+      // Save only the unbound set. Its real id is needed for the comparison.
+      this.busy = true;
+      try {
+        const created = await toolSetRequest<ToolSet>('', 'POST', this.scope);
+        if (!this.current()) return;
+        this.changed();
+        this.createdSet = true;
+        this.sets = [...this.sets, created];
+        this.patch({ newScope: null, toolSetId: created.id });
+        await this.review();
+      } catch (error) {
+        this.error = (error as Error).message;
+      } finally {
+        this.busy = false;
+      }
+      return;
+    }
     this.busy = true;
     this.error = '';
     const scope = this.scope;
     const draft = this.draft.newScope
       ? { ...this.draft, newScope: scope }
       : this.draft;
-    const result = await applyGrant(draft, this.existingSet, this.progress);
+    const result = await applyGrant(
+      draft,
+      this.existingSet,
+      this.progress,
+      isNewConsole()
+        ? {
+            revision: this.comparison?.revision,
+            current: () =>
+              this.current() && this.invitationReview?.() !== false,
+            sameSession: () =>
+              !this.session ||
+              currentConsoleSession()?.cache === this.session.cache,
+          }
+        : undefined
+    );
+    if (!this.current()) return;
+    this.changed();
     this.busy = false;
-    this.progress = result.progress;
+    this.progress =
+      isNewConsole() &&
+      result.error &&
+      result.progress.done.every((step) => step === 'scope')
+        ? {
+            done: [],
+            invitationUnconfirmed: result.progress.invitationUnconfirmed,
+          }
+        : result.progress;
     if (result.error) {
+      if (isNewConsole() && this.subjectId) {
+        this.comparison = undefined;
+        this.fresh = false;
+      }
       this.error = result.error;
       return;
     }
@@ -261,13 +656,30 @@ export class GrantAccessWizard extends LitElement {
   }
 
   private async revoke(): Promise<void> {
-    if (this.busy) return;
+    if (
+      this.busy ||
+      (this.session && (!(await this.checkAccess()) || !this.current()))
+    )
+      return;
     this.busy = true;
-    const errors = await revokeGrant(this.progress);
+    // Restoring an old assignment may widen access or overwrite a newer limit.
+    const errors = await revokeGrant(
+      isNewConsole()
+        ? { ...this.progress, previousToolSetId: null }
+        : this.progress
+    );
+    if (!this.current()) return;
+    this.changed();
     this.busy = false;
     this.token = '';
     if (errors.length) this.error = errors.join(' ');
-    else this.revoked = true;
+    else {
+      this.revoked = true;
+      if (isNewConsole()) {
+        this.error = '';
+        this.step = 'result';
+      }
+    }
   }
 
   private async copy(text: string): Promise<void> {
@@ -303,12 +715,15 @@ export class GrantAccessWizard extends LitElement {
   private scopeStep(): TemplateResult {
     const draft = this.draft;
     const creating = !!draft.newScope;
-    return html`<fieldset>
+    const selected = this.existingSet;
+    const unavailable = !!draft.toolSetId && !selected?.enabled;
+    return html`<fieldset class="scope-choice">
         <legend>Which tools?</legend>
         <label
           >Tool set
           <select
             aria-label="Tool set"
+            aria-describedby=${unavailable ? 'grant-issues' : nothing}
             @change=${(e: Event) => {
               const value = (e.target as HTMLSelectElement).value;
               this.patch(
@@ -329,29 +744,27 @@ export class GrantAccessWizard extends LitElement {
               );
             }}
           >
-            <option
-              value=""
-              ?selected=${!draft.toolSetId && !creating}
-              disabled
-            >
+            <option value="" .selected=${!selected && !creating} disabled>
               Choose a tool set
             </option>
             ${this.sets.map(
               (s) =>
                 html`<option
                   value=${s.id}
-                  ?selected=${s.id === draft.toolSetId}
+                  ?disabled=${!s.enabled}
+                  .selected=${s.id === draft.toolSetId}
                 >
-                  ${s.name}
+                  ${s.name}${s.enabled ? '' : ' · Disabled'}
                 </option>`
             )}
-            <option value="+" ?selected=${creating}>
+            <option value="+" .selected=${creating}>
               + New tool set from individual tools
             </option>
           </select></label
         >
       </fieldset>
-      ${creating ? this.newScopeEditor() : nothing} ${this.decisionsTable()}`;
+      ${this.reassignment()} ${creating ? this.newScopeEditor() : nothing}
+      ${this.decisionsTable()}`;
   }
 
   private toggleMember(member: SetMember, on: boolean): void {
@@ -476,7 +889,8 @@ export class GrantAccessWizard extends LitElement {
     };
     const mode = scope.read_only
       ? 'Strict read-only: only read-only tools are reachable.'
-      : scope.rules?.some((r) => r.decision === 'require_approval')
+      : scope.approve_changes ||
+          scope.rules?.some((r) => r.decision === 'require_approval')
         ? 'Reads allowed; some changes require approval.'
         : 'Not read-only.';
     if (!rows.length)
@@ -532,16 +946,31 @@ export class GrantAccessWizard extends LitElement {
 
   private reassignment(): TemplateResult | typeof nothing {
     const d = this.draft;
-    if (!d.previousToolSetId || d.previousToolSetId === d.toolSetId)
-      return nothing;
+    if (!d.previousToolSetId) return nothing;
+    const previous = this.sets.find((s) => s.id === d.previousToolSetId);
+    const replacing = d.previousToolSetId !== d.toolSetId;
+    if (!replacing && previous?.enabled) return nothing;
+    const name = d.previousToolSetName || previous?.name || 'a tool set';
+    const status = !previous
+      ? ' (unavailable)'
+      : previous.enabled
+        ? ''
+        : ' (disabled)';
+    const warning = isNewConsole()
+      ? 'Applying replaces that assignment. Restoring it requires another review.'
+      : 'Applying replaces that assignment. Revoke puts it back.';
     return html`<p role="note" data-reassign>
-      Already assigned to ${d.previousToolSetName || 'another tool set'}.
-      Applying replaces that assignment; Revoke puts it back.
+      Already assigned to ${name}${status}. ${replacing ? warning : nothing}
     </p>`;
   }
 
   private personDetails(): TemplateResult {
     const d = this.draft;
+    if (this.session && !this.roles.length)
+      return html`<p role="alert">
+        No roles are available. An account admin can review your access. Go back
+        to choose an agent.
+      </p>`;
     const members = this.callers.filter((c) => c.kind === 'users');
     const role = this.roles.find((r) => r.id === d.roleId);
     return html`<fieldset>
@@ -728,7 +1157,7 @@ export class GrantAccessWizard extends LitElement {
       </fieldset>`;
   }
 
-  /** Authoritative preview when #3198 is registered; explicit unknown otherwise. */
+  /** Show the proposed assignment only once both the caller and set exist. */
   private preview(): TemplateResult {
     const d = this.draft;
     if (d.newScope)
@@ -737,36 +1166,45 @@ export class GrantAccessWizard extends LitElement {
         preview; check it with the effective preview after the tool set exists.
       </p>`;
     const id = d.path === 'person' ? d.memberId : d.agentId;
-    const available = !!globalThis.customElements?.get(PREVIEW_TAG);
-    if (!available || !id)
-      return html`<p class="meta" data-preview="unknown">
-        Effective access: unknown.
-        ${available ? 'The caller does not exist yet.' : 'The effective preview is not available here.'}
-      </p>`;
-    const key = `${d.path}:${id}:${d.toolSetId}`;
-    if (this.previewKey !== key) {
-      this.previewKey = key;
-      this.previewElement = document.createElement(
-        PREVIEW_TAG
-      ) as PreviewElement;
+    if (isNewConsole() && (id || d.path === 'person')) {
+      if (id && !this.comparison)
+        return html`<p role="status">
+          ${this.busy ? 'Checking current limits…' : 'Review the current limits again.'}
+        </p>`;
+      return html` ${this.comparison ? html`<p>${this.comparison.current} → ${this.comparison.proposed}</p>` : nothing}
+        <what-this-allows
+          .subject=${id ? { kind: d.path === 'person' ? 'member' : 'agent', id } : { kind: 'invitee', id: 'new' }}
+          .invitee=${id ? null : { tool_set_id: d.toolSetId, team_ids: d.teamId ? [d.teamId] : [] }}
+          .toolSetId=${id ? d.toolSetId : ''}
+          .assign=${!!id}
+          @what-this-allows-state=${(event: CustomEvent<AllowsState>) => (this.fresh = event.detail.fresh)}
+        ></what-this-allows>`;
     }
-    const preview = this.previewElement!;
-    preview.subject = { kind: d.path === 'person' ? 'member' : 'agent', id };
-    preview.toolSetId = d.toolSetId;
-    preview.toolId = '';
-    preview.arguments = {};
+    if (!id || !d.toolSetId)
+      return html`<p class="meta" data-preview="unknown">
+        Effective access: unknown. The caller does not exist yet.
+      </p>`;
     return html`<section aria-label="Effective access preview">
-      ${preview}
+      <effective-access-preview
+        collapsed
+        .subject=${{ kind: d.path === 'person' ? 'member' : 'agent', id }}
+        .toolSetId=${d.toolSetId}
+        .assign=${true}
+      ></effective-access-preview>
     </section>`;
   }
 
   private plan(): TemplateResult {
-    const scopeName = this.draft.newScope?.name || this.existingSet?.name || '';
+    const scopeName =
+      this.draft.newScope?.name ||
+      this.existingSet?.name ||
+      'the unavailable tool set';
     const role = this.roles.find((r) => r.id === this.draft.roleId)?.name ?? '';
-    const steps = planSteps(this.draft, scopeName, role);
+    const steps = planSteps(this.draft, scopeName, role, isNewConsole());
     return html`<p>
-        Nothing has changed yet. Applying runs these steps in order:
+        ${isNewConsole() ? (this.draft.newScope ? 'Create this tool set first. Review access before assigning it.' : 'Review the following changes before applying them.') : 'Nothing has changed yet. Applying runs these steps in order:'}
       </p>
+      ${this.draft.previousToolSetId === this.draft.toolSetId ? this.reassignment() : nothing}
       <ol aria-label="Plan">
         ${steps.map(
           (s) =>
@@ -782,6 +1220,17 @@ export class GrantAccessWizard extends LitElement {
     const p = this.progress;
     const slug = p.toolSet?.slug ?? this.existingSet?.slug ?? '';
     const endpoint = slug ? endpointFor(slug) : '';
+    if (this.revoked && isNewConsole()) {
+      const restore = new URLSearchParams({
+        give: p.memberId || p.agentId || '',
+        kind: p.memberId ? 'users' : 'agents',
+        set: p.previousToolSetId || '',
+      });
+      return html`<p role="status">
+        ${p.invitationId ? 'Invitation cancelled.' : p.roleId || p.credentialId ? 'Removed the added role or credential. The current tool limit stays in place.' : 'The current tool limit stays in place.'}
+        ${p.previousToolSetId ? html`<a href=${'/console/people/access?' + restore}>Review previous assignment</a>` : nothing}
+      </p>`;
+    }
     if (this.revoked)
       return html`<p role="status">
         Revoked what this grant added. The tool set assignment is kept, because
@@ -792,10 +1241,12 @@ export class GrantAccessWizard extends LitElement {
         ? html`<p role="status">
             Invitation
             pending${p.invitationExpiresAt ? html` until ${new Date(p.invitationExpiresAt).toLocaleDateString()}` : nothing}.
-            Not active: the person has no access until they accept. Then assign
-            them to this tool set.
+            ${isNewConsole() ? 'The selected tool set will apply on acceptance.' : 'Not active: the person has no access until they accept. Then assign them to this tool set.'}
+            ${p.invitationEmailSent === false ? 'Email not sent. Resend from People.' : nothing}
           </p>`
-        : html`<p role="status">Access granted.</p>`
+        : html`<p role="status">
+            ${isNewConsole() ? 'Assignment saved. Other limits and sign-in requirements still apply.' : 'Access granted.'}
+          </p>`
     }
     ${
       endpoint
@@ -849,6 +1300,39 @@ export class GrantAccessWizard extends LitElement {
 
   private blocking(): string[] {
     const issues = validate(this.draft, this.connections);
+    if (this.session && this.step !== 'who' && this.step !== 'scope') {
+      const kind = this.draft.path === 'person' ? 'users' : 'agents';
+      if (
+        this.subjectId &&
+        !this.callers.some((c) => c.kind === kind && c.id === this.subjectId)
+      )
+        issues.push('Choose an available person or agent.');
+      if (
+        this.draft.roleId &&
+        !this.roles.some((r) => r.id === this.draft.roleId)
+      )
+        issues.push('Choose an available role.');
+    }
+    if (this.draft.toolSetId) {
+      const selected = this.existingSet;
+      if (!selected)
+        issues.push(
+          'This tool set is no longer available. Choose an enabled tool set.'
+        );
+      else if (!selected.enabled)
+        issues.push('This tool set is disabled. Choose an enabled tool set.');
+      else if (
+        this.session &&
+        selected.members.some(
+          (m) =>
+            m.mcp_server_id &&
+            !this.servers.some((s) => s.id === m.mcp_server_id)
+        )
+      )
+        issues.push(
+          'A server in this tool set is unavailable. Check the selection.'
+        );
+    }
     if (this.step === 'scope')
       return issues.filter((i) => /tool set|tool for/.test(i));
     if (this.step === 'details' || this.step === 'plan') return issues;
@@ -856,41 +1340,68 @@ export class GrantAccessWizard extends LitElement {
   }
 
   render(): TemplateResult {
-    const body = this.forbidden
-      ? html`<p role="alert">
-          Granting access needs an account administrator. Ask one to grant it
-          for you.
-        </p>`
-      : this.loadError
-        ? html`<p role="alert">${this.loadError}</p>`
-        : {
-            who: () => this.who(),
-            scope: () => this.scopeStep(),
-            details: () =>
-              this.draft.path === 'person'
-                ? this.personDetails()
-                : this.agentDetails(),
-            plan: () => this.plan(),
-            result: () => this.result(),
-          }[this.step]();
+    const body = this.loading
+      ? html`<div role="status" aria-label="Loading choices">
+          <sl-skeleton effect="none"></sl-skeleton>
+          <sl-skeleton effect="none"></sl-skeleton>
+        </div>`
+      : this.forbidden
+        ? html`<p role="alert">
+            Granting access needs an account administrator. Ask one to grant it
+            for you.
+          </p>`
+        : this.loadError
+          ? html`<p role="alert">${this.loadError}</p>
+              ${this.session ? html`<sl-button data-retry @click=${this.loadChoices}>Retry</sl-button>` : nothing}`
+          : {
+              who: () => this.who(),
+              scope: () => this.scopeStep(),
+              details: () =>
+                this.draft.path === 'person'
+                  ? this.personDetails()
+                  : this.agentDetails(),
+              plan: () => this.plan(),
+              result: () => this.result(),
+            }[this.step]();
     const issues = this.blocking();
+    const ready =
+      !this.forbidden && !(this.session && (this.loading || this.loadError));
     const next = this.next();
     const back = this.back();
-    const applied = this.progress.done.length > 0;
+    const applied =
+      this.progress.done.some((step) => step !== 'scope') ||
+      (!isNewConsole() && this.progress.done.length > 0);
+    const recheck =
+      isNewConsole() &&
+      !!this.subjectId &&
+      !this.comparison &&
+      !!this.error &&
+      !this.draft.newScope;
     return html`<sl-dialog
       open
-      label="Grant access"
+      ?data-console-form=${!!this.session}
+      label=${this.session ? 'Give access' : 'Grant access'}
+      @sl-after-show=${this.focusChoice}
       @sl-request-close=${(e: Event) => {
         if (this.busy) e.preventDefault();
         else this.close();
       }}
     >
+      ${
+        this.session
+          ? html`<span slot="label">
+              <small>${STEP_LABELS[this.step]}</small>
+              Give access
+            </span>`
+          : nothing
+      }
+      ${ready && (this.step === 'plan' || this.step === 'result') ? this.summary() : nothing}
       ${body}
-      ${issues.length && this.step !== 'who' ? html`<small class="issues">${issues.join(' ')}</small>` : nothing}
+      ${issues.length && this.step !== 'who' ? html`<small class="issues" id="grant-issues">${issues.join(' ')}</small>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
-      <footer>
+      <footer slot=${this.session ? 'footer' : nothing}>
         ${
-          this.step === 'result' && !this.revoked
+          ready && this.step === 'result' && !this.revoked
             ? html`<sl-button
                 variant="danger"
                 outline
@@ -901,7 +1412,7 @@ export class GrantAccessWizard extends LitElement {
             : nothing
         }
         ${
-          this.step === 'plan' && this.error && applied
+          ready && this.step === 'plan' && this.error && applied
             ? html`<sl-button
                 variant="danger"
                 outline
@@ -912,7 +1423,7 @@ export class GrantAccessWizard extends LitElement {
             : nothing
         }
         ${
-          back && !applied
+          ready && back && !applied && !this.progress.invitationUnconfirmed
             ? html`<sl-button
                 ?disabled=${this.busy}
                 @click=${() => (this.step = back)}
@@ -924,23 +1435,27 @@ export class GrantAccessWizard extends LitElement {
           >${this.step === 'result' ? 'Done' : 'Cancel'}</sl-button
         >
         ${
-          next && !this.forbidden
+          next && ready
             ? html`<sl-button
                 variant="primary"
                 ?disabled=${issues.length > 0}
-                @click=${() => (this.step = next)}
+                @click=${() => {
+                  if (this.blocking().length) return;
+                  if (next === 'plan') void this.review();
+                  else this.step = next;
+                }}
                 >Next</sl-button
               >`
             : nothing
         }
         ${
-          this.step === 'plan' && !this.forbidden
+          this.step === 'plan' && ready && !this.progress.invitationUnconfirmed
             ? html`<sl-button
                 variant="primary"
                 ?loading=${this.busy}
-                ?disabled=${issues.length > 0}
-                @click=${() => this.apply()}
-                >${this.error && applied ? 'Retry' : 'Apply'}</sl-button
+                ?disabled=${issues.length > 0 || (!recheck && this.needsReview)}
+                @click=${() => (recheck ? this.review() : this.apply())}
+                >${recheck ? 'Review again' : isNewConsole() && this.draft.newScope ? 'Create tool set' : this.error && applied ? 'Retry' : 'Apply'}</sl-button
               >`
             : nothing
         }

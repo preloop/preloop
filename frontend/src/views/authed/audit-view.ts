@@ -1,4 +1,29 @@
+import { pinControl } from '../../components/pin-view';
+import {
+  consoleSessionReady,
+  consoleSessionResolving,
+  currentConsoleSession,
+} from '../../console-session';
+import {
+  applyReviewedUndo,
+  VERIFY_LATER,
+} from '../../components/agent-receipt';
+import { type ExportEvidence } from '../../components/export-evidence';
+import '../../components/export-evidence';
+import { type ConsoleRow } from '../../components/console-windowed-list';
+import {
+  RecordList,
+  recordRead,
+  recordStyles,
+  badge,
+  kept,
+  type Selection,
+  type Retention,
+} from './record-list';
+import { relativeTime } from '../../utils/relative-time';
 import { consoleHref } from '../../console-route-aliases';
+import { Router } from '../../router';
+import { openSessionWindow, sessionCaseHref } from '../../utils/session-window';
 import { auditActor, validInstant } from '../../utils/audit-link';
 import { REST_API_PREFIX } from '../../api-path';
 import { fleetFindingTitle } from '../../device-fleet-api';
@@ -20,7 +45,12 @@ import {
 
 import { html, css, unsafeCSS, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { AuthedElement, fetchWithAuth, PermissionError } from '../../api';
+import {
+  AuthedElement,
+  fetchWithAuth,
+  hasPermission,
+  PermissionError,
+} from '../../api';
 import { permissionErrorFromResponse } from '../../permissions';
 import { parseUTCDate } from '../../utils/date';
 import { sqlStatements } from '../../utils/sql-inspection';
@@ -51,11 +81,56 @@ import { reducedMotionStyles } from '../../styles/reduced-motion';
 import '../../components/view-header.ts';
 import '../../components/audit-integrity-strip';
 import '../../components/permission-denied';
-import { showToast } from '../../components/confirm-dialog';
+import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import {
   approvalStatusLabel,
   approvalStatusVariant,
 } from '../../utils/approvals';
+
+interface AuditEvent extends AuditLog {
+  group: string;
+  agent?: string;
+  actor?: string;
+  decision?: string;
+  decider?: string;
+  via_agent: boolean;
+  conversation_id?: string;
+  change_id?: string;
+  undo_reason?: string;
+  retention: Retention;
+  approval?: {
+    id: string;
+    workflow: string;
+    connection?: string;
+    resolved_at?: string;
+    rule?: unknown;
+    retention: Retention;
+  };
+}
+interface GroupPage {
+  items: AuditEvent[];
+  nextCursor: string | null;
+  focus_at: string;
+}
+
+export function auditRange(
+  range: string,
+  now = new Date()
+): { start: string; end: string } {
+  const end = new Date(now);
+  if (range === 'night') {
+    const start = new Date(end);
+    start.setDate(start.getDate() - 1);
+    start.setHours(18, 0, 0, 0);
+    end.setHours(6, 0, 0, 0);
+    return { start: start.toISOString(), end: end.toISOString() };
+  }
+  const days = range === '30d' ? 30 : range === '7d' ? 7 : 1;
+  return {
+    start: new Date(end.getTime() - days * 86400000).toISOString(),
+    end: end.toISOString(),
+  };
+}
 
 // Types
 interface AuditLog {
@@ -199,7 +274,7 @@ export class AuditView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   // Timeline data
   @state() private _groups: AuditGroup[] = [];
-  @state() private _loading = false;
+  @state() private _loading = true;
   /**
    * Set once the first timeline answer is in. The chain status chip mounts
    * only then, so its read never competes with the table (#1693).
@@ -289,9 +364,673 @@ export class AuditView extends AuthedElement {
 
   // ── Lifecycle ──────────────────────────────────────────────────────
 
-  connectedCallback() {
+  @state() private moreFilters = false;
+  // Undefined while the shell owns the skeleton or the view is detached.
+  // Only a resolved classic session needs the legacy controls.
+  @state() private timeline?: RecordList<AuditEvent> | null;
+  @state() private extra: Record<string, string> = {};
+  @state() private range = '24h';
+  @state() private selected?: GroupPage;
+  @state() private focusError = '';
+  @state() private focusBusy = false;
+  @state() private undoPending = '';
+  private focusRequest?: AbortController;
+  private forgetScope?: () => void;
+  private activeSelection: Selection = {};
+
+  private readRecordLocation(): void {
+    this._readFilterLocation();
+    const params = new URLSearchParams(location.search);
+    this._deepLinkEventId ||= params.get('entry');
+    this.extra = Object.fromEntries(
+      [
+        'q',
+        'approval_id',
+        'flow_execution_id',
+        'agent',
+        'actor',
+        'decider',
+        'decision',
+        'conversation_id',
+        'via_agent',
+        'order',
+      ].map((key) => [key, params.get(key) ?? ''])
+    );
+    this.range =
+      params.get('range') ||
+      (this._startDate || this._throughDate
+        ? 'custom'
+        : this.extra.approval_id ||
+            this.extra.flow_execution_id ||
+            this.extra.conversation_id
+          ? 'all'
+          : '24h');
+    this.focusRequest?.abort();
+    this.selected = undefined;
+    this.focusError = '';
+    this.focusBusy = false;
+    if (this._deepLinkEventId) void this.reveal(this._deepLinkEventId);
+    else {
+      this.readEvents();
+      this.timeline?.returnToPosition();
+    }
+  }
+
+  private readEvents(): void {
+    const params = this._timelineParams(0, 50);
+    const selection: Selection = {};
+    for (const key of [
+      'user_id',
+      'outcome_match',
+      'tool_name',
+      'min_cost',
+      'max_cost',
+    ]) {
+      if (params.get(key)) selection[key] = params.get(key)!;
+    }
+    for (const key of ['event_type', 'outcome', 'tool']) {
+      if (params.has(key)) selection[key] = params.getAll(key);
+    }
+    for (const [key, value] of Object.entries(this.extra)) {
+      if (value) selection[key] = key === 'via_agent' ? value === '1' : value;
+    }
+    if (this.range === 'custom' || this.range === 'all') {
+      selection.start =
+        this._windowSince ||
+        (this._startDate
+          ? new Date(this._startDate).toISOString()
+          : '1970-01-01T00:00:00Z');
+      selection.end =
+        this._windowUntil ||
+        (this._throughDate
+          ? new Date(shiftUtcDate(this._throughDate, 1)).toISOString()
+          : new Date().toISOString());
+    } else Object.assign(selection, auditRange(this.range));
+    this.activeSelection = selection;
+    this.timeline?.load(
+      selection,
+      this.range === 'custom'
+        ? selection
+        : { ...selection, start: this.range, end: '' }
+    );
+  }
+
+  private changeRecord(key: string, value: string): void {
+    this.extra = { ...this.extra, [key]: value };
+    this._applyFilters();
+  }
+
+  private saveRecordFilters(): void {
+    this.focusRequest?.abort();
+    this.selected = undefined;
+    this.focusError = '';
+    this.focusBusy = false;
+    this._deepLinkEventId = null;
+    const url = new URL(location.href);
+    url.searchParams.delete('event');
+    url.searchParams.delete('entry');
+    url.searchParams.set('range', this.range);
+    for (const [key, value] of Object.entries(this.extra)) {
+      if (value) url.searchParams.set(key, value);
+      else url.searchParams.delete(key);
+    }
+    history.replaceState(history.state, '', url);
+    this.readEvents();
+  }
+
+  private recordLink(id: string): string {
+    const url = new URL(location.href);
+    url.searchParams.set('event', id);
+    return url.pathname + url.search + url.hash;
+  }
+
+  private warmGroup(id: string): void {
+    const cache = this.timeline?.session.cache;
+    if (!cache || cache.disposed) return;
+    const key = { resource: 'audit.group', filters: { id } };
+    if (!cache.peek(key))
+      void cache
+        .read<GroupPage>(key, (signal) =>
+          recordRead(
+            '/audit-logs/events/group?reference=' + encodeURIComponent(id),
+            signal
+          )
+        )
+        .refresh.catch(() => undefined);
+  }
+
+  private openGroup(id: string): void {
+    this.timeline?.rememberPosition();
+    history.pushState(history.state, '', this.recordLink(id));
+    this._deepLinkEventId = id;
+    void this.reveal(id);
+  }
+
+  private async reveal(id: string, cursor?: string): Promise<void> {
+    const cache = this.timeline?.session.cache;
+    if (!cache || cache.disposed) return;
+    this.focusRequest?.abort();
+    const request = (this.focusRequest = new AbortController());
+    this.focusBusy = true;
+    this.focusError = '';
+    if (!cursor) this.selected = undefined;
+    const params = new URLSearchParams({ reference: id });
+    if (cursor) params.set('cursor', cursor);
+    const read = cache.read<GroupPage>(
+      { resource: 'audit.group', filters: { id }, cursor },
+      (signal) => recordRead('/audit-logs/events/group?' + params, signal),
+      request.signal
+    );
+    if (!cursor && read.hit) this.selected = read.hit.value;
+    try {
+      const data = await read.refresh;
+      if (request.signal.aborted) return;
+      this.selected = cursor
+        ? {
+            ...data,
+            items: [
+              ...(this.selected?.items ?? []),
+              ...data.items.filter((row) => row.id !== id),
+            ],
+          }
+        : data;
+      if (!cursor) {
+        const date = new Date(data.focus_at);
+        date.setHours(0, 0, 0, 0);
+        const start = date.toISOString();
+        date.setDate(date.getDate() + 1);
+        this.activeSelection = {
+          start,
+          end: date.toISOString(),
+          group_id: data.items[0].group,
+        };
+        // Keep the original cursor chain and scroll position behind the detail.
+        if (!this.timeline?.pager)
+          this.timeline?.load({ start, end: date.toISOString() });
+        await this.updateComplete;
+        this.renderRoot.querySelector<HTMLElement>('#selected-event')?.focus();
+      }
+    } catch {
+      if (!request.signal.aborted)
+        this.focusError = 'Event not in this range. Clear filters.';
+    } finally {
+      if (!request.signal.aborted) this.focusBusy = false;
+    }
+  }
+
+  private openEvidence(): void {
+    if (
+      this._deepLinkEventId &&
+      (!this.selected || this.focusBusy || this.focusError)
+    )
+      return;
+    void this.renderRoot
+      .querySelector<ExportEvidence>('export-evidence')
+      ?.open(this.activeSelection);
+  }
+
+  private async undo(row: AuditEvent): Promise<void> {
+    if (this.undoPending || row.undo_reason || !row.change_id) return;
+    const cache = this.timeline!.session.cache;
+    this.undoPending = row.id;
+    try {
+      const path =
+        '/agent/changes/' + encodeURIComponent(row.change_id) + '/undo';
+      const preview = await recordRead<{
+        description: string;
+        revision: string;
+      }>(path + '/preview', undefined, {});
+      if (cache.disposed || !this.isConnected) return;
+      if (!preview.description || !/^[a-f0-9]{64}$/.test(preview.revision))
+        throw Error(VERIFY_LATER);
+      const ok = await confirmDialog({
+        title: 'Undo',
+        message: preview.description,
+        detail: 'Check the current version, permissions and rules again.',
+        confirmLabel: 'Undo',
+        variant: 'danger',
+      });
+      if (!ok || cache.disposed || !this.isConnected) return;
+      const auditId = await applyReviewedUndo(
+        row.change_id,
+        row.id,
+        row.conversation_id ?? null,
+        preview.revision
+      );
+      if (cache.disposed) return;
+      cache.invalidate(
+        'audit.events',
+        'audit.events.count',
+        'audit.group',
+        'home'
+      );
+      if (this.isConnected) this.openGroup(auditId);
+    } catch (e) {
+      if (!cache.disposed)
+        showToast(
+          e instanceof Error ? e.message : 'Could not verify yet. Check again.',
+          'danger'
+        );
+    } finally {
+      this.undoPending = '';
+    }
+  }
+
+  private actorFor(row: AuditEvent): string {
+    return (
+      row.actor || (row.user_id || row.approval ? 'Not recorded' : 'System')
+    );
+  }
+
+  private titleFor(row: AuditEvent): string {
+    if (row.via_agent)
+      return (
+        (row.actor || 'Person') +
+        ', via Preloop agent · ' +
+        humaniseAction(row.details?.operation_id || row.action) +
+        ' · ' +
+        (row.details?.change?.target || row.resource_id || '')
+      );
+    return [
+      row.agent,
+      this._getPrimaryLabel(row),
+      row.resource_type === 'approval' ? row.resource_id : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  private eventBadge(row: AuditEvent): unknown {
+    const state = row.details?.outcome ?? row.status;
+    const label =
+      (
+        {
+          success: row.action === 'tool_call' ? 'Allowed' : 'Completed',
+          denied: 'Refused',
+          failure: 'Failed',
+          allow: 'Allowed',
+          require_approval: 'Held',
+          deny: 'Blocked',
+        } as Record<string, string>
+      )[state] || humaniseAction(state);
+    return badge(
+      label,
+      ['success', 'approved', 'allow', 'executed'].includes(state)
+        ? 'success'
+        : ['failure', 'error', 'failed', 'declined'].includes(state)
+          ? 'danger'
+          : ['pending', 'require_approval'].includes(state)
+            ? 'warning'
+            : 'neutral'
+    );
+  }
+  private agentActions(row: AuditEvent): unknown {
+    if (!row.via_agent) return nothing;
+    const session = this.timeline!.session;
+    const thread =
+      row.conversation_id &&
+      hasPermission(session.permissions, 'view_runtime_sessions')
+        ? 'thread-' + row.conversation_id
+        : '';
+    // The canonical session alias works before a runtime id exists. Open in
+    // window follows the same session without taking control.
+    return html`${
+      thread
+        ? html`<a href=${sessionCaseHref(thread)}>Conversation</a>
+            <a
+              class="open-window"
+              href=${sessionCaseHref(thread, { popup: true })}
+              @click=${(event: MouseEvent) => {
+                const outcome = openSessionWindow(
+                  event,
+                  session.cache.scope.account,
+                  thread
+                );
+                if (outcome === 'narrow' || outcome === 'link') {
+                  event.preventDefault();
+                  Router.go(sessionCaseHref(thread));
+                }
+              }}
+              >Open in window</a
+            >`
+        : nothing
+    }
+    ${
+      row.undo_reason === 'This change was already undone.'
+        ? nothing
+        : html`<button
+            ?disabled=${!!row.undo_reason || !!this.undoPending}
+            @click=${() => this.undo(row)}
+          >
+            ${this.undoPending === row.id ? 'Checking…' : 'Undo'}
+          </button>`
+    }
+    ${row.undo_reason ? html`<span>${row.undo_reason}</span>` : nothing}`;
+  }
+
+  private eventRow(row: AuditEvent): ConsoleRow {
+    return {
+      id: row.id,
+      name: this.titleFor(row),
+      href: this.recordLink(row.id),
+      activate: () => this.openGroup(row.id),
+      busy: this.focusBusy && row.id === this._deepLinkEventId,
+      warm: () => this.warmGroup(row.id),
+      annotation: this.agentActions(row),
+      facts: [
+        this.eventBadge(row),
+        html`${row.decider || this.actorFor(row)} ·
+        ${relativeTime(row.timestamp)}`,
+      ],
+      actions: html`<div>Actor · ${this.actorFor(row)}</div>
+        <div>
+          Decision · ${row.decision || 'No decision recorded'}
+          ${row.decider || ''}
+        </div>
+        <div>${kept(row.retention)}</div>
+        <button @click=${() => this.openGroup(row.id)}>Show details</button>
+        <button @click=${() => this._copyRowLink(row.id)}>Copy link</button>`,
+    };
+  }
+
+  private renderSelected(): unknown {
+    if (
+      !this._deepLinkEventId ||
+      (this.focusBusy && !this.selected && this.timeline?.pager?.ready)
+    )
+      return nothing;
+    return html`<section
+      class="record-panel"
+      tabindex="-1"
+      id="selected-event"
+      aria-busy=${this.focusBusy}
+    >
+      <div class="record-tools">
+        <h2>Event details</h2>
+        <button
+          @click=${() => {
+            const url = new URL(location.href);
+            url.searchParams.delete('event');
+            url.searchParams.delete('entry');
+            history.replaceState(history.state, '', url);
+            this.readRecordLocation();
+          }}
+        >
+          Return to results
+        </button>
+      </div>
+      ${this.focusError ? html`<p role="alert">${this.focusError} <button @click=${() => this.reveal(this._deepLinkEventId!)}>Retry</button></p>` : nothing}
+      ${this.focusBusy && !this.selected ? html`<div role="status" aria-label="Reading events">${Array.from({ length: 5 }, () => html`<p data-skeleton-row><span class="pending-count"></span></p>`)}</div>` : nothing}
+      ${this.selected ? html`<div class="meta">Selected day · ${new Date(this.selected.focus_at).toLocaleDateString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}</div>` : nothing}
+      ${this.selected?.items.map(
+        (row) =>
+          html`<article>
+            <strong>${this.titleFor(row)}</strong> ${this.eventBadge(row)}
+            ${this._renderSeal(row)}
+            <div>
+              Actor · ${this.actorFor(row)} ·
+              ${new Date(row.timestamp).toLocaleString()}
+            </div>
+            <div>
+              ${row.decision ? humaniseAction(row.decision) : 'No decision recorded'}
+              ${row.decider ? 'by ' + row.decider : ''}
+            </div>
+            ${
+              row.approval
+                ? html`<a href=${'/console/approvals/' + row.approval.id}
+                      >Open case</a
+                    >
+                    <div>
+                      Connection · ${row.approval.connection || 'Unavailable'} ·
+                      Workflow · ${row.approval.workflow}
+                    </div>
+                    <div>
+                      ${row.approval.resolved_at || 'Pending'} ·
+                      ${kept(row.approval.retention)}
+                    </div>
+                    ${row.approval.rule ? this._renderJsonDetail('Matched rule', row.approval.rule) : nothing}`
+                : nothing
+            }
+            ${row.via_agent && row.details?.change ? this._renderJsonDetail('Changes', row.details.change.changes) : nothing}
+            ${this._renderEventCostTokens(row.details)}${this._renderEventDetails(row.details)}
+            <div class="meta">
+              ${row.resource_id ? row.resource_id + ' · ' : ''}${row.id} ·
+              ${kept(row.retention)}
+            </div>
+            <div class="record-tools">
+              <button @click=${() => this._copyRowLink(row.id)}>
+                Copy link</button
+              >${this.agentActions(row)}<a href="/console/audit/records"
+                >Records</a
+              >
+            </div>
+          </article>`
+      )}
+      ${this.selected?.nextCursor ? html`<button ?disabled=${this.focusBusy} @click=${() => this.reveal(this._deepLinkEventId!, this.selected!.nextCursor!)}>Load more</button>` : nothing}
+    </section>`;
+  }
+
+  private renderRecords(): unknown {
+    const list = this.timeline!;
+    const event = this.selected?.items[0] ?? list.pager?.rows[0];
+    const empty =
+      list.pager?.ready &&
+      !list.pager.rows.length &&
+      !this._hasActiveFilters &&
+      !Object.values(this.extra).some(Boolean) &&
+      this.range === '24h';
+    const bounds = this.activeSelection;
+    if (list.session.cache.disposed)
+      return html`<permission-denied
+        required-permission="view_audit_logs"
+      ></permission-denied>`;
+    return html`<view-header
+        headerText="Audit log"
+        description="Trace calls, decisions and changes in this account."
+        width="wide"
+      >
+        <sl-button
+          size="small"
+          variant="primary"
+          slot="main-column"
+          ?disabled=${!bounds.start || this.focusBusy || !!this.focusError}
+          @click=${this.openEvidence}
+          >Export evidence</sl-button
+        >
+      </view-header>
+      <div class="records-page">
+        ${
+          !event && (list.pager?.ready || list.pager?.pageFailed)
+            ? nothing
+            : html`<dl class="record-facts">
+                <div>
+                  <dt>
+                    ${event?.agent || event?.via_agent ? 'Agent' : 'Actor'}
+                  </dt>
+                  <dd>
+                    ${event ? event.agent || (event.via_agent ? 'Preloop agent' : this.actorFor(event)) : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt>${event?.decider ? 'Decision by' : 'Outcome'}</dt>
+                  <dd>
+                    ${event ? event.decider || this.eventBadge(event) : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Record</dt>
+                  <dd>${event ? this._getPrimaryLabel(event) : ' '}</dd>
+                </div>
+              </dl>`
+        }
+        <div class="record-grid">
+          <div>
+            ${this.renderSelected()}
+            ${
+              this.extra.approval_id ||
+              this.extra.flow_execution_id ||
+              this.extra.conversation_id
+                ? html`<div class="record-tools">
+                    ${this.extra.approval_id ? html`<span>Approval · ${this.extra.approval_id}</span>` : nothing}
+                    ${this.extra.conversation_id ? html`<span>Conversation · ${this.extra.conversation_id}</span>` : nothing}
+                    ${this.extra.flow_execution_id ? html`<span>Run · ${this.extra.flow_execution_id}</span>` : nothing}
+                    <button @click=${this._clearFilters}>Clear filters</button>
+                  </div>`
+                : nothing
+            }
+            <div class="record-tools">
+              <input
+                type="search"
+                aria-label="Search audit log"
+                placeholder="Search audit log"
+                .value=${this.extra.q ?? ''}
+                @input=${(e: Event) => {
+                  this.extra = {
+                    ...this.extra,
+                    q: (e.target as HTMLInputElement).value,
+                  };
+                  this._cancelToolSearch();
+                  this._toolSearchTimer = window.setTimeout(
+                    () => this._applyFilters(),
+                    250
+                  );
+                }}
+              />
+              <select
+                aria-label="Outcome"
+                .value=${this._outcomeFilters[0] ?? ''}
+                @change=${(e: Event) => {
+                  const v = (e.target as HTMLSelectElement).value;
+                  this._outcomeFilters = v ? [v] : [];
+                  this._applyFilters();
+                }}
+              >
+                <option value="">Any state</option>
+                ${OUTCOME_OPTIONS.map((o) => html`<option value=${o.value}>${o.label}</option>`)}
+              </select>
+              <select
+                aria-label="Time range"
+                .value=${this.range}
+                @change=${(e: Event) => {
+                  this.range = (e.target as HTMLSelectElement).value;
+                  this._startDate = this._throughDate = '';
+                  this._dropExactWindow();
+                  this._applyFilters();
+                }}
+              >
+                <option value="24h">24 hours</option>
+                <option value="night">Last night</option>
+                <option value="7d">7 days</option>
+                <option value="30d">30 days</option>
+                <option value="custom">Custom</option>
+                <option value="all">Any time</option>
+              </select>
+              <button
+                aria-pressed=${!!this.extra.via_agent}
+                @click=${() => this.changeRecord('via_agent', this.extra.via_agent ? '' : '1')}
+              >
+                ${this.extra.via_agent ? '✓ ' : ''}Via Preloop agent
+              </button>
+              <button
+                aria-expanded=${this.moreFilters}
+                @click=${() => (this.moreFilters = !this.moreFilters)}
+              >
+                Filters
+              </button>
+              ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
+              ${empty ? nothing : list.count()}
+            </div>
+            ${
+              this.moreFilters || this.range === 'custom'
+                ? html`<div class="record-fields">
+                      ${['agent', 'actor', 'decider', 'conversation_id'].map((k) => html`<label>${humaniseAction(k)}<input .value=${this.extra[k] ?? ''} @change=${(e: Event) => this.changeRecord(k, (e.target as HTMLInputElement).value)} /></label>`)}
+                      <label
+                        >Decision<select
+                          .value=${this.extra.decision || ''}
+                          @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
+                        >
+                          <option value="">Any decision</option>
+                          ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${humaniseAction(d)}</option>`)}
+                        </select></label
+                      >
+                      <label
+                        >Sort by<select
+                          .value=${this.extra.order || ''}
+                          @change=${(e: Event) => this.changeRecord('order', (e.target as HTMLSelectElement).value)}
+                        >
+                          <option value="">Newest first</option>
+                          <option value="oldest">Oldest first</option>
+                        </select></label
+                      >
+                    </div>
+                    ${this._renderFilterBar()}${this._renderLinkedScope()}`
+                : nothing
+            }
+            ${bounds.start && (this.range === 'night' || this.range === 'custom' || this.selected) ? html`<p class="meta">${new Date(String(bounds.start)).toLocaleString()} – ${new Date(String(bounds.end)).toLocaleString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}<br />${bounds.start} – ${bounds.end} · UTC</p>` : nothing}
+            ${list.render('Events', ['Event', 'Outcome', 'Details'], (row) => this.eventRow(row), empty ? html`<p>Every governed call and decision will appear here. <a href="/console/agents">Connect an agent</a></p>` : html`<p>No events match. <button @click=${this._clearFilters}>Clear filters</button></p>`)}
+          </div>
+          <aside>
+            <h2>In this account</h2>
+            <p>Each event shows who asked, who decided and what ran.</p>
+            <div class="meta">
+              ${event?.retention ? kept(event.retention) : ' '}
+            </div>
+            <a href="/console/audit/records">Records</a
+            ><button class="link" @click=${this.openEvidence}>
+              Export evidence
+            </button>
+            <details>
+              <summary>More</summary>
+              <button
+                class="link"
+                @click=${() => this._downloadExport('assets')}
+              >
+                Asset register
+              </button>
+              <button
+                class="link"
+                @click=${() => this._downloadExport('incidents')}
+              >
+                Incident candidates
+              </button>
+              <audit-integrity-strip></audit-integrity-strip>
+            </details>
+          </aside>
+        </div>
+      </div>
+      <export-evidence></export-evidence>`;
+  }
+
+  async connectedCallback(): Promise<void> {
     super.connectedCallback();
 
+    const session = consoleSessionResolving()
+      ? await consoleSessionReady()
+      : currentConsoleSession();
+    if (!this.isConnected) return;
+    if (session?.enabled) {
+      this.timeline = new RecordList(
+        this,
+        session,
+        'audit.events',
+        '/audit-logs/events',
+        () => {
+          this._loading = !this.timeline?.pager?.ready;
+          if (!this._loading) this._flushStaleLiveRefresh();
+          this.requestUpdate();
+        }
+      );
+      this.forgetScope = session.cache.onDispose(() => {
+        this.extra = {};
+        this.selected = undefined;
+        this.activeSelection = {};
+        this.requestUpdate();
+      });
+      this.readRecordLocation();
+      window.addEventListener('popstate', this._onFilterPopState);
+      this._connectRealtime();
+      return;
+    }
+    this.timeline = null;
     this._readFilterLocation();
     window.addEventListener('popstate', this._onFilterPopState);
     this._loadUsers();
@@ -301,6 +1040,10 @@ export class AuditView extends AuthedElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.focusRequest?.abort();
+    this.forgetScope?.();
+    this.timeline?.disconnect();
+    this.timeline = undefined;
     this._timelineGeneration++;
     window.removeEventListener('popstate', this._onFilterPopState);
     if (this._unsubscribeRealtime) {
@@ -431,6 +1174,11 @@ export class AuditView extends AuthedElement {
     if (this._page !== 0 || !this.isConnected) return;
     if (this._loading) {
       this._liveRefreshStale = true;
+      return;
+    }
+    if (this.timeline) {
+      this._lastLiveRefreshAt = Date.now();
+      if (!this._deepLinkEventId) this.readEvents();
       return;
     }
     this._liveRefreshInFlight = true;
@@ -755,9 +1503,9 @@ export class AuditView extends AuthedElement {
   }
 
   /** The link that opens this row for someone else. */
-  private _copyRowLink(group: AuditGroup): void {
+  private _copyRowLink(group: AuditGroup | string): void {
     const url = `${window.location.origin}/console/audit?event=${encodeURIComponent(
-      group.primary_event.id
+      typeof group === 'string' ? group : group.primary_event.id
     )}`;
     void navigator.clipboard?.writeText?.(url);
     showToast('Link copied', 'success');
@@ -841,6 +1589,10 @@ export class AuditView extends AuthedElement {
       this._timelineGeneration++;
       return;
     }
+    if (this.timeline) {
+      this.readRecordLocation();
+      return;
+    }
     this._highlightedKey = null;
     this._expandedGroups = new Set();
     this._cancelToolSearch();
@@ -873,9 +1625,15 @@ export class AuditView extends AuthedElement {
   }
 
   private _applyFilters() {
+    if (this.timeline && (this._startDate || this._throughDate))
+      this.range = 'custom';
     this._page = 0;
     this._syncFilterLocation();
     this._cancelToolSearch();
+    if (this.timeline) {
+      this.saveRecordFilters();
+      return;
+    }
     this._loadTimeline();
   }
 
@@ -927,6 +1685,14 @@ export class AuditView extends AuthedElement {
     this._maxCost = '';
     this._page = 0;
     this._syncFilterLocation();
+    if (this.timeline) {
+      this.extra = Object.fromEntries(
+        Object.keys(this.extra).map((key) => [key, ''])
+      );
+      this.range = '24h';
+      this.saveRecordFilters();
+      return;
+    }
     this._loadTimeline();
   }
 
@@ -1772,6 +2538,8 @@ export class AuditView extends AuthedElement {
   }
 
   render() {
+    if (this.timeline === undefined) return nothing;
+    if (this.timeline) return this.renderRecords();
     return html`
       <view-header
         headerText="Audit timeline"
@@ -2633,6 +3401,7 @@ export class AuditView extends AuthedElement {
   // ── Styles ─────────────────────────────────────────────────────────
 
   static styles = [
+    recordStyles,
     reducedMotionStyles,
     unsafeCSS(consoleStyles),
     css`

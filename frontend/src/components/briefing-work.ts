@@ -1,0 +1,1191 @@
+import { pinControl } from './pin-view';
+import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import {
+  fetchSection,
+  readSection,
+  type ActivityDetails,
+  type ActivityItem,
+  type BriefingRange,
+  type BriefingSection,
+  type DeliveryDetails,
+  type DeliveryItem,
+  type SectionFilters,
+  type InventoryDetails,
+  type InventoryRow,
+} from '../console-briefing-api';
+import { repeat } from 'lit/directives/repeat.js';
+import { sessionHref, openSessionWindow } from '../utils/session-window';
+import { sessionTabLabel } from '../utils/session-title';
+import { getNavigation } from '../utils/console-preferences';
+import { CONSOLE_PAGE_SIZE } from '../console-paging';
+import { readStatus } from '../console-read-cache';
+import { currentConsoleSession } from '../console-session';
+import { briefingVisit, type BriefingVisit } from '../utils/briefing-visit';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { auditHref } from '../utils/audit-link';
+import {
+  activitySentence,
+  activityStatus,
+  failed,
+  OUTPUT_WORDS,
+  outputWords,
+  plural,
+  priorDelta,
+  RANGE_LABEL,
+} from '../utils/briefing-format';
+import { formatCount } from '../utils/count-format';
+import { formatUsd } from '../utils/money';
+import { relativeTime } from '../utils/relative-time';
+import { briefingBodyStyles } from './briefing-trend';
+import type { HistogramSeries } from './pulse-histogram';
+import './pulse-histogram';
+
+type ActivityRead = BriefingSection<ActivityDetails, ActivityItem>;
+type DeliveryRead = BriefingSection<DeliveryDetails, DeliveryItem>;
+
+/** Narrow pages show three rows, everything else six, then View all. */
+export function visibleRows(width: number): number {
+  return width < 768 ? 3 : 6;
+}
+
+function granularity(range: BriefingRange): 'hour' | 'day' | 'month' {
+  return range === '24h' ? 'hour' : range === '1y' ? 'month' : 'day';
+}
+
+function values(
+  series: readonly (number | null)[] | undefined
+): (number | null)[] {
+  return series?.slice() ?? [];
+}
+
+/** Where one activity case opens, by kind. Only ids the server returned. */
+export function caseHref(item: ActivityItem): string | null {
+  const id = encodeURIComponent;
+  if (item.approval_id) return '/console/approvals/' + id(item.approval_id);
+  if (item.execution_id) return '/console/runs/' + id(item.execution_id);
+  if (item.kind === 'session' && item.case_id) return sessionHref(item.case_id);
+  return null;
+}
+
+function sessionWindow(id: string) {
+  return html`<a
+    href=${sessionHref(id, null, true)}
+    @click=${(event: MouseEvent) => {
+      const session = currentConsoleSession();
+      if (session?.enabled)
+        openSessionWindow(event, session.cache.scope.account, id);
+    }}
+    >Open in window</a
+  >`;
+}
+
+function timestamp(at: string) {
+  return html`<time
+    class="times"
+    datetime=${at}
+    title=${new Date(at).toLocaleString()}
+    >${relativeTime(at)}</time
+  >`;
+}
+
+function available(group: string, child: string): boolean {
+  const nav = getNavigation();
+  return (
+    !nav || !!nav.children[group as keyof typeof nav.children]?.includes(child)
+  );
+}
+
+const KIND_OPTIONS: [string, string][] = [
+  ['', 'All kinds'],
+  ['tool', 'Tool calls'],
+  ['approval', 'Approvals'],
+  ['run', 'Runs'],
+  ['session', 'Sessions'],
+  ['audit', 'Audit events'],
+];
+
+const listStyles = css`
+  ul.feed {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  ul.feed > li {
+    border-top: 1px solid var(--console-hairline);
+  }
+  .item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: baseline;
+    gap: var(--sl-spacing-medium);
+    min-height: 2rem;
+    padding: 0;
+  }
+  .item > * {
+    min-width: 0;
+  }
+  button.disclose::before {
+    content: '›';
+    margin-inline-end: var(--sl-spacing-small);
+    color: var(--console-meta-color);
+  }
+  button.disclose[aria-expanded='true']::before {
+    content: '⌄';
+  }
+  .item .what {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .item .what.failed::before {
+    content: '';
+    display: inline-block;
+    inline-size: 6px;
+    block-size: 6px;
+    border-radius: 50%;
+    background: var(--sl-color-danger-500);
+    margin-inline-end: var(--sl-spacing-x-small);
+    vertical-align: middle;
+  }
+  .times {
+    color: var(--console-meta-color);
+    font-size: var(--console-text-meta);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  button.disclose {
+    font: inherit;
+    color: inherit;
+    text-align: start;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    min-height: 2rem;
+    padding-block: 2px;
+  }
+  button.disclose:hover .label {
+    text-decoration: underline;
+  }
+  .evidence {
+    padding: 0 0 var(--sl-spacing-small);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sl-spacing-2x-small) var(--sl-spacing-medium);
+    font-size: var(--console-text-meta);
+  }
+  .evidence .meta {
+    flex-basis: 100%;
+  }
+  pulse-histogram {
+    display: block;
+    margin-bottom: var(--sl-spacing-small);
+  }
+  @media (max-width: 767px) {
+    .item {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .item .cost {
+      grid-row: 2;
+      grid-column: 1/-1;
+    }
+    .item .cost:empty {
+      display: none;
+    }
+    .item {
+      row-gap: 0;
+    }
+    .item .cost:not(:empty) {
+      padding-bottom: var(--sl-spacing-small);
+    }
+  }
+  @media (max-width: 767px), (pointer: coarse) {
+    button.disclose {
+      min-height: 44px;
+    }
+  }
+`;
+
+/**
+ * The overview response already contains the first six items and the exact
+ * (or explicitly capped) totals. Keep one continuation in memory, retaining
+ * just its cursor trail for Previous. A cursor freezes the server's window.
+ */
+abstract class WorkFeed<
+  T extends ActivityRead | DeliveryRead,
+> extends LitElement {
+  @property({ attribute: false }) data?: T;
+  @property({ attribute: false }) selection?: Record<string, string>;
+  @property({ type: String }) range: BriefingRange = '30d';
+  @state() protected cap = visibleRows(window.innerWidth);
+  @state() protected current?: T;
+  @state() protected offset = 0;
+  @state() protected loading = false;
+  @state() protected failedRead = false;
+  @state() protected open = '';
+  @state() private incoming?: T;
+  protected trail: string[] = [];
+  protected cache = currentConsoleSession()?.cache;
+  private first?: T;
+  private abort?: AbortController;
+  private pageAbort?: AbortController;
+  private onResize = (): void => {
+    this.cap = visibleRows(window.innerWidth);
+  };
+  protected abstract get filters(): SectionFilters;
+  protected abstract get section(): 'activity' | 'delivery';
+  protected get filtering(): boolean {
+    return Object.keys(this.filters).length !== 0;
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('resize', this.onResize);
+  }
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener('resize', this.onResize);
+    this.abort?.abort();
+    this.pageAbort?.abort();
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('range') || changed.has('data')) {
+      const previous = changed.get('data') as T | undefined;
+      const reset =
+        previous &&
+        (previous.scope !== this.data?.scope || previous.range !== this.range);
+      void this.reread(!reset);
+    }
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    if (changed.has('current'))
+      this.dispatchEvent(
+        new CustomEvent('feed-summary', {
+          detail: this.filtering ? this.current : undefined,
+        })
+      );
+  }
+
+  private accept(read: T, preserve: boolean): void {
+    // Do not reorder or remove a focused row, or move someone back from a
+    // later page. The new first page is one explicit action away.
+    if (
+      preserve &&
+      this.first &&
+      (this.trail.length ||
+        this.offset ||
+        this.pageAbort ||
+        ((this.open || this.shadowRoot?.activeElement?.closest('li')) &&
+          this.first.items[0]?.id !== read.items[0]?.id))
+    ) {
+      this.incoming = read;
+      return;
+    }
+    this.first = read;
+    this.current = read;
+    this.incoming = undefined;
+    if (!read.items.some((row) => row.id === this.open)) this.open = '';
+  }
+
+  protected resetPages(): void {
+    this.pageAbort?.abort();
+    this.pageAbort = undefined;
+    this.trail = [];
+    this.first = this.current = this.incoming = undefined;
+    this.offset = 0;
+    this.open = '';
+  }
+
+  private fail(error: unknown): void {
+    const status = readStatus(error);
+    if (status === 401 || status === 403) this.cache?.dispose();
+    if (status === 401 || status === 403 || status === 409 || status === 422) {
+      this.resetPages();
+      this.cache?.invalidate('console.briefing.' + this.section);
+      this.dispatchEvent(new CustomEvent('feed-denied'));
+    }
+    this.failedRead = true;
+  }
+
+  /** Refresh the chart and its rows under one predicate. */
+  protected async reread(preserve = false): Promise<void> {
+    this.abort?.abort();
+    this.failedRead = false;
+    if (!preserve) this.resetPages();
+    this.loading = !!this.pageAbort;
+    if (!this.filtering) {
+      if (this.data) this.accept(this.data, preserve);
+      return;
+    }
+    const abort = (this.abort = new AbortController());
+    this.loading = true;
+    const { hit, refresh } = readSection<T>(
+      this.cache,
+      this.section,
+      this.range,
+      this.filters,
+      abort.signal
+    );
+    if (hit && !this.current) this.accept(hit, preserve);
+    try {
+      const fresh = await refresh;
+      if (!abort.signal.aborted) this.accept(fresh, preserve);
+    } catch (error) {
+      if (!abort.signal.aborted) this.fail(error);
+    } finally {
+      if (!abort.signal.aborted) this.loading = !!this.pageAbort;
+    }
+  }
+
+  protected async page(trail: string[], offset: number): Promise<void> {
+    const cursor = trail[trail.length - 1];
+    const abort = (this.pageAbort = new AbortController());
+    this.loading = true;
+    this.failedRead = false;
+    try {
+      const read = cursor
+        ? await fetchSection<T>(
+            this.section,
+            this.range,
+            { ...this.filters, limit: CONSOLE_PAGE_SIZE },
+            cursor,
+            abort.signal
+          )
+        : this.first;
+      if (abort.signal.aborted || !read) return;
+      this.trail = trail;
+      this.current = read;
+      this.offset =
+        offset < 0
+          ? Math.floor(Math.max(0, read.items.length - 1) / this.cap) * this.cap
+          : offset;
+      this.open = '';
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      if (readStatus(error) === 409) {
+        this.resetPages();
+        this.retry();
+      } else this.fail(error);
+    } finally {
+      if (!abort.signal.aborted) {
+        this.pageAbort = undefined;
+        this.loading = false;
+      }
+    }
+  }
+
+  protected retry(): void {
+    if (this.filtering) void this.reread();
+    else {
+      this.failedRead = false;
+      this.dispatchEvent(new CustomEvent('refresh-feed'));
+    }
+  }
+
+  protected navigation() {
+    const read = this.current;
+    if (!read) return nothing;
+    const next = read.next_cursor;
+    const more = this.offset + this.cap < read.items.length;
+    return html` ${
+      this.incoming
+        ? html`<button
+            class="link"
+            @click=${() => {
+              const latest = this.incoming!;
+              this.resetPages();
+              this.accept(latest, false);
+            }}
+          >
+            ${this.section === 'activity' ? 'New activity' : 'Latest outputs'}
+          </button>`
+        : nothing
+    }
+    ${
+      this.offset || this.trail.length
+        ? html`<button
+            class="link"
+            ?disabled=${this.loading}
+            @click=${() => {
+              if (this.offset)
+                this.offset = Math.max(0, this.offset - this.cap);
+              else void this.page(this.trail.slice(0, -1), -1);
+            }}
+          >
+            Previous
+          </button>`
+        : nothing
+    }
+    ${
+      more || next
+        ? html`<button
+            class="link"
+            ?disabled=${this.loading}
+            @click=${() => {
+              if (more) this.offset += this.cap;
+              else if (next) void this.page([...this.trail, next], 0);
+            }}
+          >
+            Show more
+          </button>`
+        : nothing
+    }`;
+  }
+}
+
+/**
+ * Activity, expanded: tool call totals and the histogram with All, Errors
+ * and Work; one newest-first list of case sentences, filtered by kind or
+ * agent; adjacent identical calls folded with their count; each row expands
+ * to its evidence, links and Copy id; the record line closes the section.
+ */
+@customElement('briefing-activity')
+export class BriefingActivity extends WorkFeed<ActivityRead> {
+  protected get section() {
+    return 'activity' as const;
+  }
+  @state() private filter: 'all' | 'errors' | 'work' = 'all';
+  @state() private kind = '';
+  @state() private agent = '';
+  @state() private copyFailed = false;
+
+  private visit?: BriefingVisit;
+  @state() private copied = '';
+  /** Names are limited to the authorized pages of this visit. */
+  @property({ type: Number }) agentCount = 0;
+  private agents = new Map<string, string>();
+  @state() private directory?: BriefingSection<InventoryDetails, InventoryRow>;
+  private agentTrail: string[] = [];
+  @state() private loadingAgents = false;
+  @state() private agentError = false;
+  private agentRequest?: AbortController;
+
+  private async browseAgents(trail: string[]): Promise<void> {
+    this.agentRequest?.abort();
+    const abort = (this.agentRequest = new AbortController());
+    this.loadingAgents = true;
+    this.agentError = false;
+    try {
+      const data = await fetchSection<
+        BriefingSection<InventoryDetails, InventoryRow>
+      >(
+        'inventory/page',
+        this.range,
+        {
+          tab: 'agents',
+          sort: 'name',
+          direction: 'asc',
+          limit: CONSOLE_PAGE_SIZE,
+        },
+        trail[trail.length - 1],
+        abort.signal
+      );
+      if (!abort.signal.aborted && data.details.tab === 'agents') {
+        this.agentTrail = trail;
+        this.directory = data;
+      }
+    } catch (error) {
+      if (abort.signal.aborted) return;
+      if ([401, 403].includes(readStatus(error) ?? 0)) this.cache?.dispose();
+      this.agentError = true;
+      this.directory = undefined;
+      this.agentTrail = [];
+    } finally {
+      if (!abort.signal.aborted) this.loadingAgents = false;
+    }
+  }
+
+  private chooseAgent(event: Event): void {
+    const select = event.target as HTMLSelectElement;
+    const value = select.value;
+    if (value === ':more' || value === ':previous') {
+      select.value = this.agent;
+      const cursor = this.directory?.next_cursor;
+      void this.browseAgents(
+        value === ':previous'
+          ? this.agentTrail.slice(0, -1)
+          : cursor
+            ? [...this.agentTrail, cursor]
+            : []
+      );
+      return;
+    }
+    this.agent = value;
+    void this.reread();
+  }
+
+  private restore?: { trail: string[]; offset: number; open: string };
+  static styles = [
+    unsafeCSS(consoleStyles),
+    briefingBodyStyles,
+    listStyles,
+    // Activity only (Delivery keeps its own rhythm): room between the
+    // filters, the histogram and the feed, and readable row height.
+    css`
+      .bar {
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      pulse-histogram {
+        margin-bottom: var(--sl-spacing-large);
+      }
+      .item {
+        min-height: 2.5rem;
+        padding-block: var(--sl-spacing-2x-small);
+        align-items: center;
+      }
+      .evidence {
+        padding: 0 0 var(--sl-spacing-medium) var(--sl-spacing-large);
+        line-height: var(--sl-line-height-normal);
+      }
+    `,
+  ];
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.selection) {
+      const { kind, filter, agent_id } = this.selection;
+      this.kind = kind ?? '';
+      this.agent = agent_id ?? '';
+      this.filter = filter === 'errors' || filter === 'work' ? filter : 'all';
+      if (this.agent) this.agents.set(this.agent, 'Selected agent');
+    }
+    this.visit = briefingVisit();
+    const saved = this.visit?.activity;
+    if (saved?.range === this.range) {
+      this.filter = saved.filter;
+      this.kind = saved.kind;
+      this.agent = saved.agent;
+      if (saved.agent) this.agents.set(saved.agent, saved.agentName);
+      this.restore = saved;
+    }
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.agentRequest?.abort();
+    if (
+      !this.visit ||
+      !this.cache ||
+      this.cache !== currentConsoleSession()?.cache
+    )
+      return;
+    this.visit.activity = this.failedRead
+      ? undefined
+      : {
+          range: this.range,
+          filter: this.filter,
+          kind: this.kind,
+          agent: this.agent,
+          agentName: this.agents.get(this.agent) ?? '',
+          open: this.open,
+          trail: this.trail,
+          offset: this.offset,
+        };
+  }
+
+  protected willUpdate(changed: Map<PropertyKey, unknown>): void {
+    super.willUpdate(changed);
+    if (changed.has('range') || !this.agentCount || this.failedRead) {
+      this.agentRequest?.abort();
+      this.agentTrail = [];
+      this.directory = undefined;
+      this.loadingAgents = false;
+    }
+    const selected = this.agents.get(this.agent);
+    this.agents.clear();
+    if (selected && !this.failedRead) this.agents.set(this.agent, selected);
+    for (const entry of this.directory?.items ?? [])
+      if (entry.name) this.agents.set(entry.id, entry.name);
+    if (this.failedRead) return;
+    for (const item of [
+      ...(this.data?.items ?? []),
+      ...(this.current?.items ?? []),
+    ])
+      if (item.agent_id && item.agent_name)
+        this.agents.set(item.agent_id, item.agent_name);
+  }
+
+  protected updated(changed: Map<PropertyKey, unknown>): void {
+    super.updated(changed);
+    if (!this.restore || !this.current || this.loading) return;
+    const saved = this.restore;
+    this.restore = undefined;
+    // Avoid reloading the already visible preview on a normal return.
+    if (!saved.trail.length && !saved.offset && !saved.open) return;
+    void this.page(saved.trail, saved.offset).then(() => {
+      if (!this.isConnected || this.failedRead) return;
+      if (this.current?.items.some((item) => item.id === saved.open))
+        this.open = saved.open;
+    });
+  }
+
+  protected get filters(): SectionFilters {
+    return {
+      ...(this.kind ? { kind: this.kind } : {}),
+      ...(this.filter !== 'all' ? { filter: this.filter } : {}),
+      ...(this.agent ? { agent_id: this.agent } : {}),
+    };
+  }
+
+  private async copy(id: string): Promise<void> {
+    this.copyFailed = false;
+    try {
+      await navigator.clipboard.writeText(id);
+      this.copied = id;
+    } catch {
+      this.copyFailed = true;
+      this.copied = '';
+    }
+  }
+
+  private evidence(item: ActivityItem, read: ActivityRead) {
+    const open = caseHref(item);
+    const audit = item.audit_id
+      ? auditHref({
+          event: item.audit_id,
+          since: read.since,
+          until: read.until,
+          occurredAt: item.at,
+        })
+      : null;
+    return html`<div class="evidence" id=${'ev-' + item.id}>
+      <span class="meta"
+        >${activityStatus(item) || 'No state recorded'} ·
+        ${new Date(item.at).toLocaleString()}${
+          item.count > 1
+            ? html` · ${plural(item.count, 'identical call')} in a row`
+            : nothing
+        }${
+          item.estimated_cost != null
+            ? html` · ${formatUsd(item.estimated_cost)} est.`
+            : nothing
+        }</span
+      >
+      ${open ? html`<a href=${open}>Open case</a>` : nothing}
+      ${item.kind === 'session' && item.case_id ? sessionWindow(item.case_id) : nothing}
+      ${this.copyFailed ? html`<span role="alert">Could not copy. ID ${item.id}</span>` : nothing}
+      ${
+        item.ids.length > 1
+          ? html`<details>
+              <summary>Event IDs · ${item.ids.length} of ${item.count}</summary>
+              ${item.ids.map((id) => html`<div>${audit ? html`<a href=${auditHref({ event: id, since: read.since, until: read.until })}>${id}</a>` : id}</div>`)}
+            </details>`
+          : nothing
+      }
+      ${
+        item.flow_id
+          ? html`<a href=${'/console/flows/' + encodeURIComponent(item.flow_id)}
+              >Flow</a
+            >`
+          : nothing
+      }
+      ${
+        item.agent_id
+          ? html`<a
+              href=${'/console/agents/' + encodeURIComponent(item.agent_id)}
+              >${item.agent_name ?? 'Agent'}</a
+            >`
+          : nothing
+      }
+      ${audit ? html`<a href=${audit}>Audit event</a>` : nothing}
+      <button class="link" @click=${() => this.copy(item.id)}>
+        ${this.copied === item.id ? 'Copied' : 'Copy id'}
+      </button>
+    </div>`;
+  }
+
+  private row(item: ActivityItem, read: ActivityRead) {
+    const open = this.open === item.id;
+    const tab = item.kind === 'session' ? sessionTabLabel(item) : '';
+    return html`<li data-event=${item.id}>
+      <div class="item">
+        <button
+          class="disclose"
+          aria-expanded=${open ? 'true' : 'false'}
+          aria-controls=${'ev-' + item.id}
+          @click=${() => (this.open = open ? '' : item.id)}
+        >
+          <span class="what ${failed(item.status) ? 'failed' : ''}"
+            ><span class="label"
+              >${tab ? tab + ' · ' : ''}${activitySentence(item)}</span
+            >${
+              item.count > 1
+                ? html` <span class="meta">×${formatCount(item.count)}</span>`
+                : nothing
+            }</span
+          >
+        </button>
+        <span class="times cost"
+          >${
+            item.estimated_cost != null
+              ? formatUsd(item.estimated_cost) + ' est.'
+              : ''
+          }</span
+        >
+        ${timestamp(item.at)}
+      </div>
+      ${open ? this.evidence(item, read) : nothing}
+    </li>`;
+  }
+
+  render() {
+    const read = this.current ?? this.data;
+    if (!read) return nothing;
+    const counts = this.current?.details.counts;
+    const histogram = this.current?.details.histogram;
+    const items = this.current?.items ?? [];
+    const shown = items.slice(this.offset, this.offset + this.cap);
+    const series: HistogramSeries[] = histogram
+      ? this.filter === 'errors'
+        ? [
+            {
+              name: 'Errors',
+              values: values(histogram.errors),
+              color: '--sl-color-danger-500',
+            },
+          ]
+        : this.filter === 'work'
+          ? [
+              {
+                name: 'Work',
+                values: values(histogram.work),
+                color: '--sl-color-success-500',
+              },
+            ]
+          : [
+              {
+                name: counts?.calls ? 'Tool calls' : 'Cases',
+                values: values(
+                  counts?.calls ? histogram.calls : histogram.total
+                ),
+                color: '--sl-color-primary-500',
+              },
+            ]
+      : [];
+    const audit = !read.details.personal && available('audit', 'events');
+    return html`<div class="bar">
+        <select
+          aria-label="Show"
+          .value=${this.filter}
+          @change=${(e: Event) => {
+            this.filter = (e.target as HTMLSelectElement)
+              .value as typeof this.filter;
+            void this.reread();
+          }}
+        >
+          <option value="all" ?selected=${this.filter === 'all'}>All</option>
+          <option value="errors" ?selected=${this.filter === 'errors'}>
+            Errors
+          </option>
+          <option value="work" ?selected=${this.filter === 'work'}>Work</option>
+        </select>
+        <select
+          aria-label="Kind"
+          .value=${this.kind}
+          @change=${(e: Event) => {
+            this.kind = (e.target as HTMLSelectElement).value;
+            void this.reread();
+          }}
+        >
+          ${KIND_OPTIONS.map(
+            ([value, label]) =>
+              html`<option value=${value} ?selected=${value === this.kind}>
+                ${label}
+              </option>`
+          )}
+        </select>
+        ${
+          this.agents.size || this.agentCount || this.agent
+            ? html`<select
+                aria-label="Agent"
+                .value=${this.agent}
+                aria-busy=${this.loadingAgents}
+                @change=${this.chooseAgent}
+              >
+                <option value="" ?selected=${!this.agent}>All agents</option>
+                ${[...this.agents].map(
+                  ([id, name]) =>
+                    html`<option value=${id} ?selected=${id === this.agent}>
+                      ${name}
+                    </option>`
+                )}
+                ${this.agentTrail.length ? html`<option value=":previous">Previous agents…</option>` : nothing}
+                ${this.directory?.next_cursor || (!this.directory && this.agentCount > this.agents.size) ? html`<option value=":more">Browse more agents…</option>` : nothing}
+              </select>`
+            : nothing
+        }
+        ${this.filtering ? pinControl('activity', { ...this.filters, range: this.range }) : nothing}
+        ${this.loadingAgents ? html`<span role="status">Loading agents…</span>` : this.agentError ? html`<button class="link" @click=${() => this.browseAgents([])}>Retry agents</button>` : nothing}
+        <span class="meta">
+          ${
+            counts
+              ? html`${this.filtering ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
+                · ${plural(counts.errors, 'error')} ·
+                ${formatCount(counts.work)} work`
+              : nothing
+          }
+          ·
+          ${RANGE_LABEL[read.range]}${
+            read.details.personal ? ' · Only your activity' : ''
+          }</span
+        >
+        <span class="end">
+          ${audit ? html`<a href="/console/audit">Audit log</a>` : nothing}
+        </span>
+      </div>
+      ${
+        series.length && series[0].values.some((v) => v != null && v > 0)
+          ? html`<pulse-histogram
+              label=${series[0].name + ' per ' + granularity(read.range)}
+              .series=${series}
+              .starts=${read.buckets}
+              granularity=${granularity(read.range)}
+            ></pulse-histogram>`
+          : nothing
+      }
+      <div class=${this.loading ? 'busy' : ''} aria-busy=${this.loading}>
+        ${
+          this.failedRead
+            ? html`<p class="error" role="alert">
+                This list could not load.
+                <button class="link" @click=${() => this.retry()}>Retry</button>
+              </p>`
+            : nothing
+        }
+        ${
+          shown.length
+            ? html`<ul class="feed">
+                ${repeat(
+                  shown,
+                  (item) => item.kind + ':' + item.id,
+                  (item) => this.row(item, read)
+                )}
+              </ul>`
+            : this.failedRead
+              ? nothing
+              : this.loading
+                ? html`<p class="note" role="status">Loading activity…</p>`
+                : html`<p class="note">
+                    Nothing matches these filters in ${RANGE_LABEL[read.range]}.
+                    ${
+                      this.filtering
+                        ? html`<button
+                            class="link"
+                            @click=${() => {
+                              this.filter = 'all';
+                              this.kind = '';
+                              this.agent = '';
+                              void this.reread();
+                            }}
+                          >
+                            Clear filters
+                          </button>`
+                        : nothing
+                    }
+                  </p>`
+        }
+      </div>
+      <div class="bar" style="margin: var(--sl-spacing-small) 0 0">
+        <span class="meta">
+          ${
+            read.coverage.fold_capped
+              ? 'Folded counts stop at 500 events. '
+              : nothing
+          }${counts && counts.decided != null ? html`${plural(counts.decided, 'decision')} · ${plural(counts.sessions, 'session')}${audit ? ' · ' + plural(counts.audit, 'audit event') : ''}` : 'Decided approvals, sessions and audit events stay in the record.'}
+        </span>
+        <span class="end">
+          ${this.navigation()}
+          ${available('inbox', 'attention') ? html`<a href="/console/inbox?state=decided">Decided</a>` : nothing}
+          ${available('sessions', 'sessions') ? html`<a href="/console/sessions">Sessions</a>` : nothing}
+          ${audit ? html`<a href=${auditHref({ since: read.since, until: read.until })}>View all</a>` : nothing}
+        </span>
+      </div>`;
+  }
+}
+
+/** Where one output opens: its run, its session, else its flow. */
+export function outputHref(item: DeliveryItem): string | null {
+  const id = encodeURIComponent;
+  if (item.execution_id) return '/console/runs/' + id(item.execution_id);
+  if (item.session_id) return sessionHref(item.session_id);
+  if (item.flow_id) return '/console/flows/' + id(item.flow_id);
+  return null;
+}
+
+/**
+ * Delivery, expanded: change from the previous period, the histogram,
+ * counts by kind with their change, the estimated cost per output and the
+ * attributable share, the recent outputs with links, the flow and the
+ * Delivery report. Unpriced work reads as unknown cost, never as free.
+ */
+@customElement('briefing-delivery')
+export class BriefingDelivery extends WorkFeed<DeliveryRead> {
+  protected get section() {
+    return 'delivery' as const;
+  }
+  protected get filters(): SectionFilters {
+    if (!this.kind && !this.recorded) return {};
+    const measure = this.recorded ? 'recorded' : 'definition';
+    if (!this.kind) return { measure };
+    return this.kind.startsWith('outcome:')
+      ? { measure, outcome_id: this.kind.slice(8) }
+      : { measure, kind: this.kind };
+  }
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.selection) {
+      const { kind, outcome_id, measure } = this.selection;
+      // Pins created before account definitions always describe recorded outputs.
+      this.recorded = measure !== 'definition';
+      this.kind = outcome_id ? 'outcome:' + outcome_id : (kind ?? '');
+    }
+  }
+  @state() private recorded = false;
+  /** Only account managers can replace a definition. */
+  @property({ type: String }) manageHref: string | null = null;
+  @state() private kind = '';
+  static styles = [
+    unsafeCSS(consoleStyles),
+    briefingBodyStyles,
+    listStyles,
+    css`
+      .kinds {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-large);
+        margin: 0 0 var(--sl-spacing-small);
+      }
+    `,
+  ];
+
+  render() {
+    const base = this.data;
+    if (!base) return nothing;
+    const read = this.current ?? base;
+    const d = this.recorded ? read.details : base.details;
+    const counts = Object.entries(d.counts ?? {}).filter(([, n]) => n > 0);
+    const dropped = !!(read.coverage.floor || read.coverage.prior_floor);
+    const outcomes = Object.entries(d.outcomes ?? {});
+    const waiting = !this.current;
+    const delta =
+      waiting || read.coverage.floor || read.coverage.prior_floor
+        ? null
+        : priorDelta(read.headline, read.prior, read.range);
+    const per = read.details.per_output_usd;
+    const total = read.details.total ?? read.headline ?? 0;
+    const attributed = waiting ? undefined : read.details.attributed;
+    const items = waiting
+      ? []
+      : read.items.slice(this.offset, this.offset + this.cap);
+    return html`<div class="bar">
+        ${
+          base.details.revision != null
+            ? html`<select
+                aria-label="Delivery measure"
+                @change=${(event: Event) => {
+                  this.recorded =
+                    (event.target as HTMLSelectElement).value === 'recorded';
+                  this.kind = '';
+                  void this.reread();
+                }}
+              >
+                <option value="definition" ?selected=${!this.recorded}>
+                  Account definition
+                </option>
+                <option value="recorded" ?selected=${this.recorded}>
+                  Recorded outputs
+                </option>
+              </select>`
+            : nothing
+        }
+        ${
+          this.kind || counts.length > 1 || outcomes.length
+            ? html`<select
+                aria-label="Output"
+                .value=${this.kind}
+                @change=${(e: Event) => {
+                  this.kind = (e.target as HTMLSelectElement).value;
+                  void this.reread();
+                }}
+              >
+                <option value="" ?selected=${!this.kind}>All outputs</option>
+                ${
+                  this.kind &&
+                  !counts.some(([k]) => k === this.kind) &&
+                  !outcomes.some(([id]) => 'outcome:' + id === this.kind)
+                    ? html`<option value=${this.kind} selected>
+                        ${OUTPUT_WORDS[this.kind]?.[1] ?? 'Selected outcome'}
+                      </option>`
+                    : nothing
+                }
+                ${counts.map(
+                  ([kind]) =>
+                    html`<option value=${kind} ?selected=${kind === this.kind}>
+                      ${OUTPUT_WORDS[kind]?.[1] ?? kind}
+                    </option>`
+                )}
+                ${outcomes.map(([id, n], i) => html`<option value=${'outcome:' + id} ?selected=${this.kind === 'outcome:' + id}>Outcome ${i + 1} · ${formatCount(n)}</option>`)}
+              </select>`
+            : nothing
+        }
+        ${this.filtering ? pinControl('delivery', { ...this.filters, range: this.range }) : nothing}
+        <span class="meta"
+          >${RANGE_LABEL[read.range]}${delta ? ' · ' + delta : ''}${
+            read.coverage.floor ? ' · At least, capped at 2,000 per source' : ''
+          }</span
+        >
+        <span class="end">
+          ${
+            d.can_view_report
+              ? html`<a href="/console/reports/delivery">Delivery report</a>`
+              : nothing
+          }
+          ${
+            this.manageHref
+              ? html`<a href=${this.manageHref}>Manage delivery</a>`
+              : base.details.can_view_definition
+                ? html`<a href="/console/delivery">View definition</a>`
+                : nothing
+          }
+        </span>
+      </div>
+      ${
+        this.recorded
+          ? html`<p class="note">
+              Recorded outputs include opened requests, reviews, published files
+              and outcomes, regardless of the account definition.
+            </p>`
+          : read.coverage.unavailable
+            ? html`<p class="note">
+                Only available sources are included. Ask an account manager to
+                check access.
+              </p>`
+            : nothing
+      }
+      ${read.coverage.estimated_dates ? html`<p class="note">Some issue dates are estimated from the first known update while closed.</p>` : nothing}
+      ${
+        !waiting && read.series?.some((v) => (v ?? 0) > 0)
+          ? html`<pulse-histogram
+              label="Outputs per ${granularity(read.range)}"
+              .series=${[
+                {
+                  name: 'Outputs',
+                  values: values(read.series),
+                  color: '--sl-color-success-500',
+                },
+              ]}
+              .starts=${read.buckets}
+              granularity=${granularity(read.range)}
+            ></pulse-histogram>`
+          : nothing
+      }
+      ${
+        counts.length
+          ? html`<div class="kinds meta">
+              ${counts.map(([kind, n]) => {
+                const change = priorDelta(
+                  n,
+                  !dropped && d.prior_counts
+                    ? (d.prior_counts[kind] ?? 0)
+                    : null,
+                  read.range
+                );
+                return html`<span
+                  >${outputWords(kind, n)}${change ? ` (${change})` : ''}</span
+                >`;
+              })}
+              ${outcomes.map(([id, n], i) => {
+                const change = priorDelta(
+                  n,
+                  !dropped && d.prior_outcomes
+                    ? (d.prior_outcomes[id] ?? 0)
+                    : null,
+                  read.range
+                );
+                return html`<span
+                  >Outcome ${i + 1} ·
+                  ${formatCount(n)}${change ? ' (' + change + ')' : ''}</span
+                >`;
+              })}
+            </div>`
+          : nothing
+      }
+      ${
+        attributed !== undefined && total > 0
+          ? html`<p class="note">
+              ${
+                per != null
+                  ? `${formatUsd(per)} est. per output.`
+                  : 'Cost per output unknown: some work has no price.'
+              }
+              Cost known for ${formatCount(attributed)} of
+              ${formatCount(total)}.
+            </p>`
+          : nothing
+      }
+      <div class=${this.loading ? 'busy' : ''} aria-busy=${this.loading}>
+        ${
+          this.failedRead
+            ? html`<p class="error" role="alert">
+                This list could not load.
+                <button class="link" @click=${() => this.retry()}>Retry</button>
+              </p>`
+            : nothing
+        }
+        ${
+          waiting
+            ? this.loading
+              ? html`<p role="status">Loading outputs…</p>`
+              : nothing
+            : items.length
+              ? html`<ul class="feed">
+                  ${items.map((item) => {
+                    const href = outputHref(item);
+                    const words = OUTPUT_WORDS[item.kind]?.[0] ?? item.kind;
+                    const subject = item.subject || words;
+                    return html`<li>
+                      <div class="item">
+                        <span class="what"
+                          >${
+                            href
+                              ? html`<a href=${href}>${subject}</a>`
+                              : subject
+                          }
+                          <span class="meta"
+                            >${read.details.revision == null ? words : nothing}
+                            ${item.action}</span
+                          >
+                          ${item.flow_id && item.execution_id ? html`<a href=${'/console/flows/' + encodeURIComponent(item.flow_id)}>Flow</a>` : nothing}
+                          ${item.session_id ? sessionWindow(item.session_id) : nothing}</span
+                        >
+                        <span class="times cost"
+                          >${
+                            item.estimated_cost != null
+                              ? formatUsd(item.estimated_cost) + ' est.'
+                              : attributed != null
+                                ? 'Cost unknown'
+                                : ''
+                          }</span
+                        >
+                        ${timestamp(item.at)}
+                      </div>
+                    </li>`;
+                  })}
+                </ul>`
+              : html`<p class="note">
+                  ${read.coverage.unavailable ? 'Check source access.' : this.kind || this.recorded ? `No matching outputs in ${RANGE_LABEL[read.range]}.` : 'Choose Recorded outputs to see other work in this period.'}
+                </p>`
+        }
+      </div>
+      <div class="bar"><span class="end">${this.navigation()}</span></div>`;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'briefing-activity': BriefingActivity;
+    'briefing-delivery': BriefingDelivery;
+  }
+}

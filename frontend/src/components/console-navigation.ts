@@ -1,8 +1,9 @@
+import { pressConsoleLink } from '../console-transition';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '../components/logo-component';
-import { Router } from '../router';
+import { Router, warmDestination } from '../router';
 import * as preferences from '../utils/console-preferences';
 import {
   growNavigation,
@@ -10,8 +11,6 @@ import {
   type Revealable,
   type Sidebar,
 } from './navigation-growth';
-import { warmDestination } from './navigation-more';
-import './navigation-more';
 import { consolePanel, legacyConsolePath } from '../console-route-aliases';
 import { consolePanelMotion } from '../console-transition';
 
@@ -169,7 +168,9 @@ const TREE: readonly EntrySpec[] = [
         href: '/console/people/access',
         // The grants list is served to people who may manage users.
         allowed: (a) =>
-          a.capability('account_hierarchy') && a.can(['manage_users']),
+          (a.feature('user_management') &&
+            a.can(['manage_account', 'view_users'])) ||
+          (a.capability('account_hierarchy') && a.can(['manage_users'])),
       },
     ],
   },
@@ -195,6 +196,18 @@ const TREE: readonly EntrySpec[] = [
     icon: 'cpu',
     section: 'May use',
     href: '/console/models',
+    links: [
+      {
+        label: 'Models',
+        href: '/console/models',
+        allowed: perm('view_ai_models'),
+      },
+      {
+        label: 'Providers',
+        href: '/console/models/providers',
+        allowed: perm('view_ai_models'),
+      },
+    ],
     allowed: perm('view_ai_models'),
   },
   {
@@ -393,7 +406,7 @@ const FOOT: readonly EntrySpec[] = [
         allowed: perm('view_policies'),
       },
       {
-        label: 'Chat connections',
+        label: 'Chat',
         href: '/console/settings/integrations/chat',
         allowed: (a) => a.capability('chat_connections'),
       },
@@ -471,10 +484,11 @@ export function navigationFoot(access: NavAccess): NavEntry[] {
 }
 
 const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
-  [/^\/console$/, 'home'],
+  [/^\/console(\/(start|plan|map|delivery))?$/, 'home'],
   [/^\/console\/(attention|approvals|approval)(\/|$)/, 'inbox'],
   // A Talk page continues a conversation: Sessions owns it.
   [/^\/console\/agents\/[^/]+\/talk$/, 'sessions'],
+  [/^\/console\/agent\/?$/, 'sessions'],
   [/^\/console\/flow-conversations\//, 'sessions'],
   [/^\/console\/agents(\/|$)/, 'agents'],
   [
@@ -482,7 +496,7 @@ const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
     'agents',
   ],
   [
-    /^\/console\/settings\/(users|roles|teams|invitations|access-grants)(\/|$)/,
+    /^\/console\/settings\/(users|teams|invitations|access-grants|roles)(\/|$)/,
     'people',
   ],
   [/^\/console\/settings\/(device-fleet|compliance\/devices)(\/|$)/, 'devices'],
@@ -578,6 +592,10 @@ const frameStyles = css`
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  a.pending {
+    opacity: 0.7;
+    background: var(--console-hover-tint);
+  }
   .count {
     margin-left: auto;
     min-width: 20px;
@@ -611,6 +629,7 @@ export class ConsoleNavigation extends LitElement {
   @property({ attribute: false }) foot: NavEntry[] = [];
   @property({ attribute: false }) owner: NavEntryId | null = null;
   @property({ type: Number }) waiting = 0;
+  @property({ type: Boolean }) partial = false;
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: Boolean }) loading = false;
   /** The account name, shown first in the phone and rail drawer. */
@@ -626,8 +645,17 @@ export class ConsoleNavigation extends LitElement {
   @state() private _moreOpen = false;
   @state() private _loadFailed = false;
   @state() private _saveFailed = false;
-  @state() private _group: NavEntryId | null = null;
+  /**
+   * Groups the person expanded. Each opens and closes on its own; the set
+   * survives route changes and the drawer, and is cleared on a scope change.
+   */
+  @state() private _groups: ReadonlySet<NavEntryId> = new Set();
+  /** Panel id of the group the person just opened, revealed after render. */
+  private _reveal?: string;
+  /** Owner whose branch was last revealed, so a collapse sticks until it changes. */
+  private _revealed: NavEntryId | null = null;
   private _trigger?: HTMLElement;
+  private _moreFailed = false;
   private _unsubscribe?: () => void;
   private _sidebar!: Sidebar;
   private _actions!: Sidebar;
@@ -640,6 +668,7 @@ export class ConsoleNavigation extends LitElement {
   private _all = false;
 
   @query('.vnav .close') private _closeButton?: HTMLButtonElement;
+  @query('dialog.retry') private _moreStatus?: HTMLDialogElement;
 
   static styles = [
     frameStyles,
@@ -769,6 +798,19 @@ export class ConsoleNavigation extends LitElement {
         min-height: var(--frame-hit);
         color: var(--console-link-color);
       }
+      dialog.retry {
+        background: var(--console-surface-raised);
+        color: var(--console-body-color);
+        border: none;
+        border-radius: 8px;
+        box-shadow: var(--console-raised-shadow);
+      }
+      dialog.retry button {
+        min-width: var(--frame-hit);
+      }
+      dialog.retry button + button {
+        margin-left: 20px;
+      }
       @media (max-width: 767px) {
         .vnav[data-more] {
           visibility: hidden;
@@ -849,25 +891,26 @@ export class ConsoleNavigation extends LitElement {
           padding: 0 6px;
           position: relative;
         }
+        .static .nav-item[data-entry='inbox'] {
+          flex-direction: column;
+          justify-content: flex-start;
+          height: 44px;
+          padding: 3px 6px 3px 3px;
+          gap: 2px;
+        }
         .static .nav-item .count {
           display: grid;
-          position: absolute;
-          top: 0;
-          right: 5px;
-          width: 18px;
+          margin: 0;
+          width: max-content;
           min-width: 18px;
           height: 18px;
-          padding: 0;
+          padding: 0 4px;
         }
         .static .nav-item .count.badge {
           width: max-content;
           right: 2px;
           padding: 0 3px;
           font-variant-numeric: tabular-nums;
-        }
-        .static .nav-item:has(.count.badge) {
-          justify-content: flex-start;
-          padding-left: 3px;
         }
         .static .compact {
           display: flex;
@@ -888,6 +931,7 @@ export class ConsoleNavigation extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
+    void this._prepareMore();
     this._unsubscribe = preferences.subscribeConsolePreferences(() =>
       this.requestUpdate()
     );
@@ -897,6 +941,21 @@ export class ConsoleNavigation extends LitElement {
   disconnectedCallback(): void {
     this._unsubscribe?.();
     super.disconnectedCallback();
+  }
+
+  static async loadMore(): Promise<void> {
+    await import('./navigation-more');
+  }
+
+  /** Only the new frame mounts this element. Do not block its first page. */
+  private async _prepareMore(): Promise<void> {
+    if (customElements.get('navigation-more')) return;
+    try {
+      await ConsoleNavigation.loadMore();
+    } catch {
+      this._moreFailed = true;
+    }
+    if (this._moreOpen) this.requestUpdate();
   }
 
   private async _refresh(): Promise<void> {
@@ -928,7 +987,10 @@ export class ConsoleNavigation extends LitElement {
       changed.has('open')
     ) {
       this._moreOpen = false;
-      this._group = null;
+      if (this._scope !== saved.scope) {
+        this._groups = new Set();
+        this._revealed = null;
+      }
     }
     this._scope = saved.scope;
     this._ready = !!saved.scope && mask?.scope === saved.scope && !this.loading;
@@ -941,15 +1003,75 @@ export class ConsoleNavigation extends LitElement {
     };
     this._sidebar = growNavigation(this.tree, mask, saved, current);
     this._actions = growNavigation(this.foot, mask, saved, current);
+    this._keepGroups();
+  }
+
+  /**
+   * Reveal the active branch once per owner and drop groups the person can
+   * no longer see, so nothing open leaks across permissions or scopes.
+   */
+  private _keepGroups(): void {
+    const visible = new Set(
+      [...this._sidebar.visible, ...this._actions.visible]
+        .filter((entry) => entry.links.some((l) => l.href !== entry.href))
+        .map((entry) => entry.id)
+    );
+    const next = new Set([...this._groups].filter((id) => visible.has(id)));
+    const owner = this._sidebar.owner ?? this._actions.owner;
+    if (owner && owner !== this._revealed && visible.has(owner)) {
+      next.add(owner);
+      this._revealed = owner;
+    } else if (!owner) {
+      this._revealed = null;
+    }
+    if (
+      next.size !== this._groups.size ||
+      [...next].some((id) => !this._groups.has(id))
+    )
+      this._groups = next;
+  }
+
+  private _toggleGroup(id: NavEntryId, place: 'static' | 'vnav'): void {
+    const next = new Set(this._groups);
+    const opening = !next.delete(id);
+    if (opening) next.add(id);
+    this._groups = next;
+    // Only the latest opening is revealed; closing it cancels the reveal.
+    if (opening) this._reveal = `${place}-group-${id}`;
+    else if (this._reveal === `${place}-group-${id}`) this._reveal = undefined;
+  }
+
+  /**
+   * Scroll the nav list, never the page, so a group just opened is in view:
+   * the whole group when it fits, otherwise its row and first pages.
+   */
+  private _revealGroup(panelId: string): void {
+    const panel = this.renderRoot.querySelector<HTMLElement>(`#${panelId}`);
+    const row = panel?.previousElementSibling;
+    const list = panel?.closest<HTMLElement>('.navmain');
+    if (!panel || !row || !list) return;
+    const box = list.getBoundingClientRect();
+    const top = row.getBoundingClientRect().top - box.top;
+    const bottom = panel.getBoundingClientRect().bottom - box.top;
+    const view = list.clientHeight;
+    let delta = 0;
+    if (top < 0 || bottom - top > view) delta = top;
+    else if (bottom > view) delta = bottom - view;
+    if (delta) list.scrollTop += delta;
   }
 
   protected updated(changed: Map<string, unknown>): void {
+    const reveal = this._reveal;
+    this._reveal = undefined;
+    if (reveal && changed.has('_groups')) this._revealGroup(reveal);
     if (changed.has('open') && this.open) {
       void this.updateComplete.then(() => this._closeButton?.focus());
     }
     if (changed.has('path') && changed.get('path') !== undefined)
       void this._refresh();
     if (!this._ready) return;
+    if (this.isConnected && this._moreStatus && !this._moreStatus.open)
+      this._moreStatus.showModal();
     if (changed.has('path') || changed.has('open')) {
       this.renderRoot
         .querySelector<HTMLElement>(
@@ -1042,13 +1164,20 @@ export class ConsoleNavigation extends LitElement {
 
   private _item(
     entry: NavEntry,
-    extra: TemplateResult | typeof nothing
+    extra: TemplateResult | typeof nothing,
+    place: 'static' | 'vnav' = 'static'
   ): TemplateResult {
     const current = (this._sidebar.owner ?? this._actions.owner) === entry.id;
     const item = html`<a
       class="nav-item"
       href=${entry.href}
       data-entry=${entry.id}
+      aria-label=${
+        entry.id === 'inbox' && this.waiting > 0
+          ? `Inbox, ${this.partial ? 'at least ' : ''}${this.waiting} waiting`
+          : entry.label
+      }
+      @pointerdown=${pressConsoleLink}
       title=${entry.label}
       aria-current=${current ? 'page' : nothing}
       @pointerenter=${() => {
@@ -1065,15 +1194,17 @@ export class ConsoleNavigation extends LitElement {
     >`;
     const links = entry.links.filter((link) => link.href !== entry.href);
     if (!links.length) return item;
-    const expanded = this._group === entry.id;
+    const expanded = this._groups.has(entry.id);
+    const panel = `${place}-group-${entry.id}`;
     return html`<div class="group-row">
         ${item}
         <button
           class="expand"
           type="button"
           aria-expanded=${expanded}
+          aria-controls=${panel}
           aria-label="More ${entry.label} pages"
-          @click=${() => (this._group = expanded ? null : entry.id)}
+          @click=${() => this._toggleGroup(entry.id, place)}
         >
           <sl-icon
             name=${expanded ? 'chevron-up' : 'chevron-down'}
@@ -1083,11 +1214,17 @@ export class ConsoleNavigation extends LitElement {
       </div>
       ${
         expanded
-          ? html`<div class="more-panel">
+          ? html`<div
+              class="more-panel"
+              id=${panel}
+              role="group"
+              aria-label="${entry.label} pages"
+            >
               ${links.map(
                 (link) =>
                   html`<a
                     href=${link.href}
+                    @pointerdown=${pressConsoleLink}
                     @focus=${() => warmDestination(link.href)}
                     @pointerenter=${() => warmDestination(link.href)}
                     @click=${(e: MouseEvent) => this._follow(e, link.href)}
@@ -1099,7 +1236,7 @@ export class ConsoleNavigation extends LitElement {
       }`;
   }
 
-  private _tree(): TemplateResult[] {
+  private _tree(place: 'static' | 'vnav'): TemplateResult[] {
     const items: TemplateResult[] = [];
     let section: string | undefined;
     for (const entry of this._sidebar.visible) {
@@ -1119,10 +1256,11 @@ export class ConsoleNavigation extends LitElement {
           entry.id === 'inbox' && this.waiting > 0
             ? html`<span
                 class="count badge"
-                aria-label="${this.waiting} waiting"
-                >${this.waiting}</span
+                aria-label="${this.partial ? 'At least ' : ''}${this.waiting} waiting"
+                >${this.waiting}${this.partial ? '+' : ''}</span
               >`
-            : nothing
+            : nothing,
+          place
         )
       );
     }
@@ -1147,6 +1285,46 @@ export class ConsoleNavigation extends LitElement {
       <span class="label">More</span>
       ${count ? html`<span class="count">${count}</span>` : nothing}
     </button>`;
+  }
+
+  private async _closeMore(): Promise<void> {
+    this._moreOpen = false;
+    await this.updateComplete;
+    this._trigger?.focus();
+  }
+
+  private _moreDialog(): TemplateResult {
+    if (customElements.get('navigation-more')) {
+      return html`<navigation-more
+        .entries=${this._sidebar.dormant}
+        .showAll=${this._all}
+        .start=${this.canStart ? '/console/start' : null}
+        @more-close=${this._closeMore}
+      ></navigation-more>`;
+    }
+    // A failed module URL can stay failed for this document. Offer a
+    // voluntary reload, as for a failed route, and leave the page usable.
+    return html`<dialog
+      class="retry"
+      aria-label="More"
+      aria-describedby="more-status"
+      @cancel=${this._closeMore}
+      @keydown=${(event: KeyboardEvent) => {
+        if (event.key === 'Escape') event.stopPropagation();
+      }}
+    >
+      <p id="more-status" role=${this._moreFailed ? 'alert' : 'status'}>
+        ${this._moreFailed ? 'More could not load.' : 'Loading More…'}
+      </p>
+      <button type="button" @click=${this._closeMore}>Close</button>
+      ${
+        this._moreFailed
+          ? html`<button type="button" @click=${() => window.location.reload()}>
+              Reload the page
+            </button>`
+          : nothing
+      }
+    </dialog>`;
   }
 
   private _retry(): TemplateResult {
@@ -1196,6 +1374,7 @@ export class ConsoleNavigation extends LitElement {
       }
       <a
         class="logo"
+        @pointerdown=${pressConsoleLink}
         href="/console"
         aria-label="Home"
         @click=${(e: MouseEvent) => this._follow(e, '/console')}
@@ -1225,14 +1404,16 @@ export class ConsoleNavigation extends LitElement {
                     </div>`
                   : nothing
               }
-              ${this._tree()} ${this._more()}
+              ${this._tree(popup ? 'vnav' : 'static')} ${this._more()}
               ${this._loadFailed || this._saveFailed ? this._retry() : nothing}`
         }
       </nav>
       <nav class="foot" aria-label="Account actions">
         ${
           this._ready
-            ? this._actions.visible.map((entry) => this._item(entry, nothing))
+            ? this._actions.visible.map((entry) =>
+                this._item(entry, nothing, popup ? 'vnav' : 'static')
+              )
             : this._loadFailed
               ? nothing
               : this.foot.map(
@@ -1244,9 +1425,6 @@ export class ConsoleNavigation extends LitElement {
   }
 
   render(): TemplateResult {
-    const agents = [...this._sidebar.visible, ...this._sidebar.dormant].some(
-      (entry) => entry.id === 'agents'
-    );
     return html`${this._side(false)}
     ${
       this.open
@@ -1258,20 +1436,7 @@ export class ConsoleNavigation extends LitElement {
             ${this._side(true)}`
         : nothing
     }
-    ${
-      this._moreOpen && this._ready
-        ? html`<navigation-more
-            .entries=${this._sidebar.dormant}
-            .showAll=${this._all}
-            .start=${this.canStart ? (agents ? '/console/agents?onboard=govern' : '/console') : null}
-            @more-close=${async () => {
-              this._moreOpen = false;
-              await this.updateComplete;
-              this._trigger?.focus();
-            }}
-          ></navigation-more>`
-        : nothing
-    }`;
+    ${this._moreOpen && this._ready ? this._moreDialog() : nothing}`;
   }
 }
 
@@ -1280,6 +1445,7 @@ export class ConsoleNavigation extends LitElement {
 export class ConsoleBottomBar extends LitElement {
   @property({ attribute: false }) owner: NavEntryId | null = null;
   @property({ type: Number }) waiting = 0;
+  @property({ type: Boolean }) partial = false;
 
   static styles = [
     frameStyles,
@@ -1313,8 +1479,16 @@ export class ConsoleBottomBar extends LitElement {
       [aria-current='page'] {
         color: var(--console-link-color);
       }
+      a.pending {
+        opacity: 0.7;
+        background: var(--console-hover-tint);
+      }
+      /* Give the total the icon's slot so large counts stay readable and
+         the Inbox label stays centered as the independent read settles. */
       .navcount {
-        padding-left: 4px;
+        height: 18px;
+        margin: 0;
+        font-variant-numeric: tabular-nums;
       }
     `,
   ];
@@ -1338,22 +1512,28 @@ export class ConsoleBottomBar extends LitElement {
     const link = (id: NavEntryId, href: string, icon: string, label: string) =>
       html`<a
         href=${href}
+        @pointerdown=${pressConsoleLink}
         aria-current=${this.owner === id ? 'page' : nothing}
         @click=${(e: MouseEvent) => this._go(e, href)}
-        ><sl-icon name=${icon} aria-hidden="true"></sl-icon
-        ><span
-          >${label}${
-            id === 'inbox' && this.waiting > 0
-              ? html`<span class="navcount">${this.waiting}</span>`
-              : nothing
-          }</span
-        ></a
+        aria-label=${
+          id === 'inbox' && this.waiting > 0
+            ? `Inbox, ${this.partial ? 'at least ' : ''}${this.waiting} waiting`
+            : nothing
+        }
+        >${
+          id === 'inbox' && this.waiting > 0
+            ? html`<span class="count navcount" aria-hidden="true"
+                >${this.waiting}${this.partial ? '+' : ''}</span
+              >`
+            : html`<sl-icon name=${icon} aria-hidden="true"></sl-icon>`
+        }<span>${label}</span></a
       >`;
     return html`<nav aria-label="Quick navigation" style="display:contents">
       ${link('home', '/console', 'house', 'Home')}
       ${link('inbox', '/console/inbox', 'inbox', 'Inbox')}
       <button
         type="button"
+        aria-haspopup="dialog"
         @click=${(e: Event) => this._emit('console-find-open', e)}
       >
         <sl-icon name="search" aria-hidden="true"></sl-icon

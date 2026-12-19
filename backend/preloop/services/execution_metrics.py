@@ -171,6 +171,7 @@ def get_execution_totals(
         cache_split_columns,
         cache_split_from_row,
         exclude_replay_usage_condition,
+        unpriced_execution_condition,
     )
     from preloop.models.models.api_usage import ApiUsage
     from preloop.models.models.flow_execution import FlowExecution
@@ -249,6 +250,9 @@ def get_execution_totals(
             ApiUsage.flow_execution_id.label("execution_id"),
             func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
             func.count(ApiUsage.id).label("requests"),
+            func.count(ApiUsage.id)
+            .filter(unpriced_execution_condition())
+            .label("unpriced"),
             func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("prompt_tokens"),
             func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
                 "completion_tokens"
@@ -321,6 +325,9 @@ def get_execution_totals(
             "tool_calls": tool_calls,
             "estimated_cost": estimated_cost,
             "has_gateway_usage": has_gateway_usage,
+            "cost_is_partial": bool(
+                cost_row and cost_row.unpriced and estimated_cost is not None
+            ),
             "token_usage": token_usage,
             "cost_priced_at": cost_priced_at,
         }
@@ -355,6 +362,7 @@ def project_execution_totals(db: Session, executions: List[Any]) -> None:
             execution.token_usage = token_usage
             set_committed_value(execution, "total_tokens", token_usage["total_tokens"])
         execution.cost_priced_at = total.get("cost_priced_at")
+        execution.cost_is_partial = total.get("cost_is_partial", False)
 
 
 def _resume_root_of(execution: Any) -> uuid.UUID | None:
@@ -383,7 +391,11 @@ def _resume_root_of(execution: Any) -> uuid.UUID | None:
 
 
 def project_resume_lineage(
-    db: Session, executions: List[Any], *, account_id: uuid.UUID
+    db: Session,
+    executions: List[Any],
+    *,
+    account_id: uuid.UUID,
+    include_totals: bool = True,
 ) -> None:
     """Attach ``resume_of`` and chain ``resume_totals`` for list/detail rows.
 
@@ -391,6 +403,12 @@ def project_resume_lineage(
     publishing execution plus every repair whose ``_resume.resume_root``
     points at it. Singleton chains leave ``resume_totals`` unset so the
     console does not invent a second figure for an ordinary run.
+
+    Args:
+        db: Database session.
+        executions: Runs on this page.
+        account_id: Owner of the runs.
+        include_totals: Skip the usage query for readers without cost access.
     """
     if not executions:
         return
@@ -407,6 +425,8 @@ def project_resume_lineage(
                 if isinstance(execution.id, uuid.UUID)
                 else uuid.UUID(str(execution.id))
             )
+    if not include_totals:
+        return
     root_texts = [str(root) for root in roots]
     from preloop.models.crud import crud_flow_execution
 

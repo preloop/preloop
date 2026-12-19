@@ -10,11 +10,14 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import consoleStyles from '../styles/console-styles.css?inline';
+import { pressConsoleLink } from '../console-transition';
 import type { ConsoleCount } from '../console-paging';
 
 export interface ConsoleColumn {
   label: string;
   numeric?: boolean;
+  /** Keep a consequence or multi-line fact readable in the collapsed row. */
+  wrap?: boolean;
   sort?: string;
 }
 
@@ -30,11 +33,27 @@ export interface ConsoleRow {
   href: string;
   /** State, primary metadata, then any lower priority facts. */
   facts: readonly unknown[];
+  busy?: boolean;
   warm?: () => void;
   actions?: unknown;
+  /** A full-width compound row, with the same window and anchor handling. */
+  content?: unknown;
+  /** Intercept plain clicks for in-place disclosure. Keep the link shareable. */
+  activate?: () => void;
+  annotation?: unknown;
+  /** Additional summary when the lower-priority columns move to details. */
+  compactSummary?: unknown;
+  /**
+   * Repeat the row's facts in its expanded details (default). Rows whose
+   * facts already show as columns can turn this off where they are visible.
+   */
+  detailFacts?: boolean;
 }
 
 const narrowRows = css`
+  .compact-summary {
+    display: inline;
+  }
   .fact:nth-child(n + 4),
   thead {
     display: none;
@@ -44,7 +63,7 @@ const narrowRows = css`
     grid-template-rows: auto auto;
   }
   .sort {
-    display: block;
+    display: var(--console-narrow-sort, block);
   }
   .action {
     grid-area: 1/3/3/4;
@@ -92,6 +111,7 @@ export class ConsoleWindowedList<
     index: number
   ) => ConsoleRow;
   @property({ attribute: false }) count?: ConsoleCount;
+  @property({ type: Boolean, reflect: true }) compact = false;
   @property() label = '';
   @property() sort = '';
   @property({ type: Boolean }) loading = false;
@@ -209,8 +229,11 @@ export class ConsoleWindowedList<
   }
 
   protected willUpdate(changes: PropertyValues): void {
-    if (changes.has('rows')) {
-      const before = changes.get('rows') as Row[] | undefined;
+    if (changes.has('compact')) this.heights.clear();
+    if (changes.has('rows') || changes.has('compact')) {
+      const before = changes.has('rows')
+        ? (changes.get('rows') as Row[] | undefined)
+        : this.rows;
       const top = this.scroller?.scrollTop ?? 0;
       const index = this.indexAt(top);
       if (before?.[index] && top > 0) {
@@ -258,8 +281,14 @@ export class ConsoleWindowedList<
         this.windowRows();
         this.pinned = focus;
         void this.updateComplete.then(() => {
-          this.renderRoot
-            .querySelector<HTMLElement>(`[data-id="${CSS.escape(focus!)}"] a`)
+          const row = this.renderRoot.querySelector(
+            `[data-id="${CSS.escape(focus!)}"]`
+          );
+          const root = row?.querySelector('.compound > *')?.shadowRoot ?? row;
+          root
+            ?.querySelector<HTMLElement>(
+              'a, button:not([disabled]), input, summary, [data-row-focus]'
+            )
             ?.focus({ preventScroll: true });
         });
       });
@@ -307,6 +336,11 @@ export class ConsoleWindowedList<
     this.dispatchEvent(new CustomEvent('load-more'));
   }
 
+  /** A name link may disclose the same details as the row menu. */
+  toggleDetails(id: string, open = this.expanded !== id): void {
+    this.expanded = open ? id : undefined;
+  }
+
   private sortBy(sort: string): void {
     this.dispatchEvent(new CustomEvent('sort-change', { detail: sort }));
   }
@@ -325,15 +359,48 @@ export class ConsoleWindowedList<
         this.pinned = undefined;
       }}
     >
+      ${this.renderCells(row, index, open, detailId)}
+    </tr>`;
+  }
+
+  /** Specialized tables can supply cells while keeping row identity and focus. */
+  protected renderCells(
+    row: ConsoleRow,
+    _index: number,
+    open: boolean,
+    detailId: string
+  ): unknown {
+    if (row.content !== undefined) {
+      return html`<td class="compound" colspan=${this.columns.length + 1}>
+        ${row.content}
+      </td>`;
+    }
+    return html`
       <td class="name">
         <a
           href=${row.href}
+          aria-busy=${ifDefined(row.busy ? 'true' : undefined)}
+          @click=${(event: MouseEvent) => {
+            if (
+              !row.activate ||
+              event.ctrlKey ||
+              event.shiftKey ||
+              event.altKey ||
+              event.metaKey ||
+              event.button
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            row.activate();
+          }}
+          @pointerdown=${pressConsoleLink}
           @pointerenter=${row.warm ?? nothing}
           @focus=${row.warm ?? nothing}
           >${row.name}</a
-        >
+        >${row.annotation}
       </td>
-      ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}</td>`)}
+      ${row.facts.map((value, i) => html`<td class="fact ${this.columns[i + 1]?.wrap ? 'wrap' : ''} ${this.columns[i + 1]?.numeric ? 'number' : ''}"><span class="label">${this.columns[i + 1]?.label} · </span>${value}${i === 1 && row.compactSummary ? html`<span class="compact-summary">${row.compactSummary}</span>` : nothing}</td>`)}
       <td class="action">
         <button
           type="button"
@@ -341,7 +408,7 @@ export class ConsoleWindowedList<
           aria-controls=${ifDefined(open ? detailId : undefined)}
           aria-label=${'Actions and details for ' + row.name}
           @click=${() => {
-            this.expanded = open ? undefined : row.id;
+            this.toggleDetails(row.id);
           }}
         >
           •••
@@ -351,12 +418,12 @@ export class ConsoleWindowedList<
         open
           ? html`<td id=${detailId} class="details">
               <strong>${row.name}</strong>
-              ${row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
+              ${row.detailFacts === false ? nothing : row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
               ${row.actions}
             </td>`
           : nothing
       }
-    </tr>`;
+    `;
   }
 
   protected renderBody(): unknown {
@@ -365,7 +432,7 @@ export class ConsoleWindowedList<
         { length: 16 },
         () =>
           html`<tr class="data" aria-hidden="true" data-skeleton-row>
-            ${this.columns.map((_, i) => html`<td class=${i === 0 ? 'name' : 'fact'}><span class="stroke"></span></td>`)}
+            ${(this.columns.length ? this.columns : [{}, {}]).map((_, i) => html`<td class=${i === 0 ? 'name' : 'fact'}><span class="stroke"></span></td>`)}
             <td class="action"><span class="stroke"></span></td>
           </tr>`
       );
@@ -415,7 +482,7 @@ export class ConsoleWindowedList<
     const sorts = this.columns.filter((c) => c.sort);
     return html` ${
         sorts.length
-          ? html`<label class="sort"
+          ? html`<label class="sort" part="narrow-sort"
               >Sort by
               <select
                 .value=${this.sort}
@@ -446,7 +513,7 @@ export class ConsoleWindowedList<
         aria-rowcount=${this.count ? this.count.matched + 1 : -1}
         style=${'--extra:' + 'minmax(0,1fr) '.repeat(Math.max(0, this.columns.length - 3))}
       >
-        <thead>
+        <thead ?hidden=${!this.columns.length}>
           <tr aria-rowindex="1">
             ${this.columns.map(
               (c) =>
@@ -455,7 +522,7 @@ export class ConsoleWindowedList<
                   class=${c.numeric ? 'number' : ''}
                   aria-sort=${ifDefined(!c.sort ? undefined : this.sort === c.sort ? 'ascending' : this.sort === '-' + c.sort ? 'descending' : 'none')}
                 >
-                  ${c.sort ? html`<button @click=${() => this.sortBy(this.sort === c.sort ? '-' + c.sort : c.sort!)}>${c.label}</button>` : c.label}
+                  ${c.sort ? html`<button part="sort" @click=${() => this.sortBy(this.sort === c.sort ? '-' + c.sort : c.sort!)}>${c.label}</button>` : c.label}
                 </th>`
             )}
             <th scope="col" class="action">Actions</th>
@@ -477,6 +544,21 @@ export class ConsoleWindowedList<
         font-size: var(--console-text-body);
         --hit: 32px;
       }
+      thead[hidden] {
+        display: none;
+      }
+      td.compound {
+        grid-column: 1/-1;
+        padding: 0;
+      }
+      tr.data:has(.compound) {
+        grid-template-rows: auto;
+        min-height: 0;
+      }
+      :host([embedded]) table {
+        border-radius: 0;
+        background: transparent;
+      }
       table,
       thead,
       tbody {
@@ -496,9 +578,10 @@ export class ConsoleWindowedList<
       }
       tr {
         display: grid;
-        grid-template-columns:
-          minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr)
-          var(--extra) 5rem;
+        grid-template-columns: var(
+          --console-columns,
+          minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr) var(--extra) 5rem
+        );
         align-items: center;
       }
       th,
@@ -518,6 +601,15 @@ export class ConsoleWindowedList<
         border-top: 1px solid var(--console-hairline);
         min-height: calc(var(--hit) + 1rem);
       }
+      :host([compact]) .data {
+        min-height: var(--hit);
+      }
+      :host([compact]) .name {
+        padding-block: 0;
+      }
+      tr:has(.action:nth-child(3)) {
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 5rem;
+      }
       .data:hover {
         background: var(--console-hover-tint);
       }
@@ -526,6 +618,15 @@ export class ConsoleWindowedList<
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
+      }
+      .fact.wrap {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.4;
+        padding-block: var(--sl-spacing-x-small);
+      }
+      .compact-summary {
+        display: none;
       }
       .name a,
       .stroke {
@@ -540,6 +641,39 @@ export class ConsoleWindowedList<
       .name a {
         line-height: var(--hit);
         font-weight: var(--sl-font-weight-semibold);
+      }
+      :host([records]) .name {
+        overflow-wrap: anywhere;
+        padding-block: var(--sl-spacing-x-small);
+      }
+      :host([records]) .name a {
+        display: flex;
+        align-items: center;
+        white-space: normal;
+        color: inherit;
+        line-height: 1.4;
+        min-height: var(--hit);
+        font-weight: 500;
+      }
+      :host([records]) .name a:not(:first-child) {
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta);
+      }
+      .name a.pending,
+      :host([records]) .name a[aria-busy],
+      :host([records]) .name a:active {
+        background: var(--console-hover-tint);
+      }
+      :host([records]) .name a:hover {
+        color: var(--console-link-color);
+      }
+      :host([records]) .name span,
+      :host([records]) .fact {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      :host([records]) sl-badge {
+        max-width: 100%;
       }
       .stroke {
         height: var(--sl-spacing-small);
@@ -607,6 +741,9 @@ export class ConsoleWindowedList<
         }
       }
       @media (max-width: 1199px) {
+        .compact-summary {
+          display: inline;
+        }
         tr {
           grid-template-columns:
             minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr)

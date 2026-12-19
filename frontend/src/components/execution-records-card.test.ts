@@ -8,6 +8,7 @@ import { invalidateApiCaches } from '../api';
 const EXECUTION = '22222222-2222-4222-8222-222222222222';
 
 const EVIDENCE = {
+  execution_id: EXECUTION,
   status: 'available',
   size_bytes: 2048,
   sha256: 'abc123def456abc123def456abc123def456',
@@ -123,5 +124,45 @@ describe('ExecutionRecordsCard', () => {
       () => (el.shadowRoot?.textContent || '').includes('Missing'),
       'status was not reloaded when the run ended'
     );
+  });
+
+  it('rejects a receipt that names another run', async () => {
+    install();
+    evidence = { ...EVIDENCE, execution_id: 'other' };
+    const el = await fixture<ExecutionRecordsCard>(
+      html`<execution-records-card
+        execution-id=${EXECUTION}
+      ></execution-records-card>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('does not match')
+    );
+    expect(el.shadowRoot!.textContent).not.to.include('Present');
+    expect(el['evidence']).to.equal(null);
+  });
+
+  it('does not let a late response replace the next run', async () => {
+    install();
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => (finish = resolve));
+    fetchStub
+      .withArgs(
+        sinon.match((url: unknown) =>
+          String(url).endsWith(EXECUTION + '/evidence-status')
+        )
+      )
+      .returns(pending);
+    const el = await fixture<ExecutionRecordsCard>(
+      html`<execution-records-card
+        execution-id=${EXECUTION}
+      ></execution-records-card>`
+    );
+    evidence = { ...EVIDENCE, execution_id: 'next', status: 'missing' };
+    el.executionId = 'next';
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('Missing'));
+    finish(Response.json(EVIDENCE));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(el['evidence']?.execution_id).to.equal('next');
+    expect(el.shadowRoot!.textContent).not.to.include('Present');
   });
 });

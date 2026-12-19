@@ -1026,7 +1026,14 @@ exit "$OPENCODE_EXIT_CODE"
             "autoupdate": False,
             "share": "disabled",
             "enabled_providers": [effective_model_provider],
-            "permission": "allow",
+            "permission": {
+                "*": "deny",
+                "preloop_preloop_call": "allow",
+                "preloop_preloop_code_mode": "allow",
+                "preloop_preloop_find_operations": "allow",
+            }
+            if (execution_context.get("agent_config") or {}).get("management_only")
+            else "allow",
             "mcp": mcp,
         }
 

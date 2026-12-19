@@ -81,6 +81,9 @@ class ExecutionModelProjection(BaseModel):
             "attributable gateway usage, which is not the same as zero."
         ),
     )
+    cost_is_partial: bool = Field(
+        False, description="The estimated subtotal excludes unpriced requests."
+    )
     cost_withheld: bool = Field(
         False,
         exclude_if=lambda value: not value,
@@ -106,7 +109,8 @@ class ExecutionModelProjection(BaseModel):
         description=(
             "Summed total_tokens and estimated_cost for the publishing "
             "execution and every repair that points at it. Null when the "
-            "execution is not part of a multi-turn resume chain."
+            "execution is not part of a multi-turn resume chain or the "
+            "caller lacks view_cost."
         ),
     )
 
@@ -605,6 +609,9 @@ class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
     # flow: Optional[FlowResponse] = None # Assuming a FlowResponse Pydantic schema exists
 
 
+ExecutionRetryKind = Literal["ordinary", "manual_repair", "blocked"]
+
+
 class FlowExecutionListResponse(ExecutionModelProjection):
     """Lightweight flow execution row for list views."""
 
@@ -615,6 +622,7 @@ class FlowExecutionListResponse(ExecutionModelProjection):
     end_time: Optional[datetime] = None
     error_message: Optional[str] = None
     repair_stop_reason: Optional[str] = None
+    retry_kind: ExecutionRetryKind | None = None
     park_resume_of: Optional[uuid.UUID] = Field(
         None, description="ID of the paused execution this run continued."
     )
@@ -803,10 +811,16 @@ class BatchRollup(BaseModel):
     completed: int = Field(
         0, description="Executions in a terminal state (succeeded/failed/etc.)"
     )
-    total_tokens: int = 0
-    # Older readers accept an omitted amount but reject explicit null.
+    # Older readers accept omitted totals but reject explicit nulls.
+    total_tokens: int | None = Field(
+        None,
+        exclude_if=lambda value: value is None,
+        description="Omitted when usage is withheld.",
+    )
     total_estimated_cost: float | None = Field(
-        None, exclude_if=lambda value: value is None
+        None,
+        exclude_if=lambda value: value is None,
+        description="Reported subtotal. Omitted when withheld or wholly unknown.",
     )
     total_tool_calls: int = 0
 

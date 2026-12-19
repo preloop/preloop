@@ -580,11 +580,13 @@ def _estimate_cost_from_pricing(
     output_price_per_1k = pricing.get("output_price_per_1k")
     if input_price_per_1k is not None or output_price_per_1k is not None:
         input_cost = (uncached_prompt_tokens / 1000.0) * float(input_price_per_1k or 0)
+        read_rate = pricing.get("cache_read_input_price_per_1k")
+        write_rate = pricing.get("cache_creation_input_price_per_1k")
         input_cost += (cached_tokens / 1000.0) * float(
-            pricing.get("cache_read_input_price_per_1k") or input_price_per_1k or 0
+            read_rate if read_rate is not None else input_price_per_1k or 0
         )
         input_cost += (cache_creation_tokens / 1000.0) * float(
-            pricing.get("cache_creation_input_price_per_1k") or input_price_per_1k or 0
+            write_rate if write_rate is not None else input_price_per_1k or 0
         )
         output_cost = (completion_tokens / 1000.0) * float(output_price_per_1k or 0)
         request_cost = float(pricing.get("request_price") or 0)

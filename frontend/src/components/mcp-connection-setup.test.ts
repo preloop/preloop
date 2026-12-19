@@ -1,5 +1,7 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import { sendKeys, sendMouse, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
 import './mcp-connection-setup';
 import type { McpConnectionSetup } from './mcp-connection-setup';
 import type { UserProfile } from '../api';
@@ -106,6 +108,295 @@ describe('MCP connection setup', () => {
     localStorage.removeItem('accessToken');
   });
 
+  for (const width of [390, 820]) {
+    it(`keeps both native refresh targets through the last reply at ${width}px`, async () => {
+      await setViewport({ width, height: 844 });
+      await loadShoelaceTokens();
+      const el = await mount(user, { ...server, connection_mode: 'shared' });
+      await waitUntil(() => content(el).includes(readSet.name));
+      const access = { can_manage: true, assignments: [] };
+      el.memberAccess = access;
+      const action = sinon.spy();
+      for (const type of [
+        'setup-scan-server',
+        'setup-connect-server',
+        'setup-personal-action',
+      ])
+        el.addEventListener(type, action);
+      let finish!: (reply: Response) => void;
+      fetch
+        .withArgs('/api/v1/tool-sets')
+        .callsFake(() => new Promise((resolve) => (finish = resolve)));
+      const refresh = sinon.spy(() => {
+        el.loading = true;
+        if (width === 820) {
+          // The routed guide clears inventory readiness during the host read.
+          el.inventoryReady = false;
+          el.memberAccess = null;
+        }
+      });
+      el.addEventListener('setup-refresh', refresh);
+      const native = (label: string): HTMLButtonElement =>
+        button(el, label)!.shadowRoot!.querySelector('button')!;
+      const status = native('Refresh setup status');
+      const scan = native('Refresh discovery');
+      const rect = (node: HTMLElement): number[] => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return [x, y, width, height];
+      };
+      status.scrollIntoView({ block: 'center' });
+      const before = [rect(status), rect(scan)];
+      const checkTargets = (): void => {
+        expect([rect(status), rect(scan)]).to.deep.equal(before);
+        for (const node of [status, scan]) {
+          const [x, y, w, h] = rect(node);
+          const root = node.getRootNode() as ShadowRoot;
+          const hit = root.elementFromPoint(x + w / 2, y + h / 2);
+          // Slotted text is hit-tested as its host when the spinner clears.
+          expect(hit === root.host || hit?.closest('button') === node).true;
+        }
+      };
+      status.focus();
+      await sendKeys({ press: 'Enter' });
+      await waitUntil(() => !!finish && el.loading);
+      checkTargets();
+      expect(status.matches(':focus')).true;
+      await sendKeys({ press: 'Shift+Tab' });
+      expect(scan.matches(':focus')).true;
+      await sendKeys({ press: 'Enter' });
+      await sendKeys({ press: 'Tab' });
+      expect(status.matches(':focus')).true;
+      await sendKeys({ press: 'Space' });
+      const [x, y, w, h] = rect(scan);
+      await sendMouse({
+        type: 'move',
+        position: [Math.round(x + w / 2), Math.round(y + h / 2)],
+      });
+      if (width === 390) await sendMouse({ type: 'down' });
+      else {
+        scan.focus();
+        await sendKeys({ down: 'Space' });
+      }
+      try {
+        if (width === 820) {
+          el.inventoryReady = true;
+          el.memberAccess = { ...access };
+          el.loading = false;
+          await el.updateComplete;
+          checkTargets();
+        }
+        finish(json([readSet]));
+        await waitUntil(() => el['setStatus'] === 'ready');
+        checkTargets();
+        el.loading = false;
+        await el.updateComplete;
+        checkTargets();
+      } finally {
+        if (width === 390) await sendMouse({ type: 'up' });
+        else await sendKeys({ up: 'Space' });
+        await setViewport({ width: 1280, height: 900 });
+      }
+      expect(refresh.callCount).to.equal(1);
+      expect(action.callCount).to.equal(0);
+      expect(scan.matches(':focus')).true;
+      await sendKeys({ press: 'Tab' });
+      expect(status.matches(':focus')).true;
+      expect(fetch.args.every(([, init]) => (init?.method ?? 'GET') === 'GET'))
+        .true;
+    });
+  }
+
+  for (const change of [
+    'unchanged',
+    'assignment',
+    'missing access',
+    'permission',
+    'expired',
+    'account',
+    'membership',
+    'missing identity',
+    'missing account',
+    'expired personal grant',
+    'enrollment only',
+    'choice',
+    'lost inventory',
+    'replaced set',
+    'denied',
+  ]) {
+    it(`revalidates completed client activity on refresh (${change})`, async () => {
+      const profile = {
+        ...user,
+        permissions: ['view_tools', 'manage_mcp_servers'],
+      };
+      const personal = {
+        ...server,
+        connection_mode: 'per_member' as const,
+        member_connection_state: 'connected' as const,
+      };
+      const el = await mount(
+        profile,
+        change === 'expired personal grant' ? personal : server
+      );
+      const access = { can_manage: true, assignments: [] };
+      el.memberAccess = access;
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelector('li:nth-child(2) select'));
+      const select = root.querySelector<HTMLSelectElement>(
+        'li:nth-child(2) select'
+      )!;
+      select.value = readSet.slug;
+      select.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      expect(copy(el)).to.exist;
+      const clients = fetch
+        .withArgs('/api/v1/connected-mcp-clients')
+        .callsFake(async () =>
+          json([{ client_name: 'Checked application', user_id: user.id }])
+        );
+      const check = button(el, 'Check client activity')!;
+      check.click();
+      await waitUntil(() => !!root.querySelector('dt'));
+      const top = check.getBoundingClientRect().top;
+      const bottom = el.getBoundingClientRect().bottom;
+      let finish!: (response: Response) => void;
+      fetch
+        .withArgs('/api/v1/tool-sets')
+        .callsFake(() => new Promise((resolve) => (finish = resolve)));
+      el.addEventListener('setup-refresh', () => {
+        el.loading = true;
+      });
+      button(el, 'Refresh setup status')!.click();
+      await el.updateComplete;
+      expect(!!root.querySelector('dt, pre, sl-copy-button')).false;
+      check.click();
+      expect(clients.callCount).to.equal(1);
+      if (change === 'unchanged') {
+        expect(check.getBoundingClientRect().top).to.equal(top);
+        expect(el.getBoundingClientRect().bottom).to.equal(bottom);
+      }
+      if (change === 'choice') el.serverId = 'other';
+      finish(
+        change === 'denied'
+          ? json({}, 403)
+          : json([
+              change === 'replaced set'
+                ? { ...readSet, id: 'replacement' }
+                : readSet,
+            ])
+      );
+      await waitUntil(() => el['setStatus'] !== 'loading');
+      expect(!!root.querySelector('dt, pre, sl-copy-button')).false;
+      el.user = { ...profile };
+      el.memberAccess = { ...access };
+      if (change === 'account') el.user.account_id = 'next';
+      if (change === 'membership') el.user.id = 'next';
+      if (change === 'permission') el.user.permissions = ['view_tools'];
+      if (change === 'expired') el.user = null;
+      if (change === 'expired personal grant')
+        el.servers = [
+          {
+            ...personal,
+            member_connection_state: 'reconnect_required',
+            member_sign_in_error: 'expired',
+          },
+        ];
+      if (change === 'missing identity') el.user!.id = '';
+      if (change === 'missing account') el.user!.account_id = '';
+      if (change === 'enrollment only') el.user!.enroll_only = true;
+      if (change === 'lost inventory') el.inventoryReady = false;
+      if (change === 'missing access') el.memberAccess = null;
+      if (change === 'assignment') el.memberAccess.can_manage = false;
+      el.loading = false;
+      await el.updateComplete;
+      const retained = change === 'unchanged';
+      expect(content(el).includes('Checked application')).to.equal(retained);
+      expect(clients.callCount).to.equal(1);
+      if (retained) {
+        await nextFrame();
+        expect(check.getBoundingClientRect().top).to.equal(top);
+        expect(copy(el)).to.exist;
+      } else if (
+        [
+          'expired',
+          'missing identity',
+          'missing account',
+          'enrollment only',
+        ].includes(change)
+      ) {
+        expect(root.querySelector('ol')).null;
+      } else if (change === 'permission') {
+        expect(button(el, 'Refresh discovery')).undefined;
+      } else if (change === 'expired personal grant') {
+        expect(button(el, 'Retry')).to.exist;
+        expect(copy(el)).null;
+      } else if (
+        ['missing access', 'lost inventory', 'denied'].includes(change)
+      ) {
+        check.click();
+        expect(clients.callCount).to.equal(1);
+        expect(copy(el)).null;
+      }
+    });
+  }
+
+  it('discards an outstanding client check even if the same access returns', async () => {
+    const el = await mount();
+    await waitUntil(() => content(el).includes(readSet.name));
+    let finish!: (response: Response) => void;
+    const clients = fetch
+      .withArgs('/api/v1/connected-mcp-clients')
+      .callsFake(() => new Promise((resolve) => (finish = resolve)));
+    const pending = el['checkClient']();
+    await waitUntil(() => !!finish);
+    el.addEventListener('setup-refresh', () => {
+      el.loading = true;
+    });
+    button(el, 'Refresh setup status')!.click();
+    await waitUntil(() => el['setStatus'] === 'ready');
+    el.loading = false;
+    await el.updateComplete;
+    finish(json([{ client_name: 'Old application', user_id: user.id }]));
+    await pending;
+    expect(el['clients']).null;
+    expect(clients.callCount).to.equal(1);
+  });
+
+  it('keeps individual discovery gated while rechecking management and personal Retry independent', async () => {
+    const el = await mount(user, {
+      ...server,
+      connection_mode: 'per_member',
+      member_connection_state: 'reconnect_required',
+      member_sign_in_error: 'expired',
+    });
+    el.memberAccess = { can_manage: true, assignments: [] };
+    await waitUntil(() => button(el, 'Refresh discovery'));
+    const scan = button(el, 'Refresh discovery')!;
+    const action = sinon.spy();
+    for (const type of [
+      'setup-scan-server',
+      'setup-connect-server',
+      'setup-personal-action',
+    ])
+      el.addEventListener(type, action);
+    let finish!: (response: Response) => void;
+    fetch
+      .withArgs('/api/v1/tool-sets')
+      .callsFake(() => new Promise((resolve) => (finish = resolve)));
+    button(el, 'Refresh setup status')!.click();
+    await el.updateComplete;
+    expect(scan.isConnected).false;
+    scan.click();
+    el.memberAccess = { can_manage: false, assignments: [] };
+    finish(json({}, 403));
+    await waitUntil(() => el['setStatus'] === 'denied');
+    expect(button(el, 'Refresh discovery')).undefined;
+    expect(button(el, 'Retry')).to.exist;
+    expect(copy(el)).null;
+    expect(action.callCount).to.equal(0);
+    expect(fetch.args.every(([, init]) => (init?.method ?? 'GET') === 'GET'))
+      .true;
+  });
+
   it('lets a fresh OSS administrator add a service without inventing scope', async () => {
     const el = await mount(user, null, []);
     const add = sinon.spy();
@@ -143,18 +434,24 @@ describe('MCP connection setup', () => {
       member_connection_state: 'disconnected' as const,
     };
     let state: 'disconnected' | 'connected' = 'disconnected';
-    fetch.withArgs('/api/v1/upstream-connections').callsFake(async () =>
-      json([
-        {
-          server_id: server.id,
-          name: server.name,
-          auth_type: individual.auth_type,
-          state,
-          can_administer: false,
-          assignments: [],
-        },
-      ])
-    );
+    const connections = '/api/v1/upstream-connections';
+    const filtered = connections + '?server_id=' + server.id;
+    fetch
+      .withArgs(
+        sinon.match((url: string) => url === connections || url === filtered)
+      )
+      .callsFake(async () =>
+        json([
+          {
+            server_id: server.id,
+            name: server.name,
+            auth_type: individual.auth_type,
+            state,
+            can_administer: false,
+            assignments: [],
+          },
+        ])
+      );
     fetch
       .withArgs('/api/v1/upstream-connections/' + server.id + '/token')
       .callsFake(async () => {
@@ -193,6 +490,7 @@ describe('MCP connection setup', () => {
       await el.updateComplete;
       const panel = el.shadowRoot!.querySelector('upstream-connections')!;
       await waitUntil(() => !!panel.shadowRoot!.querySelector('sl-button'));
+      expect(fetch.withArgs(filtered).called).to.equal(true);
       return panel.shadowRoot!;
     };
     const closePersonalDialog = async () => {
@@ -354,6 +652,27 @@ describe('MCP connection setup', () => {
       .false;
   });
 
+  it('excludes a selection whose only readable tool is explicitly denied', async () => {
+    fetch.withArgs('/api/v1/tool-sets').callsFake(async () =>
+      json([
+        {
+          ...readSet,
+          rules: [
+            {
+              mcp_server_id: server.id,
+              tool_name: readTool.upstream_name,
+              decision: 'deny',
+            },
+          ],
+        },
+      ])
+    );
+    const el = await mount();
+    await waitUntil(() => !content(el).includes('Checking tool set access'));
+    expect(content(el)).to.include('No enabled set with individual tools');
+    expect(copy(el)).to.be.null;
+  });
+
   it('recovers from a transient tool-set error on refresh', async () => {
     let fail = true;
     fetch
@@ -369,6 +688,24 @@ describe('MCP connection setup', () => {
     await waitUntil(() => content(el).includes(readSet.name));
     expect(content(el)).not.to.contain('tool sets could not be loaded');
   });
+
+  for (const change of ['service', 'account']) {
+    it(`ignores client activity from a previous ${change}`, async () => {
+      let finish!: (response: Response) => void;
+      fetch
+        .withArgs('/api/v1/connected-mcp-clients')
+        .callsFake(() => new Promise((resolve) => (finish = resolve)));
+      const el = await mount();
+      const pending = el['checkClient']();
+      await waitUntil(() => !!finish);
+      if (change === 'service') el.serverId = 'next';
+      else el.user = { ...user, account_id: 'next' };
+      await el.updateComplete;
+      finish(json([{ client_name: 'Old client', user_id: user.id }]));
+      await pending;
+      expect(el['clients']).to.equal(null);
+    });
+  }
 
   it('recovers from a temporary client activity failure on retry', async () => {
     let fail = true;

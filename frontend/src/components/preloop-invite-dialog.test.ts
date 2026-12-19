@@ -2,6 +2,8 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { memberToken } from '../test-helpers/member-token';
 import { takeInviteDraft } from './invitation-checkout';
 import './preloop-invite-dialog';
@@ -104,6 +106,27 @@ describe('PreloopInviteDialog', () => {
   });
 
   // protects=an admin learns the invitation exists but its email did not go
+  it('uses the Find address for one opening and leaves roles unselected', async () => {
+    fetchStub = createFetchStub();
+    const dialog = await fixture<PreloopInviteDialog>(
+      html`<preloop-invite-dialog
+        open
+        .initialEmail=${'One@example.com'}
+      ></preloop-invite-dialog>`
+    );
+    await waitUntil(() => dialog['roles'].length === 1);
+    const email = () => dialog.shadowRoot!.querySelector('sl-textarea')!.value;
+    expect(email()).to.equal('One@example.com');
+    expect(dialog['selectedRoleIds']).to.eql([]);
+    dialog.open = false;
+    await dialog.updateComplete;
+    dialog.initialEmail = '';
+    dialog.open = true;
+    await dialog.updateComplete;
+    expect(email()).to.equal('');
+    expect(posts()).to.be.empty;
+  });
+
   // protects=the host's "keep open" signal and a clean reopen; fails_when=
   // partial is false for unsent email or the warning survives a close by the
   // host setting open=false; no_claim=server stubbed.
@@ -314,6 +337,30 @@ describe('PreloopInviteDialog', () => {
         ]);
       });
     }
+
+    it('keeps the empty Teams exception on the explicitly disabled frame', async () => {
+      setConsoleSession({
+        enabled: false,
+        permissions: manager.permissions,
+        cache: new ConsoleReadCache({
+          person: 'owner',
+          effectivePerson: 'owner',
+          account: 'one',
+          scope: 'own',
+          accessRevision: 'one',
+        }),
+      });
+      try {
+        const dialog = await openDialog();
+        fillEmail(dialog);
+        chooseViewer(dialog);
+        await dialog.handleSendInvitations();
+        expectOnlyRequest({ email, role_ids: [viewer.id] });
+        expect(fetchStub.withArgs(teams).called).to.equal(true);
+      } finally {
+        setConsoleSession(null);
+      }
+    });
 
     it('keeps Roles mandatory even when the inviter cannot read Teams', async () => {
       reply(profile, { ...manager, permissions: ['invite_users'] });
@@ -823,6 +870,19 @@ describe('PreloopInviteDialog', () => {
         html`<preloop-invite-dialog></preloop-invite-dialog>`
       );
       expect(await takeInviteDraft('invitations')).to.equal(null);
+      history.replaceState(
+        null,
+        '',
+        '/console/settings/users?invite=resume#unrelated'
+      );
+      expect(await takeInviteDraft()).to.equal(null);
+      history.replaceState(
+        null,
+        '',
+        '/console/settings/users?invite=resume&other=1'
+      );
+      expect(await takeInviteDraft()).to.equal(null);
+      history.replaceState(null, '', '/console/settings/users?invite=resume');
       expect(sessionStorage.getItem('invitationCheckout')).to.equal(draft);
       const old = takeInviteDraft();
       sessionStorage.setItem('invitationCheckout', 'replacement');
