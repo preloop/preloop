@@ -712,6 +712,91 @@ class ModelGatewayBudgetEnforcer:
         """Extension point for commercial notification delivery."""
 
 
+_AGENT_PRICE_REFUSAL = "Fix price and token limits before asking the Preloop agent."
+
+
+def uses_agent_hosted_tariff(model: Any) -> bool:
+    """Only operator-owned rows can opt into verified hosted pricing."""
+    meta = model.meta_data
+    return (
+        model.account_id is None
+        and isinstance(meta, dict)
+        and ("hosted_metering" in meta or bool(meta.get("hosted")))
+    )
+
+
+def _hosted_agent_maximum(model: Any, payload: dict[str, Any]) -> Decimal:
+    """Price the full verified text bounds with the ledger's USD precision."""
+    from urllib.parse import urlsplit
+
+    from preloop.models.crud.hosted_spend import money
+    from preloop.services.built_in_models import is_available_built_in_model
+    from preloop.services.hosted_reservation_recovery import measured_cost, tariff_for
+    from preloop.services.litellm_routing import model_api_base
+
+    refusal = _AGENT_PRICE_REFUSAL
+    config = model.meta_data.get("hosted_metering")
+    if (
+        not is_available_built_in_model(model)
+        or not isinstance(config, dict)
+        or config.get("text_context_bound_verified") is not True
+        or getattr(model, "runner_id", None) is not None
+        or getattr(model, "endpoint_type", None) == "runner"
+        or getattr(model, "model_kind", "llm") != "llm"
+    ):
+        raise ValueError(refusal)
+
+    for field, expected in (
+        ("fixed_provider", model.provider_name),
+        ("fixed_model_identifier", model.model_identifier),
+    ):
+        if (
+            not isinstance(expected, str)
+            or not expected
+            or any(c.isspace() for c in expected)
+            or config.get(field) != expected
+        ):
+            raise ValueError(refusal)
+    if model.model_identifier.rpartition("/")[2].lower() in {"", "auto", "router"}:
+        raise ValueError(refusal)
+    base = config.get("fixed_api_base")
+    if not isinstance(base, str) or any(c.isspace() for c in base):
+        raise ValueError(refusal)
+    parsed = urlsplit(base)
+    endpoint = model_api_base(model)
+    if (
+        not isinstance(endpoint, str)
+        or base.rstrip("/") != endpoint.rstrip("/")
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.fragment
+    ):
+        raise ValueError(refusal)
+
+    inputs = config.get("max_input_tokens")
+    outputs = config.get("max_output_tokens")
+    if any(type(n) is not int or n <= 0 for n in (inputs, outputs)):
+        raise ValueError(refusal)
+    if any(type(payload.get(key, 1)) is not int for key in ("n", "best_of")):
+        raise ValueError(refusal)
+    for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+        if key in payload and (
+            type(payload[key]) is not int or not 0 < payload[key] <= outputs
+        ):
+            raise ValueError(refusal)
+
+    try:
+        # The ledger rounds each rate before multiplication and the sum after.
+        rates = {key: money(value) for key, value in tariff_for(model).items()}
+        maximum = measured_cost(rates, inputs, outputs)
+    except (ValueError, ArithmeticError) as exc:
+        raise ValueError(refusal) from exc
+    if not 0 < maximum < 10**10:
+        raise ValueError(refusal)
+    return maximum
+
+
 def maximum_agent_cost(
     model: Any, payload: dict[str, Any], override: dict[str, Any] | None = None
 ) -> Decimal:
@@ -724,22 +809,29 @@ def maximum_agent_cost(
     from preloop.services.model_context_limits import resolve_model_context_limits
     from preloop.services.model_pricing import _get_configured_pricing
 
-    refusal = "Fix price and token limits before asking the Preloop agent."
+    refusal = _AGENT_PRICE_REFUSAL
+    if (
+        payload.get("n", 1) != 1
+        or payload.get("best_of", 1) != 1
+        or payload.get("modalities")
+        or payload.get("audio")
+        or payload.get("web_search_options")
+    ):
+        raise ValueError(refusal)
+    if uses_agent_hosted_tariff(model):
+        return _hosted_agent_maximum(model, payload)
+
+    # A system model without hosted metering can still set a generic price.
+    # An account alias must never supply or discount that operator price.
+    if model.account_id is None:
+        override = None
     rates = override or _get_configured_pricing(model) or {}
     limits = resolve_model_context_limits(
         model_identifier=model.model_identifier,
         provider_name=model.provider_name,
         model_parameters=model.model_parameters,
     )
-    if (
-        not limits.context_window
-        or not limits.max_output_tokens
-        or payload.get("n", 1) != 1
-        or payload.get("best_of", 1) != 1
-        or payload.get("modalities")
-        or payload.get("audio")
-        or payload.get("web_search_options")
-    ):
+    if not limits.context_window or not limits.max_output_tokens:
         raise ValueError(refusal)
 
     def rate(key: str, fallback: Any = None) -> Decimal:
@@ -802,8 +894,12 @@ def reserve_agent_request(
             if "attempt" not in str(exc.detail):
                 cancel_owner(db, row.account_id, row.owner_user_id)
             raise ValueError("This agent request is no longer authorized.") from exc
-        pricing = ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
-            model, payload
+        pricing = (
+            None
+            if model.account_id is None
+            else ModelGatewayBudgetService(db, auth)._pricing_override_for_request(
+                model, payload
+            )
         )
         return agent_reservation.reserve(
             db, row, maximum_agent_cost(model, payload, pricing)
