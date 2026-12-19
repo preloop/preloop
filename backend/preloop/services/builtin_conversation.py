@@ -156,12 +156,14 @@ def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None
     from preloop.services.model_gateway_budget_enforcer import maximum_agent_cost
     from preloop.services.pricing_overrides import resolve_pricing_override
 
-    override = resolve_pricing_override(
-        db,
-        account_id=user.account_id,
-        ai_model=model,
-        requested_alias=effective_gateway_alias(model),
-    )
+    override = None
+    if model.account_id is not None:
+        override = resolve_pricing_override(
+            db,
+            account_id=user.account_id,
+            ai_model=model,
+            requested_alias=effective_gateway_alias(model),
+        )
     try:
         maximum_agent_cost(model, {}, dict(override) if override else None)
     except ValueError:
