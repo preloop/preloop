@@ -14,6 +14,7 @@ import {
   type MockRoute,
   type RecordedCall,
 } from '../../../test-helpers/capability-api';
+import { memberToken } from '../../../test-helpers/member-token';
 import './ci-directory';
 
 const base = '/api/v1/ci-identities';
@@ -96,6 +97,11 @@ describe('Shared review repositories', () => {
         read,
         write,
         {
+          path: /^\/api\/v1\/auth\/(refresh|mfa\/step-up)$/,
+          method: 'POST',
+          body: { access_token: memberToken(2), refresh_token: 'test-refresh' },
+        },
+        {
           path: base + '/shared-flows/other',
           body: { ...scope, flow_id: 'other', name: 'Other review' },
         },
@@ -103,6 +109,7 @@ describe('Shared review repositories', () => {
     });
   });
   afterEach(() => {
+    document.querySelector('step-up-dialog')?.remove();
     cache.dispose();
     api.restore();
     localStorage.clear();
@@ -242,6 +249,54 @@ describe('Shared review repositories', () => {
     expect(disabled()).to.equal(true);
     expect(writes()).to.have.length(1);
   });
+
+  for (const challenge of ['401', 'step-up']) {
+    it(`requires a new review and Save after ${challenge} without replaying the PUT`, async () => {
+      signInForTest(memberToken(1));
+      write.status = 401;
+      write.body =
+        challenge === 'step-up'
+          ? { detail: { code: 'step_up_required', methods: ['totp'] } }
+          : { detail: 'Expired' };
+      await open();
+      await accept();
+      save().click();
+      if (challenge === 'step-up') {
+        const form = (): HTMLFormElement | null | undefined =>
+          document
+            .querySelector('step-up-dialog')
+            ?.shadowRoot?.querySelector('form');
+        await waitUntil(() => !!form());
+        form()!.dispatchEvent(new Event('submit', { cancelable: true }));
+      }
+      await waitUntil(() =>
+        root.textContent!.includes('Select the flow again')
+      );
+      expect(writes()).to.have.length(1);
+      expect(disabled()).to.equal(true);
+      if (challenge === 'step-up')
+        expect(localStorage.getItem('accessToken')).to.equal(memberToken(2));
+      else expect(api.callsTo('/api/v1/auth/refresh')).to.be.empty;
+
+      write.status = 200;
+      write.body = scope;
+      select('review');
+      await waitUntil(() => !!confirm());
+      expect(confirm()!.checked).to.equal(false);
+      await accept();
+      expect(writes()).to.have.length(1);
+      save().click();
+      await waitUntil(() => !root.querySelector('sl-dialog'));
+      expect(api.callsTo(path).map((call) => call.method)).to.deep.equal([
+        'GET',
+        'GET',
+        'PUT',
+        'GET',
+        'GET',
+        'PUT',
+      ]);
+    });
+  }
 
   it('drops a pending replacement when the dialog closes during the final read', async () => {
     await open();

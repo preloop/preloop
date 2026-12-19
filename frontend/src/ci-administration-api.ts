@@ -1,6 +1,6 @@
 import { REST_API_PREFIX } from './api-path';
 /** Human administration only. Issued secrets have no cache or storage path. */
-import { fetchWithAuth } from './api';
+import { fetchWithAuth, type AuthFetchOptions } from './api';
 export const CI_ACTIONS = [
   'flow:trigger',
   'execution:read',
@@ -83,9 +83,11 @@ async function request<T>(
   path: string,
   method = 'GET',
   body?: unknown,
-  revision?: number
+  revision?: number,
+  options: Pick<AuthFetchOptions, 'noReplay'> = {}
 ): Promise<T> {
   const response = await fetchWithAuth(BASE + path, {
+    ...options,
     method,
     cache: 'no-store',
     headers: {
@@ -145,7 +147,10 @@ export const ciAdministration = {
     project_ids: string[],
     revision: number
   ): Promise<SharedBinding> =>
-    request('/shared-flows/' + id(flow), 'PUT', { project_ids }, revision),
+    // If-Match covers the revision, but only the editor rechecks binding counts.
+    request('/shared-flows/' + id(flow), 'PUT', { project_ids }, revision, {
+      noReplay: true,
+    }),
   dispatch: (
     principal: string,
     key_id: string,
