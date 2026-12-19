@@ -8448,8 +8448,12 @@ export interface ToolRuleIndexRow {
  * The rules index behind Policies: every tool without descriptions or input
  * schemas, a fraction of the full `/tools` catalogue (#1695).
  */
-export async function getToolRules(): Promise<ToolRuleIndexRow[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/rules');
+export async function getToolRules(
+  signal?: AbortSignal
+): Promise<ToolRuleIndexRow[]> {
+  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/rules', {
+    signal,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch tool rules');
   }
@@ -8886,9 +8890,12 @@ export async function getClassifierStatus(): Promise<ClassifierStatusResponse> {
   return response.json();
 }
 
-export async function listModelIORules(): Promise<ModelIORule[]> {
+export async function listModelIORules(
+  signal?: AbortSignal
+): Promise<ModelIORule[]> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/policies/model-io-rules'
+    REST_API_PREFIX + '/policies/model-io-rules',
+    { signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch model I/O rules');
@@ -9312,11 +9319,12 @@ export function normalizePolicyRollback(
 
 // Approval Workflows API
 export async function getApprovalWorkflows(
-  cache?: RequestCache
+  cache?: RequestCache,
+  signal?: AbortSignal
 ): Promise<any[]> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/approval-workflows',
-    { cache }
+    { cache, signal }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch approval workflows');

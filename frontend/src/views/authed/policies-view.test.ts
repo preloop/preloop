@@ -1499,6 +1499,13 @@ describe('PoliciesView', () => {
         .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = typeof input === 'string' ? input : input.toString();
           const method = (init?.method || 'GET').toUpperCase();
+          if (url.endsWith('/auth/users/me'))
+            return json({
+              id: 'reader',
+              account_id: 'account',
+              permissions: ['view_policies', 'manage_policies'],
+            });
+          if (url.includes('/policies/proposals')) return json([]);
           if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
             return json([]);
           }
@@ -1786,7 +1793,6 @@ describe('PoliciesView', () => {
       fetchStub = createYamlStub().stub;
       const view = await fixture<any>(html`<policies-view></policies-view>`);
       await waitUntil(() => !view._loading);
-      view._canManagePolicies = true;
       await view.updateComplete;
       const trigger = view.shadowRoot.querySelector('.rule-actions sl-button');
       await trigger.updateComplete;

@@ -400,7 +400,9 @@ export class RuleDirectory extends LitElement {
     if (
       !this.native &&
       !this.dialog &&
-      (changes.has('address') || changes.has('kind'))
+      (changes.has('address') ||
+        changes.has('kind') ||
+        (this.kind === 'rules' && changes.get('session')?.cache.disposed))
     )
       focusRulesPage(this);
   }

@@ -2632,6 +2632,189 @@ describe('console frame in the shell', () => {
       .false;
   });
 
+  for (const frame of ['New', 'Classic', 'Classic without preferences']) {
+    it(`renews the mounted policy reader in ${frame}`, async () => {
+      await import('./policies-view');
+      choice = frame === 'New';
+      revealed = ['rules'];
+      if (frame === 'Classic without preferences')
+        fetchStub
+          .withArgs('/api/v1/console/me')
+          .callsFake(async () => new Response(null, { status: 404 }));
+      history.replaceState(
+        {},
+        '',
+        choice ? '/console/rules' : '/console/policies'
+      );
+      const read = ['view_policies', 'view_tools'];
+      const manage = [...read, 'manage_policies'];
+      let permissions = manage;
+      fetchStub
+        .withArgs('/api/v1/auth/users/me')
+        .callsFake(async () =>
+          json({ id: 'member-1', account_id: 'account-1', permissions })
+        );
+      fetchStub
+        .withArgs('/api/v1/features')
+        .callsFake(async () =>
+          json({ features: { policies_console: true, rbac: true } })
+        );
+      fetchStub.withArgs('/api/v1/tools/rules').callsFake(async () => json([]));
+      fetchStub
+        .withArgs('/api/v1/policies/model-io-rules')
+        .callsFake(async () =>
+          json({
+            rules: ['Sample', 'Other'].map((id) => ({
+              id,
+              target: 'model.response',
+              conditions: [{ action: 'deny' }],
+            })),
+          })
+        );
+      fetchStub
+        .withArgs('/api/v1/policies/export?format=yaml')
+        .callsFake(async () => new Response('version: "1.0"'));
+      fetchStub
+        .withArgs(sinon.match(/\/console\/rules\/index\?/))
+        .callsFake(async (url: string) =>
+          json(
+            url.includes('count=')
+              ? { matched: 1, total: 1 }
+              : {
+                  items: [
+                    {
+                      id: 'sample',
+                      name: 'Sample',
+                      tool_name: 'read',
+                      source: 'Store',
+                      action: 'deny',
+                      priority: 0,
+                      is_enabled: true,
+                    },
+                  ],
+                  nextCursor: null,
+                }
+          )
+        );
+      const shell = await fixture<ConsoleShell>(
+        html`<console-shell><policies-view></policies-view></console-shell>`
+      );
+      const page = shell.querySelector('policies-view')!;
+      const root = (): ShadowRoot =>
+        choice
+          ? page.shadowRoot!.querySelector('rule-directory')!.shadowRoot!
+          : page.shadowRoot!;
+      const renew = async (next: string[]): Promise<void> => {
+        permissions = next;
+        invalidateUserProfileCache();
+        await getUserProfile();
+        await shell.updateComplete;
+        await page.updateComplete;
+      };
+      const entry = () =>
+        root().querySelector<HTMLElementTagNameMap['sl-button']>(
+          '#generate-policy'
+        );
+      await consoleSessionReady();
+      await page.updateComplete;
+      await waitUntil(() => entry()?.disabled === false);
+      expect(root().querySelector('policy-proposals')).to.exist;
+      if (!choice)
+        expect(root().querySelectorAll('.rule-menu')).to.have.length(2);
+      entry()!.focus();
+      await sendKeys({ press: 'Enter' });
+      const dialog = root().querySelector('policy-generate-dialog')!;
+      await waitUntil(() => dialog.open && !!dialog.shadowRoot?.activeElement);
+      await renew([...manage].reverse());
+      expect(dialog.open).to.be.true;
+      await renew(read);
+      expect(shell.canReadPolicies).to.be.true;
+      expect(shell.firstElementChild).to.equal(page);
+      expect(dialog.open).to.be.false;
+      expect(root().querySelectorAll('policy-proposals')).to.have.length(0);
+      if (choice) {
+        expect(entry()).to.be.null;
+        await waitUntil(() =>
+          root()
+            .querySelector('tool-directory-list')
+            ?.shadowRoot?.textContent?.includes('Sample')
+        );
+        expect(root().activeElement).to.equal(root().querySelector('h1'));
+        expect(root().textContent).to.include('Propose rule');
+      } else {
+        expect(entry()!.disabled).to.be.true;
+        await waitUntil(
+          () =>
+            root().querySelector('view-header')?.shadowRoot?.activeElement
+              ?.localName === 'h1'
+        );
+        const search = root().querySelector<HTMLElementTagNameMap['sl-input']>(
+          'sl-input[data-testid=rule-search]'
+        )!;
+        search.value = 'Sample';
+        search.dispatchEvent(new CustomEvent('sl-input'));
+        await page.updateComplete;
+        expect(root().querySelectorAll('.access-rule-card')).to.have.length(1);
+        expect(root().querySelector('.rule-menu')).to.be.null;
+        expect(root().textContent).to.include('Propose change');
+      }
+      await renew(['view_tools']);
+      expect(shell.canReadPolicies).to.be.false;
+      expect(
+        page.shadowRoot!.querySelector('rule-directory, .access-rule-card')
+      ).to.be.null;
+      await renew(manage);
+      await waitUntil(() => entry()?.disabled === false);
+      expect(root().querySelector('policy-proposals')).to.exist;
+      expect(root().querySelector('policy-generate-dialog')!.open).to.be.false;
+      if (!choice)
+        expect(root().querySelectorAll('.rule-menu')).to.have.length(1);
+    });
+  }
+
+  it('does not reuse a pending Classic rule list after view access returns', async () => {
+    await import('./policies-view');
+    history.replaceState({}, '', '/console/policies');
+    const read = ['view_policies'];
+    let permissions = read;
+    fetchStub
+      .withArgs('/api/v1/auth/users/me')
+      .callsFake(async () =>
+        json({ id: 'member-1', account_id: 'account-1', permissions })
+      );
+    const models = (id: string) =>
+      json({
+        rules: [
+          { id, target: 'model.response', conditions: [{ action: 'deny' }] },
+        ],
+      });
+    let finish!: (response: Response) => void;
+    const list = fetchStub.withArgs('/api/v1/policies/model-io-rules');
+    list
+      .onFirstCall()
+      .callsFake(() => new Promise<Response>((resolve) => (finish = resolve)));
+    list.callsFake(async () => models('Current'));
+    const shell = await fixture<ConsoleShell>(
+      html`<console-shell><policies-view></policies-view></console-shell>`
+    );
+    const page = shell.querySelector('policies-view')!;
+    await waitUntil(() => !!finish);
+    for (permissions of [[], read]) {
+      invalidateUserProfileCache();
+      await getUserProfile();
+      await shell.updateComplete;
+      await page.updateComplete;
+    }
+    finish(models('Retired'));
+    await waitUntil(
+      () => !!page.shadowRoot!.querySelector('.access-rule-card')
+    );
+    expect(list.callCount).to.equal(2);
+    expect(
+      page.shadowRoot!.querySelector('.access-rule-name')?.textContent
+    ).to.equal('Current');
+  });
+
   describe('Classic frame renewal', () => {
     const member = { id: 'member', account_id: 'account', person_id: 'person' };
     const grant = ['view_flows', 'view_cost', 'view_projects'];
