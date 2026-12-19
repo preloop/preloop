@@ -3028,6 +3028,7 @@ class FlowTriggerService:
                         account_id
                         and commit_sha
                         and github_metadata_edit(event_data)
+                        and not getattr(flow, "prompt_customized", False)
                         and managed_github_reviewer(flow, event_data)
                     ):
                         pr = event_data["payload"].get("pull_request") or {}
