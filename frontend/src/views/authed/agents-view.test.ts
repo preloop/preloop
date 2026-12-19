@@ -2200,14 +2200,13 @@ describe('AgentsView', () => {
     const all = Array.from({ length: 60 }, (_, index) =>
       makeAgent(`agent-${index}`, `Agent ${index}`, 'claude_code')
     );
-    const requested: string[] = [];
+    const requested: { limit: number; offset: number }[] = [];
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
-      const url = input.toString();
-      if (url.startsWith('/api/v1/agents')) {
-        requested.push(url);
-        const params = new URL(url, window.location.origin).searchParams;
-        const offset = Number(params.get('offset') || 0);
-        const limit = Number(params.get('limit') || 50);
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === '/api/v1/agents') {
+        const offset = Number(url.searchParams.get('offset') ?? 0);
+        const limit = Number(url.searchParams.get('limit') ?? 20);
+        requested.push({ limit, offset });
         return new Response(
           JSON.stringify({
             query: null,
@@ -2223,21 +2222,36 @@ describe('AgentsView', () => {
       return defaultFetch(input);
     });
 
-    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    // Observe the real reads before connection and Lit's click binding.
+    const el = document.createElement('agents-view') as AgentsView;
+    const firstPage = sinon.spy(el['loadAgents']);
+    const nextPage = sinon.spy(el['loadMoreAgents']);
+    el['loadAgents'] = firstPage;
+    el['loadMoreAgents'] = nextPage;
+    await fixture(html`${el}`);
+    expect(firstPage.calledOnce).to.equal(true);
+    await firstPage.firstCall.returnValue;
     await waitForAgents(el);
     const count = () =>
       el.shadowRoot
         ?.querySelector('list-toolbar [slot="count"]')
         ?.textContent?.trim();
     expect(count()).to.equal('50 of 60 agents');
+    expect(requested).to.have.length(1);
 
     const more = el.shadowRoot!.querySelector(
       '.load-more sl-button'
     ) as HTMLElement;
     expect(more.textContent?.trim()).to.equal('Load more agents');
     more.click();
-    await waitUntil(() => count() === '60 agents');
-    expect(requested.some((url) => url.includes('offset=50'))).to.equal(true);
+    expect(nextPage.calledOnce).to.equal(true);
+    await nextPage.firstCall.returnValue;
+    await el.updateComplete;
+    expect(count()).to.equal('60 agents');
+    expect(requested).to.deep.equal([
+      { limit: 50, offset: 0 },
+      { limit: 50, offset: 50 },
+    ]);
     expect(el.shadowRoot!.querySelector('.load-more')).to.equal(null);
   });
 
