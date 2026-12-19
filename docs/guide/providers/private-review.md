@@ -65,7 +65,9 @@ The CLI sends one text request, with no redirects or automatic resubmission.
 Review text goes to stdout and request IDs go to stderr. Protect any saved
 output because it can quote the input. The default 15-minute deadline covers
 preflight, input, approval and inference. Set `--timeout 5m` to shorten it or
-press Ctrl-C to stop waiting. A late approval cannot start a cancelled review.
+press Ctrl-C to stop waiting. If the approval wait is interrupted, the CLI spends up to five extra seconds
+asking Preloop to expire the pending approval. Check its ID in the console
+if expiry is unconfirmed. A late approval cannot start a cancelled review.
 Stopping after submission cannot recall data already sent. Check the gateway
 request ID before deciding whether to repeat an interrupted call.
 

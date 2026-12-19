@@ -67,12 +67,13 @@ func TestPrivateReviewInvocation(t *testing.T) {
 		"denied", "unknown", "release", "parked", "no record", "expired", "AI", "wrong record",
 		"wrong request", "auto", "policy", "redirect approval", "redirect gateway",
 		"redirect preflight", "gateway error", "no request id", "tool result", "stale pin",
-		"missing pin", "approval error", "empty text",
+		"missing pin", "approval error", "empty text", "timeout", "lost reply",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			var checks, posts atomic.Int32
+			var checks, posts, expiries atomic.Int32
+			var requested atomic.Value
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, _ := io.ReadAll(r.Body)
 				if r.Header.Get("Authorization") != "Bearer synthetic-token" {
@@ -101,6 +102,7 @@ func TestPrivateReviewInvocation(t *testing.T) {
 					if json.Unmarshal(body, &q) != nil || q.ApprovalRequestID == "" || q.ToolInput["input_sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte(input))) || q.ToolInput["pin_sha256"] != fmt.Sprintf("%x", sha256.Sum256([]byte(pin))) || q.ToolName != "PrivateReview" || q.ClientDecision != "ask" || q.EvaluationPhase != "permission_request" {
 						t.Error("incorrect approval binding")
 					}
+					requested.Store(q.ApprovalRequestID)
 					a := permissionCheckResponse{Decision: "allow", RequestID: q.ApprovalRequestID, DecidedBy: "Jane", ApprovalOutcome: &approvalOutcome{Required: true, Status: "approved", DecidedBy: "Jane", RequestID: q.ApprovalRequestID}}
 					switch scenario {
 					case "anonymous", "unidentified", "unknown approver":
@@ -108,6 +110,14 @@ func TestPrivateReviewInvocation(t *testing.T) {
 						a.DecidedBy = scenario
 					case "cancel":
 						cancel()
+						<-r.Context().Done()
+						return
+					case "timeout":
+						<-r.Context().Done()
+						return
+					case "lost reply":
+						w.WriteHeader(http.StatusBadGateway)
+						return
 					case "conflicting decision":
 						data, _ := json.Marshal(a)
 						fmt.Fprint(w, strings.Replace(string(data), `"decision":"allow"`, `"decision":"deny","Decision":"allow"`, 1))
@@ -177,6 +187,18 @@ func TestPrivateReviewInvocation(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"status": "completed", "model": alias, "output_text": text, "output": []map[string]string{{"type": item}}})
 				default:
+					if id, ok := requested.Load().(string); ok && r.URL.Path == fmt.Sprintf(approvalHookExpirePathFormat, id) {
+						expiries.Add(1)
+						if r.Method != "POST" || r.Header.Get("X-Preloop-Review-Pin") != "" || string(body) != `{"reason":"hook_deadline"}` {
+							t.Error("unexpected expiry payload")
+						}
+						if scenario == "lost reply" {
+							http.Redirect(w, r, "/elsewhere", 307)
+						} else {
+							fmt.Fprint(w, `{"status":"approved"}`)
+						}
+						return
+					}
 					t.Errorf("unexpected fallback or redirect %s", r.URL.Path)
 				}
 			}))
@@ -199,6 +221,9 @@ func TestPrivateReviewInvocation(t *testing.T) {
 				}
 				args = append(args, "--pin", p)
 			}
+			if scenario == "timeout" {
+				args = append(args, "--timeout", "1s")
+			}
 			cmd.SetArgs(args)
 			err := cmd.ExecuteContext(ctx)
 			after, _ := os.ReadFile(file)
@@ -214,6 +239,19 @@ func TestPrivateReviewInvocation(t *testing.T) {
 			}
 			if strings.Contains(diagnostics.String(), "synthetic untrusted") || strings.Contains(diagnostics.String(), "synthetic-token") {
 				t.Fatal("sensitive diagnostic")
+			}
+			switch scenario {
+			case "cancel", "timeout", "lost reply", "approval error", "conflicting decision", "conflicting outcome", "redirect approval":
+				if expiries.Load() != 1 {
+					t.Fatalf("expected expiry after uncertain approval, got %d", expiries.Load())
+				}
+			default:
+				if expiries.Load() != 0 {
+					t.Fatal("unexpected expiry")
+				}
+			}
+			if scenario == "lost reply" && !strings.Contains(err.Error(), "502") {
+				t.Fatal("expiry hid delivery error")
 			}
 			var expected int32
 			switch scenario {

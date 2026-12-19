@@ -163,6 +163,15 @@ func submitPrivateReview(ctx context.Context, c *api.Client, f privateReviewFact
 	fmt.Fprintln(diagnostics, "Preloop approval request:", id)
 	var decision permissionCheckResponse
 	if _, err := privateExchange(ctx, c, permissionCheckPath, "", approval, &decision); err != nil {
+		// The workflow may have opened an approval before we lost its reply.
+		// Never dispatch on a late decision, even if it won the expiry race.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), approvalExpireTimeout)
+		defer cancel()
+		path := fmt.Sprintf(approvalHookExpirePathFormat, url.PathEscape(id))
+		var result approvalExpireResult
+		if _, expireErr := privateExchange(cleanup, c, path, "", map[string]string{"reason": "hook_deadline"}, &result); expireErr != nil || result.Status != "expired" {
+			fmt.Fprintln(diagnostics, "Approval expiry unconfirmed. Check the approval request before trying again.")
+		}
 		return fmt.Errorf("approval failed; review not submitted: %w", err)
 	}
 	a := decision.ApprovalOutcome
