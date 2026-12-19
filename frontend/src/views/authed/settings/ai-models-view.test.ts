@@ -987,6 +987,7 @@ describe('AIModelsView attention dismissals', () => {
   let overviewRequests: string[];
   let lastFailureAt: string;
   let failedRequestsSince: number;
+  let countsGate: Promise<void> | null;
   /** #848: what the window says this model served with no price at all. */
   let unpricedRequestCount: number;
   /** Off for the rows that are only unpriced, not failing. */
@@ -1051,6 +1052,7 @@ describe('AIModelsView attention dismissals', () => {
     overviewRequests = [];
     lastFailureAt = '2026-09-14T09:00:00Z';
     failedRequestsSince = 2;
+    countsGate = null;
     unpricedRequestCount = 0;
     failuresEnabled = true;
     extraAliasFailures = [];
@@ -1118,7 +1120,8 @@ describe('AIModelsView attention dismissals', () => {
 
         if (url.startsWith('/api/v1/ai-models/overview/failure-counts')) {
           overviewRequests.push(url);
-          return json({ 'model-1': 2 });
+          if (countsGate) await countsGate;
+          return json({ 'model-1': failedRequestsSince });
         }
 
         if (url.startsWith('/api/v1/ai-models/overview')) {
@@ -1344,6 +1347,91 @@ describe('AIModelsView attention dismissals', () => {
     expect(decodeURIComponent(splitRequest)).to.contain(
       'failed_since=model-1:2026-09-13T08:00:00Z'
     );
+  });
+
+  const sinceText = (element: AIModelsView) =>
+    element
+      .shadowRoot!.querySelector('[data-testid="since-marker-model-1"]')
+      ?.textContent?.replace(/\s+/g, ' ')
+      .trim();
+
+  const refreshWithPendingCounts = async (
+    element: AIModelsView,
+    whilePending: () => void
+  ) => {
+    let release!: () => void;
+    countsGate = new Promise((resolve) => (release = resolve));
+    const countRequests = () =>
+      overviewRequests.filter((url) => url.includes('failure-counts')).length;
+    const before = countRequests();
+    const refresh = element.fetchModels({ preserveLoadingState: true });
+    try {
+      await waitUntil(() => countRequests() > before);
+      await element.updateComplete;
+      whilePending();
+    } finally {
+      release();
+      await refresh;
+      await element.updateComplete;
+    }
+  };
+
+  it('keeps the Fleet health row steady until the new count arrives for the same marker', async () => {
+    dismissalsResponse = [{ ...fixedMarker(), reason: 'expected' }];
+    lastFailureAt = '2026-09-14T10:00:00Z';
+    const element = await mount();
+    await waitUntil(() => !element['refreshInFlight']);
+    const height = () =>
+      healthBadge(element).closest('tr')!.getBoundingClientRect().height;
+    expect(sinceText(element)).to.equal('2 failed since marked expected');
+    const before = height();
+
+    failedRequestsSince = 3;
+    lastFailureAt = '2026-09-14T11:00:00Z';
+    await refreshWithPendingCounts(element, () => {
+      expect(height()).to.equal(before);
+      expect(sinceText(element)).to.equal('2 failed since marked expected');
+    });
+    expect(sinceText(element)).to.equal('3 failed since marked expected');
+    expect(height()).to.equal(before);
+
+    dismissalsResponse = [fixedMarker()];
+    await element.fetchModels({ preserveLoadingState: true });
+    await element.updateComplete;
+    expect(sinceText(element)).to.be.undefined;
+  });
+
+  it('never shows the previous count for a different acknowledgement or alias', async () => {
+    dismissalsResponse = [fixedMarker()];
+    lastFailureAt = '2026-09-14T10:00:00Z';
+    const element = await mount();
+    await waitUntil(() => !element['refreshInFlight']);
+    expect(sinceText(element)).to.equal('2 failed since fix');
+
+    dismissalsResponse = [fixedMarker()];
+    lastFailureAt = '2026-09-14T11:00:00Z';
+    failedRequestsSince = 1;
+    await refreshWithPendingCounts(element, () => {
+      expect(sinceText(element)).to.be.undefined;
+    });
+    expect(sinceText(element)).to.equal('1 failed since fix');
+
+    extraAliasFailures = [
+      {
+        alias: 'example/other',
+        last_failure_at: '2026-09-14T12:00:00Z',
+        failed_requests: 4,
+        failed_requests_since: null,
+      },
+    ];
+    dismissalsResponse = [
+      { ...dismissalsResponse[0], item_id: 'model:example/other' },
+    ];
+    failedRequestsSince = 4;
+    await refreshWithPendingCounts(element, () => {
+      expect(sinceText(element)).to.be.undefined;
+    });
+    expect(sinceText(element)).to.equal('4 failed since fix');
   });
 
   it('keeps a two-alias row flagged after only the newest alias is dismissed', async () => {
