@@ -21,6 +21,7 @@ from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
 from preloop.services.mcp_client_pool import UpstreamToolContent
 from preloop.services.mcp_discovery import SearchTools, search_tools
+from tests.permission_helpers import grant_permission
 from tests.services.test_proxied_tool_error_audit import _setup
 
 
@@ -160,7 +161,7 @@ async def test_discovered_approval(
             db, obj_in={"organization_name": "Example"}
         ).id
         request.addfinalizer(cleanup)
-        user_id = crud.crud_user.create(
+        user = crud.crud_user.create(
             db,
             obj_in={
                 "account_id": account_id,
@@ -169,7 +170,9 @@ async def test_discovered_approval(
                 "hashed_password": "unused",
                 "is_active": True,
             },
-        ).id
+        )
+        user_id = user.id
+        grant_permission(db, user, "decide_approvals")
         server_id = crud.crud_mcp_server.create(
             db,
             obj_in={
