@@ -11,12 +11,14 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from fastmcp import Context
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool, ToolResult
 from jsonschema import Draft202012Validator, FormatChecker
 from sqlalchemy.orm import Session
 
+from preloop.api.auth.ci_policy import effective_routes
 from preloop.api.endpoints.audit import AuditLogResponse
 from preloop.models import models
 from preloop.models.crud import (
@@ -268,6 +270,25 @@ def request_scope(
     return scope
 
 
+def _multi_method_routes(app: FastAPI) -> dict[str, frozenset[Route]]:
+    """Identify IDs belonging to exactly one visible multi-method API route."""
+    seen: set[str] = set()
+    candidates: dict[str, frozenset[Route]] = {}
+    for route in effective_routes(app):
+        if not isinstance(getattr(route, "original_route", route), APIRoute):
+            continue
+        if not route.include_in_schema:
+            continue
+        if route.unique_id in seen:
+            candidates.pop(route.unique_id, None)
+        elif len(route.methods) > 1:
+            candidates[route.unique_id] = frozenset(
+                (method, route.path_format) for method in route.methods
+            )
+        seen.add(route.unique_id)
+    return candidates
+
+
 class ManagementBridge:
     """In-process broker. Only a trusted host can supply live admission."""
 
@@ -279,7 +300,11 @@ class ManagementBridge:
         plugins: Mapping[Route, Review] | None = None,
     ) -> None:
         """Index the application's enabled routes and independent plugin reviews."""
-        self.manifest = build_manifest(app.openapi(), plugins=plugins)
+        self.manifest = build_manifest(
+            app.openapi(),
+            plugins=plugins,
+            runtime_multi_method_routes=_multi_method_routes(app),
+        )
         self.http = ManagementHTTP(app, self.manifest)
         self.admit = admit
 
