@@ -81,9 +81,11 @@ export class RunWindow {
         if (index >= 0) return render(rows[index], index);
         const style = 'height:' + height + 'px';
         return columns
-          ? html`<tr aria-hidden="true">
-              <td colspan=${columns} style=${style}></td>
-            </tr>`
+          ? html`<tbody>
+              <tr aria-hidden="true">
+                <td colspan=${columns} style=${style}></td>
+              </tr>
+            </tbody>`
           : html`<div aria-hidden="true" style=${style}></div>`;
       }
     );

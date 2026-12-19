@@ -55,6 +55,32 @@ function execution(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const original = '13572468-aaaa-4000-8000-000000000001';
+const combined = { total_tokens: 52600, estimated_cost: 0.19 };
+
+function continuation(overrides: Record<string, unknown> = {}) {
+  return execution({
+    resume_of: original,
+    resume_totals: combined,
+    continuation_navigation: {
+      original_execution_id: original,
+      follow_ups: [],
+    },
+    trigger_event_details: {
+      type: 'implementation_feedback',
+      _resume: { thread_id: 'thread-1', resume_root: original },
+    },
+    result: {
+      continuation: {
+        thread_id: 'thread-1',
+        state: 'stopped',
+        stop_reason: 'repair_runtime_failed',
+      },
+    },
+    ...overrides,
+  });
+}
+
 function runCase(overrides: Partial<RunCase> = {}): RunCase {
   return {
     kind: 'run',
@@ -521,10 +547,11 @@ describe('FlowExecutionView in the new console', () => {
   });
 
   it('drops the old cost and reloads a still-visible run after revocation', async () => {
-    stubFetch(execution(), runCase());
+    stubFetch(continuation(), runCase());
     await activate('viewer', ['view_flows', 'view_cost']);
     const { view, frame } = await mount();
     await waitUntil(() => text(frame.shadowRoot).includes('Open Spend'));
+    expect(text(frame.shadowRoot)).to.contain('$0.19');
     fetchStub.resetHistory();
     await activate('viewer', ['view_flows']);
     const reads = (suffix: string) =>
@@ -542,7 +569,7 @@ describe('FlowExecutionView in the new console', () => {
     expect(frame.heading).to.be.ok;
     expect(text(frame.shadowRoot)).to.contain('Calls');
     expect(text(frame.shadowRoot) + text(view.shadowRoot)).not.to.match(
-      /not metered|Open Spend|\$0\.04/i
+      /not metered|Open Spend|\$0\.04|Combined usage|52\.6K|\$0\.19/i
     );
     expect(reads('/metrics')).to.be.empty;
   });
@@ -693,6 +720,170 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(frame.shadowRoot)).to.include('Review delivery unconfirmed.');
   });
 
+  it('links the publishing run beside the trigger without a retry', async () => {
+    stubFetch(
+      continuation(),
+      runCase({ retry_kind: 'manual_repair', owner: null })
+    );
+    const { frame, view } = await mount();
+    const trigger = frame.shadowRoot!.querySelector('[data-step="triggered"]')!;
+    const link = trigger.querySelector<HTMLAnchorElement>(
+      '[data-testid="resume-of-link"]'
+    );
+    expect(link?.getAttribute('href')).to.equal('/console/runs/' + original);
+    expect(text(trigger)).to.contain('Continuation of');
+    expect(text(trigger)).to.match(/Combined.*52\.6K tokens.*\$0\.19/);
+    expect(text(trigger)).not.to.contain('$0.04');
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="cost"]'))
+    ).to.contain('$0.04 for this attempt');
+    expect(view.shadowRoot!.querySelector('.case-attempts')).not.to.exist;
+    expect(text(view.shadowRoot!.querySelector('[slot="actions"]'))).to.equal(
+      'Retry run'
+    );
+    expect(retries).to.equal(0);
+  });
+
+  it('keeps continuation and retry links separate with an unpriced chain', async () => {
+    const data = runCase();
+    data.attempts.push({
+      ...data.attempts[0]!,
+      id: 'previous',
+      href: '/console/runs/previous',
+      relation: 'retried',
+    });
+    stubFetch(
+      continuation({ resume_totals: { ...combined, estimated_cost: null } }),
+      data
+    );
+    const { frame, view } = await mount();
+    const trigger = frame.shadowRoot!.querySelector('[data-step="triggered"]')!;
+    expect(trigger.querySelector('a[href="/console/runs/previous"]')).to.exist;
+    expect(trigger.querySelector('a[href="/console/runs/' + original + '"]')).to
+      .exist;
+    expect(text(trigger)).to.match(/52\.6K tokens.*[Cc]ost unavailable/);
+    expect(text(trigger)).not.to.include('$0');
+    expect(
+      view.shadowRoot!.querySelector('.case-attempts')!.querySelectorAll('a')
+    ).to.have.length(2);
+  });
+
+  it('shows combined usage on the publishing run without linking to itself', async () => {
+    stubFetch(
+      execution({
+        continuation_navigation: {
+          original_execution_id: 'exec-1',
+          follow_ups: [],
+        },
+        resume_totals: combined,
+      }),
+      runCase()
+    );
+    const { frame } = await mount();
+    const trigger = frame.shadowRoot!.querySelector('[data-step="triggered"]')!;
+    expect(text(trigger)).to.match(/Combined.*52\.6K tokens.*\$0\.19/);
+    expect(trigger.querySelector('[data-testid="resume-of-link"]')).not.to
+      .exist;
+  });
+
+  for (const restriction of ['permission', 'detail', 'case']) {
+    it(
+      'keeps continuation navigation without usage on ' +
+        restriction +
+        ' denial',
+      async () => {
+        stubFetch(
+          continuation({ cost_withheld: restriction === 'detail' }),
+          runCase(restriction === 'case' ? { cost: null } : {}),
+          undefined,
+          restriction === 'permission'
+            ? ['view_flows']
+            : ['view_flows', 'view_cost']
+        );
+        const { frame } = await mount();
+        const trigger = frame.shadowRoot!.querySelector(
+          '[data-step="triggered"]'
+        )!;
+        expect(
+          trigger.querySelector('a[href="/console/runs/' + original + '"]')
+        ).to.exist;
+        expect(text(trigger)).not.to.match(/Combined|tokens|\$/);
+      }
+    );
+  }
+
+  it('drops continuation data when the visible detail loses its publisher', async () => {
+    const row = { ...continuation(), resume_totals: { estimated_cost: null } };
+    stubFetch(row, runCase());
+    const { frame, view } = await mount();
+    const trigger = frame.shadowRoot!.querySelector('[data-step="triggered"]')!;
+    expect(trigger.querySelector('[data-testid="resume-of-link"]')).to.exist;
+    expect(text(trigger)).not.to.match(/0 tokens|\$0/);
+    Object.assign(row, {
+      resume_of: null,
+      resume_totals: null,
+      continuation_navigation: null,
+      parent_execution_id: original,
+    });
+    await view.fetchExecution();
+    await view.updateComplete;
+    const current = view.shadowRoot!.querySelector('work-case')!;
+    await current.updateComplete;
+    expect(text(current.shadowRoot)).to.contain('Triggered by');
+    expect(text(current.shadowRoot)).not.to.match(/Continuation|Combined/);
+    expect(current.shadowRoot!.querySelector('a[href*="' + original + '"]')).not
+      .to.exist;
+  });
+
+  it('does not project a hidden or inconsistent publisher from trigger data', async () => {
+    stubFetch(continuation({ resume_of: null }), runCase());
+    const { frame } = await mount();
+    const trigger = frame.shadowRoot!.querySelector('[data-step="triggered"]')!;
+    expect(trigger.querySelector('a[href*="' + original + '"]')).not.to.exist;
+    expect(text(trigger)).not.to.match(/Continuation|Combined/);
+  });
+
+  it('does not turn a missing chain measurement into a free run', async () => {
+    stubFetch(
+      continuation({ resume_totals: { total_tokens: 0, estimated_cost: 0 } }),
+      runCase()
+    );
+    const { frame } = await mount();
+    const trigger = frame.shadowRoot!.querySelector('[data-step="triggered"]')!;
+    expect(text(trigger)).to.match(/Tokens unavailable.*Cost unavailable/);
+    expect(text(trigger)).not.to.match(/0 tokens|\$0/);
+  });
+
+  it('marks a known partial chain estimate', async () => {
+    stubFetch(continuation({ cost_is_partial: true }), runCase());
+    const { frame } = await mount();
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="triggered"]'))
+    ).to.contain('$0.19 (partial)');
+  });
+
+  it('omits a conflicting continuation target and its amounts', async () => {
+    stubFetch(
+      continuation({ resume_of: '13572468-aaaa-4000-8000-000000000002' }),
+      runCase()
+    );
+    const { frame } = await mount();
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="triggered"]'))
+    ).not.to.match(/Continuation|Combined/);
+    expect(frame.shadowRoot!.querySelector('[data-testid="resume-of-link"]'))
+      .not.to.exist;
+  });
+
+  it('targets the failed status from View failures', async () => {
+    stubFetch(execution(), runCase());
+    const { view } = await mount();
+    const link = [
+      ...view.shadowRoot!.querySelectorAll('.case-side-buttons sl-button'),
+    ].find((button) => text(button).trim() === 'View failures');
+    expect(link?.getAttribute('href')).to.equal('/console/runs?status=failed');
+  });
+
   it('links retry attempts both ways', async () => {
     stubFetch(
       execution(),
@@ -720,7 +911,10 @@ describe('FlowExecutionView in the new console', () => {
         ],
       })
     );
-    const { view } = await mount();
+    const { view, frame } = await mount();
+    expect(
+      text(frame.shadowRoot!.querySelector('[data-step="triggered"]'))
+    ).not.to.match(/Continuation|Combined/);
     const attempts = view.shadowRoot!.querySelector(
       '[data-testid="case-attempts"]'
     )!;

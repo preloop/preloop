@@ -25,8 +25,16 @@ import { formatUsd } from '../../utils/money';
 import { errorHeadline } from '../../utils/attention';
 import { verdictChip } from '../../utils/delivery-report';
 import { isSafeSubjectUrl } from '../../utils/execution-subject';
+import { isUuid } from '../../utils/records-format';
 
-import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import {
+  LitElement,
+  html,
+  css,
+  nothing,
+  unsafeCSS,
+  type TemplateResult,
+} from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { AnsiUp } from 'ansi_up';
@@ -6527,6 +6535,64 @@ ${execution.resolved_input_prompt}</pre>
     ];
   }
 
+  /**
+   * Only the detail projection identifies a visible publishing run. Its
+   * combined usage already includes this run, independently of retries.
+   */
+  private caseContinuation(
+    execution: FlowExecution,
+    data: RunCase | null
+  ): TemplateResult | typeof nothing {
+    const origin = execution.resume_of;
+    const publisher = execution.continuation_navigation?.original_execution_id;
+    if (origin != null) {
+      if (
+        typeof origin !== 'string' ||
+        !isUuid(origin) ||
+        origin !== origin.trim() ||
+        origin.toLowerCase() === execution.id.toLowerCase() ||
+        (publisher != null && publisher !== origin)
+      )
+        return nothing;
+    } else if (publisher !== execution.id) return nothing;
+
+    const totals = this.showCost && data?.cost ? execution.resume_totals : null;
+    if (!origin && !totals) return nothing;
+    // The aggregate has no measured-zero flag and can include unmetered runs.
+    const tokens = totals?.total_tokens;
+    const price = totals?.estimated_cost;
+    const partial = execution.cost_is_partial || data?.cost?.partial;
+    return html`${
+      origin
+        ? html`<div class="run-check">
+            Continuation of
+            <a
+              data-testid="resume-of-link"
+              href=${router.urlForPath(consoleHref(`/console/flows/executions/${origin}`))}
+              >original run ${origin.slice(0, 8)}</a
+            >
+          </div>`
+        : nothing
+    }${
+      totals
+        ? html`<div class="meta">
+            Combined usage ·
+            ${
+              tokens != null && Number.isSafeInteger(tokens) && tokens > 0
+                ? `${formatTokenCount(tokens)} tokens`
+                : 'Tokens unavailable'
+            }
+            ·
+            ${
+              price != null && Number.isFinite(price) && price > 0
+                ? `est. ${formatEstimatedCost(price)}${partial ? ' (partial)' : ''}`
+                : 'Cost unavailable'
+            }
+          </div>`
+        : nothing
+    }`;
+  }
+
   private runCaseSteps(
     execution: FlowExecution,
     data: RunCase | null,
@@ -6543,7 +6609,7 @@ ${execution.resolved_input_prompt}</pre>
       !execution.trigger_event_details?.triggered_by
         ? html`<span class="meta">The trigger was not recorded.</span>`
         : renderExecutionSubject(execution)
-    }${
+    }${this.caseContinuation(execution, data)}${
       retried
         ? html`<div class="meta">
             Run again from
@@ -6881,7 +6947,7 @@ ${execution.resolved_input_prompt}</pre>
               failed
                 ? html`<sl-button
                     size="small"
-                    href=${consoleHref('/console/runs?outcome=failed')}
+                    href=${consoleHref('/console/runs?status=failed')}
                     >View failures</sl-button
                   >`
                 : nothing

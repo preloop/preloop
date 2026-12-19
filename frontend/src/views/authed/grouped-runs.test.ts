@@ -1,5 +1,9 @@
 import { sendKeys, setViewport } from '@web/test-runner-commands';
-import { defaultRunsState, runFilters } from './grouped-runs';
+import {
+  type ConsoleRunsPage,
+  defaultRunsState,
+  runFilters,
+} from './grouped-runs';
 import type { WorkSelectionRequest } from '../../run-groups-api';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -122,6 +126,266 @@ describe('Runs grouped behind the personal switch', () => {
 
   const page = (view: FlowExecutionsView): HTMLElement | null =>
     view.shadowRoot!.querySelector('console-runs-page');
+
+  for (const keyboard of [false, true]) {
+    it(`announces the list heading with a ring only after keyboard navigation (${keyboard})`, async () => {
+      await loadShoelaceTokens();
+      trackInputModality();
+      try {
+        document.dispatchEvent(
+          keyboard
+            ? new KeyboardEvent('keydown', { key: 'Enter' })
+            : new PointerEvent('pointerdown')
+        );
+        const view = await mount(true);
+        const root = page(view)!.shadowRoot!;
+        await waitUntil(() => root.activeElement?.localName === 'h1');
+        expect(getComputedStyle(root.activeElement!).outlineStyle).to.equal(
+          keyboard ? 'solid' : 'none'
+        );
+      } finally {
+        resetInputModalityForTests();
+      }
+    });
+  }
+
+  function mixedRuns(model = 'Review model', extraRows = 0): void {
+    const rows = [
+      {
+        ...run(1),
+        status: 'FAILED',
+        outcome: 'failed',
+        subject: 'Review failed',
+        runner_name: 'Local runner',
+        model_alias: model,
+        cause_label: 'Runner unavailable',
+        tool_calls_count: 7,
+        routing_reason: 'waiting_for_available_runner',
+        resume_of: 'earlier',
+        resume_totals: { total_tokens: 52600, estimated_cost: 0.19 },
+      },
+      run(2),
+      { ...run(3), status: 'CANCELLED', outcome: 'cancelled' },
+      ...Array.from({ length: extraRows }, (_, i) => run(i + 4)),
+    ];
+    (window.fetch as sinon.SinonStub).callsFake(async (input: string) => {
+      const url = new URL(input, location.origin);
+      calls.push(url);
+      const statuses = url.searchParams.getAll('status');
+      const items = rows.filter(
+        (row) => !statuses.length || statuses.includes(row.outcome)
+      );
+      if (url.pathname.endsWith('/runs/groups'))
+        return json({
+          as_of: AS_OF,
+          items: [group('flow-a', rows[0]!.flow_name, items.length, 1)],
+          next_cursor: null,
+        });
+      if (url.pathname.endsWith('/runs/count'))
+        return json({
+          matched: items.length,
+          total: rows.length,
+          groups: { flow: 1, outcome: items.length, cause: 1 },
+        });
+      if (url.pathname.endsWith('/flow-a/count'))
+        return json({ matched: items.length });
+      if (url.pathname.endsWith('/flow-a/runs'))
+        return json({ items, next_cursor: null });
+      return json([]);
+    });
+  }
+
+  for (const query of ['status=failed', 'outcome=failed']) {
+    it('opens only failures on the first read for ' + query, async () => {
+      mixedRuns();
+      history.replaceState(null, '', '/console/runs?' + query);
+      const view = await mount(true);
+      const target = page(view) as ConsoleRunsPage;
+      const root = target.shadowRoot!;
+      await waitUntil(() => root.querySelector('button.toggle'));
+      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+      await waitUntil(() => root.querySelector('.member a.case'));
+      expect(target.viewState.outcomes).to.deep.equal(['failed']);
+      expect(root.querySelector('[aria-label="Remove filter Failed"]')).to
+        .exist;
+      for (const path of [
+        'groups',
+        'count',
+        'groups/flow/flow-a/count',
+        'groups/flow/flow-a/runs',
+      ]) {
+        const reads = calls.filter((url) =>
+          url.pathname.endsWith('/runs/' + path)
+        );
+        expect(reads, path).not.to.be.empty;
+        for (const { searchParams } of reads) {
+          expect(searchParams.getAll('status'), path).to.deep.equal(['failed']);
+          expect(searchParams.has('exact_status')).to.be.false;
+          expect(searchParams.has('started_after')).to.be.false;
+        }
+      }
+      expect(
+        [...root.querySelectorAll('.member a.case')].map((a) =>
+          a.getAttribute('href')
+        )
+      ).to.deep.equal(['/console/runs/run-1']);
+      expect(root.querySelector('.run-rows')!.textContent).not.to.match(
+        /Subject [23]/
+      );
+    });
+  }
+
+  it('only accepts the single legacy failed bookmark without explicit status filters', () => {
+    for (const search of [
+      'outcome=FAILED',
+      'outcome=succeeded',
+      'outcome=failed,running',
+      'outcome=failed&outcome=failed',
+      'outcome=failed&status=',
+      'outcome=failed&exact_status=SUCCEEDED',
+    ]) {
+      expect(defaultRunsState(search).outcomes, search).to.deep.equal([]);
+    }
+    const explicit = defaultRunsState(
+      'outcome=failed&status=succeeded&status=running'
+    );
+    expect(explicit.outcomes).to.have.members(['succeeded', 'running']);
+    expect(
+      defaultRunsState('outcome=failed&exact_status=SUCCEEDED').exact
+    ).to.equal('SUCCEEDED');
+  });
+
+  it('leaves unrelated outcome values alone when writing filters', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/runs?outcome=failed&outcome=other&status=succeeded'
+    );
+    const root = page(await mount(true))!.shadowRoot!;
+    await waitUntil(() => root.querySelector('button.toggle'));
+    root
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Remove filter Succeeded"]'
+      )!
+      .click();
+    expect(
+      new URLSearchParams(location.search).getAll('outcome')
+    ).to.deep.equal(['failed', 'other']);
+  });
+
+  it('clears a saved failed outcome without disturbing unrelated parameters', async () => {
+    history.replaceState(
+      null,
+      '',
+      '/console/runs?outcome=failed&flow_id=flow-a&extra=keep#section'
+    );
+    const root = page(await mount(true))!.shadowRoot!;
+    await waitUntil(() => root.querySelector('button.toggle'));
+    const clear = root.querySelector<HTMLButtonElement>(
+      '[aria-label="Remove filter Failed"]'
+    );
+    expect(clear).to.exist;
+    clear!.click();
+    const url = new URL(location.href);
+    expect(url.searchParams.has('outcome')).to.be.false;
+    expect(url.searchParams.get('extra')).to.equal('keep');
+    expect(url.searchParams.get('flow_id')).to.equal('flow-a');
+    expect(url.hash).to.equal('#section');
+    expect(defaultRunsState(url.search).outcomes).to.be.empty;
+  });
+
+  describe('Desktop member details', () => {
+    let prior: { width: number; height: number };
+    beforeEach(async () => {
+      prior = { width: innerWidth, height: innerHeight };
+      await setViewport({ width: 1440, height: 900 });
+      await loadShoelaceTokens();
+    });
+    afterEach(async () => {
+      await setViewport(prior);
+    });
+    it('uses the desktop row width for keyboard-accessible run details', async () => {
+      mixedRuns();
+      const view = await mount(true);
+      const root = page(view)!.shadowRoot!;
+      await waitUntil(() => root.querySelector('button.toggle'));
+      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+      await waitUntil(() => root.querySelector('.member a.case'));
+      const toggle = root.querySelector<HTMLElement>(
+        '[aria-label="Details for Review failed"]'
+      )!;
+      toggle.focus();
+      await sendKeys({ press: 'Enter' });
+      await nextFrame();
+      const list = root.querySelector<HTMLElement>('.run-details dl')!;
+      const rect = list.getBoundingClientRect();
+      const table = root.querySelector('table')!;
+      expect(toggle.getAttribute('aria-controls')).to.equal(list.id);
+      expect(toggle.getAttribute('aria-expanded')).to.equal('true');
+      expect(rect.width).to.be.greaterThan(table.clientWidth / 2);
+      expect(rect.height).to.be.lessThan(rect.width);
+      expect(list.scrollWidth).to.be.at.most(list.clientWidth + 1);
+      expect(list.textContent).to.contain('Estimated cost');
+      expect(list.textContent).to.contain('waiting for available runner');
+      expect(list.querySelector('a')?.getAttribute('href')).to.equal(
+        '/console/runs/earlier'
+      );
+      expect(
+        root.querySelectorAll('.member')[1]!.getBoundingClientRect().top
+      ).to.be.at.least(rect.bottom);
+      expect(root.activeElement).to.equal(toggle);
+      await sendKeys({ press: 'Space' });
+      await nextFrame();
+      expect(root.activeElement).to.equal(toggle);
+      expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+      expect(root.querySelector('.run-details dl')).not.to.exist;
+    });
+
+    it('measures the expanded member and keeps offscreen rows out of the table', async () => {
+      await setViewport({ width: 1280, height: 560 });
+      mixedRuns('Review model', 12);
+      const root = page(await mount(true))!.shadowRoot!;
+      await waitUntil(() => root.querySelector('button.toggle'));
+      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+      await waitUntil(() =>
+        root.querySelector('table > tbody > tr[aria-hidden]')
+      );
+      const row = root.querySelector<HTMLElement>('.member')!;
+      const member = row.closest('tbody')!;
+      const closed = member.getBoundingClientRect().height;
+      row.querySelector<HTMLButtonElement>('.detail-toggle')!.click();
+      await nextFrame();
+      expect(member.getBoundingClientRect().height).to.be.greaterThan(closed);
+      expect(member.querySelector('.run-details')).to.exist;
+      expect(root.querySelectorAll('.member').length).to.be.lessThan(15);
+      expect(root.querySelector('table > tr')).not.to.exist;
+    });
+
+    it('wraps long model names and keeps restricted costs out of expanded details', async () => {
+      const model = 'review'.repeat(18);
+      mixedRuns(model);
+      const view = await mount(true, ['view_flows']);
+      const root = page(view)!.shadowRoot!;
+      await waitUntil(() => root.querySelector('button.toggle'));
+      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+      await waitUntil(() => root.querySelector('.member a.case'));
+      root
+        .querySelector<HTMLElement>('[aria-label="Details for Review failed"]')!
+        .click();
+      await nextFrame();
+      const list = root.querySelector<HTMLElement>('.run-details dl')!;
+      expect(list.textContent).to.contain(model);
+      expect(list.textContent).not.to.match(
+        /Estimated cost|Combined|tokens|\$/
+      );
+      const alias = list.querySelector<HTMLElement>('.execution-model-alias')!;
+      expect(alias.scrollWidth).to.be.at.most(alias.clientWidth + 1);
+      expect(list.scrollWidth).to.be.at.most(list.clientWidth + 1);
+      cache.dispose();
+      await waitUntil(() => root.querySelector('[role=alert]'));
+      expect(root.querySelector('.run-details')).not.to.exist;
+    });
+  });
 
   it('keeps the legacy list when the switch is off', async () => {
     const view = await mount(false);
