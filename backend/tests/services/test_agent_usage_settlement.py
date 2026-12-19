@@ -1,17 +1,25 @@
 """Settlement at the usage recorder, with inert counters and accounting sinks."""
 
 import json
+from collections.abc import Iterator
 from decimal import Decimal
-from types import SimpleNamespace
+from types import FunctionType, SimpleNamespace
+from typing import Any, get_args
 from unittest.mock import Mock
 from uuid import UUID
 
+import httpx
 import pytest
-from litellm import ModelResponse
+from litellm import CustomStreamWrapper, ModelResponse
+from litellm.llms.openai.openai import _sync_chat_stream_cls
+from openai._base_client import BaseClient
 
+from preloop import plugins
 from preloop.models import models
 from preloop.models.crud import agent_reservation, crud_model_price_override
+from preloop.models.crud.resource_share import crud_resource_share
 from preloop.services import model_content_policy, openai_gateway, otel_export
+from preloop.services import model_gateway_budget as budget
 from preloop.services.gateway_execution import (
     GatewayApiKeySnapshot,
     GatewayModelSnapshot,
@@ -346,3 +354,193 @@ def test_native_settlement_after_finish(
     query = gateway.db.scalar.call_args.args[0]
     assert set(query.compile().params.values()) == {ATTEMPT, PAYER, "settled"}
     recorder.settle.assert_called_once_with(gateway.db, HOLD, actual)
+
+
+def _chat_bytes(case: str) -> Iterator[bytes]:
+    """Send the same CRLF stream in one read or split at every byte."""
+    output = 0 if case in ("zero", "missing") else 20
+    usage: dict[str, Any] = {
+        "prompt_tokens": 100,
+        "total_tokens": 100 + output,
+        "prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 10},
+    }
+    if case != "missing":
+        usage["completion_tokens"] = str(output) if case == "coerced" else output
+
+    def frame(**fields: Any) -> bytes:
+        event = {"id": "sample-id", "model": "sample", "created": 1, **fields}
+        event["object"] = "chat.completion.chunk"
+        return b"data: " + json.dumps(event, ensure_ascii=False).encode() + b"\r\n\r\n"
+
+    wire = (
+        frame(choices=[{"index": 0, "delta": {"role": "assistant", "content": "é"}}])
+        + frame(choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])
+        + frame(choices=[], usage=usage)
+        + b"data: [DONE]\r\n\r\n"
+    )
+
+    if case == "incomplete":
+        yield wire[:-1]
+        return
+    step = len(wire) if case == "whole" else 1
+    for start in range(0, len(wire), step):
+        yield wire[start : start + step]
+    raise AssertionError("read past the terminal marker")
+
+
+def _local_chat(case: str) -> CustomStreamWrapper:
+    """Decode real bytes without constructing a client."""
+
+    class Decoder:
+        _strict_response_validation = False
+        _make_sse_decoder = BaseClient._make_sse_decoder
+        _process_response_data = BaseClient._process_response_data
+
+    response = httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, content=_chat_bytes(case)
+    )
+    decoder: Any = Decoder()
+    stream = _sync_chat_stream_cls(decoder)
+    return CustomStreamWrapper(
+        completion_stream=stream(
+            cast_to=get_args(stream)[0], response=response, client=decoder
+        ),
+        model="sample",
+        custom_llm_provider="openai",
+        stream_options={"include_usage": True},
+        logging_obj=Mock(
+            model_call_details={
+                "custom_llm_provider": "openai",
+                "litellm_params": {"api_base": "https://example.com/v1"},
+            },
+            messages=[],
+            llm_caching_handler=None,
+            optional_params={},
+            response_cost_calculator=Mock(return_value=None),
+        ),
+    )
+
+
+def _local_prefetch(gateway: OpenAIGatewayService) -> Any:
+    """Suppress background log submissions without mutating SDK globals."""
+    step = CustomStreamWrapper.__next__
+    pull = FunctionType(step.__code__, dict(step.__globals__, executor=Mock()))
+
+    def iterate(wrapper: CustomStreamWrapper) -> Iterator[Any]:
+        assert iter(wrapper) is wrapper
+        return iter(lambda: pull(wrapper), None)
+
+    prefetch = OpenAIGatewayService._prefetch_upstream_stream
+    local = FunctionType(prefetch.__code__, dict(prefetch.__globals__, iter=iterate))
+    return local.__get__(gateway)
+
+
+def _prepare_direct_chat(
+    gateway: OpenAIGatewayService,
+    model: models.AIModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep both override lookups and substitute only local dependencies."""
+    model.meta_data["gateway"]["responses_api"] = "transcode"
+    model.meta_data["pricing"]["cache_creation_input_price_per_1k"] = 0.6
+    snapshot = GatewayModelSnapshot.from_model(model)
+    stub = monkeypatch.setattr
+    absent = Mock(return_value=None)
+    stub(budget.crud_account, "get", absent)
+    stub(budget.crud_subscription, "get_active_for_account", absent)
+    stub(budget, "is_hosted_instance", lambda: False)
+    stub(crud_resource_share, "shared_agent_governance", Mock(return_value={}))
+    stub(model_content_policy, "_load_gateway_policy_rules", Mock(return_value=[]))
+    stub(plugins, "get_plugin_manager", lambda: Mock(get_service=absent))
+    stub(openai_gateway, "index_gateway_interaction", Mock())
+    stub(openai_gateway, "get_gateway_usage_index_queue", Mock())
+    stub(gateway, "_resolve_requested_model", Mock(return_value=snapshot))
+    stub(gateway, "_reject_if_gateway_halted", Mock())
+    stub(gateway, "_emit_gateway_request_started", Mock())
+    stub(gateway, "_deliver_operator_notes", Mock())
+    stub(gateway, "_record_credential_health", Mock())
+    stub(
+        gateway,
+        "_optimize_request_context",
+        lambda messages, payload: (messages, payload),
+    )
+    options = {
+        "model": "openai/sample",
+        "api_base": model.api_endpoint,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    stub(gateway, "_build_completion_kwargs", Mock(return_value=options))
+
+    def admit(
+        ai_model: Any, payload: dict[str, Any], **kwargs: Any
+    ) -> budget.BudgetCheckResult:
+        gateway._agent_reservation = HOLD
+        preflight = budget.ModelGatewayBudgetService(gateway.db, gateway.auth_context)
+        return preflight.preflight_check(ai_model, payload)
+
+    stub(gateway, "_check_budget", admit)
+    stub(gateway, "_prefetch_upstream_stream", _local_prefetch(gateway))
+    gateway.upstream_backend = openai_gateway.LiteLLMModelGatewayBackend()
+
+
+@pytest.mark.parametrize("responses", [False, True], ids=["chat", "responses"])
+@pytest.mark.parametrize(
+    "case", ["whole", "split", "zero", "missing", "coerced", "incomplete", "partial"]
+)
+def test_direct_chat_settlement(
+    recorder: SimpleNamespace,
+    model: models.AIModel,
+    monkeypatch: pytest.MonkeyPatch,
+    responses: bool,
+    case: str,
+) -> None:
+    """Both handlers must carry consumed wire evidence into the deferred record."""
+    gateway = recorder.gateway
+    _prepare_direct_chat(gateway, model, monkeypatch)
+    raw = _local_chat(case)
+
+    def complete(logger_fn: Any, **kwargs: Any) -> CustomStreamWrapper:
+        kwargs["model"] = kwargs["model"].removeprefix("openai/")
+        args = {"complete_input_dict": kwargs}
+        logger_fn({"log_event_type": "pre_api_call", "additional_args": args})
+        logger_fn({"log_event_type": "post_api_call", "original_response": raw})
+        return raw
+
+    gateway.upstream_backend.completion = complete
+    payload: dict[str, Any] = {"model": "openai/sample", "stream": True}
+    if responses:
+        events = gateway.stream_response(dict(payload, input="test"))
+    else:
+        payload["messages"] = [{"role": "user", "content": "test"}]
+        payload["stream_options"] = {"include_usage": case == "partial"}
+        events = gateway.stream_chat_completion(payload)
+    if case == "partial":
+        target = "response.completed" if responses else '"usage"'
+        assert any(target in event and "120" in event for event in events)
+        events.close()
+    else:
+        delivered = list(events)
+        assert delivered[-1] == gateway._sse_done()
+        assert any("é" in event for event in delivered)
+        assert raw.sent_stream_usage and not raw.chunks
+        recorder.log.assert_not_called()
+    recorder.settle.assert_not_called()
+    gateway.flush_deferred_stream_record()
+    gateway.flush_deferred_stream_record()
+    recorder.log.assert_called_once()
+    fact = recorder.log.call_args.kwargs
+    if case == "partial":
+        assert (fact["status_code"], fact["usage_source"]) == (499, "partial")
+        recorder.settle.assert_not_called()
+        return
+    assert recorder.override.call_count == 2
+    assert fact["status_code"] == 200 and fact["usage_source"] == "provider"
+    assert fact["cost_source"] == "override"
+    assert fact["estimated_cost"] == (0.001 if case in ("missing", "zero") else 0.0012)
+    if case in ("missing", "coerced", "incomplete"):
+        recorder.settle.assert_not_called()
+    else:
+        amount = Decimal("0.026" if case == "zero" else "0.034")
+        assert recorder.settle.call_count == 1, "missing measured settlement"
+        recorder.settle.assert_called_once_with(gateway.db, HOLD, amount)
