@@ -218,6 +218,8 @@ from preloop.services.rate_limit_telemetry import (
     parse_rate_limit_headers,
 )
 from preloop.services.model_pricing import (
+    _estimate_cost_from_pricing,
+    _get_configured_pricing,
     _iter_litellm_model_candidates,
     estimate_ai_model_usage_cost_detailed,
 )
@@ -1662,6 +1664,9 @@ class OpenAIGatewayService:
         self._gateway_request_id = uuid.uuid4().hex
         self._agent_reservation: uuid.UUID | None = None
         self._agent_hosted_id: uuid.UUID | None = None
+        self._agent_reported_tokens: tuple[int, int] | None = None
+        self._agent_converted_response = False
+        self._agent_native_stream_completed = False
         self._strict_dispatches = None
         self._first_model_response_at = None
         # Per-hop latency for runner-bound models (usage meta_data).
@@ -8950,6 +8955,10 @@ class OpenAIGatewayService:
                 }:
                     response_obj = event.get("response")
                     if isinstance(response_obj, dict):
+                        self._agent_native_stream_completed = (
+                            event_type == "response.completed"
+                            and response_obj.get("status", "completed") == "completed"
+                        )
                         hosted_call = getattr(upstream_response, "hosted_call", None)
                         if hosted_call is not None:
                             hosted_call.observe(response_obj, terminal=True)
@@ -9090,8 +9099,15 @@ class OpenAIGatewayService:
                 yield self._responses_stream_error_event(exc, gateway_error)
                 yield self._sse_done()
             finally:
-                # GeneratorExit (client disconnect) bypasses the except above;
-                # bill already-consumed upstream tokens best-effort.
+                # A close at the terminal yield records immediately. Finish
+                # this hosted attempt before the recorder reads its charge.
+                close_first = (
+                    terminal_sent
+                    and getattr(self, "_agent_hosted_id", None) is not None
+                    and isinstance(sys.exc_info()[1], GeneratorExit)
+                )
+                if close_first:
+                    self._close_failed_upstream_stream(upstream_response)
                 if not recorded:
                     self._finish_stream_generator(
                         recorded=recorded,
@@ -9105,7 +9121,8 @@ class OpenAIGatewayService:
                         accumulated_output_text=_accumulated_text(),
                         stream_completed=terminal_sent,
                     )
-                upstream_response.close()
+                if not close_first:
+                    upstream_response.close()
                 # Shared process-level client: do not close.
 
         # The upstream response is closed in the generator's finally, which
@@ -9618,7 +9635,15 @@ class OpenAIGatewayService:
 
     def _observe_litellm_call(self, details: Dict[str, Any]) -> None:
         """Observe the adapter's wire body without storing or logging content."""
-        if details.get("log_event_type") == "pre_api_call":
+        event = details.get("log_event_type")
+        observe_tokens = (
+            event == "post_api_call"
+            and getattr(self, "_agent_reservation", None) is not None
+            and self._agent_hosted_id is None
+        )
+        if event == "pre_api_call" or observe_tokens:
+            self._agent_reported_tokens = None
+        if event == "pre_api_call":
             self._last_upstream_provider = None
             self._last_upstream_generation_id = None
             args = details.get("additional_args") or {}
@@ -9636,7 +9661,7 @@ class OpenAIGatewayService:
                         "schema_in_instructions", False
                     ),
                 )
-        elif self._upstream_is_openrouter:
+        elif self._upstream_is_openrouter or observe_tokens:
             response = details.get("original_response")
             if isinstance(response, str):
                 try:
@@ -9644,7 +9669,14 @@ class OpenAIGatewayService:
                 except (ValueError, TypeError):
                     return
             if isinstance(response, dict):
-                self._capture_upstream_identity(response)
+                if self._upstream_is_openrouter:
+                    self._capture_upstream_identity(response)
+                if observe_tokens:
+                    # Preserve only counters before the adapter fills missing
+                    # fields with zeros in its ModelResponse.
+                    self._agent_reported_tokens = self._agent_token_pair(
+                        response.get("usage")
+                    )
 
     def _capture_upstream_identity(self, response: Any) -> None:
         """Remember reported serving identity; never infer it from routing policy."""
@@ -11447,6 +11479,10 @@ class OpenAIGatewayService:
 
     def _response_to_dict(self, response: Any) -> Dict[str, Any]:
         self._capture_upstream_identity(response)
+        if getattr(self, "_agent_reservation", None) is not None and isinstance(
+            response, litellm.ModelResponse
+        ):
+            self._agent_converted_response = True
         if hasattr(response, "model_dump"):
             result = response.model_dump()
         elif isinstance(response, dict):
@@ -12907,14 +12943,30 @@ class OpenAIGatewayService:
                 not usage_estimated
                 and status_code == 200
                 and prompt_tokens
-                and (ai_model.account_id is not None or not pricing_override)
                 and any(
                     isinstance(data, dict) and data.get(key) is not None
                     for data in (usage, usage_details)
                     for key in ("output_tokens", "completion_tokens")
                 )
             )
-            self._settle_agent_request(ai_model, estimated_cost if measured else None)
+            agent_cost = estimated_cost if measured else None
+            if measured and ai_model.account_id is None and pricing_override:
+                # Only the usage row takes the caller's override. The daily
+                # hold uses the operator price that bounded this request.
+                upstream = upstream_response or {}
+                confirmed = (
+                    usage_source == "provider"
+                    and upstream.get("status", "completed") == "completed"
+                )
+                agent_cost = self._generic_system_agent_cost(
+                    ai_model,
+                    upstream.get("usage") if confirmed else None,
+                    streaming=endpoint_kind.endswith("_stream"),
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                    total_tokens=total_tokens or 0,
+                )
+            self._settle_agent_request(ai_model, agent_cost)
 
         if rate_limit_snapshot is not None and (
             self._last_upstream_credential_type == "oauth"
@@ -13831,6 +13883,62 @@ class OpenAIGatewayService:
                 terminal=True,
             )
         self._agent_hosted_id = identifier
+
+    @staticmethod
+    def _agent_token_pair(usage: Any) -> tuple[int, int] | None:
+        """Require both counters, distinguishing reported zero from absence."""
+        if not isinstance(usage, dict):
+            return None
+        inputs = usage.get("prompt_tokens", usage.get("input_tokens"))
+        outputs = usage.get("completion_tokens", usage.get("output_tokens"))
+        if (
+            type(inputs) is not int
+            or inputs < 0
+            or type(outputs) is not int
+            or outputs < 0
+        ):
+            return None
+        return inputs, outputs
+
+    def _generic_system_agent_cost(
+        self,
+        model: GatewayModel,
+        usage: Any,
+        *,
+        streaming: bool,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int,
+    ) -> float | None:
+        """Price only confirmed counters using the request's configured rates."""
+        from preloop.services.model_gateway_budget_enforcer import (
+            uses_agent_hosted_tariff,
+        )
+
+        if uses_agent_hosted_tariff(model):
+            return None
+        # A rebuilt stream can contain tokenizer estimates even when no
+        # upstream usage arrived. Only native completion carries raw usage.
+        if streaming and not self._agent_native_stream_completed:
+            return None
+        counters = self._agent_token_pair(usage)
+        if (
+            counters is None
+            or (
+                self._agent_converted_response
+                and counters != self._agent_reported_tokens
+            )
+            or counters[1] != completion_tokens
+            or self._cache_inclusive_input_tokens(usage) != prompt_tokens
+        ):
+            return None
+        return _estimate_cost_from_pricing(
+            _get_configured_pricing(model) or {},
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            usage_details=usage,
+        )
 
     def _settle_agent_request(
         self, model: GatewayModel, estimate: float | None
