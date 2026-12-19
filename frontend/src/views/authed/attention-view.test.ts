@@ -1842,10 +1842,10 @@ describe('AttentionView', () => {
     expect(el.shadowRoot!.querySelector('sl-card[id]')).to.not.exist;
   });
 
-  // Wave 8: a $0 price is a question with one sensible answer, so the row
-  // offers that answer directly instead of a menu.
-  it('dismisses a zero-priced model in one click', async () => {
-    permissions = ['manage_agents'];
+  const zeroPricedRow = '[data-item-id="pricing:zero-priced"]';
+
+  async function mountZeroPriced(grants: string[]): Promise<AttentionView> {
+    permissions = grants;
     usageByModel = [
       {
         ai_model_id: 'model-2',
@@ -1864,10 +1864,24 @@ describe('AttentionView', () => {
       },
     ];
     const el = await mount();
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('.updated-at'),
+      'initial attention reads finished'
+    );
+    return el;
+  }
 
-    const row = el.shadowRoot!.querySelector(
-      '[data-item-id="pricing:zero-priced"]'
-    ) as HTMLElement;
+  it('hides zero-priced models from managers without cost access', async () => {
+    const el = await mountZeroPriced(['manage_agents']);
+    expect(el.shadowRoot!.querySelector(zeroPricedRow)).to.not.exist;
+    expect(text(el)).not.to.contain(usageByModel[0].model_alias);
+    expect(dismissalWrites).to.be.empty;
+  });
+
+  // Reading costs and dismissing the question require separate permissions.
+  it('dismisses a zero-priced model in one click', async () => {
+    const el = await mountZeroPriced(['view_cost', 'manage_agents']);
+    const row = el.shadowRoot!.querySelector(zeroPricedRow) as HTMLElement;
     expect(row, 'zero-priced row').to.exist;
     expect(row.textContent!.replace(/\s+/g, ' ')).to.contain(
       '1 model with $0 requests'
@@ -1882,10 +1896,19 @@ describe('AttentionView', () => {
     expect(quick.textContent!.trim()).to.equal('Expected');
     quick.click();
     await waitUntil(() => dismissalWrites.length > 0, 'dismissal written');
+    await waitUntil(
+      () => el.shadowRoot!.querySelector('#dismissed'),
+      'refreshed dismissals rendered'
+    );
 
+    expect(el.shadowRoot!.querySelector(zeroPricedRow)).to.not.exist;
+    expect(dismissalWrites).to.have.length(1);
     expect(dismissalWrites[0].method).to.equal('PUT');
     expect(dismissalWrites[0].url).to.contain('pricing%3Azero-priced');
     expect(dismissalWrites[0].body.reason).to.equal('expected');
+    expect(dismissalWrites[0].body.fingerprint).to.equal(
+      `zero:${usageByModel[0].model_alias}`
+    );
   });
 
   /**
