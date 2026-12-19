@@ -14,7 +14,7 @@
  * for each frame. Other API reads return empty objects, so views render
  * their empty or error states. The access token is synthetic.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { fileURLToPath } from 'url';
 import { consoleRoutes } from './console-routes';
 import {
@@ -165,21 +165,39 @@ async function visit(
   page: Page,
   origin: string,
   url: string,
-  violations: Violation[]
-): Promise<string> {
+  violations: Violation[],
+  frame?: Locator
+): Promise<void> {
   if (process.env.CSP_SWEEP_DEBUG) process.stdout.write(`[visit] ${url}\n`);
   await page.goto(`${origin}${url}`, { waitUntil: 'load' });
-  await page.waitForFunction(() => Boolean(customElements.get('lit-app')));
-  // Lazy route chunks, Shoelace components and icons load after `load`.
-  await page.waitForLoadState('networkidle', { timeout: 10_000 });
-  await page.waitForTimeout(300);
-  const recorded = await page.evaluate(
-    () =>
-      (window as unknown as { __cspViolations?: string[] }).__cspViolations ??
-      []
+  // A locator can follow a replacement document. Keep the original collector
+  // so a reload during the waits cannot silently discard its violations.
+  const recorded = await page.evaluateHandle(
+    () => (window as unknown as { __cspViolations: string[] }).__cspViolations
   );
-  for (const detail of recorded) violations.push({ url, detail });
-  return new URL(page.url()).pathname;
+  try {
+    await page.waitForFunction(() => Boolean(customElements.get('lit-app')));
+    if (frame)
+      expect(new URL(page.url()).pathname, url).not.toMatch(/^\/login/);
+
+    // The navigation response can finish before Lit renders its links. Give
+    // both signals the same budget, then observe the full late-event window.
+    const timeout = 10_000;
+    await Promise.all([
+      page.waitForLoadState('networkidle', { timeout }),
+      frame?.waitFor({ state: 'visible', timeout }),
+    ]);
+    await page.waitForTimeout(300);
+    if (frame) {
+      expect(new URL(page.url()).pathname, url).not.toMatch(/^\/login/);
+      expect(await frame.isVisible(), url).toBe(true);
+    }
+    for (const detail of await recorded.jsonValue()) {
+      violations.push({ url, detail });
+    }
+  } finally {
+    await recorded.dispose();
+  }
 }
 
 // Keep the full idle and late-violation window for every document. Overlap
@@ -194,18 +212,19 @@ async function sweep(
   const results = await Promise.all(
     pages.map(async (page) => {
       const violations = await preparePage(page);
+      const frame = page.locator(
+        modern
+          ? 'console-shell console-navigation [data-entry="home"]'
+          : 'console-shell #console-nav'
+      );
       for (const url of remaining) {
-        const landed = await visit(page, origin, url, violations);
-        if (url.startsWith('/console')) {
-          expect(landed, url).not.toMatch(/^\/login/);
-          const frame = modern
-            ? 'console-navigation [data-entry="home"]'
-            : '#console-nav';
-          expect(
-            await page.locator('console-shell ' + frame).isVisible(),
-            url
-          ).toBe(true);
-        }
+        await visit(
+          page,
+          origin,
+          url,
+          violations,
+          url.startsWith('/console') ? frame : undefined
+        );
       }
       return violations;
     })
@@ -301,6 +320,66 @@ test('overlaps route waits, reuses static chunks and catches late violations on 
       });
       expect(reused).toBe(true);
     }
+  } finally {
+    await site.close();
+  }
+});
+
+test('captures violations after the new frame renders past network idle', async ({
+  page,
+  context,
+}) => {
+  const site = await startConsoleServer({
+    dist: DIST,
+    policy: enforcedPolicy(),
+    api: sweepApi(true),
+  });
+  try {
+    const url = '/console/trackers/csp-sweep/issues/csp-sweep';
+    const peer = await context.newPage();
+    // Let the response finish on the wire, but hold its result until another
+    // document has completed the entire idle and late-violation window.
+    await page.addInitScript(() => {
+      const release = new Promise<void>((resolve) =>
+        window.addEventListener('release-navigation', () => resolve(), {
+          once: true,
+        })
+      );
+      const read = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const data = await read.call(this);
+        if (this.url.endsWith('/api/v1/console/navigation')) await release;
+        return data;
+      };
+    });
+
+    async function releaseNavigation(): Promise<void> {
+      await page.waitForURL(site.origin + url, { waitUntil: 'networkidle' });
+      expect(await sweep([peer], site.origin, ['/console'], true)).toEqual([]);
+      const nav = page.locator('console-shell console-navigation');
+      expect(await nav.locator('[data-entry="home"]').isVisible()).toBe(false);
+      // Emit the violation in the render itself, independent of runner latency.
+      await nav.evaluate((element) => {
+        const root = element.shadowRoot!;
+        const observer = new MutationObserver(() => {
+          if (!root.querySelector('[data-entry="home"]')) return;
+          observer.disconnect();
+          const script = document.createElement('script');
+          script.textContent = 'void 0';
+          document.head.append(script);
+        });
+        observer.observe(root, { childList: true, subtree: true });
+        window.dispatchEvent(new Event('release-navigation'));
+      });
+    }
+
+    const [violations] = await Promise.all([
+      sweep([page], site.origin, [url], true),
+      releaseNavigation(),
+    ]);
+    expect(violations.filter((v) => v.detail.startsWith('script-src'))).toEqual(
+      [{ url, detail: expect.stringContaining('blocked inline') }]
+    );
   } finally {
     await site.close();
   }
