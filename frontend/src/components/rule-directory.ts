@@ -129,6 +129,40 @@ const result = (action: Action): string =>
       ? 'Refused'
       : 'Allowed';
 
+interface RuleFocus {
+  selector?: string;
+  selection?: [number, number, 'forward' | 'backward' | 'none'];
+}
+
+/** Remember only the control, never a detached form or its contents. */
+function ruleFocus(active: Element): RuleFocus {
+  const label = active.getAttribute('aria-label');
+  if (label && active.closest('.bar')) {
+    const input = active.shadowRoot?.activeElement;
+    const selector = `.bar [aria-label="${CSS.escape(label)}"]`;
+    if (!(input instanceof HTMLInputElement)) return { selector };
+    const { selectionStart, selectionEnd, selectionDirection } = input;
+    if (selectionStart === null || selectionEnd === null) return { selector };
+    return {
+      selector,
+      selection: [selectionStart, selectionEnd, selectionDirection ?? 'none'],
+    };
+  }
+  const href = active.getAttribute('href');
+  if (href && active.matches('nav a'))
+    return { selector: `nav a[href="${CSS.escape(href)}"]` };
+  return {
+    selector: [
+      '#generate-policy',
+      'header [slot=trigger]',
+      'header sl-button[variant=primary]',
+      '.bar sl-button.phone',
+      '.bar sl-button.wide',
+      '.bar pin-view',
+    ].find((selector) => active.matches(selector)),
+  };
+}
+
 @customElement('rule-directory')
 export class RuleDirectory extends LitElement {
   static styles = [
@@ -193,6 +227,8 @@ export class RuleDirectory extends LitElement {
   @state() private phoneFilters = false;
   @state() private changing = '';
   private consumedAddress?: string;
+  private filterAddress?: string;
+  private renewalFocus?: RuleFocus;
   private timer?: number;
   private list?: Directory<Entry>;
   private exceptions?: Directory<{ id: string; name: string }>;
@@ -265,6 +301,8 @@ export class RuleDirectory extends LitElement {
     super.disconnectedCallback();
     window.removeEventListener('keydown', this.shortcut);
     this.stop?.();
+    this.renewalFocus = undefined;
+    this.filterAddress = undefined;
     this.reset();
   }
   private reset(): void {
@@ -293,6 +331,16 @@ export class RuleDirectory extends LitElement {
     this.busy = false;
   }
   protected willUpdate(changes: PropertyValues<this>): void {
+    // Disposal can render an empty directory before the shell supplies its
+    // replacement session. Check focus at render time, not at notification.
+    const active = this.shadowRoot?.activeElement;
+    if (
+      this.kind === 'rules' &&
+      active &&
+      (this.session?.cache.disposed || changes.get('session')?.cache.disposed)
+    )
+      this.renewalFocus = ruleFocus(active);
+
     // The host may finish entering after a fast workflow read consumed its
     // edit parameter. That address belongs to the dialog we just opened.
     if (
@@ -397,14 +445,44 @@ export class RuleDirectory extends LitElement {
     }
   }
   protected updated(changes: PropertyValues<this>): void {
+    const renewal =
+      this.kind === 'rules' &&
+      changes.get('session')?.cache.disposed &&
+      !changes.has('kind') &&
+      (!changes.has('address') || this.address === this.filterAddress);
+    if (!renewal && !changes.has('address') && !changes.has('kind')) return;
+    this.filterAddress = undefined;
+    const focus = this.renewalFocus;
+    this.renewalFocus = undefined;
+    if (this.native || this.dialog) return;
+    if (!renewal) focusRulesPage(this);
+    else if (focus && this.controller)
+      void this.restoreFocus(focus, this.controller.signal);
+  }
+  private async restoreFocus(
+    focus: RuleFocus,
+    signal: AbortSignal
+  ): Promise<void> {
+    const target = focus.selector
+      ? this.renderRoot.querySelector<HTMLElement>(focus.selector)
+      : null;
+    if (target instanceof LitElement) await target.updateComplete;
     if (
-      !this.native &&
-      !this.dialog &&
-      (changes.has('address') ||
-        changes.has('kind') ||
-        (this.kind === 'rules' && changes.get('session')?.cache.disposed))
+      signal.aborted ||
+      !this.isConnected ||
+      this.dialog ||
+      document.activeElement !== document.body
     )
-      focusRulesPage(this);
+      return;
+    const control = target?.matches('pin-view')
+      ? target.shadowRoot?.querySelector('button')
+      : target;
+    if (control && !control.matches('[disabled], [aria-disabled=true]'))
+      control.focus({ preventScroll: true });
+    const input = control?.shadowRoot?.activeElement;
+    if (input instanceof HTMLInputElement && focus.selection)
+      input.setSelectionRange(...focus.selection);
+    if (document.activeElement === document.body) focusRulesPage(this);
   }
   private async loadDefaults(signal: AbortSignal): Promise<void> {
     const saved = this.session.cache.read(
@@ -465,6 +543,8 @@ export class RuleDirectory extends LitElement {
       ])
         url.searchParams.delete(k);
     history.replaceState(history.state, '', url);
+    // The shell picks up this in-place edit when it renews the reader.
+    if (this.kind === 'rules') this.filterAddress = url.href;
     // A chosen value replaces the repeated values of an old bookmark.
     const plural: Record<string, string> = {
       state: 'states',

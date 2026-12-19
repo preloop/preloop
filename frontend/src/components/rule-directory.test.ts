@@ -488,6 +488,118 @@ describe('Reviewed console rules', () => {
     await sendKeys({ press: '/' });
     expect(root.activeElement?.tagName).to.equal('SL-INPUT');
   });
+
+  function withdrawManagement(): void {
+    session = {
+      ...session,
+      permissions: session.permissions!.filter((p) => p !== 'manage_policies'),
+      cache: new ConsoleReadCache({
+        ...session.cache.scope,
+        accessRevision: '2',
+      }),
+    };
+    setConsoleSession(session);
+  }
+
+  it('leaves shell focus alone on renewal but announces a new Rules address', async () => {
+    const shell = await fixture<HTMLButtonElement>(html`<button>Find</button>`);
+    const root = await mount();
+    const page = root.host as RuleDirectory;
+    expect(root.activeElement?.localName).to.equal('h1');
+    shell.focus();
+    withdrawManagement();
+    await page.updateComplete;
+    page.session = session;
+    await page.updateComplete;
+    expect(document.activeElement === shell).to.be.true;
+
+    page.address = location.origin + '/console/rules?state=off';
+    await page.updateComplete;
+    expect(root.activeElement?.localName).to.equal('h1');
+  });
+
+  it('restores the search selection when renewal picks up an in-place filter', async () => {
+    const root = await mount();
+    const page = root.host as RuleDirectory;
+    await sendKeys({ press: '/' });
+    await sendKeys({ type: 'Check' });
+    const input = (): HTMLInputElement =>
+      root
+        .querySelector('sl-input.search')!
+        .shadowRoot!.querySelector('input')!;
+    input().setSelectionRange(1, 4, 'backward');
+    withdrawManagement();
+    await page.updateComplete;
+    expect(root.querySelector('main')).to.be.null;
+    page.address = location.href;
+    page.session = session;
+    await page.updateComplete;
+    await root.querySelector('sl-input')!.updateComplete;
+    expect(input().matches(':focus')).to.be.true;
+    expect([
+      input().value,
+      input().selectionStart,
+      input().selectionEnd,
+      input().selectionDirection,
+    ]).to.eql(['Check', 1, 4, 'backward']);
+    expect(writes).to.be.empty;
+  });
+
+  it('recovers to the heading when the focused manager action disappears', async () => {
+    const root = await mount();
+    const page = root.host as RuleDirectory;
+    const action = button(root, 'Describe a change');
+    action.focus();
+    expect(root.activeElement === action).to.be.true;
+    withdrawManagement();
+    page.session = session;
+    await page.updateComplete;
+    expect(action.isConnected).to.be.false;
+    expect(root.activeElement?.localName).to.equal('h1');
+  });
+
+  it('respects a focus move while the replacement session is pending', async () => {
+    const shell = await fixture<HTMLButtonElement>(html`<button>Find</button>`);
+    const root = await mount();
+    const page = root.host as RuleDirectory;
+    await sendKeys({ press: '/' });
+    withdrawManagement();
+    await page.updateComplete;
+    page.session = session;
+    shell.focus();
+    await page.updateComplete;
+    await root.querySelector('sl-input')!.updateComplete;
+    expect(document.activeElement === shell).to.be.true;
+  });
+
+  it('keeps focus on a surviving tab when focus moves before disposal renders', async () => {
+    const root = await mount();
+    const page = root.host as RuleDirectory;
+    button(root, 'Describe a change').focus();
+    withdrawManagement();
+    const tab = 'nav a[href="/console/rules/policy-file"]';
+    root.querySelector<HTMLAnchorElement>(tab)!.focus();
+    await page.updateComplete;
+    page.session = session;
+    await page.updateComplete;
+    expect(root.activeElement?.matches(tab)).to.be.true;
+  });
+
+  it('returns to Write a rule when the blank panel is dismissed', async () => {
+    await emulateMedia({ reducedMotion: 'reduce' });
+    const root = await mount();
+    const trigger = button(root, 'Write a rule');
+    trigger.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(
+      () => !!root.querySelector('write-rule')?.shadowRoot?.activeElement
+    );
+    await sendKeys({ press: 'Escape' });
+    await waitUntil(() => !root.querySelector('write-rule'));
+    expect(root.activeElement === trigger).to.be.true;
+    expect(writes).to.be.empty;
+  });
+
   it('makes no request for a forbidden directory or a classic frame', async () => {
     session.permissions = [];
     const root = await mount();
