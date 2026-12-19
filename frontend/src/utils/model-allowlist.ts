@@ -53,7 +53,9 @@ function configuredAlias(model: AllowlistModel): string {
 }
 
 /** ``provider/model_identifier``, mirroring ``_build_default_gateway_alias``. */
-function defaultGatewayAlias(model: AllowlistModel): string {
+export function defaultGatewayAlias(
+  model: Pick<AllowlistModel, 'provider_name' | 'model_identifier'>
+): string {
   const provider = (model.provider_name || 'openai').trim().toLowerCase();
   const identifier = (model.model_identifier || '').trim();
   return identifier ? `${provider}/${identifier}` : provider;

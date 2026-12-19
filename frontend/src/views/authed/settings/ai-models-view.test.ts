@@ -11,6 +11,7 @@ import {
   type AIModelsView,
 } from './ai-models-view';
 import type { AIModel } from '../../../types';
+import type { AddAIModelModal } from '../../../components/add-ai-model-modal';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import { bulkActionButton, bulkCountText } from '../../../utils/test-bulk-bar';
 
@@ -204,11 +205,94 @@ describe('AIModelsView', () => {
     }
   });
 
+  it('keeps the list stationary while realtime data is in flight', async () => {
+    const element = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => !element['refreshInFlight']);
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    const rowTop = () =>
+      root.querySelector('a.model-link')!.getBoundingClientRect().top;
+    const before = rowTop();
+    let release!: () => void;
+    catalogueGate = overviewGate = new Promise(
+      (resolve) => (release = resolve)
+    );
+    const refresh = element.fetchModels({ preserveLoadingState: true });
+    try {
+      await element.updateComplete;
+      expect(element['refreshInFlight']).to.be.true;
+      expect(rowTop()).to.equal(before);
+      expect(root.querySelector('sl-spinner, [data-testid="models-refresh"]'))
+        .to.be.null;
+    } finally {
+      release();
+      await refresh;
+    }
+  });
+
+  it('suggests a distinct route when adding the same Claude model with an API key', async () => {
+    const element = await fixture<AIModelsView>(
+      html`<ai-models-view></ai-models-view>`
+    );
+    await waitUntil(() => !element['refreshInFlight']);
+    const subscription = {
+      ...element.modelTable.rows[0],
+      credential_type: 'oauth_anthropic_claude_code',
+      meta_data: { gateway: { enabled: true } },
+    };
+    element['models'] = [subscription, secondModel];
+    element.openAddModelModal();
+    await element.updateComplete;
+    const modal =
+      element.shadowRoot!.querySelector<AddAIModelModal>('add-ai-model-modal')!;
+    await modal.updateComplete;
+    expect([...modal.takenGatewayAliases]).to.deep.equal([
+      'anthropic/claude-sonnet-4',
+    ]);
+    modal['_currentModel'] = {
+      name: 'Claude API',
+      provider_name: 'anthropic',
+      model_kind: 'llm',
+      api_endpoint: 'https://api.anthropic.com',
+      api_key: 'test-key',
+    };
+    modal['_isOtherModel'] = true;
+    await modal.updateComplete;
+    const id = modal.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-field="model_identifier"]'
+    )!;
+    id.value = subscription.model_identifier;
+    id.dispatchEvent(new CustomEvent('sl-input'));
+    await modal.updateComplete;
+    const alias = modal.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-field="model_alias"]'
+    )!;
+    expect(alias.value).to.equal('anthropic/claude-sonnet-4-api');
+    fetchStub
+      .withArgs('/api/v1/ai-models', sinon.match({ method: 'POST' }))
+      .resolves(
+        new Response(JSON.stringify({ id: 'api-route' }), { status: 201 })
+      );
+    await modal['_handleFormSubmit'](new Event('submit'));
+    const post = fetchStub
+      .getCalls()
+      .find((call) => call.args[1]?.method === 'POST')!;
+    const payload = JSON.parse(post.args[1].body);
+    expect(payload.model_identifier).to.equal(subscription.model_identifier);
+    expect(payload.meta_data.gateway.model_alias).to.equal(
+      'anthropic/claude-sonnet-4-api'
+    );
+    expect(payload.meta_data.gateway.enabled).to.be.true;
+    expect(payload.api_key).to.equal('test-key');
+  });
+
   it('keeps an open edit and its rows across a same-identity token refresh', async () => {
     const element = await fixture<AIModelsView>(
       html`<ai-models-view></ai-models-view>`
     );
-    await waitUntil(() => !element['refreshing']);
+    await waitUntil(() => !element['refreshInFlight']);
     const model = element.modelTable.rows[0];
     element.openEditModal(model);
     expect(element['isModalOpen']).to.be.true;
@@ -396,7 +480,7 @@ describe('AIModelsView', () => {
     )) as AIModelsView;
 
     await waitUntil(
-      () => !element['refreshing'],
+      () => !element['refreshInFlight'],
       'AI models view did not finish loading'
     );
     await element.updateComplete;
