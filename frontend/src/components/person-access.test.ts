@@ -28,7 +28,7 @@ function member(active = true) {
   };
 }
 
-function stub(person = member()) {
+function stub(person: Record<string, unknown> = member()) {
   const calls: string[] = [];
   sinon.stub(window, 'fetch').callsFake(async (input, init) => {
     const url = String(input);
@@ -43,6 +43,15 @@ function stub(person = member()) {
     return json({});
   });
   return calls;
+}
+
+async function roleCard(summary: Record<string, unknown>): Promise<Element> {
+  stub({ ...member(), can_manage: false, ...summary });
+  const page = await fixture(
+    html`<person-access memberId="m"></person-access>`
+  );
+  await waitUntil(() => page.shadowRoot!.querySelector('.facts'));
+  return page.shadowRoot!.querySelector('.facts > div')!;
 }
 
 function more(page: Element): HTMLAnchorElement[] {
@@ -76,6 +85,75 @@ describe('person-access role and membership work', () => {
     history.replaceState({}, '', '/');
   });
 
+  it('keeps direct and inherited roles separate, including duplicate names', async () => {
+    const card = await roleCard({
+      roles: ['viewer'],
+      inherited: ['viewer', 'viewer', 'analyst'],
+      teams: [
+        { id: 'ops', name: 'Operations' },
+        { id: 'support', name: 'Support' },
+        { id: 'triage', name: 'Triage' },
+      ],
+      inherited_role_sources: [
+        { name: 'analyst', team_ids: [] },
+        { name: 'viewer', team_ids: ['support', 'triage'] },
+        { name: 'viewer', team_ids: ['ops'] },
+      ],
+    });
+    const rows = [...card.querySelectorAll('p')].map((row) =>
+      row.innerText.replace(/\s+/g, ' ').trim()
+    );
+    expect(rows).to.have.members([
+      'Viewer Direct',
+      'Analyst Inherited',
+      'Viewer From team Support From team Triage',
+      'Viewer From team Operations',
+    ]);
+    expect(card.querySelectorAll('a')).to.have.length(3);
+  });
+
+  it('withholds unavailable sources even with another visible team', async () => {
+    const card = await roleCard({
+      roles: [],
+      inherited: ['viewer', 'editor'],
+      teams: [{ id: 'ops', name: 'Operations' }],
+      inherited_role_sources: [
+        { name: 'viewer', team_ids: ['missing'] },
+        { name: 'editor' },
+      ],
+    });
+    expect(card.textContent).to.include('No direct role');
+    expect(card.textContent).to.include('Editor');
+    expect(card.textContent).to.include('Inherited');
+    expect(card.textContent).not.to.include('From team');
+  });
+
+  it('keeps older payloads generic without guessing from a single team', async () => {
+    const card = await roleCard({
+      inherited: ['viewer'],
+      teams: [{ id: 'ops', name: 'Operations' }],
+    });
+    expect(card.textContent).to.include('Executor');
+    expect(card.textContent).to.include('Viewer');
+    expect(card.textContent).to.include('Inherited');
+    expect(card.textContent).not.to.include('From team');
+  });
+
+  it('does not present the account default as an assignment', async () => {
+    const card = await roleCard({ roles: ['Account default'] });
+    expect(card.textContent).to.include('Account default');
+    expect(card.textContent).not.to.include('Direct');
+  });
+
+  it('labels direct-only assignments independently of their names', async () => {
+    const card = await roleCard({
+      roles: ['account_default'],
+      inherited_role_sources: [],
+    });
+    expect(card.textContent).to.include('Account default');
+    expect(card.textContent).to.include('Direct');
+  });
+
   it('changes the role in place and never opens the old page', async () => {
     stub();
     history.replaceState({}, '', '/console/people/m');
@@ -98,7 +176,7 @@ describe('person-access role and membership work', () => {
       email: 'jane@example.com',
       username: 'jane',
       member_since: '2026-03-01T00:00:00Z',
-    } as never);
+    });
     history.replaceState({}, '', '/console/people/m');
     const page = await fixture(
       html`<person-access memberId="m"></person-access>`

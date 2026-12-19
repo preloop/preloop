@@ -44,6 +44,8 @@ interface Person {
   member_since?: string | null;
   roles: string[];
   inherited: string[];
+  /** Only supplied with role controls. Older summaries also omit it. */
+  inherited_role_sources?: { name: string; team_ids?: string[] }[];
   approver: boolean;
   limits: { name: string; label: string }[];
   teams: { id: string; name: string }[];
@@ -415,13 +417,48 @@ export class PersonAccess extends LitElement {
         </p>`
       : nothing;
   }
+  private roles(person: Person): unknown {
+    const sources = person.inherited_role_sources;
+    const teams = new Map(person.teams.map((team) => [team.id, team.name]));
+    const inherited =
+      sources?.length === person.inherited.length
+        ? sources
+        : person.inherited.map((name) => ({ name, team_ids: [] }));
+    return html`
+      ${
+        person.roles.length
+          ? person.roles.map(
+              (role) =>
+                html`<p class="line">
+                  ${roleLabel(role)}
+                  ${sources ? html`<span class="meta">Direct</span>` : nothing}
+                </p>`
+            )
+          : html`<p>No direct role</p>`
+      }
+      ${inherited.map((role) => {
+        const names = (role.team_ids ?? [])
+          .map((id) => teams.get(id))
+          .filter(Boolean);
+        return html`<p class="line">
+          ${roleLabel(role.name)}
+          ${
+            names.length
+              ? names.map(
+                  (name) => html`<span class="meta">From team ${name}</span>`
+                )
+              : html`<span class="meta">Inherited</span>`
+          }
+        </p>`;
+      })}
+    `;
+  }
   private details(person: Person): unknown {
     return html`${person.can_manage ? html`<what-this-allows .subject=${{ kind: 'member', id: person.id }} .subjectName=${person.name}></what-this-allows>` : nothing}
       <div class="facts">
         <div>
           <h3>Roles and teams</h3>
-          <p>${person.roles.map(roleLabel).join(', ') || 'No direct role'}</p>
-          ${person.inherited.length ? html`<p>Inherited · ${person.inherited.map(roleLabel).join(', ')}</p>` : nothing}
+          ${this.roles(person)}
           ${person.approver ? html`<p>Decides calls routed by an approval workflow.</p>` : nothing}
           <div class="line">
             ${person.teams.map((team) => html`<a href=${'/console/people/teams?team=' + team.id}>${team.name}</a>`)}
