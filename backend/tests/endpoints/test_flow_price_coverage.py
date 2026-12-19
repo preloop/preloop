@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from preloop.api.endpoints import flows
 from preloop.models import crud, models
 from preloop.models.crud.base import CRUDBase
+from preloop.utils import permissions
 
 
 @pytest.fixture
@@ -156,7 +157,9 @@ def test_flow_legacy_prices(db_session: Session, reader: models.User) -> None:
     assert row.token_usage["total_tokens"] == 66
 
 
-def test_flow_price_readers(db_session: Session, reader: models.User) -> None:
+def test_flow_price_readers(
+    db_session: Session, reader: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Full, summary and detail agree on independently scoped price coverage."""
     flow = _flow(db_session, reader, "Mixed")
     _run(db_session, flow, 1.75, days=2)
@@ -168,6 +171,9 @@ def test_flow_price_readers(db_session: Session, reader: models.User) -> None:
     app.dependency_overrides[flows.get_current_active_user] = lambda: reader
     app.dependency_overrides[flows.get_current_actor] = lambda: reader
     since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    # This roleless OSS member sees price coverage. Under RBAC even the
+    # unpriced count and token usage would be withheld without view_cost.
+    monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     with TestClient(app) as client:
         for path in ("/flows", "/flows/summary"):
             pages = [
@@ -207,6 +213,32 @@ def test_flow_price_readers(db_session: Session, reader: models.User) -> None:
         mixed = next(r["execution_stats"] for r in full if r["id"] == str(flow.id))
         assert mixed["estimated_cost"] == 1.75 and mixed["cost"] == 0
         assert mixed["window_unpriced_requests"] == mixed["unpriced_requests"] == 1
+
+        # Check Enterprise withholding after scope for the same roleless creator.
+        # This fixture does not establish access to Enterprise routes.
+        monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+        for path in ("/flows", "/flows/summary"):
+            rows = client.get(
+                path, params=dict(include_stats=True, stats_since=since)
+            ).json()
+            row = next(r["execution_stats"] for r in rows if r["id"] == str(flow.id))
+            assert row["runs"] == 2 and row["total_execs"] == 3
+            assert row["cost"] is row["window_unpriced_requests"] is None
+            assert row["estimated_cost"] is row["unpriced_requests"] is None
+            assert row["token_usage"] is None
+
+        detail = client.get(f"/flows/{flow.id}").json()["execution_stats"]
+        summary = client.get("/flows/summary?include_stats=true").json()
+        lifetime = next(
+            r["execution_stats"] for r in summary if r["id"] == str(flow.id)
+        )
+        assert detail["runs"] == 3
+        assert "runs" not in lifetime
+        for row in (detail, lifetime):
+            assert row["total_execs"] == 3
+            assert row["estimated_cost"] is row["unpriced_requests"] is None
+            assert row["token_usage"] is None
+            assert "cost" not in row and "window_unpriced_requests" not in row
 
 
 def test_flow_non_billable_receipts(db_session: Session, reader: models.User) -> None:
