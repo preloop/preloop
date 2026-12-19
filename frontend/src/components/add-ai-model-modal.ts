@@ -11,6 +11,10 @@ import {
 } from '../api';
 import { modelAccess } from './model-access';
 import type { AIModel } from '../types';
+import {
+  defaultGatewayAlias,
+  gatewayAliasForModel,
+} from '../utils/model-allowlist';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 
@@ -267,6 +271,10 @@ export class AddAIModelModal extends LitElement {
   @property({ type: Object })
   model: AIModel | null = null;
 
+  /** Enabled routes in this account, when opened from the Models page. */
+  @property({ attribute: false })
+  takenGatewayAliases: ReadonlySet<string> = new Set();
+
   // ── internal state ───────────────────────────────────
 
   @state() protected _currentModel: Partial<AIModel> = {};
@@ -290,6 +298,8 @@ export class AddAIModelModal extends LitElement {
   @state() protected _additionalModelIds: string[] = [];
   /** When true, register this model for Preloop gateway routing (requires upstream API key). */
   @state() protected _preloopGatewayEnabled = true;
+  /** Null follows the selected model until the user edits the suggestion. */
+  @state() private _gatewayAlias: string | null = null;
 
   /**
    * The gateway needs upstream credentials, but saying so on a form nobody has
@@ -425,6 +435,7 @@ export class AddAIModelModal extends LitElement {
   // ── form helpers ─────────────────────────────────────
 
   protected _populateForm() {
+    this._gatewayAlias = this.model ? gatewayAliasForModel(this.model) : null;
     if (this.model) {
       this._currentModel = {
         ...this.model,
@@ -540,13 +551,66 @@ export class AddAIModelModal extends LitElement {
       }) || undefined;
   }
 
+  private _suggestGatewayAlias(
+    modelId: string,
+    taken = this.takenGatewayAliases
+  ): string {
+    const base = defaultGatewayAlias({
+      provider_name: this._currentModel.provider_name,
+      model_identifier: modelId,
+    });
+    if (!taken.has(base)) return base;
+    let candidate = `${base}-api`;
+    for (let n = 2; taken.has(candidate); n++) candidate = `${base}-api-${n}`;
+    return candidate;
+  }
+
+  protected get _effectiveGatewayAlias(): string {
+    return (
+      this._gatewayAlias?.trim() ||
+      this._suggestGatewayAlias(this._currentModel.model_identifier || '')
+    );
+  }
+
+  private _renderGatewayAlias() {
+    const { provider_name, model_identifier } = this._currentModel;
+    if (
+      this._selectedServiceKind !== 'llm' ||
+      !this._preloopGatewayEnabled ||
+      !provider_name ||
+      !model_identifier
+    )
+      return null;
+
+    const suggested = this._suggestGatewayAlias(model_identifier);
+    return html`
+      <sl-input
+        class="full-width"
+        label="Gateway alias"
+        data-field="model_alias"
+        .value=${this._gatewayAlias ?? suggested}
+        placeholder=${suggested}
+        ?disabled=${this._isSubmitting}
+        @sl-input=${(event: Event) => {
+          this._gatewayAlias = (event.target as SlInput).value;
+        }}
+        help-text=${
+          this.takenGatewayAliases.has(defaultGatewayAlias(this._currentModel))
+            ? 'Another model uses the default alias. Use this alias for API calls or choose a unique name.'
+            : 'Use this unique name in gateway requests. The provider model ID stays the same.'
+        }
+      ></sl-input>
+    `;
+  }
+
   /**
    * @param modelIdOverride Build the gateway alias for this model id instead of
    *   the primary one. Used when creating extra models that share one key —
    *   each needs its own alias or they would all resolve to the same entry.
    */
   protected _buildMetaDataForSubmit(
-    modelIdOverride?: string
+    modelIdOverride?: string,
+    taken = this.takenGatewayAliases
   ): Record<string, unknown> {
     const existing =
       this._isEditing &&
@@ -645,7 +709,9 @@ export class AddAIModelModal extends LitElement {
         ...previousGateway,
         enabled: gatewayEnabled,
         provider_adapter: 'preloop',
-        model_alias: `${String(provider).toLowerCase()}/${modelId}`,
+        model_alias: modelIdOverride
+          ? this._suggestGatewayAlias(modelId, taken)
+          : this._effectiveGatewayAlias,
       },
     };
   }
@@ -663,7 +729,12 @@ export class AddAIModelModal extends LitElement {
       const field = input.getAttribute('data-field');
       const val = (input as any).value as string;
       if (field === 'name') this._currentModel.name = val || undefined;
-      else if (field === 'api_endpoint' && val)
+      else if (field === 'model_alias') {
+        // Review also syncs the form. Keep an untouched suggestion linked to
+        // the model ID if the person goes Back and chooses another model.
+        if (val !== (this._gatewayAlias ?? (input as SlInput).placeholder))
+          this._gatewayAlias = val;
+      } else if (field === 'api_endpoint' && val)
         this._currentModel.api_endpoint = val;
       else if (field === 'api_key' && val) this._currentModel.api_key = val;
       else if (field === 'bedrock_api_key') {
@@ -718,6 +789,7 @@ export class AddAIModelModal extends LitElement {
   private async _handleProviderChange(e: Event) {
     this._invalidateModelDiscovery();
     const provider = (e.target as SlSelect).value as string;
+    if (!this._isEditing) this._gatewayAlias = null;
 
     this._currentModel = {
       ...this._currentModel,
@@ -792,6 +864,7 @@ export class AddAIModelModal extends LitElement {
   private _handleServiceKindChange(e: Event) {
     this._invalidateModelDiscovery();
     const modelKind = (e.target as SlSelect).value as ServiceKind;
+    if (!this._isEditing) this._gatewayAlias = null;
     const provider = this._currentModel.provider_name;
     const providerSupported = PROVIDER_OPTIONS.some(
       (option) =>
@@ -986,8 +1059,10 @@ export class AddAIModelModal extends LitElement {
   }
 
   private _handleCustomModelInput(e: Event) {
-    this._currentModel.model_identifier = (e.target as SlInput).value;
-    if (this.guided) this.requestUpdate();
+    this._currentModel = {
+      ...this._currentModel,
+      model_identifier: (e.target as SlInput).value,
+    };
   }
 
   private _handleAdditionalModelsChange(e: Event) {
@@ -1018,23 +1093,25 @@ export class AddAIModelModal extends LitElement {
 
     const created: AIModel[] = [];
     const failed: string[] = [];
+    const taken = new Set(this.takenGatewayAliases);
+    taken.add(gatewayAliasForModel(primary));
 
     for (const modelId of this._additionalModelIds) {
       try {
-        created.push(
-          await createAIModel({
-            name: modelId,
-            description: this._currentModel.description,
-            provider_name: this._currentModel.provider_name,
-            model_identifier: modelId,
-            model_kind: this._currentModel.model_kind,
-            api_endpoint: this._currentModel.api_endpoint,
-            credentials_secret_id: secretId,
-            is_default: false,
-            meta_data: this._buildMetaDataForSubmit(modelId),
-            model_parameters: this._buildModelParametersForSubmit(),
-          })
-        );
+        const extra = await createAIModel({
+          name: modelId,
+          description: this._currentModel.description,
+          provider_name: this._currentModel.provider_name,
+          model_identifier: modelId,
+          model_kind: this._currentModel.model_kind,
+          api_endpoint: this._currentModel.api_endpoint,
+          credentials_secret_id: secretId,
+          is_default: false,
+          meta_data: this._buildMetaDataForSubmit(modelId, taken),
+          model_parameters: this._buildModelParametersForSubmit(),
+        });
+        created.push(extra);
+        taken.add(gatewayAliasForModel(extra));
       } catch (error) {
         console.error(`Failed to create additional model ${modelId}:`, error);
         failed.push(modelId);
@@ -1245,8 +1322,10 @@ export class AddAIModelModal extends LitElement {
     } catch (error) {
       if (this.guided || this.modelOnly) {
         this._formError =
-          error instanceof Error && /alias|already exists/i.test(error.message)
-            ? 'This alias is already in use. Choose a different model ID.'
+          error instanceof Error && /alias.*already/i.test(error.message)
+            ? this.guided
+              ? 'This gateway alias is already in use. Go back and choose a different alias.'
+              : 'This gateway alias is already in use. Choose a different alias.'
             : 'Could not save this model. Check the provider and sign-in.';
         return;
       }
@@ -1364,10 +1443,7 @@ export class AddAIModelModal extends LitElement {
         data-field="model_identifier"
         placeholder="The deployment name, not the model name"
         .value=${this._currentModel.model_identifier || ''}
-        @sl-input=${(e: Event) => {
-          this._handleCustomModelInput(e);
-          this.requestUpdate();
-        }}
+        @sl-input=${this._handleCustomModelInput}
         ?disabled=${this._isSubmitting}
       >
         <div slot="help-text">
@@ -1760,19 +1836,7 @@ export class AddAIModelModal extends LitElement {
           ${
             this._currentModel.model_kind !== 'llm'
               ? html`STT/TTS models are used directly for server audio fallback.`
-              : this._currentModel.provider_name &&
-                  this._currentModel.model_identifier
-                ? html`Gateway alias
-                    <code
-                      >${String(
-                        this._currentModel.provider_name
-                      ).toLowerCase()}/${
-                        this._currentModel.model_identifier
-                      }</code
-                    >`
-                : // Nothing to say yet on a fresh form: the alias appears
-                  // as soon as the provider and model id are chosen.
-                  ''
+              : ''
           }
           ${
             this._currentModel.model_kind === 'llm' &&
@@ -1897,7 +1961,7 @@ export class AddAIModelModal extends LitElement {
                 `
               )}
             `
-          : this.guided ||
+          : (this.guided && !this._isAzure) ||
               this._modelsFetchError ||
               this._isBedrock ||
               this._isOtherModel
@@ -1921,7 +1985,7 @@ export class AddAIModelModal extends LitElement {
               `
             : ''
       }
-      ${this._renderProviderRouting()}`;
+      ${this._renderGatewayAlias()} ${this._renderProviderRouting()}`;
   }
   render() {
     if (!this.open) return html``;
@@ -1947,9 +2011,7 @@ export class AddAIModelModal extends LitElement {
         ${
           this.modelOnly && this._currentModel.model_kind === 'llm'
             ? modelAccess(
-                String(this._currentModel.provider_name).toLowerCase() +
-                  '/' +
-                  this._currentModel.model_identifier,
+                this._effectiveGatewayAlias,
                 this._preloopGatewayEnabled
               )
             : ''
