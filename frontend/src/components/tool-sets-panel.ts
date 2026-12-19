@@ -708,6 +708,21 @@ export class ToolSetsPanel extends LitElement {
     </div>`;
   }
 
+  /** A dialog mounted open does not receive Shoelace's initial focus event. */
+  focusCreationName(): void {
+    const dialog = this.renderRoot.querySelector('sl-dialog');
+    if (this.createOnly && dialog?.open && dialog.modal.isActive())
+      dialog.querySelector<HTMLElement>('sl-input[label="Name"]')?.focus();
+  }
+
+  /** Finish dismissing the nested dialog before its owner restores focus. */
+  async hideCreationDialog(): Promise<void> {
+    const dialog = this.renderRoot.querySelector('sl-dialog');
+    if (!this.createOnly || !dialog?.open) return;
+    dialog.inert = true;
+    await dialog.hide();
+  }
+
   private cancelCreation(): void {
     if (this.createOnly) this.dispatchEvent(new CustomEvent('tool-set-cancel'));
     else this.selectToolSet(this.selected);
