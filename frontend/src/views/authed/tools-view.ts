@@ -529,31 +529,71 @@ export class ToolsView extends LitElement {
     return this.toolsDenied || !!this.clientBlocker;
   }
 
+  private setupReturn?: AbortController;
+
   private openSetupDialog(): void {
-    if (!this.setupBlocked) this.showSetupDialog = true;
+    if (this.setupBlocked) return;
+    this.setupReturn?.abort();
+    this.showSetupDialog = true;
   }
 
-  private focusConnectAgent(): void {
-    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
+  private get connectAgentButton(): HTMLElement | null {
+    return this.renderRoot.querySelector('[data-connect-agent]');
   }
 
   private restoreSetupFocus(event: Event): void {
-    // Shoelace remembers the shadow host instead of the Classic toolbar button.
+    const dialog = event.composedPath()[0];
+    const opener = this.connectAgentButton;
     if (
-      event.composedPath()[0] instanceof SlDialog &&
-      !isNewConsole() &&
-      !this.showSetupDialog &&
-      !this.setupBlocked &&
-      document.activeElement === document.body
+      !(dialog instanceof SlDialog) ||
+      dialog.getRootNode() !==
+        (event.currentTarget as HTMLElement).shadowRoot ||
+      isNewConsole() ||
+      !opener
     )
-      this.focusConnectAgent();
+      return;
+
+    // A new focus destination wins, even if it blurs before the hide finishes.
+    this.setupReturn?.abort();
+    const pending = (this.setupReturn = new AbortController());
+    const { signal } = pending;
+    document.addEventListener('focusin', () => pending.abort(), {
+      capture: true,
+      signal,
+    });
+    const restore = (): void => {
+      if (signal.aborted) return;
+      pending.abort();
+      if (
+        dialog.isConnected &&
+        !dialog.open &&
+        !this.showSetupDialog &&
+        !this.setupBlocked &&
+        !isNewConsole() &&
+        opener === this.connectAgentButton &&
+        !opener.closest('[hidden], [inert], [disabled]') &&
+        !document.documentElement.classList.contains('sl-scroll-lock') &&
+        (document.activeElement === document.body ||
+          dialog.matches(':focus-within'))
+      )
+        opener.focus();
+    };
+    // Close can still own focus at sl-after-hide. Let Shoelace finish its
+    // queued return to the outer shadow host before focusing the button.
+    dialog.addEventListener(
+      'sl-after-hide',
+      (hide) => {
+        if (hide.target === dialog) setTimeout(restore);
+      },
+      { signal }
+    );
   }
 
   private async reviewToolSet(): Promise<void> {
     if (!this.memberAccess) return this.loadData();
     this.selectionLost = false;
     await this.updateComplete;
-    this.focusConnectAgent();
+    this.connectAgentButton?.focus();
   }
   private panelRevision = 0;
 
@@ -1228,6 +1268,7 @@ export class ToolsView extends LitElement {
   }
 
   disconnectedCallback(): void {
+    this.setupReturn?.abort();
     this.resetConnection();
     super.disconnectedCallback();
     this._unsubscribeFrame?.();
@@ -5714,7 +5755,7 @@ export class ToolsView extends LitElement {
             .assignedSets=${this.assignments.map((a) => a.name)}
             ?open=${this.showSetupDialog}
             @close=${() => (this.showSetupDialog = false)}
-            @sl-after-hide=${this.restoreSetupFocus}
+            @sl-hide=${this.restoreSetupFocus}
           ></mcp-setup-dialog>
         </div>
         <div class="side-column"></div>

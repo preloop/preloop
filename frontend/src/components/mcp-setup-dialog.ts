@@ -125,6 +125,7 @@ export class MCPSetupDialog extends LitElement {
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
   @state() private custom = false;
+  private focusCustomName = false;
   @state() private scope: ClaudeMcpScope = 'project';
   @state() private key = '';
   @state() private discovery = false;
@@ -237,6 +238,7 @@ export class MCPSetupDialog extends LitElement {
             ? html`<preloop-deploy-wizard
                 initial-path="custom"
                 initial-usage="mcp"
+                .focusNameOnOpen=${this.focusCustomName}
                 .discovery=${this.discovery && (!!this.setSlug || !this.inheritedSlug)}
                 .initialSet=${this.selectedSet}
                 .initialSetSlug=${this.setSlug}
@@ -293,8 +295,12 @@ export class MCPSetupDialog extends LitElement {
         ?disabled=${this.pending}
         @sl-change=${(e: Event) => {
           const value = (e.target as HTMLSelectElement).value;
-          if (value === 'custom') this.custom = true;
-          else this.client = value as McpSetupClientId;
+          if (value === 'custom') {
+            this.focusCustomName = (e.currentTarget as HTMLElement).matches(
+              ':focus-within'
+            );
+            this.custom = true;
+          } else this.client = value as McpSetupClientId;
           this.key = '';
           this.error = '';
         }}

@@ -1,4 +1,11 @@
-import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  oneEvent,
+  waitUntil,
+} from '@open-wc/testing';
 import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -138,7 +145,13 @@ describe('Classic Tools → Connect an agent', () => {
     return { view, root, connect, dialog, refresh };
   }
 
-  it('returns focus to Connect an agent on Escape after Back', async () => {
+  async function openWithKeyboard(): Promise<{
+    root: ShadowRoot;
+    connect: SlButton;
+    dialog: MCPSetupDialog;
+    client: ShadowRoot;
+    modal: HTMLElementTagNameMap['sl-dialog'];
+  }> {
     const view = await selectSet();
     const root = view.shadowRoot!;
     const connect = root.querySelector<SlButton>('[data-connect-agent]')!;
@@ -149,6 +162,11 @@ describe('Classic Tools → Connect an agent', () => {
     connect.focus();
     await sendKeys({ press: 'Enter' });
     await shown;
+    return { root, connect, dialog, client, modal };
+  }
+
+  it('returns focus to Connect an agent on Escape after Back', async () => {
+    const { root, connect, dialog, client, modal } = await openWithKeyboard();
 
     client.querySelector<HTMLElement>('sl-switch')!.click();
     change(client, '#agent', 'custom');
@@ -166,7 +184,67 @@ describe('Classic Tools → Connect an agent', () => {
     await sendKeys({ press: 'Escape' });
     await hidden;
     expect(dialog.open).to.be.false;
+    await waitUntil(() => root.activeElement === connect);
+    expect(requests).to.be.empty;
+  });
+
+  it('returns to the opener after Escape from the Custom dialog close button', async () => {
+    const { root, connect, client, dialog, modal } = await openWithKeyboard();
+    client.querySelector<HTMLElement>('#agent')!.focus();
+    change(client, '#agent', 'custom');
+    await dialog.updateComplete;
+    const wizard = client.querySelector('preloop-deploy-wizard')!;
+    await waitUntil(
+      () => !!wizard.shadowRoot?.querySelector('[value="set-a"]')
+    );
+    const close = modal.shadowRoot!.querySelector<HTMLElement>(
+      '[part="close-button"]'
+    )!;
+    close.focus();
+    expect(close.matches(':focus-within')).to.be.true;
+    const hidden = oneEvent(modal, 'sl-after-hide');
+    await sendKeys({ press: 'Escape' });
+    await hidden;
+    await nextFrame();
+    await nextFrame();
+    expect(dialog.open).to.be.false;
     expect(root.activeElement).to.equal(connect);
+    expect(connect.shadowRoot!.activeElement?.localName).to.equal('button');
+    expect(requests).to.be.empty;
+  });
+
+  it('respects a different focus destination during dismissal', async () => {
+    const { root, connect, modal } = await openWithKeyboard();
+    const other = root.querySelector<SlButton>('[data-mcp-setup]')!;
+    const focus = sinon.spy(connect, 'focus');
+    modal.addEventListener('sl-after-hide', () => other.focus(), {
+      once: true,
+    });
+    const hidden = oneEvent(modal, 'sl-after-hide');
+    await sendKeys({ press: 'Escape' });
+    await hidden;
+    await nextFrame();
+    await nextFrame();
+    expect(root.activeElement).to.equal(other);
+    expect(focus.called).to.be.false;
+    expect(requests).to.be.empty;
+  });
+
+  it('cancels focus return when another dialog opens', async () => {
+    const { connect, modal } = await openWithKeyboard();
+    const other = await fixture<HTMLElementTagNameMap['sl-dialog']>(
+      html`<sl-dialog label="Review"></sl-dialog>`
+    );
+    const focus = sinon.spy(connect, 'focus');
+    const shown = oneEvent(other, 'sl-after-show');
+    modal.addEventListener('sl-after-hide', () => void other.show(), {
+      once: true,
+    });
+    await sendKeys({ press: 'Escape' });
+    await shown;
+    await nextFrame();
+    expect(other.matches(':focus-within')).to.be.true;
+    expect(focus.called).to.be.false;
     expect(requests).to.be.empty;
   });
 

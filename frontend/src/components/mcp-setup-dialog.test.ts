@@ -56,6 +56,7 @@ describe('Connect an agent', () => {
 
   describe('Custom agent endpoint preview', () => {
     const permissions = ['manage_own_agents', 'manage_account'];
+    let preview: Promise<void> | undefined;
 
     function publishReader(grants: string[]): void {
       setConsoleSession({
@@ -74,6 +75,7 @@ describe('Connect an agent', () => {
     beforeEach(() => {
       publishReader(permissions);
       invalidateUserProfileCache();
+      preview = undefined;
       sinon.stub(window, 'fetch').callsFake(async (url, init) => {
         if ((init?.method ?? 'GET') !== 'GET')
           throw new Error('Unexpected write');
@@ -98,8 +100,10 @@ describe('Connect an agent', () => {
               members: [],
             },
           ]);
-        if (String(url).endsWith('/tools/summary'))
+        if (String(url).endsWith('/tools/summary')) {
+          await preview;
           return Response.json([{ source: 'builtin', name: 'list_documents' }]);
+        }
         return Response.json([]);
       });
     });
@@ -127,6 +131,7 @@ describe('Connect an agent', () => {
           .initialDiscovery=${discovery}
         ></mcp-setup-dialog>`
       );
+      dialog.shadowRoot!.querySelector<HTMLElement>('#agent')!.focus();
       select(dialog.shadowRoot!, 'Agent', 'custom');
       await dialog.updateComplete;
       const wizard = dialog.shadowRoot!.querySelector('preloop-deploy-wizard')!;
@@ -135,6 +140,54 @@ describe('Connect an agent', () => {
       );
       return { dialog, wizard };
     }
+
+    it('moves from Custom to the name and continues to usage', async () => {
+      const { wizard } = await openCustom(false);
+      const root = wizard.shadowRoot!;
+      expect(root.activeElement?.getAttribute('name')).to.equal('display_name');
+      await sendKeys({ press: 'Tab' });
+      expect(root.activeElement?.getAttribute('name')).to.equal('usage');
+    });
+
+    it('restores the tool set selector when its preview is ready', async () => {
+      const { wizard } = await openCustom(true);
+      const root = wizard.shadowRoot!;
+      const field = root.querySelector<HTMLElementTagNameMap['sl-select']>(
+        'sl-select[label="Tool set"]'
+      )!;
+      field.focus();
+      select(root, 'Tool set', 'active');
+      await wizard.updateComplete;
+      await waitUntil(() => !field.disabled);
+      expect(field.value).to.equal('active');
+      expect(root.activeElement).to.equal(field);
+      expect(root.querySelector('.notice sl-switch')).to.have.property(
+        'checked',
+        false
+      );
+      await sendKeys({ press: 'Tab' });
+      expect(root.activeElement).to.equal(
+        root.querySelector('[data-create-set]')
+      );
+    });
+
+    it('keeps focus on a new field while the tool set preview loads', async () => {
+      const { wizard } = await openCustom(false);
+      const root = wizard.shadowRoot!;
+      let finish!: () => void;
+      preview = new Promise((resolve) => (finish = resolve));
+      const field = root.querySelector<HTMLElementTagNameMap['sl-select']>(
+        'sl-select[label="Tool set"]'
+      )!;
+      field.focus();
+      select(root, 'Tool set', 'active');
+      await waitUntil(() => field.disabled);
+      const usage = root.querySelector<HTMLElement>('[name="usage"]')!;
+      usage.focus();
+      finish();
+      await waitUntil(() => !field.disabled);
+      expect(root.activeElement).to.equal(usage);
+    });
 
     it('requires a fresh discovery choice for each scope and keeps it on inline cancel', async () => {
       const { wizard } = await openCustom(true);
