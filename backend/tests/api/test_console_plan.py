@@ -13,6 +13,8 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import console_outcomes
 from preloop.models import models
 from preloop.models.crud import console_inbox, console_plan, crud_user
+from preloop.models.crud import crud_permission, crud_role, crud_user_role
+from tests.permission_helpers import grant_permission
 
 PLAN = "/api/v1/console/plan"
 OUTCOMES = "/api/v1/console/outcomes"
@@ -32,6 +34,25 @@ def member(db: Session, account_id: Any, name: str = "Jane Doe") -> models.User:
             "is_active": True,
         },
     )
+
+
+def _invitation_role(
+    db: Session, invitation: models.UserInvitation, permission_name: str
+) -> models.Role:
+    """Give this invitation a local role with only the step's permission."""
+    permission = crud_permission.get_by_name(db, name=permission_name)
+    assert permission is not None and permission.is_active
+    role = crud_role.create(
+        db,
+        obj_in={
+            "account_id": invitation.account_id,
+            "name": f"plan-{permission_name}",
+            "role_permissions": [models.RolePermission(permission_id=permission.id)],
+        },
+        commit=False,
+    )
+    invitation.role_ids = str(role.id)
+    return role
 
 
 def step(body: dict[str, Any], key: str) -> dict[str, Any]:
@@ -60,6 +81,7 @@ def test_hand_off_routes_exactly_one_assignment(
 ) -> None:
     """The recipient gets one Inbox row, even after a repeated hand-off."""
     colleague = member(db_session, test_user.account_id)
+    grant_permission(db_session, colleague, "manage_agents")
     revision = step(plan, "agents")["revision"]
     first = change(
         client,
@@ -117,6 +139,7 @@ def test_stale_revision_and_rejected_recipient(
     """A concurrent change wins; another account's person is refused."""
     revision = step(plan, "team")["revision"]
     colleague = member(db_session, test_user.account_id)
+    grant_permission(db_session, colleague, "invite_users")
     assert (
         change(
             client,
@@ -171,6 +194,7 @@ def test_invitation_keeps_owner_until_accepted_once(
         status="pending",
         expires_at=datetime.now(UTC) + timedelta(days=7),
     )
+    role = _invitation_role(db_session, invite, "manage_policies")
     db_session.add(invite)
     db_session.flush()
     revision = step(plan, "controls")["revision"]
@@ -201,6 +225,11 @@ def test_invitation_keeps_owner_until_accepted_once(
     assert step(replay.json(), "controls")["revision"] == revision + 1
     invite.status = "accepted"
     invite.accepted_by = newcomer.id
+    crud_user_role.create(
+        db_session,
+        obj_in={"user_id": newcomer.id, "role_id": role.id},
+        commit=False,
+    )
     db_session.flush()
     assert console_plan.route_accepted_invitation(db_session, invite, test_user) == []
     moved = console_plan.route_accepted_invitation(db_session, invite, newcomer)
@@ -281,6 +310,7 @@ def test_skip_while_delegated_keeps_owner(
 ) -> None:
     """A delegated step can be skipped; the owner stays and the Inbox row goes."""
     colleague = member(db_session, test_user.account_id)
+    grant_permission(db_session, colleague, "create_flows")
     body = change(
         client,
         "review",
@@ -380,6 +410,8 @@ def test_invite_binding_rechecks_permission_and_account(
         gates.setattr(endpoint, "has_permission", lambda *_: False)
         assert bind(mine) == 403
         assert client.get("/api/v1/console/plan/people").status_code == 403
+    # Keep the invitation roleless through the rejection checks above.
+    _invitation_role(db_session, mine, "manage_agents")
     assert bind(mine) == 200
     recipient = member(db_session, test_user.account_id)
     mine.accepted_by = recipient.id
