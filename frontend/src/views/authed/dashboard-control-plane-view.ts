@@ -2654,8 +2654,13 @@ export class DashboardView extends AuthedElement {
           this.refreshPendingApprovals()
         );
     };
+    const resume = () => {
+      if (!document.hidden) this.flushPendingTopicRefreshes();
+    };
+    document.addEventListener('visibilitychange', resume);
     if (!this.guideOnly) window.addEventListener(APPROVAL_DECIDED, onDecision);
     this.unsubscribeRealtime = () => {
+      document.removeEventListener('visibilitychange', resume);
       window.removeEventListener(APPROVAL_DECIDED, onDecision);
       for (const unsubscribe of unsubscribers) {
         unsubscribe();
@@ -2680,7 +2685,10 @@ export class DashboardView extends AuthedElement {
    * of its floor instead of running again.
    */
   private scheduleTopicRefresh(key: string, run: () => Promise<void>): void {
+    const hidden = () =>
+      document.hidden && (key === 'fleet' || key === 'gateway');
     if (
+      hidden() ||
       this.refreshInFlight ||
       this.backgroundRefreshInFlight ||
       this.topicRefreshesInFlight.has(key)
@@ -2697,11 +2705,11 @@ export class DashboardView extends AuthedElement {
     const delay = Math.max(
       REALTIME_DEBOUNCE_MS,
       5000 - (Date.now() - this.lastFetchStartedAt),
-      REALTIME_TOPIC_INTERVAL_MS - sinceLast
+      (key === 'fleet' ? 30_000 : REALTIME_TOPIC_INTERVAL_MS) - sinceLast
     );
     this.refreshTimers[key] = window.setTimeout(() => {
       delete this.refreshTimers[key];
-      if (this.refreshInFlight || this.backgroundRefreshInFlight) {
+      if (hidden() || this.refreshInFlight || this.backgroundRefreshInFlight) {
         this.pendingTopicRefreshes.set(key, run);
         return;
       }

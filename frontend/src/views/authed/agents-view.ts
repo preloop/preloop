@@ -1,3 +1,4 @@
+import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
 import {
   type AgentAccess,
   readAgentAccess,
@@ -571,6 +572,7 @@ export class AgentsView extends LitElement {
 
   private unsubscribeRealtime?: () => void;
   private refreshTimer: number | null = null;
+  private activity = new ActivityRefresh(() => void this.loadAgents());
   private searchTimer?: number;
 
   static styles = [
@@ -1556,8 +1558,10 @@ export class AgentsView extends LitElement {
       if (this.inventorySession?.cache !== session.cache) {
         this.unsubscribeScope?.();
         this.inventorySession = session;
+        this.activity.markRead();
         this.unsubscribeScope = session.cache.onDispose(() => {
           this.showDeployDialog = this.showOnboardingDialog = false;
+          this.activity.reset();
           this.inventorySession = undefined;
           this.resolving = true;
           this.availableUsers = [];
@@ -1895,6 +1899,7 @@ export class AgentsView extends LitElement {
     this.exitingCanvasItems.clear();
     this.subscriptionEstimates.clear();
     ++this.agentsLoadGeneration;
+    this.activity.reset();
     this.unsubscribeRealtime?.();
     this.unsubscribeRealtime = undefined;
     this.narrowViewportSubscription?.disconnect();
@@ -2009,10 +2014,14 @@ export class AgentsView extends LitElement {
 
   private connectRealtime(): void {
     const scheduleRefresh = () => this.scheduleRefresh();
+    const update = (message: unknown) => {
+      if (!isAgentActivity(message)) scheduleRefresh();
+      else if (this.refreshTimer === null) this.activity.request();
+    };
     const unsubscribers = [
-      unifiedWebSocketManager.subscribe('managed_agents', scheduleRefresh),
+      unifiedWebSocketManager.subscribe('managed_agents', update),
       unifiedWebSocketManager.subscribe('agent_control', scheduleRefresh),
-      unifiedWebSocketManager.subscribe('runtime_sessions', scheduleRefresh),
+      unifiedWebSocketManager.subscribe('runtime_sessions', update),
       unifiedWebSocketManager.subscribe('gateway_activity', (message) =>
         this.handleGatewayActivity(message)
       ),
@@ -2026,6 +2035,7 @@ export class AgentsView extends LitElement {
   }
 
   private scheduleRefresh(): void {
+    this.activity.reset();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
     }
@@ -2131,6 +2141,15 @@ export class AgentsView extends LitElement {
   }
 
   private async loadAgents(): Promise<void> {
+    const finish = this.activity.begin();
+    try {
+      await this.readAgents();
+    } finally {
+      finish();
+    }
+  }
+
+  private async readAgents(): Promise<void> {
     if (this.inventorySession) {
       this.renderRoot
         .querySelector<AgentInventory>('agent-inventory')
