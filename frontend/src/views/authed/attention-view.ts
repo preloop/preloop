@@ -1,4 +1,8 @@
 import {
+  ClassicPrices,
+  priceAdviceStyles,
+} from '../../controllers/classic-prices';
+import {
   consoleSessionReady,
   currentConsoleSession,
   publishInboxAdvisories,
@@ -191,7 +195,20 @@ export class AttentionView extends AuthedElement {
   private highlightTimer: number | null = null;
   private handledHash: string | null = null;
 
+  private readonly prices = new ClassicPrices(
+    () => {
+      this.requestUpdate();
+      publishAttentionSummary(this.items.filter((item) => item.kind !== 'mcp'));
+    },
+    () => {
+      this.usageSummary = null;
+      this.requestUpdate();
+      publishAttentionSummary(null);
+    }
+  );
+
   static styles = [
+    priceAdviceStyles,
     tableScrollStyles,
     [
       unsafeCSS(consoleStyles),
@@ -582,6 +599,11 @@ export class AttentionView extends AuthedElement {
 
         /* Pricing evidence: the same widths the columns carried inline, now in
          the stylesheet so the phone layout below can change them. */
+        .pricing-table td.price-advice {
+          white-space: normal;
+          overflow-wrap: anywhere;
+          padding-bottom: var(--sl-spacing-small);
+        }
         .pricing-table .provider-cell {
           width: 18%;
         }
@@ -593,6 +615,7 @@ export class AttentionView extends AuthedElement {
           width: 16%;
         }
         .pricing-table .price-cell {
+          white-space: normal;
           width: 80px;
         }
         .pricing-table .stacked-provider {
@@ -766,6 +789,8 @@ export class AttentionView extends AuthedElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.prices.clear();
+    this.usageSummary = null;
     ++this.refreshGeneration;
     ++this.permissionsGeneration;
     this.permissionsRequest = null;
@@ -883,6 +908,7 @@ export class AttentionView extends AuthedElement {
   private async performFetchAll(generation: number): Promise<void> {
     const source = (await consoleSessionReady())?.cache;
     if (generation !== this.refreshGeneration || !this.isConnected) return;
+    const priceScope = this.prices.watch();
     // Exactly the same loader the Overview uses, so the hero count and this
     // page can never be computed from differently shaped data.
     const [inputs, features] = await Promise.all([
@@ -929,7 +955,12 @@ export class AttentionView extends AuthedElement {
     this.executions = (inputs.executions || []) as AttentionFlowExecution[];
     this.gatewayFailures = inputs.gatewayFailures || [];
     this.budgetPolicies = inputs.budgetPolicies || [];
-    this.usageSummary = inputs.usageSummary || null;
+    const summary =
+      priceScope() && hasPermission(this.permissions, 'view_cost')
+        ? (inputs.usageSummary ?? null)
+        : null;
+    void this.prices.load(this.permissionsReady ? summary : null);
+    this.usageSummary = this.prices.denied ? null : summary;
     this.priceOverrides = inputs.priceOverrides || [];
     this.mcpFindings = inputs.mcpFindings || [];
     this.policyProposals = inputs.policyProposals?.filter(
@@ -984,6 +1015,7 @@ export class AttentionView extends AuthedElement {
       gatewayFailures: this.gatewayFailures,
       budgetPolicies: this.budgetPolicies,
       usageSummary: this.usageSummary,
+      priceAdvice: this.prices,
       priceOverrides: this.priceOverrides,
       mcpFindings: this.mcpFindings,
       policyProposals:
@@ -1089,6 +1121,15 @@ export class AttentionView extends AuthedElement {
     item: AttentionItem,
     reason: 'expected' | 'snoozed' | 'fixed'
   ): Promise<void> {
+    if (
+      item.id === 'pricing:catalog' &&
+      (!this.canManageNotice(item.id) ||
+        !this.items.some(
+          (current) =>
+            current.id === item.id && current.fingerprint === item.fingerprint
+        ))
+    )
+      return;
     this.busyItemId = item.id;
     this.dismissError = null;
     try {
@@ -1106,6 +1147,12 @@ export class AttentionView extends AuthedElement {
   }
 
   private async restore(itemId: string): Promise<void> {
+    if (
+      itemId === 'pricing:catalog' &&
+      (!this.canManageNotice(itemId) ||
+        !this.derived.dismissed.some(({ item }) => item.id === itemId))
+    )
+      return;
     this.busyItemId = itemId;
     this.dismissError = null;
     try {
@@ -1218,6 +1265,15 @@ export class AttentionView extends AuthedElement {
     return (
       this.dismissalsSupported &&
       hasPermission(this.permissions, 'manage_agents')
+    );
+  }
+
+  private canManageNotice(id: string): boolean {
+    return (
+      this.canWriteDismissals &&
+      (id !== 'pricing:catalog' ||
+        (this.permissionsReady &&
+          hasPermission(currentConsoleSession()?.permissions, 'manage_agents')))
     );
   }
 
@@ -1752,7 +1808,7 @@ export class AttentionView extends AuthedElement {
    * controls at all rather than buttons that fail.
    */
   private renderDismiss(item: AttentionItem) {
-    if (!this.canWriteDismissals || !item.dismissable) {
+    if (!this.canManageNotice(item.id) || !item.dismissable) {
       return nothing;
     }
     // Where the answer is only ever "yes, that is expected", a menu is one
@@ -1776,7 +1832,7 @@ export class AttentionView extends AuthedElement {
           size="small"
           caret
           ?loading=${this.busyItemId === item.id}
-          >Dismiss</sl-button
+          >${item.kind === 'pricing' ? 'Dismiss for account' : 'Dismiss'}</sl-button
         >
         <sl-menu
           @sl-select=${(event: CustomEvent<{ item: { value: string } }>) =>
@@ -2026,6 +2082,12 @@ export class AttentionView extends AuthedElement {
       ? zeroPriced
       : item.evidence?.unpricedModels || [];
     const catalogMissing = item.evidence?.catalogMissing === true;
+    const explained = new Set<string>();
+    const firstNotice = (id: string): boolean => {
+      if (explained.has(id)) return false;
+      explained.add(id);
+      return true;
+    };
     // A column of "n/a" is a column of nothing: the gateway summary only
     // carries a last-request time for some breakdowns.
     const anyLastRequest =
@@ -2035,8 +2097,7 @@ export class AttentionView extends AuthedElement {
       ${
         catalogMissing
           ? html`<div class="evidence-line">
-              Load a catalog or add price overrides on the Cost page, and past
-              usage is costed from then on.
+              Open pricing to check the catalog and account price overrides.
             </div>`
           : nothing
       }
@@ -2046,6 +2107,7 @@ export class AttentionView extends AuthedElement {
               These requests used tokens and recorded $0 in spend.
               Subscription-covered requests and client cancellations (HTTP 499)
               are excluded.
+              ${this.canWriteDismissals ? 'Expected dismisses this question for the account.' : nothing}
             </div>`
           : nothing
       }
@@ -2126,16 +2188,31 @@ export class AttentionView extends AuthedElement {
                               : nothing
                           }
                           <td class="price-cell">
-                            <a
-                              href=${
-                                model.aiModelId
-                                  ? `/console/ai-models/${model.aiModelId}?pricing=edit`
-                                  : '/console/cost/spend?panel=pricing'
-                              }
-                              >${zeroPriced.length > 0 ? 'Review price' : 'Set price'}</a
-                            >
+                            ${
+                              zeroPriced.length
+                                ? html`<a
+                                    href="/console/cost/spend?panel=pricing"
+                                    >Review price</a
+                                  >`
+                                : this.prices.editor(model.gap)
+                            }
                           </td>
                         </tr>
+                        ${
+                          model.gap && firstNotice(model.gap.id)
+                            ? html`<tr>
+                                <td
+                                  class="price-advice"
+                                  colspan=${anyLastRequest ? 6 : 5}
+                                >
+                                  ${model.gap.requests.toLocaleString()}
+                                  unpriced in all · latest
+                                  ${formatLocalDateTime(model.gap.last_at)}.
+                                  ${this.prices.advice(model.gap)}
+                                </td>
+                              </tr>`
+                            : nothing
+                        }
                       `
                     )}
                   </tbody>
@@ -2728,13 +2805,13 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                         </span>
                       </div>
                       ${
-                        this.canWriteDismissals
+                        this.canManageNotice(item.id)
                           ? html`<sl-button
                               class="row-action"
                               size="small"
                               ?loading=${this.busyItemId === item.id}
                               @click=${() => void this.restore(item.id)}
-                              >Restore</sl-button
+                              >${item.kind === 'pricing' ? 'Restore for account' : 'Restore'}</sl-button
                             >`
                           : nothing
                       }
@@ -2872,6 +2949,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                             this.renderSection(kind, grouped.get(kind) || [])
                           )
                     }
+                    ${this.prices.recovery()}
                     ${this.renderDismissedSection(dismissed)}
                   </div>
                 `
