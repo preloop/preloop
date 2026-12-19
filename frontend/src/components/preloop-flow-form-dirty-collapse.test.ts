@@ -136,6 +136,19 @@ describe('Flow form advanced sections and unsaved changes', () => {
     expect(el.isDirty).to.equal(true);
   });
 
+  it('keeps unsaved changes when the host declines a submit', async () => {
+    const el = await mount({ name: 'Example flow' });
+    el.flow.name = 'Pending edit';
+    el.addEventListener('flow-submit', (event: Event) =>
+      (event as CustomEvent).detail.waitUntil(Promise.resolve(false))
+    );
+    await el['handleFormSubmit'](new Event('submit'));
+    expect(el.isDirty).to.be.true;
+    const unload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).to.be.true;
+  });
+
   it('does not mark edits made during an in-flight save as persisted', async () => {
     const el = await mount({ name: 'Example flow' });
     (el as any).flow.name = 'Submitted name';

@@ -349,9 +349,11 @@ export function retireFlow(
 
 export function restoreFlow(
   id: string,
-  configRevision?: number | null
+  configRevision?: number | null,
+  request: Pick<AuthFetchOptions, 'isCurrent' | 'noReplay'> = {}
 ): Promise<FlowLifecycle> {
   return call(`/flows/${seg(id)}/restore`, 'Could not restore this flow.', {
+    ...request,
     method: 'POST',
     body: configRevision == null ? {} : { config_revision: configRevision },
   });

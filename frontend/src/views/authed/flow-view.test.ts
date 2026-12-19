@@ -1612,11 +1612,43 @@ describe('FlowView detail page language', () => {
   });
 });
 
-describe('FlowView production logging', () => {
-  function createElement(): FlowView {
-    return document.createElement('flow-view') as FlowView;
+async function mountPausedFlow(retired = false) {
+  localStorage.setItem('accessToken', 'inert');
+  invalidateApiCaches();
+  const flow = {
+    id: 'flow-1',
+    account_id: 'a',
+    name: 'Example flow',
+    agent_type: 'codex',
+    trigger_event_source: 'webhook',
+    revision: 4,
+    is_enabled: false,
+    retired_at: retired ? '2026-12-01T00:00:00Z' : null,
+    execution_stats: null,
+  };
+  const fetch = sinon.stub(window, 'fetch').callsFake(async (input) => {
+    const path = String(input);
+    if (path.endsWith('/auth/users/me'))
+      return Response.json({
+        id: 'member',
+        account_id: 'a',
+        permissions: ['view_flows', 'edit_flows'],
+      });
+    if (path.endsWith('/flows/flow-1')) return Response.json(flow);
+    return Response.json([]);
+  });
+  try {
+    const element = await fixture<FlowView>(
+      html`<flow-view flowId="flow-1"></flow-view>`
+    );
+    await waitUntil(() => element['flowReady'] && element['permissionsKnown']);
+    return element;
+  } finally {
+    fetch.restore();
   }
+}
 
+describe('FlowView production logging', () => {
   afterEach(() => {
     document.body.querySelectorAll('sl-alert').forEach((node) => node.remove());
     localStorage.clear();
@@ -1624,6 +1656,7 @@ describe('FlowView production logging', () => {
 
   it('confirms enablement in a toast and does not use console.log', async () => {
     localStorage.setItem('accessToken', 'test-access-token');
+    const element = await mountPausedFlow();
     const fetchStub = sinon.stub(window, 'fetch').resolves(
       new Response(JSON.stringify({ id: 'flow-1', is_enabled: true }), {
         status: 200,
@@ -1631,25 +1664,24 @@ describe('FlowView production logging', () => {
       })
     );
     const log = sinon.spy(console, 'log');
-    const element = createElement() as any;
-    element.flowId = 'flow-1';
-    element.flow = { name: 'Test', is_enabled: false };
 
     try {
       await element.toggleFlowEnabled();
       expect(log.called, 'no console.log').to.equal(false);
-      expect(element.flow.is_enabled).to.equal(true);
+      expect(element['flow'].is_enabled).to.equal(true);
       const alert = document.body.querySelector('sl-alert');
       expect(alert?.textContent).to.contain('Flow enabled successfully');
     } finally {
       log.restore();
       fetchStub.restore();
+      element.remove();
     }
   });
 
   it('toasts the server reason when enabling a flow fails', async () => {
     localStorage.setItem('accessToken', 'test-access-token');
     const alertStub = sinon.stub(window, 'alert');
+    const element = await mountPausedFlow();
     const fetchStub = sinon
       .stub(window, 'fetch')
       .callsFake(async (input, init) => {
@@ -1669,19 +1701,17 @@ describe('FlowView production logging', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       });
-    const element = createElement() as any;
-    element.flowId = 'flow-1';
-    element.flow = { name: 'Test', is_enabled: false };
 
     try {
       await element.toggleFlowEnabled();
       expect(alertStub.called).to.equal(false);
-      expect(element.flow.is_enabled).to.equal(false);
+      expect(element['flow'].is_enabled).to.equal(false);
       const toast = document.body.querySelector('sl-alert');
       expect(toast?.textContent).to.contain('Schedule is invalid');
     } finally {
       alertStub.restore();
       fetchStub.restore();
+      element.remove();
     }
   });
 
@@ -2679,6 +2709,71 @@ describe('FlowView conversation start', () => {
     await element.startConversation();
     expect(open.called).to.equal(false);
     expect(navigate.called).to.equal(false);
+  });
+});
+
+describe('FlowView retirement', () => {
+  afterEach(() => {
+    sinon.restore();
+    invalidateApiCaches();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('says a retired flow is retired and offers Restore instead of Run, Pause or Edit', async () => {
+    const element = await mountPausedFlow(true);
+    try {
+      const banner = element.shadowRoot!.querySelector('[data-retired]');
+      expect(banner, 'retired banner').to.exist;
+      expect(banner!.textContent!.replace(/\s+/g, ' ')).to.contain(
+        'This flow is retired.'
+      );
+      const ids = element['getFlowActions']().map(
+        (action: { id: string; disabled?: boolean }) =>
+          action.disabled ? action.id + ':disabled' : action.id
+      );
+      expect(ids).to.deep.equal(['run-now:disabled', 'restore', 'delete']);
+    } finally {
+      element.remove();
+    }
+  });
+
+  it('restores through the endpoint with the loaded revision and stays paused', async () => {
+    const element = await mountPausedFlow(true);
+    const fetchStub = sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      const body = url.endsWith('/restore')
+        ? { id: 'flow-1', is_enabled: false, retired_at: null }
+        : {
+            id: 'flow-1',
+            name: 'Example flow',
+            is_enabled: false,
+            retired_at: null,
+            revision: 5,
+          };
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    try {
+      await element['restoreFlow']();
+      const restore = fetchStub.args.find((args) =>
+        String(args[0]).endsWith('/flows/flow-1/restore')
+      )!;
+      expect(restore[1]!.method).to.equal('POST');
+      expect(JSON.parse(String(restore[1]!.body))).to.deep.equal({
+        config_revision: 4,
+      });
+      await waitUntil(() => element['flow'].revision === 5);
+      expect(element['flow'].retired_at).to.equal(null);
+      expect(element['flow'].is_enabled).to.equal(false);
+      await element.updateComplete;
+      expect(element.shadowRoot!.querySelector('[data-retired]')).to.equal(
+        null
+      );
+    } finally {
+      element.remove();
+    }
   });
 });
 
