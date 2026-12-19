@@ -45,7 +45,6 @@ import { formatUsd } from '../../utils/money';
 import { flowAmount, flowPrice } from './flow-price';
 import {
   agentSpendOf,
-  agentSpendSortValue,
   hasLegacyZero,
   spendWords,
   withholdAgentCost,
@@ -152,7 +151,7 @@ import {
   WAITING_FOR_LOCAL_CONFIG,
   WAITING_FOR_LOCAL_CONFIG_LABEL,
 } from '../../utils/agent-display';
-import { formatRelativeTime, parseUTCDate } from '../../utils/date';
+import { formatRelativeTime, parseUtc, parseUTCDate } from '../../utils/date';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import {
   AGENTS_VIEW_MODES,
@@ -278,12 +277,46 @@ function flowExecutions(flow: Flow): number | null {
   return flow.execution_stats?.total_execs ?? null;
 }
 
-function unavailableExecutions() {
-  const label = 'Execution count unavailable';
-  return html`<span title=${label}>
+function unavailableMetric(label: string, className = ''): TemplateResult {
+  return html`<span class=${className} title=${label}>
     <span aria-hidden="true">—</span
     ><span class="visually-hidden">${label}</span>
   </span>`;
+}
+
+function unavailableCount(isFlow: boolean): TemplateResult {
+  return unavailableMetric(
+    isFlow ? 'Execution count unavailable' : 'Request count unavailable'
+  );
+}
+
+function usageCount(row: AgentListRow): TemplateResult {
+  if (row.requests == null) return unavailableCount(row.isFlow);
+  const unit = row.isFlow ? 'execution' : 'request';
+  const units = row.requests === 1 ? unit : `${unit}s`;
+  const exact = `${formatCountExact(row.requests)} ${units}`;
+  return html`<span title=${exact}>
+    <span aria-hidden="true"
+      >${formatCount(row.requests)}
+      <span class="count-unit">${units}</span></span
+    ><span class="visually-hidden">${exact}</span>
+  </span>`;
+}
+
+const NEVER_SEEN = Number.MIN_SAFE_INTEGER;
+
+/** Sort confirmed inactivity before any date. Unknowns always sort last. */
+function lastSeenTime(
+  date: string | null | undefined,
+  count: number | null | undefined
+): number | undefined {
+  if (!date) return count === 0 ? NEVER_SEEN : undefined;
+  return parseUtc(date) ?? undefined;
+}
+
+function lastSeenTitle(time: number | undefined): string {
+  if (time === undefined) return 'Last seen unavailable';
+  return time === NEVER_SEEN ? 'Never seen' : new Date(time).toLocaleString();
 }
 
 /** Flow sums include measured zero even when other receipts lack a price. */
@@ -652,24 +685,17 @@ export class AgentsView extends LitElement {
         .content-bounds {
           padding-block: 1rem 0;
         }
-        /* Fixed layout: the header widths (status, counts, last seen) are
-         the budget and Agent takes what is left, so an agent named after a
-         container hash cannot push the kebab out of the card. The pixel
-         columns sum to 880px (select 40, status 150, requests 110, tokens
-         110, spend 110, without subscriptions 160, last seen 128, actions 72);
-         1120px leaves Agent its
-         220px minimum with room for borders. Owner and Model start hidden (column picker), which
-         is what lets the default list fit a 1440px window without scrolling
-         sideways; turned on, they share Agent's space and the card scrolls
-         only below 1120px. The list falls back to cards under 640px. */
+        /* Reserve room for Agent even with a long name. The default fixed
+           columns use 900px including selection and the actions menu. */
         .agents-table {
           table-layout: fixed;
           width: 100%;
-          min-width: 1120px;
+          min-width: var(--agents-table-min, 1120px);
         }
         .table-scroll {
           overflow-x: auto;
           width: 100%;
+          container-type: inline-size;
         }
         .agents-table th,
         .agents-table td {
@@ -793,7 +819,84 @@ export class AgentsView extends LitElement {
         .agents-table th.numeric {
           text-align: right;
           font-variant-numeric: tabular-nums;
-          white-space: nowrap;
+        }
+        .agents-table .count-unit {
+          display: block;
+          font-size: var(--console-text-meta);
+          color: var(--console-meta-color);
+        }
+        .agents-table th.numeric .sort-button,
+        .agents-table td.numeric {
+          padding-inline: var(--sl-spacing-small);
+          white-space: normal;
+          overflow-wrap: anywhere;
+        }
+        .agents-table .sort-caret {
+          flex-shrink: 0;
+        }
+        .agents-table .sort-button {
+          min-height: 44px;
+          padding-block: var(--sl-spacing-x-small);
+        }
+        /* The header and name both clip content outside their cells. */
+        .agents-table :is(.sort-button, .row-link) {
+          outline-offset: -2px;
+        }
+        /* Keep the same sortable cells and controls. In the space below
+           each identity, label the secondary figures on their own line.
+           A reader's custom column order and widths still scroll as set. */
+        @container (width < 1120px) {
+          .agents-table.standard,
+          .agents-table.standard :is(thead, tbody) {
+            display: block;
+            min-width: 0;
+          }
+          .agents-table.standard tr {
+            display: grid;
+            grid-template-columns:
+              48px minmax(152px, 1fr)
+              60px 144px 110px 136px 64px;
+            align-items: center;
+          }
+          .agents-table.standard :is(th, td) {
+            box-sizing: border-box;
+            max-width: 100%;
+            border-bottom: 0;
+          }
+          .agents-table.standard :is(.col-agent, .agent-cell) {
+            grid-column: 2 / 4;
+          }
+          .agents-table.standard :is(.col-tokens, .tokens-cell) {
+            grid-area: 2 / 2;
+          }
+          .agents-table.standard
+            :is(.col-without_subscriptions, .subscription-cell) {
+            grid-area: 2 / 3 / 3 / 6;
+          }
+          .agents-table.standard :is(.col-last_seen, .last-seen-cell) {
+            grid-area: 2 / 6 / 3 / 8;
+          }
+          .agents-table.standard th.col-without_subscriptions {
+            min-width: 100%;
+          }
+          .agents-table.standard
+            :is(.col-without_subscriptions, .col-tokens)
+            .sort-button {
+            justify-content: flex-start;
+            padding-left: var(--sl-spacing-medium);
+          }
+          .agents-table.standard td[data-label] {
+            display: flex;
+            flex-wrap: wrap;
+            column-gap: var(--sl-spacing-small);
+            align-items: baseline;
+            font-size: var(--console-text-meta);
+            padding: 0 var(--sl-spacing-medium) var(--sl-spacing-small);
+          }
+          .agents-table.standard td[data-label]::before {
+            content: attr(data-label) / '';
+            color: var(--console-meta-color);
+          }
         }
         .model-cell {
           overflow: hidden;
@@ -2978,13 +3081,6 @@ export class AgentsView extends LitElement {
     return getAgentSourceLabel(sourceType);
   }
 
-  private formatDateTime(value: string | null | undefined): string {
-    if (!value) return 'None';
-    const parsed = parseUTCDate(value);
-    if (Number.isNaN(parsed.getTime())) return value;
-    return parsed.toLocaleString();
-  }
-
   /**
    * Timestamps on this page read as "4d ago", with the exact instant on hover.
    * A wall of absolute datetimes tells you nothing at a glance about which
@@ -2992,15 +3088,20 @@ export class AgentsView extends LitElement {
    */
   private renderRelativeTimestamp(
     value: string | null | undefined,
+    count: number | null | undefined,
     className = ''
-  ) {
-    if (!value) {
-      return html`<span class=${className} title="Never seen">Never</span>`;
-    }
-    return html`<span class=${className} title=${this.formatDateTime(value)}
-      >${formatRelativeTime(value, undefined, {
-        maxRelativeDays: RELATIVE_TIME_DAYS,
-      })}</span
+  ): TemplateResult {
+    const time = lastSeenTime(value, count);
+    const title = lastSeenTitle(time);
+    if (time === undefined) return unavailableMetric(title, className);
+    return html`<span class=${className} title=${title}
+      >${
+        value
+          ? formatRelativeTime(value, undefined, {
+              maxRelativeDays: RELATIVE_TIME_DAYS,
+            })
+          : 'Never'
+      }</span
     >`;
   }
 
@@ -4492,7 +4593,10 @@ export class AgentsView extends LitElement {
             spend.kind === 'withheld' ? null : stats.token_usage || null,
           spend,
           withoutSubscriptions: null,
-          lastSeen: stats.last_seen_at || null,
+          lastSeen:
+            this.liveActivity[item.id]?.lastActivityAt ||
+            stats.last_seen_at ||
+            null,
           source: item,
         };
       }
@@ -4621,13 +4725,14 @@ export class AgentsView extends LitElement {
         id: 'status',
         header: 'Status',
         firstSort: 'asc',
-        width: 150,
+        width: 144,
         value: (row) => byText(row.statusLabel),
         cell: (row) => this.renderStatusChip(row),
       },
       {
         id: 'owner',
         header: 'Owner',
+        width: 160,
         firstSort: 'asc',
         visible: false,
         truncate: true,
@@ -4646,6 +4751,7 @@ export class AgentsView extends LitElement {
       {
         id: 'model',
         header: 'Model',
+        width: 160,
         firstSort: 'asc',
         visible: false,
         truncate: true,
@@ -4665,34 +4771,29 @@ export class AgentsView extends LitElement {
       },
       {
         id: 'requests',
-        header: 'Requests',
+        header: 'Requests / executions',
         numeric: true,
         sort: 'number',
         width: 110,
         // The list totals are lifetime: the Last seen filter picks which
         // agents are listed, not the window their numbers cover (U-16).
-        headerTitle: 'Requests, all time',
-        headerLabel: 'Requests, all time',
+        headerTitle: 'Agent requests and flow executions, all time',
+        headerLabel: 'Agent requests and flow executions, all time',
         value: (row) => row.requests ?? undefined,
         sortUndefined: 'last',
         searchText: () => '',
-        cell: (row) =>
-          row.requests == null
-            ? row.isFlow
-              ? unavailableExecutions()
-              : '—'
-            : html`<span title=${formatCountExact(row.requests)}
-                >${formatCount(row.requests)}</span
-              >`,
+        cell: usageCount,
       },
       {
         // The list states the total; in, out and the cache split are in the
         // tooltip and on the agent's own page.
         id: 'tokens',
         header: 'Tokens',
+        cellClass: 'tokens-cell',
+        cellLabel: 'Tokens',
         numeric: true,
         sort: 'number',
-        width: 110,
+        width: 94,
         headerTitle: 'Total tokens, input plus output, all time',
         headerLabel: 'Total tokens, input plus output, all time',
         value: (row) => totalTokensOf(row.tokenUsage),
@@ -4706,14 +4807,15 @@ export class AgentsView extends LitElement {
       {
         id: 'spend',
         header: 'Est. spend',
+        cellClass: 'spend-cell',
         pickerLabel: 'Estimated spend',
         numeric: true,
         sort: 'number',
-        width: 110,
+        width: 136,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
         value: (row) =>
-          row.spend ?? (row.isFlow ? undefined : Number.NEGATIVE_INFINITY),
+          row.spend.kind === 'amount' ? row.spend.value : undefined,
         sortUndefined: 'last',
         searchText: () => '',
         cell: (row) =>
@@ -4724,6 +4826,8 @@ export class AgentsView extends LitElement {
       {
         id: 'without_subscriptions',
         header: 'Without subscriptions',
+        cellLabel: 'Without subscriptions',
+        cellClass: 'subscription-cell',
         pickerLabel: 'Estimated spend without subscriptions',
         numeric: true,
         sort: 'number',
@@ -4732,15 +4836,15 @@ export class AgentsView extends LitElement {
         headerLabel: 'Estimated spend without subscriptions, all time',
         value: (row) =>
           row.spend.kind === 'withheld'
-            ? Number.NEGATIVE_INFINITY
-            : (row.withoutSubscriptions?.value ?? Number.NEGATIVE_INFINITY),
+            ? undefined
+            : (row.withoutSubscriptions?.value ?? undefined),
+        sortUndefined: 'last',
         searchText: () => '',
         cell: (row) => {
+          if (row.spend.kind === 'withheld') return this.renderSpend(row.spend);
           const estimate = row.withoutSubscriptions;
           if (!estimate)
-            return row.spend.kind === 'withheld'
-              ? this.renderSpend(row.spend)
-              : html`<span title="No subscription estimate available">—</span>`;
+            return unavailableMetric('No subscription estimate available');
           return html`<span
             data-testid="without-subscriptions"
             class=${row.withoutSubscriptionsStale ? 'stale' : ''}
@@ -4750,7 +4854,13 @@ export class AgentsView extends LitElement {
                 : estimate.title
             }
           >
-            ${estimate.value === null ? 'No estimate' : `${estimate.partial ? '≥ ' : ''}${formatUsd(estimate.value)}`}
+            ${
+              estimate.partial && estimate.value !== null
+                ? html`<span aria-hidden="true"
+                      >≥ ${formatUsd(estimate.value)}</span
+                    ><span class="visually-hidden">${estimate.text}</span>`
+                : estimate.text
+            }
             ${
               row.withoutSubscriptionsStale
                 ? html`<span class="visually-hidden"
@@ -4764,24 +4874,16 @@ export class AgentsView extends LitElement {
       {
         id: 'last_seen',
         header: 'Last seen',
+        cellLabel: 'Last seen',
         sort: 'number',
         width: 128,
-        value: (row) =>
-          row.lastSeen
-            ? Date.parse(row.lastSeen) || 0
-            : Number.MIN_SAFE_INTEGER,
+        value: (row) => lastSeenTime(row.lastSeen, row.requests),
+        sortUndefined: 'last',
         searchText: () => '',
         cellClass: 'muted-cell last-seen-cell',
         cellTitle: (row) =>
-          row.lastSeen ? this.formatDateTime(row.lastSeen) : 'Never',
-        // Ninety days of relative time, the Overview's cutoff; the absolute
-        // value stays in the cell's title.
-        cell: (row) =>
-          row.lastSeen
-            ? formatRelativeTime(row.lastSeen, undefined, {
-                maxRelativeDays: RELATIVE_TIME_DAYS,
-              })
-            : 'Never',
+          lastSeenTitle(lastSeenTime(row.lastSeen, row.requests)),
+        cell: (row) => this.renderRelativeTimestamp(row.lastSeen, row.requests),
       },
     ];
   }
@@ -4794,11 +4896,22 @@ export class AgentsView extends LitElement {
       return html` <div class="list-bounds">${this.renderEmptyState()}</div> `;
     }
 
+    // Fixed layout ignores a minimum on the fluid name column. Reserve
+    // its space even after the reader adds columns or resizes a neighbour.
+    const custom = this.agentTable.hasColumnChanges;
+    const minWidth = custom
+      ? this.agentTable.headers.reduce(
+          (width, { width: size, column }) =>
+            width + (size ?? column.minWidth ?? 0),
+          128 // Selection and actions, including their padding.
+        )
+      : undefined;
     return html`
       <div class="list-bounds">
         <sl-card class="table-card">
           ${pending ? html`<span role="status" class="visually-hidden">Loading agents…</span>` : nothing}
           <data-table
+            style=${styleMap({ '--agents-table-min': minWidth ? `${minWidth}px` : undefined })}
             .loading=${pending}
             skeleton-rows="8"
             .table=${this.agentTable}
@@ -4810,7 +4923,7 @@ export class AgentsView extends LitElement {
             .rowClass=${() => 'agent-row'}
             .rowLabel=${(row: AgentListRow) => row.name}
             .stickyHeader=${false}
-            table-class="agents-table"
+            table-class=${custom ? 'agents-table' : 'agents-table standard'}
             label="Agents and flows"
             noun="agents"
             activatable
@@ -5150,7 +5263,7 @@ export class AgentsView extends LitElement {
           <div class="metric-row">
             <span class="label">${isFlow ? 'Executions' : 'Requests'}</span>
             <span class="value numeric"
-              >${totalRequests?.toLocaleString() ?? (isFlow ? unavailableExecutions() : '—')}</span
+              >${totalRequests?.toLocaleString() ?? unavailableCount(isFlow)}</span
             >
           </div>
 
@@ -5158,6 +5271,7 @@ export class AgentsView extends LitElement {
             <span class="label">Last seen</span>
             ${this.renderRelativeTimestamp(
               liveActivity?.lastActivityAt || lastSeen,
+              totalRequests,
               'value'
             )}
           </div>
@@ -5340,9 +5454,11 @@ export class AgentsView extends LitElement {
                     ? flowSpendOf(item, this.costVisible())
                     : agentSpendOf(agent, this.costVisible());
                   const spendWithheld = totalSpend.kind === 'withheld';
-                  const lastSeenFlow = isFlow
-                    ? item.execution_stats?.last_seen_at
-                    : null;
+                  const totalRequests = agent
+                    ? agentUsageRead(agent)
+                      ? agent.total_requests
+                      : null
+                    : flowExecutions(item);
                   const pos = this.nodePositions[item.id] || { x: 250, y: 250 };
                   const liveActivity = this.liveActivity[item.id];
                   const liveTotal = liveActivity
@@ -5670,12 +5786,7 @@ export class AgentsView extends LitElement {
                               >
                               <strong
                                 >${
-                                  agent
-                                    ? agentUsageRead(agent)
-                                      ? agent.total_requests
-                                      : '—'
-                                    : (flowExecutions(item) ??
-                                      unavailableExecutions())
+                                  totalRequests ?? unavailableCount(isFlow)
                                 }</strong
                               >
                             </div>
@@ -5697,7 +5808,10 @@ export class AgentsView extends LitElement {
                               >
                               ${this.renderRelativeTimestamp(
                                 liveActivity?.lastActivityAt ||
-                                  (isFlow ? lastSeenFlow : agent?.last_seen_at),
+                                  (isFlow
+                                    ? item.execution_stats?.last_seen_at
+                                    : agent?.last_seen_at),
+                                totalRequests,
                                 'canvas-last-seen'
                               )}
                             </div>
@@ -5965,8 +6079,8 @@ export class AgentsView extends LitElement {
     };
     const sentence = {
       metrics: cost
-        ? 'Requests, tokens and estimated cost of each agent, all time.'
-        : 'Requests and tokens of each agent, all time.',
+        ? 'All-time agent requests, flow executions, tokens and estimated cost.'
+        : 'All-time agent requests, flow executions and tokens.',
       cards: cost
         ? 'Each agent as a card with its state, model and cost.'
         : 'Each agent as a card with its state and model.',
@@ -6260,8 +6374,8 @@ export class AgentsView extends LitElement {
                             data-testid="agents-usage-window"
                             title=${
                               this.costVisible()
-                                ? 'Requests, tokens and spend are totals over all time'
-                                : 'Requests and tokens are totals over all time'
+                                ? 'Agent requests, flow executions, tokens and spend are totals over all time'
+                                : 'Agent requests, flow executions and tokens are totals over all time'
                             }
                           >
                             · all time</span

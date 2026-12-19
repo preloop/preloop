@@ -1491,7 +1491,7 @@ describe('AgentsView', () => {
       '',
       'Agent',
       'Status',
-      'Requests',
+      'Requests / executions',
       // Tokens come before cost: volume is the fact, price is the
       // consequence of it.
       'Tokens',
@@ -1518,9 +1518,11 @@ describe('AgentsView', () => {
       'Total tokens, input plus output, all time'
     );
     const requestsButton = headers[3].querySelector('.sort-button');
-    expect(requestsButton?.getAttribute('title')).to.equal(
-      'Requests, all time'
-    );
+    for (const attribute of ['title', 'aria-label']) {
+      expect(requestsButton?.getAttribute(attribute)).to.equal(
+        'Agent requests and flow executions, all time'
+      );
+    }
 
     const lastSeen = headers[7];
     expect(lastSeen.getAttribute('aria-sort'), 'default sort').to.equal(
@@ -1610,7 +1612,107 @@ describe('AgentsView', () => {
       .false;
 
     const numeric = el.shadowRoot?.querySelectorAll('tbody td.numeric');
-    expect(numeric?.[0].textContent?.trim()).to.equal('1.2K');
+    expect(numeric?.[0].textContent).to.contain('1.2K');
+    expect(numeric?.[0].textContent).to.contain('1,234 requests');
+  });
+
+  it('keeps spend and the row controls in view beside mixed counts', async () => {
+    await loadShoelaceTokens();
+    localStorage.setItem('preloopAgentKindsHidden', '[]');
+    Object.assign(agentItems[0], {
+      estimated_cost: 12345678.91,
+      cost_unpriced_requests: 0,
+      subscription_usage_computed: true,
+      subscription_usage: {
+        request_count: 2,
+        covered_requests: 1,
+        api_equivalent_cost: 0.11,
+      },
+    });
+    flowItems = [
+      {
+        id: 'priced',
+        name: 'Scheduled check',
+        execution_stats: { total_execs: 7, estimated_cost: 12345.67 },
+      },
+      {
+        id: 'unpriced',
+        name: 'Review',
+        execution_stats: { total_execs: 1, unpriced_requests: 1 },
+      },
+    ];
+    // The shell supplies the compact body face and the available width
+    // after subtracting the navigation rail and page insets.
+    const el = await fixture<AgentsView>(html`
+      <agents-view
+        style="width: 724px; font: 14px system-ui; font-variant-numeric: tabular-nums"
+      ></agents-view>
+    `);
+    await waitForAgents(el);
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('[data-selection-id="priced"]')
+    );
+    const scroll = el.shadowRoot!.querySelector<HTMLElement>('.table-scroll')!;
+    const within = (selector: string): HTMLElement => {
+      const item = scroll.querySelector<HTMLElement>(selector)!;
+      const bounds = item.getBoundingClientRect();
+      expect(bounds.width, selector).to.be.greaterThan(0);
+      expect(bounds.right, selector).to.be.at.most(
+        scroll.getBoundingClientRect().right + 1
+      );
+      expect(item.scrollWidth, selector).to.be.at.most(item.clientWidth + 1);
+      return item;
+    };
+    for (const width of [724, 788, 1125, 1144]) {
+      el.style.width = `${width}px`;
+      await nextFrame();
+      within('th.col-spend');
+      const sort = within('th.col-requests .sort-button');
+      sort.focus();
+      expect(el.shadowRoot!.activeElement).to.equal(sort);
+      expect(parseFloat(getComputedStyle(sort).outlineOffset)).to.be.below(0);
+      within('th.col-without_subscriptions .sort-button');
+      within('th.col-last_seen');
+      within('th.actions-cell');
+      within('td.actions-cell');
+      const spend = within('[data-selection-id="priced"] .spend-cell');
+      expect(spend.innerText).to.contain('$12,345.67');
+      expect(
+        within('[data-selection-id="agent-1"] .spend-cell').innerText
+      ).to.contain('$12,345,678.91');
+      const cell = within('[data-selection-id="agent-1"] .subscription-cell');
+      const estimate = cell.querySelector('[aria-hidden="true"]')!;
+      expect(estimate.textContent).to.equal('≥ $12,345,679.02');
+      expect(
+        estimate.getBoundingClientRect().height,
+        'one complete figure'
+      ).to.be.lessThan(1.6 * parseFloat(getComputedStyle(estimate).fontSize));
+      expect(cell.textContent).to.contain('at least $12,345,679.02');
+      expect(
+        within('[data-selection-id="unpriced"] .spend-cell').innerText
+      ).to.contain('Unpriced');
+      expect(
+        within('[data-selection-id="priced"] td.numeric').innerText
+      ).to.match(/7\s+executions/);
+      expect(
+        within('[data-selection-id="unpriced"] td.numeric').innerText
+      ).to.match(/1\s+execution\b/);
+      expect(
+        within('[data-selection-id="agent-1"] td.numeric').innerText
+      ).to.match(/3\s+requests/);
+    }
+    el.agentTable.setVisible('owner', true);
+    el.agentTable.setVisible('model', true);
+    await waitUntil(
+      () =>
+        scroll.querySelector('th.col-model')?.clientWidth ===
+        el.agentTable.widthOfColumn('model')
+    );
+    expect(scroll.scrollWidth).to.be.greaterThan(scroll.clientWidth);
+    expect(
+      within('td.agent-cell').getBoundingClientRect().width
+    ).to.be.at.least(212);
+    el.agentTable.resetColumns();
   });
 
   it('states the token total before cost, with the split in the tooltip', async () => {
@@ -2353,10 +2455,10 @@ describe('AgentsView', () => {
       (th) => (th as HTMLElement).style.width
     );
     expect(widths.slice(2, 8)).to.deep.equal([
-      '150px',
+      '144px',
       '110px',
-      '110px',
-      '110px',
+      '94px',
+      '136px',
       '160px',
       '128px',
     ]);
@@ -2729,7 +2831,10 @@ describe('AgentsView', () => {
     await waitForAgents(el);
     const row = el.shadowRoot!.querySelector('table.agents-table tbody tr')!;
     const estimate = row.querySelector('[data-testid="without-subscriptions"]');
-    expect(estimate?.textContent?.trim()).to.equal('≥ $0.92');
+    expect(estimate?.querySelector('[aria-hidden]')?.textContent).to.equal(
+      '≥ $0.92'
+    );
+    expect(estimate?.textContent).to.contain('at least $0.92');
     expect(estimate?.getAttribute('title')).to.contain('1 of 2');
     const spendCell = Array.from(row.querySelectorAll('td')).find(
       (cell) => cell.textContent?.trim() === '$0.42'
