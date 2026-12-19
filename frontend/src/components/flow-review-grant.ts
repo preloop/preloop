@@ -9,6 +9,8 @@ type Scope = 'project' | 'flows' | 'account';
 export class FlowReviewGrant extends LitElement {
   @property({ attribute: false }) loadFlows = getAllFlowSummaries;
   @property() flowId = '';
+  @property({ attribute: false }) checkAccess?: (atSubmit?: boolean) => boolean;
+  private generation = 0;
   @state() private mode: Scope = 'project';
   @state() private selected: string[] = [];
   @state() private project = '';
@@ -19,8 +21,24 @@ export class FlowReviewGrant extends LitElement {
   @state() private saving = false;
   @state() private message = '';
 
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (this.hasUpdated && !this.loaded && this.flowId) void this.load();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.generation++;
+    this.saving = false;
+  }
+
   protected updated(changed: Map<PropertyKey, unknown>): void {
-    if (changed.has('flowId') && this.flowId) void this.load();
+    if (changed.has('flowId')) {
+      this.generation++;
+      this.saving = false;
+      if (this.flowId) void this.load();
+      else this.loaded = false;
+    }
   }
 
   private path(id: string): string {
@@ -29,6 +47,7 @@ export class FlowReviewGrant extends LitElement {
 
   private async load(): Promise<void> {
     const id = this.flowId;
+    const generation = this.generation;
     this.loaded = false;
     this.message = '';
     try {
@@ -39,7 +58,7 @@ export class FlowReviewGrant extends LitElement {
       if (!response.ok || flows.truncated)
         throw new Error('Could not load review scope.');
       const grant = await response.json();
-      if (id !== this.flowId) return;
+      if (generation !== this.generation || id !== this.flowId) return;
       this.mode = grant.mode;
       this.selected = grant.flow_ids;
       this.project = grant.project_id ?? '';
@@ -48,16 +67,27 @@ export class FlowReviewGrant extends LitElement {
       this.flows = flows.flows.filter((f) => f.id !== id && !f.is_preset);
       this.loaded = true;
     } catch (error) {
-      if (id === this.flowId) this.message = (error as Error).message;
+      if (generation === this.generation && id === this.flowId)
+        this.message = (error as Error).message;
     }
   }
 
   private async save(): Promise<void> {
     const id = this.flowId;
+    const check = this.checkAccess;
+    const generation = this.generation;
+    const current = (atSubmit = false) =>
+      this.isConnected &&
+      this.flowId === id &&
+      this.generation === generation &&
+      check?.(atSubmit) !== false;
+    if (!id || !this.loaded || this.saving || !current(true)) return;
     this.saving = true;
     try {
       const r = await fetchWithAuth(this.path(id), {
         method: 'PUT',
+        noReplay: true,
+        isCurrent: current,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: this.mode,
@@ -69,11 +99,11 @@ export class FlowReviewGrant extends LitElement {
         }),
       });
       if (!r.ok) throw new Error('Could not save the selected review scope.');
-      if (id === this.flowId) this.message = 'Review scope saved.';
+      if (current()) this.message = 'Review scope saved.';
     } catch (error) {
-      if (id === this.flowId) this.message = (error as Error).message;
+      if (current()) this.message = (error as Error).message;
     } finally {
-      this.saving = false;
+      if (generation === this.generation) this.saving = false;
     }
   }
 

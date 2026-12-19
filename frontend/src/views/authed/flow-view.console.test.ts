@@ -68,6 +68,7 @@ interface Api {
   profileReady?: Promise<void>;
   preview?: (init: RequestInit) => Response | Promise<Response>;
   create?: (init: RequestInit) => Response;
+  saveScope?: () => Promise<Response>;
   save?: (init: RequestInit) => Response | Promise<Response>;
 }
 
@@ -123,6 +124,10 @@ function stubApi(api: Api = {}) {
           page.total === null ? {} : { 'X-Total-Count': String(page.total) }
         );
       }
+      if (path.endsWith('/review-grant') && api.saveScope)
+        return init?.method === 'PUT'
+          ? api.saveScope()
+          : json({ mode: 'project', flow_ids: [] });
       if (path === '/api/v1/flows/flow-1/edit-preview')
         return api.preview!(init!);
       if (path === '/api/v1/flows' && init?.method === 'POST')
@@ -169,6 +174,261 @@ const q = (el: Element, selector: string) =>
   el.shadowRoot!.querySelector(selector) as HTMLElement | null;
 const text = (node: Element | null) =>
   (node?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+describe('Flow detail write ownership', () => {
+  const definition = { ...FLOW, account_id: 'a', execution_stats: null };
+  let api: Api;
+  let fetch: sinon.SinonStub;
+  let finish: (reply: Response) => void;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'inert');
+    invalidateUserProfileCache();
+    api = { flow: definition, permissions: ['view_flows', 'edit_flows'] };
+    fetch = stubApi(api);
+  });
+
+  afterEach(() => {
+    fetch.restore();
+    setNewConsoleForTest(false);
+    localStorage.clear();
+    history.replaceState(null, '', '/');
+  });
+
+  const pending = () => new Promise<Response>((resolve) => (finish = resolve));
+  const writes = () =>
+    fetch.getCalls().filter(({ args }) => args[1]?.method === 'PUT');
+  const pause = (view: FlowView) =>
+    view['permittedFlowActions']().find((action) => action.id === 'pause');
+
+  async function refreshEditor(editable: boolean): Promise<void> {
+    api.permissions = editable ? ['view_flows', 'edit_flows'] : ['view_flows'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    await nextFrame();
+  }
+
+  const posting = {
+    ...definition,
+    git_clone_config: {
+      publication_mode: 'read_only',
+      platform_review: { enabled: true },
+    },
+  };
+
+  async function changePosting(): Promise<{
+    view: FlowView;
+    card: HTMLElement;
+    group: HTMLInputElement;
+  }> {
+    const view = await mount('?tab=setup');
+    await waitUntil(() => q(view, 'flow-platform-review-card'));
+    const card = q(view, 'flow-platform-review-card')!;
+    const group = q(card, '[data-field=mode]') as HTMLInputElement;
+    group.value = 'off';
+    group.dispatchEvent(new Event('sl-change'));
+    await nextFrame();
+    q(card, '[data-action=save]')!.click();
+    await waitUntil(() => writes().length === 1);
+    return { view, card, group };
+  }
+
+  it('keeps a posting edit made while the previous change is pending', async () => {
+    api.flow = posting;
+    api.save = pending;
+    const { view, card, group } = await changePosting();
+    group.value = 'manual';
+    group.dispatchEvent(new Event('sl-change'));
+    finish(
+      json({
+        ...posting,
+        revision: 5,
+        git_clone_config: {
+          ...posting.git_clone_config,
+          platform_review: { enabled: false },
+        },
+      })
+    );
+    await waitUntil(() => view['flow'].revision === 5);
+    expect(q(card, '[data-saved]')).to.be.null;
+    expect((q(card, '[data-field=mode]') as HTMLInputElement).value).to.equal(
+      'manual'
+    );
+  });
+
+  it('drops a conflict reload after the posting card changes flow', async () => {
+    let reads = 0;
+    api.flow = () => (++reads === 1 ? json(posting) : pending());
+    api.save = () => json({}, 412);
+    const { view, card } = await changePosting();
+    await waitUntil(() => reads === 2);
+    view.onBeforeEnter({ params: { flowId: 'flow-2' } });
+    await waitUntil(() => view['flow'].id === 'flow-2');
+    finish(json({ ...posting, revision: 6 }));
+    await nextFrame();
+    expect(view['flow'].id).to.equal('flow-2');
+    expect(q(card, '[data-error]')).to.be.null;
+  });
+
+  for (const frame of ['Classic', 'New']) {
+    it(`conditions Pause on the displayed revision in ${frame}`, async () => {
+      setNewConsoleForTest(frame === 'New');
+      api.save = () => json({}, 412);
+      const view = await mount();
+      await waitUntil(() => !!q(view, 'resource-actions'));
+      await view.toggleFlowEnabled();
+      expect(writes()).to.have.length(1);
+      expect(new Headers(writes()[0].args[1].headers).get('If-Match')).to.equal(
+        '"4"'
+      );
+      expect(view['flow'].is_enabled).true;
+      expect(view['flow'].revision).to.equal(4);
+    });
+
+    it(`requires a fresh Pause after an edit regrant in ${frame}`, async () => {
+      if (frame === 'Classic') {
+        resetConsolePreferencesForTest();
+        api.preference = 'failed';
+        await setConsoleFramesAvailable(true);
+        expect(isNewConsole()).false;
+      } else setNewConsoleForTest(true);
+      api.save = () => json({}, 409);
+      const view = await mount();
+      await waitUntil(() => !!pause(view));
+      const held = pause(view)!;
+      await refreshEditor(false);
+      held.onClick!();
+      await refreshEditor(true);
+      held.onClick!();
+      await nextFrame();
+      expect(writes()).to.have.length(0);
+      pause(view)!.onClick!();
+      await nextFrame();
+      expect(writes()).to.have.length(1);
+    });
+
+    it(`allows an editor to resume work after reconnect in ${frame}`, async () => {
+      setNewConsoleForTest(frame === 'New');
+      api.save = () => json({}, 409);
+      const view = await mount();
+      await waitUntil(() => !!pause(view));
+      const held = pause(view)!;
+      const host = view.parentElement!;
+      view.remove();
+      host.append(view);
+      await waitUntil(() => view['flowReady'] && view['permissionsKnown']);
+      await nextFrame();
+      held.onClick!();
+      await nextFrame();
+      expect(writes()).to.have.length(0);
+      pause(view)!.onClick!();
+      await nextFrame();
+      expect(writes()).to.have.length(1);
+    });
+
+    it(`rejects an old posting receipt and button after regrant in ${frame}`, async () => {
+      setNewConsoleForTest(frame === 'New');
+      api.flow = posting;
+      api.save = pending;
+      const { view, card } = await changePosting();
+      const held = q(card, '[data-action=save]')!;
+      await refreshEditor(false);
+      await refreshEditor(true);
+      finish(json({ ...posting, revision: 5 }));
+      await nextFrame();
+      expect(view['flow'].revision).to.equal(4);
+      api.save = () => json({}, 409);
+      held.click();
+      await nextFrame();
+      expect(writes()).to.have.length(1);
+      const current = q(view, 'flow-platform-review-card')!;
+      expect(
+        (q(current, '[data-field=mode]') as HTMLInputElement).value
+      ).to.equal('off');
+      q(current, '[data-action=save]')!.click();
+      await nextFrame();
+      expect(writes()).to.have.length(2);
+    });
+
+    it(`does not retarget a held Pause or its reply in ${frame}`, async () => {
+      setNewConsoleForTest(frame === 'New');
+      api.save = pending;
+      const view = await mount();
+      await waitUntil(() => q(view, 'resource-actions'));
+      const held = pause(view)!;
+      held.onClick!();
+      await waitUntil(() => writes().length === 1);
+      view.onBeforeEnter({ params: { flowId: 'flow-2' } });
+      await waitUntil(() => view['flow'].id === 'flow-2');
+      finish(json({ ...definition, is_enabled: false, revision: 5 }));
+      await nextFrame();
+      expect(view['flow'].id).to.equal('flow-2');
+      held.onClick!();
+      await nextFrame();
+      expect(writes()).to.have.length(1);
+    });
+
+    it(`rechecks Restore on edit withdrawal in ${frame}`, async () => {
+      setNewConsoleForTest(frame === 'New');
+      api.flow = {
+        ...definition,
+        is_enabled: false,
+        retired_at: '2026-01-01T00:00:00Z',
+      };
+      const view = await mount();
+      await waitUntil(() => q(view, 'resource-actions'));
+      const restore = view['permittedFlowActions']().find(
+        (a) => a.id === 'restore'
+      )!;
+      api.permissions = ['view_flows'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      restore.onClick!();
+      await nextFrame();
+      expect(
+        fetch
+          .getCalls()
+          .some(({ args }) => String(args[0]).endsWith('/restore'))
+      ).to.be.false;
+    });
+
+    it(`ignores the posting receipt after edit loss in ${frame}`, async () => {
+      setNewConsoleForTest(frame === 'New');
+      api.flow = posting;
+      api.save = pending;
+      const { view, card } = await changePosting();
+      api.permissions = ['view_flows'];
+      invalidateUserProfileCache();
+      await getUserProfile();
+      finish(json({ ...definition, revision: 5 }));
+      await nextFrame();
+      expect(q(card, '[data-saved]')).to.be.null;
+      expect(view['flow'].revision).to.equal(4);
+    });
+
+    it(`retires a detached review scope and its Save control in ${frame}`, async () => {
+      setNewConsoleForTest(frame === 'New');
+      api.saveScope = pending;
+      const view = await mount('?tab=access');
+      const selector = '.flow-governance-disclosure';
+      await waitUntil(() => q(view, selector));
+      (q(view, selector) as HTMLDetailsElement).open = true;
+      const scope = () => q(view, 'flow-review-grant');
+      await waitUntil(() => scope() && q(scope()!, 'fieldset:not([disabled])'));
+      const grant = scope()!;
+      const button = q(grant, 'sl-button')!;
+      button.click();
+      await waitUntil(() => writes().length === 1);
+      view.remove();
+      finish(json({}));
+      await nextFrame();
+      expect(text(q(grant, '[role=status]'))).to.equal('');
+      button.click();
+      await nextFrame();
+      expect(writes()).to.have.length(1);
+    });
+  }
+});
 
 describe('Flow detail action lifetime', () => {
   let fetch: sinon.SinonStub;
@@ -2114,6 +2374,161 @@ describe('FlowView flow editors', () => {
     expect(
       text(q(q(el, 'flow-edit-review')!, '[data-testid=edit-no-changes]'))
     ).to.contain('Nothing changed');
+  });
+
+  it('keeps unsent fields and waits for another Continue after renewal', async () => {
+    let release!: () => void;
+    const preview = sinon.stub().returns(json(REVIEW));
+    const api: Api = { preview };
+    fetch = stubApi(api);
+    const el = await mount('?edit=true');
+    const form = await classicForm(el);
+    change(form, '[data-field=name]', 'Pending edit');
+    api.profileReady = new Promise((resolve) => (release = resolve));
+    invalidateUserProfileCache();
+    const renewed = getUserProfile();
+    const submit = q(form, 'sl-button[type=submit]')!;
+    submit.click();
+    await nextFrame();
+    release();
+    await renewed;
+    await nextFrame();
+    expect(preview.callCount).to.equal(0);
+    expect(form.isConnected && form.isDirty).true;
+    expect(form.flow.name).to.equal('Pending edit');
+    submit.click();
+    await waitUntil(() => el['editReview']);
+    expect(preview.callCount).to.equal(1);
+  });
+
+  it('starts fresh after edit returns without a preference service', async () => {
+    resetConsolePreferencesForTest();
+    const api: Api = { preference: 'failed' };
+    fetch = stubApi(api);
+    await setConsoleFramesAvailable(true);
+    const el = await mount('?edit=true');
+    const original = await classicForm(el);
+    change(original, '[data-field=name]', 'Discard on withdrawal');
+    api.permissions = ['view_flows'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    await el.updateComplete;
+    expect(original.isConnected).false;
+    api.permissions = ['view_flows', 'edit_flows'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    await nextFrame();
+    expect(q(el, 'preloop-flow-form')).to.exist;
+    const fresh = await classicForm(el);
+    expect(fresh).not.to.equal(original);
+    expect(fresh.flow.name).to.equal(FLOW.name);
+    expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PUT'))
+      .false;
+  });
+
+  it('does not save the next draft with a canceled review button', async () => {
+    fetch = stubApi({
+      preview: () => json(REVIEW),
+      save: () => json({ ...FLOW, revision: 5 }),
+    });
+    const el = await mount('?edit=true');
+    await continueFrom(el, { prompt_template: 'Earlier draft.' });
+    await waitUntil(() => el['editReview']);
+    const held = q(el, '[data-testid=edit-save]')!;
+    q(el, '[data-edit-step="2"] sl-button')!.click();
+    await el.updateComplete;
+    const marked = await continueFrom(el, {
+      prompt_template: 'Review carefully.',
+    });
+    await waitUntil(() => el['editReview']);
+    held.click();
+    await nextFrame();
+    expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PUT'))
+      .false;
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(marked);
+  });
+
+  for (const change of ['same reader', 'edit regrant']) {
+    it(`keeps the final comparison bound to the same grant on ${change}`, async () => {
+      let finish!: (response: Response) => void;
+      let previews = 0;
+      const permissions = ['view_flows', 'edit_flows'];
+      const api: Api = {
+        permissions,
+        preview: () =>
+          ++previews === 1
+            ? json(REVIEW)
+            : new Promise<Response>((resolve) => (finish = resolve)),
+        save: () => json({ ...FLOW, revision: 5 }),
+      };
+      fetch = stubApi(api);
+      const cache = new ConsoleReadCache({
+        account: 'a',
+        effectivePerson: 'p',
+        person: 'p',
+        scope: 'test',
+        accessRevision: 'one',
+      });
+      setConsoleSession({ enabled: true, permissions, cache });
+      try {
+        const el = await mount('?edit=true');
+        const marked = await continueFrom(el, {
+          prompt_template: 'Review carefully.',
+        });
+        await waitUntil(() => el['editReview']);
+        q(el, '[data-testid=edit-save]')!.click();
+        await waitUntil(() => previews === 2);
+        if (change === 'edit regrant') {
+          // Neither a navigation change nor a new cache is required to lose edit.
+          api.permissions = ['view_flows'];
+          invalidateUserProfileCache();
+          await getUserProfile();
+          api.permissions = permissions;
+        }
+        invalidateUserProfileCache();
+        const profile = await getUserProfile();
+        if (change === 'same reader')
+          setConsoleSession({
+            enabled: true,
+            permissions: profile.permissions!,
+            cache,
+          });
+        finish(json(REVIEW));
+        await nextFrame();
+        expect(
+          fetch.getCalls().filter(({ args }) => args[1]?.method === 'PUT')
+        ).to.have.length(change === 'same reader' ? 1 : 0);
+        expect(marked()).to.equal(change === 'same reader');
+      } finally {
+        setConsoleSession(null);
+      }
+    });
+  }
+
+  it('rechecks the editor after the final comparison', async () => {
+    let finish!: (response: Response) => void;
+    let previews = 0;
+    const api: Api = {
+      preview: () =>
+        ++previews === 1
+          ? json(REVIEW)
+          : new Promise<Response>((resolve) => (finish = resolve)),
+      save: () => json({}, 409),
+    };
+    fetch = stubApi(api);
+    const el = await mount('?edit=true');
+    await continueFrom(el, { prompt_template: 'Review carefully.' });
+    await waitUntil(() => el['editReview']);
+    q(el, '[data-testid=edit-save]')!.click();
+    await waitUntil(() => previews === 2);
+    api.permissions = ['view_flows'];
+    invalidateUserProfileCache();
+    await getUserProfile();
+    finish(json(REVIEW));
+    await nextFrame();
+    expect(fetch.getCalls().some(({ args }) => args[1]?.method === 'PUT')).to.be
+      .false;
   });
 
   it('does not claim a later edit as the revision saved', async () => {
