@@ -1919,21 +1919,6 @@ export class PreloopDeployWizard extends LitElement {
               </p>`
             : nothing
         }
-        ${
-          this.needsSetAcknowledgement && !this.catalogueLoading
-            ? html`<sl-checkbox
-                data-empty-set
-                .checked=${this.emptySetAccepted}
-                ?disabled=${this.customBusy}
-                @sl-change=${(event: Event) => (this.emptySetAccepted = (event.target as HTMLInputElement).checked)}
-                >${
-                  this.customTools
-                    ? 'I understand the current preview shows zero tools for this set.'
-                    : 'I understand the tool count is unavailable and this set may contain no usable tools.'
-                }</sl-checkbox
-              >`
-            : nothing
-        }
       </div>
       ${
         this.creatingSet
@@ -2021,6 +2006,23 @@ export class PreloopDeployWizard extends LitElement {
           (this.customUsage !== 'models' || this.needsSetAcknowledgement) &&
           !this.customChoicesLoading
             ? this.renderCustomAccess()
+            : nothing
+        }
+        ${
+          this.canAssignToolSet &&
+          this.needsSetAcknowledgement &&
+          !this.catalogueLoading
+            ? html`<sl-checkbox
+                data-empty-set
+                .checked=${this.emptySetAccepted}
+                ?disabled=${this.customBusy}
+                @sl-change=${(event: Event) => (this.emptySetAccepted = (event.target as HTMLInputElement).checked)}
+                >${
+                  this.customTools
+                    ? 'I understand the current preview shows zero tools for this set.'
+                    : 'I understand the tool count is unavailable and this set may contain no usable tools.'
+                }</sl-checkbox
+              >`
             : nothing
         }
         <sl-textarea

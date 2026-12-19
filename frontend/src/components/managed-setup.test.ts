@@ -643,10 +643,17 @@ describe('Managed setup across console entry points', () => {
   });
 
   it('reviews an unknown tool count before acknowledgement without loading server details', async () => {
-    api.stub
+    const summaryStatus = sinon.promise<number>();
+    const summary = api.stub
       .withArgs('/api/v1/tools/summary')
-      .callsFake(async () => Response.json({}, { status: 403 }));
+      .callsFake(async () =>
+        Response.json({}, { status: await summaryStatus })
+      );
     const root = await custom(await dialog('docs'));
+    await waitUntil(() => summary.called);
+    await (root.host as LitElement).updateComplete;
+    expect(root.querySelector('[data-empty-set]')).to.be.null;
+    await summaryStatus.resolve(403);
     await waitUntil(() => root.querySelector('[data-empty-set]'));
     expect(api.callsTo('/api/v1/mcp-servers')).to.be.empty;
     const review = root.querySelector('section.notice')!;
@@ -662,7 +669,8 @@ describe('Managed setup across console entry points', () => {
     ack.checked = true;
     ack.dispatchEvent(new Event('sl-change'));
     await waitUntil(
-      () => !root.querySelector<HTMLButtonElement>(registration)?.disabled
+      () =>
+        root.querySelector<HTMLButtonElement>(registration)?.disabled === false
     );
     edit(root, selected, '');
     await waitUntil(() => !root.querySelector('[data-empty-set]'));
