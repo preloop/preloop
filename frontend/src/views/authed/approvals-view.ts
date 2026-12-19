@@ -380,6 +380,7 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-list {
+        container-type: inline-size;
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-small);
@@ -499,7 +500,6 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-info .reason {
-        overflow-wrap: anywhere;
         white-space: pre-wrap;
       }
       summary.arguments {
@@ -507,6 +507,7 @@ export class ApprovalsView extends AuthedElement {
         color: var(--console-link-color);
       }
       .approval-info {
+        overflow-wrap: anywhere;
         display: flex;
         flex-direction: column;
         gap: var(--sl-spacing-2x-small);
@@ -515,11 +516,28 @@ export class ApprovalsView extends AuthedElement {
       }
 
       .approval-tool {
+        flex-wrap: wrap;
         font-weight: 600;
         color: var(--sl-color-neutral-900);
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-small);
+      }
+
+      .approval-tool > *,
+      .approval-meta > *,
+      .approval-info sl-badge::part(base) {
+        max-width: 100%;
+        box-sizing: border-box;
+      }
+
+      .approval-info sl-badge::part(base) {
+        white-space: normal;
+        text-align: start;
+      }
+
+      .request-title {
+        font-weight: 500;
       }
 
       .approval-tool code {
@@ -580,11 +598,42 @@ export class ApprovalsView extends AuthedElement {
         text-decoration: underline;
       }
 
+      /* A sidebar can leave a narrow list even on a wide viewport. */
+      @container (max-width: 38rem) {
+        .approval-row {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          column-gap: var(--sl-spacing-small);
+          align-items: start;
+        }
+
+        .approval-info,
+        .approval-actions {
+          grid-column: 1 / -1;
+        }
+
+        .row-select + .approval-info {
+          grid-column: 2;
+        }
+
+        .approval-actions {
+          row-gap: var(--sl-spacing-large);
+        }
+
+        .approval-actions sl-button::part(base),
+        .approval-actions .row-details {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+      }
+
       .approval-group {
         margin-bottom: var(--sl-spacing-large);
       }
 
       .group-header {
+        flex-wrap: wrap;
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-small);
@@ -2378,15 +2427,12 @@ export class ApprovalsView extends AuthedElement {
               ${
                 this.isQuestion(request)
                   ? html`<span
-                      style="font-weight: 500; max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+                      class="request-title"
                       title=${this.questionText(request)}
                       >${this.questionText(request)}</span
                     >`
                   : request.summary
-                    ? html`<span
-                        class="request-title"
-                        style="font-weight: 500; max-width: 640px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;"
-                        title=${request.summary}
+                    ? html`<span class="request-title" title=${request.summary}
                         >${request.summary}</span
                       >`
                     : html`<code>${request.tool_name}</code>`
@@ -2418,7 +2464,10 @@ export class ApprovalsView extends AuthedElement {
                     </a>`
                   : nothing
               }
-              <repository-chip .toolArgs=${request.tool_args}></repository-chip>
+              <repository-chip
+                wrap
+                .toolArgs=${request.tool_args}
+              ></repository-chip>
               ${
                 ['approved', 'declined'].includes(request.status)
                   ? html`<sl-tooltip
@@ -2462,6 +2511,7 @@ export class ApprovalsView extends AuthedElement {
                 : nothing
             }
             <attribution-line
+              wrap
               class="row-attribution"
               .source=${request}
             ></attribution-line>

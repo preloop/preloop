@@ -133,6 +133,7 @@ import '../../components/connected-mcp-clients';
 import '../../components/tool-sets-panel';
 import type { ToolSetsPanel } from '../../components/tool-sets-panel';
 import '../../components/approval-workflow-dialog';
+import { approvalIntentViewer } from '../../components/approval-intent-setting';
 import '../../components/list-toolbar';
 import type { Tool, ApprovalWorkflow } from '../../components/tool-card';
 import type { MCPServer } from '../../components/mcp-server-card';
@@ -5874,6 +5875,7 @@ export class ToolsView extends LitElement {
 
       <approval-workflow-dialog
         ?open=${this.showPolicyDialog && this.can('manage_approval_workflows')}
+        .viewer=${approvalIntentViewer(this.currentUser, this.features.rbac)}
         .policy=${this.editingPolicy}
         .existingPolicies=${this.approvalPolicies}
         .features=${this.features}
