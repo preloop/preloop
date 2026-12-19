@@ -14,6 +14,7 @@ from preloop.models.crud import (
     crud_account,
     crud_approval_workflow,
     crud_audit_log,
+    crud_permission,
     crud_role,
     crud_team,
     crud_user,
@@ -125,13 +126,23 @@ def _other_account(db: Session) -> models.Account:
 
 
 def _exact(
-    client: TestClient, db: Session, user: models.User, **extra: Any
+    client: TestClient,
+    db: Session,
+    user: models.User,
+    *,
+    agents_step: bool = False,
+    **extra: Any,
 ) -> dict[str, Any]:
     """Issue an exact invitation with a set, team, role and workflow."""
     tool_set = _set(db, user)
     team = _team(db, user.account_id)
     workflow = _workflow(db, user.account_id)
     role = _role(db, user.account_id)
+    if agents_step:
+        # The reviewed scope includes the recipient role's permissions.
+        permission = crud_permission.get_by_name(db, name="manage_agents")
+        assert permission is not None and permission.is_active
+        crud_role.assign_permission(db, role_id=role.id, permission_id=permission.id)
     body = {
         "email": EMAIL,
         "tool_set_id": str(tool_set.id),
@@ -891,7 +902,7 @@ def test_handoff_binds_returned_invitation_once_across_interruption(
     assert rejected.status_code == 400
     assert agents()["invitation"] is None
     mail.assert_not_called()
-    issued = _exact(client, db_session, admin)
+    issued = _exact(client, db_session, admin, agents_step=True)
     assert agents()["invitation"] is None
     binding = {
         "action": "hand_off",
