@@ -72,6 +72,12 @@ export class McpConnectionSetup extends LitElement {
   @property({ attribute: false }) tools: ToolWithRules[] = [];
   /** Null means the host could not verify the current membership. */
   @property({ attribute: false }) memberAccess?: MemberAccess | null;
+  /** The routed setup page also checks the current console session. */
+  @property({ attribute: false }) discoveryActions?: {
+    signIn: boolean;
+    edit: boolean;
+    scan: boolean;
+  };
   @property({ attribute: false }) canRegister = false;
   @state() private discovery = false;
   @state() private managed = false;
@@ -536,6 +542,7 @@ export class McpConnectionSetup extends LitElement {
           }
           ${
             canManageDiscovery &&
+            this.discoveryActions?.signIn !== false &&
             server.status !== 'disabled' &&
             oauthPending &&
             (diagnostic || server.connection_state !== 'connecting') &&
@@ -555,6 +562,7 @@ export class McpConnectionSetup extends LitElement {
           }
           ${
             canManageDiscovery &&
+            this.discoveryActions?.edit !== false &&
             server.status === 'error' &&
             canManageServer(
               this.user?.permissions,
@@ -572,6 +580,7 @@ export class McpConnectionSetup extends LitElement {
           }
           ${
             (canManageDiscovery || keepRow) &&
+            this.discoveryActions?.scan !== false &&
             server.status !== 'disabled' &&
             !oauthPending &&
             canManageServer(
