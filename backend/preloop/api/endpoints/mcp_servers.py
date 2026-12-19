@@ -1383,7 +1383,14 @@ def update_mcp_server(
         and "agent_key_header" in update_data
         and update_data["agent_key_header"] != server.agent_key_header
     )
-    if ambiguous_header or (revision is not None and revision != server.grant_revision):
+    if ambiguous_header:
+        raise HTTPException(
+            409,
+            "Your edits were not saved. Keep this form open for comparison. "
+            "When ready, open the latest Classic console in another tab to "
+            "review the header and affected callers.",
+        )
+    if revision is not None and revision != server.grant_revision:
         raise HTTPException(409, "Server settings changed. Review them again.")
     review = update_data.pop("expected_connection_review", None)
     if review is not None:

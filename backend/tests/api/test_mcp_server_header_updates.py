@@ -120,6 +120,14 @@ def test_header_update_decision(
     if expected is not None:
         update.assert_not_called()
         assert error.value.status_code == expected
+        if expected == 409 and payload.get("expected_grant_revision") is None:
+            assert error.value.detail == (
+                "Your edits were not saved. Keep this form open for comparison. "
+                "When ready, open the latest Classic console in another tab to "
+                "review the header and affected callers."
+            )
+        else:
+            assert "latest Classic console" not in error.value.detail
     else:
         assert error.value is stop
         update.assert_called_once()
