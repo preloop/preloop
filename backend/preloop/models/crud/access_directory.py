@@ -1,5 +1,6 @@
 """Bounded access, team and member-activity reads for the console."""
 
+from collections import Counter
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -256,6 +257,43 @@ def activity(
     )
 
 
+def _inherited_role_sources(
+    db: Session,
+    account_id: UUID,
+    inherited: list[dict[str, Any]],
+    teams: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """Confirm team grants for the authorized member's visible teams only.
+
+    The shared role context keeps one team name per inherited role ID. Treat it
+    as a consistency check, never as the join key. Account grants have no team.
+    """
+    visible = {UUID(t["id"]): t["name"] for t in teams}
+    counts = Counter(visible.values())
+    by_role: dict[UUID, list[UUID]] = {}
+    if visible and any(r.get("team_name") for r in inherited):
+        grants = crud.crud_team_role.get_roles_for_teams(
+            db, account_id=account_id, team_ids=list(visible)
+        )
+        for team_id, name in visible.items():
+            if not name or not name.strip() or counts[name] != 1:
+                continue
+            for role in grants.get(team_id, []):
+                if (role.is_system_role and role.account_id is None) or (
+                    not role.is_system_role and role.account_id == account_id
+                ):
+                    by_role.setdefault(role.id, []).append(team_id)
+
+    sources = []
+    for row in inherited:
+        role_id = row.get("id")
+        ids = by_role.get(role_id, []) if role_id else []
+        if not any(visible[i] == row.get("team_name") for i in ids):
+            ids = []
+        sources.append(dict(name=row["name"], team_ids=[str(i) for i in ids]))
+    return sources
+
+
 def person(db: Session, user: models.User, *, controls: bool) -> dict[str, Any]:
     """Summarize assignments without exposing sign-in credentials or other actors."""
     profile = identity_directory.profile_for_membership(db, membership_id=user.id)
@@ -263,7 +301,7 @@ def person(db: Session, user: models.User, *, controls: bool) -> dict[str, Any]:
     teams = people_directory.member_details(db, user.account_id, [user.id])[user.id]
     sources = tool_sets.assignment_sources(db, user.account_id, user_id=user.id)
     names = tool_sets.set_names(db, user.account_id, {s.tool_set_id for s in sources})
-    return dict(
+    result = dict(
         id=user.id,
         name=profile.full_name or profile.username or "Member",
         # The profile masks quarantined identities; the caller gates the viewer.
@@ -285,6 +323,12 @@ def person(db: Session, user: models.User, *, controls: bool) -> dict[str, Any]:
             for s in sources
         ],
     )
+    if controls:
+        # Presence distinguishes assigned roles from the legacy account default.
+        result["inherited_role_sources"] = _inherited_role_sources(
+            db, user.account_id, roles[1], teams["teams"]
+        )
+    return result
 
 
 def team_review(
