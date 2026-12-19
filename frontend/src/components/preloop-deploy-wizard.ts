@@ -15,7 +15,7 @@ import { REST_API_PREFIX } from '../api-path';
 import { gatewayExample, setupUrl } from '../utils/agent-setup';
 import { cliInstallCommand } from '../utils/cli-install';
 import type { Edition } from '../api';
-import { LitElement, html, nothing, unsafeCSS } from 'lit';
+import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -101,7 +101,17 @@ const FIRST_DATA_POLL_TIMEOUT_MS = 3 * 60 * 1000; // stop polling after ~3 minut
 const CLI_AGENT_POLL_HARD_CAP_MS = 10 * 60 * 1000;
 @customElement('preloop-deploy-wizard')
 export class PreloopDeployWizard extends LitElement {
-  static styles = [unsafeCSS(consoleStyles), deployWizardStyles];
+  static styles = [
+    unsafeCSS(consoleStyles),
+    deployWizardStyles,
+    css`
+      @media (max-width: 767px), (pointer: coarse) {
+        .notice sl-switch::part(base) {
+          min-height: 44px;
+        }
+      }
+    `,
+  ];
 
   @property({ type: Array })
   aiModels: AIModel[] = [];
@@ -1779,40 +1789,37 @@ export class PreloopDeployWizard extends LitElement {
   }
 
   private renderCustomAccess(): unknown {
-    if (this.needsSelection)
-      return html`<p role="alert">
-        Choose an available tool set to continue.
-      </p>`;
-    const owner = this.customOwners.find((row) => row.id === this.customOwner);
+    if (
+      this.setupBlocked ||
+      this.customChoicesError ||
+      this.needsSelection ||
+      (this.customOwner && !this.selectedOwner)
+    )
+      return nothing;
+    const owner = this.selectedOwner;
     return html`<section class="notice info">
-      <div>
-        <strong>What this allows</strong><br />
-        ${this.customDisplayName.trim() || 'The new agent'} will have its own
-        key, shown once. Owner · ${owner?.name || 'You'}.
-        ${
-          this.assignedSet
-            ? html`Tool set · ${this.assignedSet.name}. Other limits still
-              apply.`
-            : 'No direct tool set. Account and owner limits still apply.'
-        }
-        Review effective access before use. The usage choice guides setup and
-        does not restrict the key.
+      <div class="wizard-section">
+        <div>
+          <strong>What this allows</strong><br />
+          ${owner?.name || 'Current member'} ·
+          ${this.assignedSet?.name ?? 'No direct tool set'}.
+          ${!this.assignedSet ? 'The agent may use account tools.' : nothing}
+          Account rules and inherited limits still apply. The usage choice
+          guides setup and does not restrict the key.
+          ${hasPermission(this.setupSession?.permissions, 'view_agents') ? nothing : 'Checking activity requires permission to view agents.'}
+        </div>
         ${
           this.customUsage === 'models'
             ? nothing
             : html`
-                <div>
+                ${this.customBusy ? nothing : discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+                <div role="status">
                   Tool endpoint
                   <code style="overflow-wrap:anywhere"
                     >${mcpEndpoint(this.assignedSet?.slug ?? '', this.discovery)}</code
                   >
                 </div>
               `
-        }
-        ${
-          hasPermission(this.setupSession?.permissions, 'view_agents')
-            ? nothing
-            : 'Checking activity requires permission to view agents.'
         }
       </div>
     </section>`;
@@ -1960,16 +1967,6 @@ export class PreloopDeployWizard extends LitElement {
 
       <div class="wizard-form">
         ${this.renderError()}
-        ${
-          (this.customUsage === 'mcp' ||
-            this.needsSetAcknowledgement ||
-            this.needsSelection) &&
-          !this.customChoicesLoading &&
-          !this.customChoicesError
-            ? this.renderCustomAccess()
-            : nothing
-        }
-
         <sl-input
           label="Agent name"
           name="display_name"
@@ -2018,6 +2015,12 @@ export class PreloopDeployWizard extends LitElement {
                 </sl-select>
                 ${this.customOwner && !this.selectedOwner ? html`<p role="alert">The selected owner is unavailable. Choose an owner.</p>` : nothing}
                 ${this.renderCustomToolSet()}`
+            : nothing
+        }
+        ${
+          (this.customUsage !== 'models' || this.needsSetAcknowledgement) &&
+          !this.customChoicesLoading
+            ? this.renderCustomAccess()
             : nothing
         }
         <sl-textarea

@@ -212,6 +212,15 @@ export class MCPSetupDialog extends LitElement {
     </div>`;
   }
 
+  private async returnToAgent(): Promise<void> {
+    this.custom = false;
+    await this.updateComplete;
+    const agent = this.renderRoot.querySelector<LitElement>('#agent');
+    if (!agent) return;
+    await agent.updateComplete;
+    if (this.open && agent.isConnected) agent.focus();
+  }
+
   render() {
     return html`<sl-dialog
       label="Connect an agent"
@@ -222,17 +231,20 @@ export class MCPSetupDialog extends LitElement {
       }}
     >
       ${
-        this.custom && this.open
-          ? html`<preloop-deploy-wizard
-              initial-path="custom"
-              initial-usage="mcp"
-              .discovery=${this.discovery}
-              .initialSet=${this.selectedSet}
-              .initialSetSlug=${this.selectedSet?.slug ?? (this.assignedSets.length ? '' : this.setSlug)}
-              @deploy-cancel=${() => (this.custom = false)}
-              @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
-            ></preloop-deploy-wizard>`
-          : this.renderClientSetup()
+        this.blocker
+          ? html`<p role="alert">${this.blocker}</p>`
+          : this.custom && this.open
+            ? html`<preloop-deploy-wizard
+                initial-path="custom"
+                initial-usage="mcp"
+                .discovery=${this.discovery && (!!this.setSlug || !this.inheritedSlug)}
+                .initialSet=${this.selectedSet}
+                .initialSetSlug=${this.setSlug}
+                .initialSetId=${this.setId}
+                @deploy-cancel=${this.returnToAgent}
+                @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
+              ></preloop-deploy-wizard>`
+            : this.renderClientSetup()
       }
     </sl-dialog>`;
   }
@@ -275,6 +287,7 @@ export class MCPSetupDialog extends LitElement {
           : nothing
       }
       <sl-select
+        id="agent"
         label="Agent"
         .value=${this.client}
         ?disabled=${this.pending}
