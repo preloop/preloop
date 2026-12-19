@@ -38,6 +38,8 @@ def isolated_seed_session(db_session: Session) -> Session:
     roots: tuple[type[models.Base], ...] = (
         *(reader.model for reader in seed_console_scale.COLLECTIONS.values()),
         models.UserRole,
+        models.TeamRole,
+        models.TeamMembership,
         models.RolePermission,
         models.BudgetPolicy,
         models.AuditChainState,
