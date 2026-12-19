@@ -26291,6 +26291,54 @@ paths:
           default: ''
           title: Q
         description: Match flow names
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Search
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              type: string
+          - type: 'null'
+          title: Status
+      - name: sort
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              pattern: ^-?(flow|trigger|status|last_run|runs|failed|tokens|cost)$
+            maxItems: 8
+          - type: 'null'
+          title: Sort
       responses:
         '200':
           description: Successful Response
@@ -68338,7 +68386,7 @@ components:
           type: integer
           title: Zero Priced Request Count
           description: Requests that consumed tokens and recorded zero cost, excluding
-            subscription-covered requests.
+            subscription-covered requests and client cancellations (HTTP 499).
           default: 0
         failed_request_count:
           type: integer
@@ -79568,7 +79616,8 @@ components:
           - type: integer
           - type: 'null'
           title: Zero Priced Request Count
-          description: Zero-priced requests, null when cost is withheld.
+          description: Token-bearing zero-priced requests excluding subscriptions
+            and client cancellations (HTTP 499), null when cost is withheld.
         failed_request_count:
           type: integer
           title: Failed Request Count

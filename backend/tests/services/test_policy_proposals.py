@@ -584,6 +584,89 @@ def test_console_native_condition(
     )
 
 
+@pytest.mark.parametrize("model_rule", [False, True])
+def test_review_requires_current_manager(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    model_rule: bool,
+) -> None:
+    """Losing review access after opening a diff leaves the proposal pending."""
+    from preloop.models.crud import crud_permission, crud_role, crud_user_role
+    from preloop.utils import permissions
+
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    reviewer = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reviewer",
+            "email": "reviewer@example.com",
+            "is_active": True,
+        },
+    )
+    role = crud_role.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Reviewer"}
+    )
+    permission = crud_permission.get_by_name(db_session, name="manage_policies")
+    assert permission is not None
+    crud_role.assign_permission(
+        db_session, role_id=role.id, permission_id=permission.id
+    )
+    crud_user_role.assign_role(db_session, user_id=reviewer.id, role_id=role.id)
+    reader = crud_user.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "username": "reader",
+            "email": "reader@example.com",
+            "is_active": True,
+        },
+    )
+    read_role = crud_role.create(
+        db_session, obj_in={"account_id": test_user.account_id, "name": "Reader"}
+    )
+    for name in ("view_tools", "view_policies"):
+        grant = crud_permission.get_by_name(db_session, name=name)
+        assert grant is not None
+        crud_role.assign_permission(
+            db_session, role_id=read_role.id, permission_id=grant.id
+        )
+    crud_user_role.assign_role(db_session, user_id=reader.id, role_id=read_role.id)
+    vars(reader)["_auth_session_digest"] = "proposal-session"
+    body = (
+        {
+            "op": "add",
+            "model_id": "example",
+            "rule": {
+                "id": "example",
+                "target": "model.response",
+                "conditions": [{"expression": "true", "action": "deny"}],
+            },
+        }
+        if model_rule
+        else {"operations": [ADD]}
+    )
+    app.dependency_overrides[get_current_active_user] = lambda: reader
+    result = client.post(ROOT, json=body)
+    assert result.status_code == 201
+    pid = result.json()["id"]
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 403
+    vars(reviewer)["_auth_session_digest"] = "review-session"
+    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    review = client.get(ROOT, params={"proposal": pid}).json()[0]
+    assert review["diff"]["changes"]
+    crud_user_role.remove_role(db_session, user_id=reviewer.id, role_id=role.id)
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 403
+    assert client.get(ROOT).status_code == 403
+    crud_user_role.assign_role(db_session, user_id=reviewer.id, role_id=role.id)
+    assert client.get(ROOT).json()[0] == review
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 200
+
+
 def test_console_tool_precondition(
     caller: UserContext, client: TestClient, test_user: models.User, db_session: Session
 ) -> None:

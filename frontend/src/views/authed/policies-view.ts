@@ -894,16 +894,9 @@ export class PoliciesView extends LitElement {
     super.connectedCallback();
     window.addEventListener('beforeunload', this._beforeUnload);
     window.addEventListener('auth-change', this._onExportAuthChange);
-    const accessTab = new URLSearchParams(window.location.search).get('tab');
-    if (
-      accessTab === 'access-rules' ||
-      accessTab === 'files' ||
-      accessTab === 'governance' ||
-      accessTab === 'sensitive-data'
-    )
-      this._activeTab = accessTab;
-    // Settings > Compliance links straight to the redaction settings.
-    if (accessTab === 'sensitive-data') void this._loadSensitiveOptions();
+    this._activeTab = this._linkedPanel(
+      new URLSearchParams(window.location.search)
+    );
     void this._loadIfPermitted();
   }
 

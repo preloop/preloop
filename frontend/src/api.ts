@@ -347,12 +347,13 @@ export function invalidateApiCaches(reason?: 'refresh'): void {
   }
 }
 
-// A membership hint for keeping a local draft through renewal. The server
-// still checks the signed-in member on every read.
-function tokenSubject(token: string | null): string | null {
+/** The `sub` claim of an access token, or null when absent or unreadable. */
+export function tokenSubject(token: string | null | undefined): string | null {
+  const part = token?.split('.')[1];
+  if (!part) return null;
   try {
-    const payload = token?.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const sub = payload && JSON.parse(atob(payload)).sub;
+    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
+    const sub = (JSON.parse(json) as { sub?: unknown }).sub;
     return typeof sub === 'string' && sub ? sub : null;
   } catch {
     return null;
@@ -605,8 +606,6 @@ export async function fetchWithTimeout(
  * The flag is not sent to the server and does not change the request.
  */
 export interface AuthFetchOptions extends RequestInit {
-  /** A reviewed write must be checked again after a session change. */
-  retryAuth?: boolean;
   passive?: boolean;
   /** Only join reads started under the same profile. */
   profileScoped?: boolean;
@@ -725,7 +724,7 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
 
   localStorage.removeItem('accessToken');
   localStorage.removeItem('refreshToken');
-  invalidateApiCaches();
+  // The synchronous auth-change listener invalidates the caches once.
   window.dispatchEvent(
     new CustomEvent('auth-change', { bubbles: true, composed: true })
   );
@@ -905,6 +904,7 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
 
+  if (!current()) return response;
   if (response.status === 401 && retryAuth) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
@@ -966,14 +966,14 @@ async function performFetchWithAuth(
     // response without destroying the session. The next request retries.
   }
 
-  if (isCurrent && !isCurrent()) return response;
+  if (!current()) return response;
   if (response.status === 403) {
     const body = await response
       .clone()
       .json()
       .catch(() => null);
     if (
-      (!isCurrent || isCurrent()) &&
+      current() &&
       body?.detail?.code === 'strong_sign_in_required' &&
       body.detail.enroll_only === true
     ) {
@@ -990,7 +990,7 @@ async function performFetchWithAuth(
     // on a deployment that sells nothing the upgrade dialog led to a page
     // saying there are no plans. Say what the server said, as a toast.
     const message = await rateLimitMessage(response);
-    if (isCurrent && !isCurrent()) return response;
+    if (!current()) return response;
     window.dispatchEvent(
       new CustomEvent('show-toast', {
         detail: {
@@ -1013,7 +1013,7 @@ async function performFetchWithAuth(
     } catch {
       // Non-JSON 402: still show the generic upgrade modal.
     }
-    if (isCurrent && !isCurrent()) return response;
+    if (!current()) return response;
     window.dispatchEvent(
       new CustomEvent('show-upgrade-modal', {
         detail: { feature, code: 'upgrade_required' },
@@ -7671,10 +7671,11 @@ export async function sendCommandToExecution(
 export async function recoverNativeReview(
   executionId: string,
   signal: AbortSignal,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  pausedProjectRevision?: number | null
 ): Promise<{ id: string; flow_id: string }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review`,
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review${pausedProjectRevision == null ? '' : `?paused_project_revision=${pausedProjectRevision}`}`,
     { method: 'POST', signal, retryAuth: false, isCurrent }
   );
   if (!response.ok) {
@@ -7684,12 +7685,13 @@ export async function recoverNativeReview(
   return response.json();
 }
 
-export async function retryFlowExecution(executionId: string): Promise<any> {
+export async function retryFlowExecution(
+  executionId: string,
+  isCurrent?: () => boolean
+): Promise<{ id?: string; flow_id?: string }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/retry`,
-    {
-      method: 'POST',
-    }
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/retry`,
+    { method: 'POST', retryAuth: false, isCurrent }
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
@@ -9078,8 +9080,13 @@ export function normalizePolicyRollback(
 }
 
 // Approval Workflows API
-export async function getApprovalWorkflows(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-workflows');
+export async function getApprovalWorkflows(
+  cache?: RequestCache
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/approval-workflows',
+    { cache }
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch approval workflows');
   }
@@ -9156,8 +9163,13 @@ export async function deleteApprovalWorkflow(
 }
 
 // MCP Servers API
-export async function getMCPServers(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers');
+export async function getMCPServers(
+  options?: Pick<AuthFetchOptions, 'cache' | 'signal' | 'passive'>
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers',
+    options
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch MCP servers');
   }
@@ -9867,11 +9879,15 @@ export async function cancelInvitation(
 // ============================================================================
 
 export async function getRoles(
-  isCurrent?: () => boolean
+  isCurrent?: () => boolean,
+  includePermissions = false
 ): Promise<import('./types').RoleListResponse> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/roles', {
-    isCurrent,
-  });
+  const response = await fetchWithAuth(
+    REST_API_PREFIX +
+      '/roles' +
+      (includePermissions ? '?include_permissions=true' : ''),
+    { isCurrent }
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
   }
@@ -9879,10 +9895,12 @@ export async function getRoles(
 }
 
 export async function getUserRoles(
-  userId: string
+  userId: string,
+  isCurrent?: () => boolean
 ): Promise<import('./types').Role[]> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/users/${userId}/roles`
+    `${REST_API_PREFIX}/users/${userId}/roles`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch user roles');
@@ -9892,11 +9910,13 @@ export async function getUserRoles(
 
 export async function assignUserRole(
   userId: string,
-  roleId: string
+  roleId: string,
+  isCurrent?: () => boolean
 ): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/users/${userId}/roles`,
     {
+      isCurrent,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role_id: roleId }),
@@ -9910,11 +9930,13 @@ export async function assignUserRole(
 
 export async function removeUserRole(
   userId: string,
-  roleId: string
+  roleId: string,
+  isCurrent?: () => boolean
 ): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/users/${userId}/roles/${roleId}`,
     {
+      isCurrent,
       method: 'DELETE',
     }
   );
@@ -10595,6 +10617,9 @@ export interface PolicyExampleCheck {
 export interface PolicyToolMatch {
   /** Risk if a scoped generated decision is revised to Allow. */
   allow_warning?: string | null;
+  enabled?: boolean;
+  shadowed?: boolean;
+  conditional?: boolean;
   server: string;
   tool: string;
   action: string;

@@ -4,6 +4,10 @@ import { invalidateApiCaches, invalidateUserProfileCache } from '../../../api';
 import type { PreloopInviteDialog } from '../../../components/preloop-invite-dialog';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 import './user-management-view';
 import type { InvitationManagementView } from './invitation-management-view';
 import type { UserManagementView } from './user-management-view';
@@ -53,7 +57,7 @@ describe('Invitation access across the two settings pages', () => {
 
   beforeEach(() => {
     invalidateApiCaches();
-    localStorage.setItem('accessToken', 'synthetic');
+    localStorage.setItem('accessToken', syntheticSession('member', 1));
     history.replaceState(null, '', invitations);
     permissions = ['invite_users', 'view_users', 'view_teams'];
     list = profile = returnTo = undefined;
@@ -109,6 +113,7 @@ describe('Invitation access across the two settings pages', () => {
   });
 
   afterEach(() => {
+    resetConsolePreferencesForTest();
     list?.release();
     profile?.release();
     sinon.restore();
@@ -195,11 +200,12 @@ describe('Invitation access across the two settings pages', () => {
       .withArgs('/api/v1/auth/users/me')
       .onSecondCall()
       .resolves(new Response(null, { status: 401 }));
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .resolves(
-        Response.json({ access_token: 'renewed', refresh_token: 'next' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').resolves(
+      Response.json({
+        access_token: syntheticSession('member', 2),
+        refresh_token: 'next',
+      })
+    );
     await editor.handleSendInvitations();
     await editor.updateComplete;
     expect(dialog(host) === editor && editor.open).to.equal(true);
@@ -219,11 +225,12 @@ describe('Invitation access across the two settings pages', () => {
     const sends = requests.withArgs('/api/v1/invitations');
     localStorage.setItem('refreshToken', 'original');
     sends.onFirstCall().resolves(new Response(null, { status: 401 }));
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .resolves(
-        Response.json({ access_token: 'renewed', refresh_token: 'next' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').resolves(
+      Response.json({
+        access_token: syntheticSession('member', 2),
+        refresh_token: 'next',
+      })
+    );
     await editor.handleSendInvitations();
     await editor.updateComplete;
     expect(sends.callCount).to.equal(1);
@@ -532,7 +539,7 @@ describe('Invitation access across the two settings pages', () => {
       requests.withArgs('/api/v1/auth/refresh').callsFake(async () => {
         if (expired) clock.returns(started + 3600000);
         return Response.json({
-          access_token: 'renewed',
+          access_token: syntheticSession('member', 2),
           refresh_token: 'next',
         });
       });
@@ -545,7 +552,9 @@ describe('Invitation access across the two settings pages', () => {
       await waitUntil(
         () => !sessionStorage.getItem(draftKey) && !host['isLoading']
       );
-      expect(localStorage.getItem('accessToken')).to.equal('renewed');
+      expect(localStorage.getItem('accessToken')).to.equal(
+        syntheticSession('member', 2)
+      );
       expect(dialog(host)?.open).to.equal(!expired);
       if (!expired) {
         const editor = dialog(host)!;
@@ -671,14 +680,17 @@ describe('Invitation access across the two settings pages', () => {
       .withArgs('/api/v1/auth/users/me')
       .onFirstCall()
       .resolves(new Response(null, { status: 401 }));
-    requests
-      .withArgs('/api/v1/auth/refresh')
-      .resolves(
-        Response.json({ access_token: 'renewed', refresh_token: 'replacement' })
-      );
+    requests.withArgs('/api/v1/auth/refresh').resolves(
+      Response.json({
+        access_token: syntheticSession('member', 2),
+        refresh_token: 'replacement',
+      })
+    );
     const host = await mount();
     await waitUntil(() => dialog(host)?.open);
-    expect(localStorage.getItem('accessToken')).to.equal('renewed');
+    expect(localStorage.getItem('accessToken')).to.equal(
+      syntheticSession('member', 2)
+    );
     expect(dialog(host)?.['emailsText']).to.equal('retry@example.com');
     expect(sessionStorage.getItem(draftKey)).to.equal(null);
     expect(pages).to.deep.equal([]);
@@ -746,6 +758,54 @@ describe('Invitation access across the two settings pages', () => {
     expect(sessionStorage.getItem(draftKey)).to.equal(null);
     expect(actions).to.deep.equal([]);
   });
+
+  for (const choice of [null, false, true]) {
+    it(`recovers Roles and pending invitations on a restored grant (frame=${choice})`, async () => {
+      if (choice !== null) setNewConsoleForTest(choice);
+      permissions = ['invite_users'];
+      const pathname = '/console/people/roles/';
+      history.replaceState(null, '', pathname);
+      const host = await fixture<UserManagementView>(
+        html`<user-management-view
+          .location=${{ pathname }}
+        ></user-management-view>`
+      );
+      const root = host.shadowRoot!;
+      await waitUntil(() => !host['isLoading']);
+      expect(pages).to.deep.equal([]);
+      expect(root.querySelector('details, a, preloop-invite-dialog')).to.be
+        .null;
+
+      permissions = ['view_users'];
+      list = delayed();
+      rows = Array.from({ length: 32 }, (_, i) => ({
+        ...pending,
+        id: 'pending-' + i,
+      }));
+      invalidateApiCaches('refresh');
+      const disclosure = (): HTMLElement | null =>
+        root.querySelector('details.people-options[open] summary');
+      await waitUntil(() => disclosure());
+      list.release();
+      await waitUntil(() =>
+        root
+          .querySelector('invitation-management-view')
+          ?.shadowRoot?.querySelector('tbody tr')
+      );
+      expect(disclosure()!.getBoundingClientRect().bottom).to.be.at.most(
+        innerHeight
+      );
+      const link = root.querySelector('view-header a[href*="invitations"]');
+      expect(link?.getAttribute('href')).to.equal(
+        (choice ? '/console/people/invitations' : invitations) + '?tab=accepted'
+      );
+      expect(
+        pages.filter((url) => url.includes('status_filter=pending'))
+      ).to.have.length(1);
+      expect(dialog(host)).to.be.null;
+      expect(actions).to.deep.equal([]);
+    });
+  }
 
   it('does not fetch users or consume into a denied Users outlet', async () => {
     permissions = ['invite_users'];

@@ -2,6 +2,7 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../api';
+import { memberToken } from '../test-helpers/member-token';
 import { takeInviteDraft } from './invitation-checkout';
 import './preloop-invite-dialog';
 import type { PreloopInviteDialog } from './preloop-invite-dialog';
@@ -344,6 +345,63 @@ describe('PreloopInviteDialog', () => {
       expect(dialog['emailsText']).to.equal(email);
       expect(posts()).to.deep.equal([]);
     });
+
+    for (const change of ['renewed', 'another account', 'signed out']) {
+      it(`does not replay a refused role-only request when ${change}`, async () => {
+        const original = memberToken(1, manager.id, manager.account_id);
+        localStorage.setItem('accessToken', original);
+        const dialog = await openDialog();
+        fillEmail(dialog);
+        chooseViewer(dialog);
+        let release!: (response: Response) => void;
+        fetchStub
+          .withArgs(invitations)
+          .callsFake(
+            () => new Promise<Response>((resolve) => (release = resolve))
+          );
+        const pending = dialog.handleSendInvitations();
+        await waitUntil(() => !!release);
+        const next = memberToken(
+          2,
+          manager.id,
+          change === 'another account' ? 'two' : manager.account_id
+        );
+        const refresh = '/api/v1/auth/refresh';
+        reply(refresh, { access_token: next, refresh_token: 'renewed' });
+        if (change === 'another account') {
+          localStorage.setItem('accessToken', next);
+          localStorage.setItem('refreshToken', 'replaced');
+        } else if (change === 'signed out') {
+          localStorage.clear();
+        }
+        release(json({ detail: 'Expired' }, 401));
+        await pending;
+        expectOnlyRequest({ email, role_ids: [viewer.id] });
+        expect(fetchStub.withArgs(refresh).callCount).to.equal(
+          change === 'renewed' ? 1 : 0
+        );
+        expect(localStorage.getItem('accessToken')).to.equal(
+          change === 'signed out' ? null : next
+        );
+        if (change === 'renewed') {
+          expect(fetchStub.withArgs(teams).calledTwice).to.equal(true);
+          expect(dialog['selectedRoleIds']).to.deep.equal([viewer.id]);
+          expect(dialog['failedInvites']).to.have.length(1);
+          reply(invitations, { detail: 'Refused' }, 400);
+          await dialog.handleSendInvitations();
+          const sends = fetchStub.withArgs(invitations);
+          expect(sends.callCount).to.equal(2);
+          const options = sends.lastCall.args[1];
+          expect(options.headers.get('Authorization')).to.equal(
+            `Bearer ${next}`
+          );
+          expect(JSON.parse(options.body)).to.deep.equal({
+            email,
+            role_ids: [viewer.id],
+          });
+        }
+      });
+    }
 
     it('does not replay a challenged role-only invitation under a new membership', async () => {
       const dialog = await openDialog();

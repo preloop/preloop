@@ -7,6 +7,7 @@ import {
   getUserProfile,
   getAccountDetails,
   shareBootAccount,
+  recoverNativeReview,
   signOut,
   isSameOriginPath,
   invalidateApiCaches,
@@ -14,6 +15,7 @@ import {
   AuthedElement,
   getFlowExecutions,
   getFlowSummaries,
+  getMCPServers,
   getTools,
   getToolsSummary,
   getFlows,
@@ -97,8 +99,11 @@ describe('api', () => {
     fetchStub.callsFake(
       async () => new Response(JSON.stringify({ id: 'run' }))
     );
-    await recoverNativeReview('original');
-    await recoverNativeReview('original', 42);
+    const { signal } = new AbortController();
+    const ready = () => true;
+    await recoverNativeReview('original', signal, ready);
+    await recoverNativeReview('original', signal, ready, 42);
+    expect(fetchStub.lastCall.args[1].signal).to.equal(signal);
     const path = '/api/v1/flows/executions/original/recover-native-review';
     expect(fetchStub.firstCall.args[0]).to.equal(path);
     expect(fetchStub.lastCall.args[0]).to.equal(
@@ -444,6 +449,25 @@ describe('api', () => {
   });
 
   describe('fetchWithAuth', () => {
+    it('does not navigate on a late refusal of a cancelled server list', async () => {
+      const controller = new AbortController();
+      fetchStub.callsFake(async () => {
+        controller.abort();
+        return Response.json(
+          { detail: { code: 'strong_sign_in_required', enroll_only: true } },
+          { status: 403 }
+        );
+      });
+      await getMCPServers({
+        cache: 'no-store',
+        passive: true,
+        signal: controller.signal,
+      }).catch(() => undefined);
+      expect(fetchStub).to.have.been.calledOnce;
+      expect(fetchStub.firstCall.args[1].signal).to.equal(controller.signal);
+      expect(routerGoStub.callCount).to.equal(0);
+    });
+
     it('includes Authorization header with access token', async () => {
       fetchStub.resolves(
         new Response(JSON.stringify({}), {

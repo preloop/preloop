@@ -1522,11 +1522,12 @@ export class ConsoleShell extends LitElement {
 
   private _handleLocationChanged = (event?: Event) => {
     this._fullBleed = false;
-    this._currentPath = window.location.pathname;
-    this._currentSearch = window.location.search;
+    // A popstate can still be cancelled. Wait for the router to commit it.
+    if (!this._newFrame || event?.type !== 'popstate') {
+      this._currentPath = window.location.pathname;
+      this._currentSearch = window.location.search;
+    }
     this._drawerOpen = false;
-    const owner = navOwner(this._currentPath, this._currentSearch);
-    if (owner) revealEntry(owner);
     this.outletTransitionHook(this._currentPath);
     this._windowMode = isWindowChromeRequested(window.location.search);
     this._publishMainOffset();
@@ -2221,6 +2222,12 @@ export class ConsoleShell extends LitElement {
                                 ? this._renderNavLink(
                                     '/console/settings/users',
                                     html`<span class="nav-row">Users</span>`
+                                  )
+                                : nothing,
+                              this.features.rbac === true
+                                ? this._renderNavLink(
+                                    '/console/settings/roles',
+                                    html`<span class="nav-row">Roles</span>`
                                   )
                                 : nothing,
                               this.features.team_management

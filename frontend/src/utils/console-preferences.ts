@@ -18,19 +18,50 @@ import {
 import type { Membership } from '../hierarchy-api';
 import { LOCATION_CHANGED, router } from '../router';
 
-const FRAME_KEY = 'preloop.console.frame';
-const SHOW_ALL_KEY = 'preloop.console.show-everything';
-const REVEALS_KEY = 'preloop.console.reveals';
+export const revealableEntries = [
+  'agents',
+  'people',
+  'devices',
+  'tools',
+  'models',
+  'rules',
+  'flows',
+  'runs',
+  'sessions',
+  'spend',
+  'reports',
+] as const;
+export type RevealableEntry = (typeof revealableEntries)[number];
+export type NavigationEntry =
+  | RevealableEntry
+  | 'home'
+  | 'inbox'
+  | 'audit'
+  | 'settings'
+  | 'invite'
+  | 'emergency';
+export type ConsoleSection =
+  'usage' | 'activity' | 'delivery' | 'compliance' | 'gateway' | 'inventory';
 
-/** Local profile gates stand in for the scoped navigation read. */
+export interface ConsolePreferences {
+  scope: string;
+  revision: string;
+  impersonating: boolean;
+  new_console: boolean | null;
+  revealed: RevealableEntry[];
+  show_everything: boolean;
+  sections: Partial<Record<ConsoleSection, boolean>>;
+  home_tab: 'briefing' | 'map' | null;
+}
+export type ConsolePreferenceUpdate = Partial<
+  Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating'>
+>;
 export interface ConsoleNavigation {
   scope: string;
-  children: Record<string, string[]>;
-  exists: Record<string, boolean>;
-  /** Entry ids revealed so far (by existence, visit or pin). */
-  revealed: string[];
-  /** Show everything: every permitted entry, reversible. */
-  showAll: boolean;
+  permission_revision: string;
+  children: Partial<Record<NavigationEntry, string[]>>;
+  exists: Partial<Record<NavigationEntry, boolean>>;
+  sections: ConsoleSection[];
 }
 
 const defaults: ConsolePreferences = {

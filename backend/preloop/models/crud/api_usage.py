@@ -2250,6 +2250,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             include_zero_priced_count: Count zero-priced requests excluding
                 subscriptions and client cancellations. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
+            require_complete_cost: Return null for a model total if any receipt
+                is unpriced. Otherwise keep the priced subtotal and report
+                whether the group had any recorded price.
             limit: Maximum number of grouped rows, ordered by request count
                 descending. Pass ``None`` to return every group — required by
                 callers that SUM the result (e.g. spend caps), since a
@@ -2284,12 +2287,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # the index predicate (see gateway_action_condition).
         # A cancelled stream can have estimated input but no provider usage.
         # Keep the request and its recorded cost in all other aggregates.
-        zero_priced_condition = and_(
-            ApiUsage.status_code != 499,
-            ApiUsage.estimated_cost == literal_column("0"),
-            ApiUsage.total_tokens > literal_column("0"),
-            ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
-        )
+        zero_priced_condition = zero_price_alert_condition()
         failed_condition = ApiUsage.status_code >= 400
         # One OR branch per model the caller asked about, which is bounded by
         # the models on the page. Without a mapping the column is a constant,
@@ -2322,7 +2320,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            _gateway_cost(complete=require_complete_cost),
+            # A session can show a partial subtotal. Keep the raw NULL when
+            # even a tokenless group has no price, until after recording coverage.
+            _gateway_cost(complete=True)
+            if require_complete_cost
+            else func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
@@ -2465,9 +2467,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "prompt_tokens": int(row.prompt_tokens or 0),
                 "completion_tokens": int(row.completion_tokens or 0),
                 "total_tokens": int(row.total_tokens or 0),
+                "cost_is_known": row.estimated_cost is not None,
                 "estimated_cost": float(row.estimated_cost)
                 if row.estimated_cost is not None
-                else None,
+                else (None if require_complete_cost else 0.0),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
                 "zero_priced_request_count": int(row.zero_priced_request_count or 0),
                 "failed_request_count": int(row.failed_request_count or 0),

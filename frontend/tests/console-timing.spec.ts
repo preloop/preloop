@@ -273,25 +273,43 @@ async function localOnly(context: Awaited<ReturnType<Browser['newContext']>>) {
   });
 }
 
-async function control(page: Page, journey: Journey): Promise<Locator> {
-  const links = page.locator(journey.link);
-  if (
-    !journey.source &&
-    !(await links
-      .first()
-      .evaluate(
-        (el) => el.getClientRects().length > 0 && !el.closest('[inert]'),
-        undefined,
-        { timeout: 1000 }
-      )
-      .catch(() => false))
-  ) {
-    await page
-      .getByRole('button', {
-        name: /^(Menu|Show navigation|Open navigation)$/i,
-      })
-      .first()
-      .click();
+async function control(
+  page: Page,
+  journey: Journey,
+  frame: Frame
+): Promise<Locator> {
+  let links = page.locator(journey.link);
+  if (!journey.source && frame === 'new') {
+    // The old sidebar can exist briefly while the personal choice loads.
+    // Wait for the scoped tree, including when CSS hides it on phones.
+    const tree = page.locator('console-navigation');
+    const sidebar = tree.locator('.static');
+    await sidebar.locator('[data-entry="home"]').waitFor({ state: 'attached' });
+    const quick = page.locator('console-bottom-bar').locator(journey.link);
+    if (await quick.isVisible()) return quick;
+    const approvals = journey.name === 'Approvals';
+    const group = 'button[aria-label="More Inbox pages"]';
+    let nav = sidebar;
+    const phone = !(await sidebar.isVisible());
+    if (phone || (approvals && !(await sidebar.locator(group).isVisible()))) {
+      // The rail has no group buttons. Its Menu opens the labelled tree.
+      const trigger = phone ? page.locator('console-bottom-bar') : sidebar;
+      await trigger.getByRole('button', { name: 'Menu', exact: true }).click();
+      nav = tree.locator('[data-console-panel]');
+      await nav.waitFor();
+    }
+    if (approvals) {
+      const expand = nav.locator(group);
+      if ((await expand.getAttribute('aria-expanded')) !== 'true')
+        await expand.click();
+    }
+    links = nav.locator('nav').locator(journey.link);
+  } else if (!journey.source) {
+    const nav = page.locator('#console-nav');
+    await nav.waitFor({ state: 'attached' });
+    if ((await nav.getAttribute('inert')) !== null)
+      await page.getByRole('button', { name: 'Show navigation' }).click();
+    links = nav.locator('.nav-list').locator(journey.link);
   }
   await links.first().waitFor({ state: 'attached' });
   const summary = links
@@ -370,15 +388,10 @@ function listRead(api: RegExp, response: Response): string | undefined {
   )
     return 'count';
   if (!api.test(resource)) return;
-  const limit = url.searchParams.get('limit');
-  if (resource === 'flows' && limit === '0') {
-    // The separate authorized total has no rows. A total on a data page
-    // alone does not satisfy the independent count requirement.
-    return /^\d+$/.test(response.headers()['x-total-count'] ?? '')
-      ? 'count'
-      : undefined;
-  }
-  return limit ?? url.searchParams.get('page_size') ?? 'unbounded';
+  const size = readSize(resource, url, response.headers()['x-total-count']);
+  // A zero-row response with a missing total is neither a page nor a count.
+  if (/^flows(\/summary)?$/.test(resource) && size === '0') return;
+  return size;
 }
 
 // A native document navigation destroys the observer along with the shell.
@@ -408,22 +421,9 @@ async function measure(
   page.on('response', (response) => {
     const at = response.request().timing().startTime;
     if (at < started) return;
-    const url = new URL(response.url());
-    const resource = url.pathname
-      .replace(/^\/api\/v1\//, '')
-      .replace(/\/$/, '');
-    if (!journey.api || !response.ok() || response.request().method() !== 'GET')
-      return;
-    if (journey.api.test(resource))
-      reads.push({
-        at,
-        size: readSize(resource, url, response.headers()['x-total-count']),
-      });
-    if (
-      journey.api.test(resource.replace(/\/counts?$/, '')) &&
-      /\/counts?$/.test(resource)
-    )
-      reads.push({ at, size: 'count' });
+    if (!journey.api) return;
+    const size = listRead(journey.api, response);
+    if (size !== undefined) reads.push({ at, size });
   });
   if (mode !== 'cold') await prime(page, journey, frame);
   const link = await control(page, journey, frame);
@@ -583,6 +583,7 @@ test('probe separates row reads from independent counts for the same list', asyn
     await fetch('/api/v1/flows/summary?limit=1');
     await fetch('/api/v1/flows/summary?limit=50');
     await fetch('/api/v1/tools/count');
+    await fetch('/api/v1/flows/summary?search=example&limit=0');
     for (const data of [{ limit: 50 }, { count_only: true }]) {
       await fetch('/api/v1/sessions/query', {
         method: 'POST',
@@ -591,7 +592,7 @@ test('probe separates row reads from independent counts for the same list', asyn
       });
     }
   });
-  expect(flowReads).toEqual(['1', '50']);
+  expect(flowReads).toEqual(['1', '50', 'count']);
   expect(sessionReads).toEqual(['50', 'count']);
 });
 

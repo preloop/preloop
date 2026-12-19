@@ -912,16 +912,13 @@ export class AIModelsView extends LitElement {
         const count = counts[modelId];
         if (typeof count === 'number') next.set(key, count);
       }
-      this.modelOverview = merged;
+      this.markerCounts = next;
     } catch (error) {
-      if (
-        isCurrent() &&
-        error instanceof ApiError &&
-        [401, 403].includes(error.status)
-      )
+      if (!isCurrent()) return;
+      // Keep Attention, but drop the unconfirmed count and any refused spend.
+      this.markerCounts = new Map();
+      if (error instanceof ApiError && [401, 403].includes(error.status))
         this.clearSpend();
-      // A missing split is not worth a banner: the row still says Attention,
-      // it just cannot add "N failed since fix".
     }
   }
 

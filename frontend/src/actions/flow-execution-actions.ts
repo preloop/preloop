@@ -63,6 +63,8 @@ export interface FlowExecutionActionContext extends ActionContext {
   /** Offered on the execution page, which knows which flow it belongs to. */
   includeViewFlow?: boolean;
   readOnlyReview?: boolean;
+  canExecute?: boolean;
+  missingFlow?: boolean;
   /**
    * Where "Open session" goes. The execution page sends the operator to the
    * session record in the sessions list; a list row sends them to the run's
@@ -194,7 +196,9 @@ export function isManualRepair(
 ): boolean {
   if (!execution || !['FAILED', 'TIMED_OUT'].includes(execution.status))
     return false;
-  const resume = execution.trigger_event_details?._resume;
+  const details = execution.trigger_event_details;
+  const resume = details?._resume;
+  if (details && details.type !== 'implementation_feedback') return false;
   const result = execution.result as
     { continuation?: { stop_reason?: string } } | undefined;
   const reason =
@@ -202,8 +206,11 @@ export function isManualRepair(
   return !!(
     (reason === 'repair_runtime_failed' ||
       reason === 'turn_budget_exhausted') &&
-    (resume && typeof resume === 'object'
-      ? 'thread_id' in resume && resume.thread_id
+    (details
+      ? resume &&
+        typeof resume === 'object' &&
+        'thread_id' in resume &&
+        resume.thread_id
       : execution.resume_of)
   );
 }
@@ -226,6 +233,12 @@ function retryUnavailableReason(
     if ('resume_root' in resume && resume.resume_root) {
       return 'This run continued a conversation. Open the conversation and send your request there again.';
     }
+  }
+  if (
+    !repair &&
+    execution.trigger_event_details?.type === 'implementation_feedback'
+  ) {
+    return 'Open the publishing run’s follow-up preview for this continuation.';
   }
   if (!repair && execution.resume_of) {
     return 'This run continued an earlier execution. Open its conversation or the publishing run’s follow-up preview.';
@@ -290,7 +303,13 @@ export function flowExecutionActions(
   ctx: FlowExecutionActionContext = {}
 ): ResourceAction[] {
   const busy = ctx.busy === true;
-  const retryReason = retryUnavailableReason(execution, ctx.readOnlyReview);
+  const retryReason =
+    ctx.canExecute === false
+      ? 'You need permission to execute flows.'
+      : (retryUnavailableReason(execution, ctx.readOnlyReview) ??
+        (ctx.missingFlow
+          ? 'Wait for the flow details or reload the page.'
+          : undefined));
   return defineActions(
     execution,
     [
@@ -304,6 +323,7 @@ export function flowExecutionActions(
         : null,
       {
         id: 'retry',
+        permission: 'execute_flows',
         label: retryLabel(execution.status),
         icon: 'arrow-repeat',
         loading: busy,

@@ -66,7 +66,9 @@ describe('Your connections', () => {
       );
       const root = el.shadowRoot!;
       await waitUntil(() => !!root.querySelector('sl-button'));
-      root.querySelector('sl-button')!.click();
+      Array.from(root.querySelectorAll('sl-button'))
+        .find((b) => b.textContent!.trim() === 'Replace')!
+        .click();
       await el.updateComplete;
       const field = root.querySelector<HTMLSelectElement>('[name=user_id]')!;
       expect(field.value).to.equal(available ? 'b' : '');
@@ -261,9 +263,18 @@ describe('Your connections', () => {
 
   it('uses the personal OAuth endpoint from the directory', async () => {
     localStorage.setItem('accessToken', 'example-session');
-    const fetch = sinon
-      .stub(window, 'fetch')
-      .resolves(new Response(null, { status: 403 }));
+    const fetch = sinon.stub(window, 'fetch').callsFake(async (_, init) =>
+      init?.method === 'GET'
+        ? Response.json([
+            {
+              server_id: 'example',
+              name: 'Calendar',
+              auth_type: 'oauth',
+              state: 'disconnected',
+            },
+          ])
+        : new Response(null, { status: 403 })
+    );
     const server = {
       id: 'example',
       name: 'Calendar',
@@ -278,7 +289,8 @@ describe('Your connections', () => {
     expect(fetch.called).to.equal(false);
     el.shadowRoot!.querySelector('sl-button')!.click();
     await waitUntil(() => !!el.shadowRoot!.querySelector('[role=alert]'));
-    expect(fetch.firstCall.args[0]).to.equal(
+    expect(fetch.firstCall.args[1]?.method).to.equal('GET');
+    expect(fetch.secondCall.args[0]).to.equal(
       '/api/v1/upstream-connections/example/authorize-token'
     );
   });
@@ -374,6 +386,7 @@ describe('Your connections', () => {
       if (String(url).includes('/assignments/'))
         return Response.json({
           mode: 'service',
+          id: 'binding',
           state: expired ? 'reconnect_required' : 'connecting',
           sign_in_error: expired ? 'expired' : null,
         });
@@ -460,6 +473,9 @@ describe('Your connections', () => {
         '/api/v1/upstream-connections/example' + scope + '/authorize-token'
       );
       expect(fetch.lastCall.args[1]?.method).to.equal('POST');
+      expect(
+        fetch.getCalls().filter((c) => c.args[1]?.method !== 'GET')
+      ).to.have.length(1);
     });
   }
 
@@ -736,20 +752,23 @@ describe('Machine connection choices', () => {
     auth = 'oauth',
     identity = 'Provider account',
     credentialKind = 'oauth',
-    kind = 'agent'
+    kind = 'agent',
+    afterPut = 'current'
   ) {
     localStorage.setItem('accessToken', 'synthetic');
     const machine = {
+      id: mode === 'unassigned' ? null : 'binding',
       mode,
       state,
-      credential_kind: credentialKind,
+      credential_kind: mode === 'service' ? credentialKind : null,
       principal_name: 'Worker',
       kind,
       principal_id: 'worker',
       user_id: mode === 'service' ? undefined : 'member',
       provider_identity: identity,
       last_used_at: '2026-01-01T00:00:00Z',
-      authorization_id: 'revision',
+      authorization_id:
+        state === 'confirmation_required' ? 'revision' : undefined,
     };
     const fetch = sinon.stub(window, 'fetch').callsFake(async (url, init) => {
       if (init?.method === 'PUT') {
@@ -786,6 +805,7 @@ describe('Machine connection choices', () => {
           return Response.json({ authorize_token: 'synthetic' });
         }
         return new Response(null, { status: 204 });
+      }
       if (String(url).endsWith('/members'))
         return Response.json([
           { user_id: 'member', username: 'Operator', state: 'connected' },
@@ -815,7 +835,8 @@ describe('Machine connection choices', () => {
     );
     const root = panel.shadowRoot!;
     await waitUntil(() => root.textContent?.includes('Reports') === true);
-    return { root, fetch };
+    const redirect = sinon.stub(panel as any, 'openSignIn');
+    return { root, fetch, machine, panel, redirect };
   }
 
   for (const [state, mode, ...expected] of [
@@ -880,14 +901,38 @@ describe('Machine connection choices', () => {
     });
   }
 
+  it('does not authorize an unchanged row after a service PUT', async () => {
+    const { root, fetch } = await load(
+      'disconnected',
+      'unassigned',
+      false,
+      'oauth',
+      '',
+      '',
+      'key',
+      'unchanged'
+    );
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    root.querySelector('form')!.requestSubmit();
+    await waitUntil(() => !!root.querySelector('[role=alert]'));
+    expect(
+      fetch
+        .getCalls()
+        .filter((c) => c.args[1]?.method !== 'GET')
+        .map((c) => c.args[1]?.method)
+    ).to.deep.equal(['PUT']);
+  });
+
   it('starts dedicated OAuth only after saving the service assignment', async () => {
-    const { root, fetch } = await load('disconnected', 'unassigned');
+    const { root, fetch, redirect } = await load('disconnected', 'unassigned');
     root.querySelector<HTMLElement>('sl-button')!.click();
     await waitUntil(() => !!root.querySelector('form'));
     expect(root.querySelector('input[name="token"]')).not.to.exist;
     root.querySelector('form')!.requestSubmit();
-    await waitUntil(() =>
-      fetch.getCalls().some((c) => c.args[1]?.method === 'POST')
+    await waitUntil(() => redirect.calledOnce);
+    expect(redirect.firstCall.args[0]).to.equal(
+      '/api/v1/mcp-servers/example/oauth/authorize?code=synthetic'
     );
     const writes = fetch
       .getCalls()

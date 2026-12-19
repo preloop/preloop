@@ -13,6 +13,8 @@ import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import {
   permissionGroups,
   permissionNames,
+  renderRoles,
+  roleStyles,
 } from '../../../components/role-picker';
 import {
   fetchWithAuth,
@@ -33,6 +35,17 @@ import consoleStyles from '../../../styles/console-styles.css?inline';
 
 type Choice = { name: string; label: string };
 
+function sameRole(saved: Role | undefined, expected: Role): boolean {
+  return (
+    saved?.is_system_role === false &&
+    Array.isArray(saved.permissions) &&
+    saved.name.trim() === expected.name.trim() &&
+    (saved.description ?? '').trim() === (expected.description ?? '').trim() &&
+    JSON.stringify(permissionNames(saved).sort()) ===
+      JSON.stringify(permissionNames(expected).sort())
+  );
+}
+
 @customElement('roles-view')
 export class RolesView extends LitElement {
   @state() private catalog?: RoleListResponse;
@@ -43,9 +56,11 @@ export class RolesView extends LitElement {
   @state() private selected = new Set<string>();
   @state() private search = '';
   private held: UserPermissions = [];
+  private actor?: string;
 
   static styles = [
     unsafeCSS(consoleStyles),
+    roleStyles,
     css`
       :host {
         display: block;
@@ -284,12 +299,18 @@ export class RolesView extends LitElement {
       this.actor = editorIdentity(profile);
       this.held = profile.permissions;
       this.catalog = catalog;
-      this.held = profile.permissions;
     } catch (error) {
-      this.error = (error as Error).message;
+      if (current()) this.error = (error as Error).message;
     } finally {
       if (generation === this.generation) this.loading = false;
     }
+  }
+
+  private get canManage(): boolean {
+    return (
+      this.catalog?.can_manage === true &&
+      Array.isArray(this.catalog.permissions)
+    );
   }
 
   private get groups(): Map<string, Choice[]> {
@@ -310,6 +331,7 @@ export class RolesView extends LitElement {
   }
 
   private open(role?: Role): void {
+    if (!this.canManage || (role && role.is_system_role !== false)) return;
     this.error = '';
     this.editing = role ?? {
       id: '',
@@ -322,7 +344,22 @@ export class RolesView extends LitElement {
     this.search = '';
   }
 
+  private canGrant(
+    name: string,
+    catalog = this.catalog,
+    held = this.held
+  ): boolean {
+    const allowed = (grant: string) =>
+      hasPermission(held, grant) &&
+      catalog?.permissions?.some((p) => p.name === grant) === true;
+    return (
+      allowed(name) &&
+      (name !== 'manage_agents' || allowed('manage_own_agents'))
+    );
+  }
+
   private toggle(name: string, checked: boolean): void {
+    if (!this.canGrant(name) || this.busy) return;
     const grants = new Set(this.selected);
     if (checked) grants.add(name);
     else grants.delete(name);
@@ -383,6 +420,12 @@ export class RolesView extends LitElement {
     }
     this.busy = true;
     this.error = '';
+    const expected: Role = {
+      ...role,
+      name: String(form?.get('name') ?? role.name),
+      description: String(form?.get('description') ?? role.description ?? ''),
+      permissions: [...this.selected],
+    };
     try {
       // Check the original role as well as the proposed grants. An unchanged
       // ID does not imply the same access after another administrator's edit.
@@ -419,9 +462,9 @@ export class RolesView extends LitElement {
           headers: { 'Content-Type': 'application/json' },
           body: form
             ? JSON.stringify({
-                name: form.get('name'),
-                description: form.get('description'),
-                permissions: [...this.selected],
+                name: expected.name,
+                description: expected.description,
+                permissions: expected.permissions,
               })
             : undefined,
         }
@@ -459,11 +502,10 @@ export class RolesView extends LitElement {
         return;
       }
       showToast(form ? 'Role saved.' : 'Role deleted.', 'success');
-      await this.load();
     } catch (error) {
-      this.error = (error as Error).message;
+      if (current()) this.error = (error as Error).message;
     } finally {
-      this.busy = false;
+      if (generation === this.generation) this.busy = false;
     }
   }
 
@@ -531,7 +573,7 @@ export class RolesView extends LitElement {
                         type="checkbox"
                         .value=${p.name}
                         .checked=${this.selected.has(p.name)}
-                        ?disabled=${!hasPermission(this.held, p.name)}
+                        ?disabled=${!this.canGrant(p.name)}
                         @change=${(event: Event) => this.toggle(p.name, (event.target as HTMLInputElement).checked)}
                       />${p.label}</label
                     >`
@@ -567,11 +609,22 @@ export class RolesView extends LitElement {
       return html`<main>
         ${this.error || 'Role management is unavailable for this account.'}
       </main>`;
+    if (
+      !catalog.permissions?.length ||
+      catalog.roles.some((role) => typeof role.is_system_role !== 'boolean')
+    )
+      return html`<view-header headerText="Roles" width="narrow"></view-header>
+        <main>
+          <p>
+            These roles are available to compare. Role editing is unavailable.
+          </p>
+          ${renderRoles(catalog.roles)}
+        </main>`;
     return html`<view-header
         width="narrow"
         headerText=${this.editing ? (this.editing.id ? 'Edit role' : 'Create role') : 'Roles'}
       >
-        ${catalog.can_manage && !this.editing ? html`<sl-button slot="main-column" variant="primary" @click=${() => this.open()}>Create role</sl-button>` : nothing}
+        ${this.canManage && !this.editing ? html`<sl-button slot="main-column" variant="primary" @click=${() => this.open()}>Create role</sl-button>` : nothing}
       </view-header>
       <main>
         ${
@@ -603,7 +656,7 @@ export class RolesView extends LitElement {
                                 </details>
                               </div>
                               ${
-                                !system && catalog.can_manage
+                                !system && this.canManage
                                   ? html`<sl-button
                                         size="small"
                                         data-edit

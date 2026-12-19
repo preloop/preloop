@@ -538,6 +538,8 @@ describe('Role definitions', () => {
       'view_tools',
       'view_policies',
     ]);
+    // The stub returned the old grants after the PUT.
+    await waitUntil(() => root.textContent!.includes('Could not verify'));
   });
   it('explains why tool management alone does not grant direct writes', async () => {
     const root = await mount();

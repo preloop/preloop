@@ -1,3 +1,4 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -52,7 +53,6 @@ import {
   getFlowExecutionGatewayEvents,
   getFlowExecutionHostSessions,
   getFlowExecutionGatewayEvent,
-  retryFlowExecution,
   recoverNativeReview,
 } from '../../api';
 import type { HostExecSessionsResponse } from '../../api';
@@ -70,11 +70,7 @@ import {
 } from '../../utils/date';
 import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
-import {
-  canRetryExecution,
-  confirmRetryExecution,
-  isManualRepair,
-} from '../../actions/flow-execution-actions';
+import { canRetryExecution } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
 import '../../components/operator-note-composer.ts';
@@ -1791,6 +1787,7 @@ export class FlowExecutionView extends LitElement {
   };
 
   private applyPermissions(permissions: UserPermissions): void {
+    this.retryAllowed = bindRetryAccess(permissions);
     this.canViewCost = canReadCost(permissions);
     this.canViewSessions =
       permissions !== undefined &&
@@ -5434,11 +5431,13 @@ ${execution.resolved_input_prompt}</pre>
         <resource-actions
           .actions=${actionsFor('flow-execution', execution, {
             includeViewFlow: true,
+            canExecute: this.retryAllowed(),
+            missingFlow: this.flow?.id !== execution.flow_id,
             readOnlyReview:
               this.flow?.git_clone_config?.publication_mode === 'read_only',
             busy: !!this.pendingAction,
             onCancel: () => void this.stopExecution(),
-            onRetry: () => void this.retryExecution(),
+            onRetry: () => void this.retryExecution(execution),
           }).filter(
             (action) =>
               (action.id !== 'open-session' || this.canViewSessions) &&
@@ -6016,7 +6015,12 @@ ${log.payload.content}</pre>
 
   /** The retry predicate lives with the actions; this is the page's view of it. */
   canRetry(): boolean {
-    if (!this.execution) return false;
+    if (
+      !this.execution ||
+      this.flow?.id !== this.execution.flow_id ||
+      !this.retryAllowed()
+    )
+      return false;
     return canRetryExecution(
       this.execution,
       this.flow?.git_clone_config?.publication_mode === 'read_only'
@@ -6041,6 +6045,7 @@ ${log.payload.content}</pre>
     if (this.pendingAction || this.execution !== row || !row.id || !row.flow_id)
       return;
     const { id, flow_id, status } = row;
+    const revision = row.paused_project_revision ?? null;
     const generation = this.executionGeneration;
     const controller = new AbortController();
     const { signal } = controller;
@@ -6056,6 +6061,7 @@ ${log.payload.content}</pre>
       this.execution.flow_id === flow_id &&
       (!this.flow || this.flow.id === flow_id) &&
       this.execution.status === status &&
+      (this.execution.paused_project_revision ?? null) === revision &&
       this.canRecoverReview(this.execution) &&
       this.recoveryAllowed();
     if (!current()) return;
@@ -6092,7 +6098,7 @@ ${log.payload.content}</pre>
       let outcome: RecoveryOutcome = { unknown: true };
       action.recoverySent = true;
       try {
-        const result = await recoverNativeReview(id, signal, ready);
+        const result = await recoverNativeReview(id, signal, ready, revision);
         if (
           typeof result?.id === 'string' &&
           /^[\w-]+$/.test(result.id) &&

@@ -27,6 +27,7 @@ import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import {
   currentUserProfile,
+  getUserProfile,
   onApiCachesInvalidated,
   onUserProfileRead,
   getFlow,
@@ -77,6 +78,7 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '../../components/flow-governance-card';
 import '../../components/flow-platform-review-card';
+import { matchesVerificationUpdate } from '../../components/flow-verification-profile';
 import {
   currentConsoleSession,
   matchesConsoleReader,
@@ -545,6 +547,8 @@ export class FlowView extends LitElement {
   private summaryLogin = getConsoleReaderIdentity();
   private summaryRevision = 0;
   private summaryReadRevision: number | undefined = 0;
+  private verificationScope = currentConsoleSession()?.cache;
+  private verificationReader = currentUserProfile();
 
   private canReadSummaryCost(accountId?: string): boolean {
     const profile = currentUserProfile();
@@ -568,13 +572,17 @@ export class FlowView extends LitElement {
       this.requestUpdate();
     };
     let stopFrame = currentConsoleSession()?.cache.onDispose(withdraw);
-    const stopProfile = onUserProfileRead(() => {
+    const stopProfile = onUserProfileRead((profile) => {
+      this.verificationReader ??= profile;
       stopFrame?.();
       stopFrame = currentConsoleSession()?.cache.onDispose(withdraw);
       if (!this.canReadSummaryCost()) withdraw();
       else this.requestUpdate();
     });
-    const stopReset = onApiCachesInvalidated(withdraw);
+    const stopReset = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh') this.verificationReader = null;
+      withdraw();
+    });
     return () => {
       stopProfile();
       stopFrame?.();
@@ -598,8 +606,9 @@ export class FlowView extends LitElement {
 
     void (async () => {
       try {
-        const { getUserProfile } = await import('../../api');
         const currentUser = await getUserProfile();
+        if (!this.isConnected || currentUser !== currentUserProfile()) return;
+        this.verificationReader ??= currentUser;
         this.requestUpdate();
         this.isAdmin = currentUser.is_superuser || false;
         this.canEditFlows = hasPermission(
@@ -652,6 +661,8 @@ export class FlowView extends LitElement {
     if (this.flowId) {
       this.isNew = false;
       this.summaryLogin = getConsoleReaderIdentity();
+      this.verificationScope = currentConsoleSession()?.cache;
+      this.verificationReader = currentUserProfile();
       const summaryRevision =
         currentUserProfile() && !this.canReadSummaryCost()
           ? undefined
@@ -939,6 +950,70 @@ export class FlowView extends LitElement {
     `;
   }
 
+  /** Keep a draft during a same-reader profile refresh, without granting a write. */
+  private verificationAccess(): boolean | undefined {
+    const session = currentConsoleSession();
+    const reader = this.verificationReader;
+    if (
+      !this.isConnected ||
+      !this.flowReady ||
+      !this.flowId ||
+      this.flowId !== this.flow.id ||
+      !reader?.account_id ||
+      reader.account_id !== this.flow.account_id ||
+      this.summaryLogin !== getConsoleReaderIdentity() ||
+      session?.cache !== this.verificationScope ||
+      !hasPermission(session?.permissions, 'view_flows') ||
+      !hasPermission(session?.permissions, 'edit_flows')
+    )
+      return false;
+    const profile = currentUserProfile();
+    if (!profile) return undefined;
+    return (
+      matchesConsoleReader(profile) &&
+      profile.id === reader.id &&
+      profile.account_id === reader.account_id &&
+      profile.person_id === reader.person_id &&
+      !(reader.permissions && !profile.permissions) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, 'edit_flows')
+    );
+  }
+
+  // The profile can expire between a render and a click. Recheck on activity
+  // without dispatching the write or closing the draft during the read.
+  private checkVerificationAccess = (): boolean => {
+    const allowed = this.verificationAccess();
+    if (allowed === undefined) this.requestUpdate();
+    return allowed === true;
+  };
+
+  protected updated(): void {
+    if (
+      this.flow.git_clone_config?.verification?.profile?.version === 'v1' &&
+      this.verificationAccess() === undefined
+    )
+      void getUserProfile().catch(() => null);
+  }
+
+  private applyVerification(event: CustomEvent<{ flow: Flow }>): void {
+    const saved = event.detail.flow;
+    if (
+      !this.verificationAccess() ||
+      !matchesVerificationUpdate(this.flow, saved)
+    )
+      return;
+    // Only the detail read supplies activity, skip links and scoped spend.
+    this.flow = {
+      ...this.flow,
+      revision: saved.revision,
+      git_clone_config: saved.git_clone_config,
+      effective_publication_policy:
+        saved.effective_publication_policy ??
+        this.flow.effective_publication_policy,
+    };
+  }
+
   private renderPublicationPolicy() {
     const policy = this.flow?.effective_publication_policy;
     if (!policy || policy.mode === 'disabled') return '';
@@ -977,12 +1052,9 @@ export class FlowView extends LitElement {
           this.flow.git_clone_config?.verification?.profile?.version === 'v1'
             ? html`<flow-verification-profile
                 .flow=${this.flow}
-                .editable=${this.canEditFlows}
-                @flow-updated=${(e: CustomEvent) => {
-                  if (e.detail.flow.id === this.flow.id) {
-                    this.flow = { ...this.flow, ...e.detail.flow };
-                  }
-                }}
+                .editable=${this.verificationAccess()}
+                .checkAccess=${this.checkVerificationAccess}
+                @flow-updated=${this.applyVerification}
               ></flow-verification-profile>`
             : nothing
         }

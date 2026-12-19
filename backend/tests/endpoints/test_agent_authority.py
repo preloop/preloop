@@ -776,3 +776,24 @@ def test_stored_coverage_and_partial_prices(
         assert data["agent"]["estimated_cost"] == 1.25
         assert data["agent"]["cost_unpriced_requests"] == 1
         assert data["aggregate"]["unpriced_requests"] == 1
+
+
+def test_agent_list_retains_history_without_cost(
+    db_session: Session,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The legacy client checks request history on the ordinary list receipt."""
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    agent = _agent(db_session, test_viewer_user)
+    _session_usage(db_session, agent, 2.5)
+    _session_usage(db_session, agent, None)
+    with _reader(db_session, test_viewer_user) as client:
+        response = client.get(f"{AGENTS}?limit=100")
+    assert response.status_code == 200
+    (row,) = response.json()["items"]
+    assert row["id"] == str(agent.id)
+    assert row["total_requests"] == 2
+    assert row["token_usage"]["total_tokens"] == 68
+    assert row["estimated_cost"] is None
+    assert row["cost_withheld"] is True

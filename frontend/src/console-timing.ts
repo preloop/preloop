@@ -153,7 +153,7 @@ export function observe({
     const scope = root.shadowRoot ?? root;
     const matches = Array.from(scope.querySelectorAll(selector));
     for (const child of scope.querySelectorAll(
-      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,flow-windowed-list'
+      'view-header,data-table,tools-editor-component,preloop-session-observer,session-list-panel,console-skeleton,tool-list-item,console-route-skeleton,console-windowed-list,flow-windowed-list,sessions-collection,session-table'
     )) {
       if (child.shadowRoot) matches.push(...find(child, selector));
     }
@@ -195,9 +195,10 @@ export function observe({
       css.opacity,
     ].join();
   };
-  // The phone's navigation drawer disappears on activation, taking the
-  // pressed link with it. Its dismissal is the visible tap response.
-  const drawer = target.closest('[data-console-panel]');
+  // Activating a link in the phone drawer removes the entire panel. The
+  // disappearance of the visible panel is feedback even without a pressed frame.
+  const panel = target.closest('[data-console-panel]');
+  const drawer = panel && visible(panel) ? panel : null;
   const initial = pressed(target);
   const expanded = target.getAttribute('aria-expanded');
   function frame() {
@@ -215,7 +216,8 @@ export function observe({
     )
       mark('feedback');
     const leaf = shell!.querySelector(destination.leaf);
-    // The outlet transition mounts its route skeleton in the shell's slot.
+    // The router fills the light-DOM outlet while importing a page. The
+    // shell's identity gate uses the same shape in its own shadow root.
     const skeleton =
       shell!.querySelector(':scope > console-route-skeleton') ??
       shell!.shadowRoot?.querySelector(

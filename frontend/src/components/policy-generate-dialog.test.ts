@@ -591,7 +591,11 @@ describe('PolicyGenerateDialog', () => {
     );
     await (el as any)._generate();
     const root = el.shadowRoot!;
-    root.querySelector<HTMLElement>('[data-testid="keep-draft"]')!.click();
+    const keep = root.querySelector<HTMLElementTagNameMap['sl-button']>(
+      'sl-button[data-testid="keep-draft"]'
+    )!;
+    await keep.updateComplete;
+    keep.click();
     await el.updateComplete;
     expect(root.querySelector('[data-testid="draft-deviations"]')).not.to.exist;
     expect(root.querySelector('.tool-matches')!.textContent).to.contain(

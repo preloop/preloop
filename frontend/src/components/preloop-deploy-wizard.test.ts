@@ -574,7 +574,6 @@ describe('PreloopDeployWizard custom agent path', () => {
       el.shadowRoot?.textContent?.includes('Agent registered')
     );
 
-    const root = el.shadowRoot!;
     const commands = Array.from(
       root.querySelectorAll<HTMLInputElement>('sl-copy-button')
     );
@@ -1221,6 +1220,21 @@ describe('PreloopDeployWizard custom agent path', () => {
     (el as any).cancelFirstDataPolling();
   });
 
+  it('keeps waiting after a tool call without model traffic or use of the issued credential', async () => {
+    const el = await registerForCheck('both', async () =>
+      Response.json(pending)
+    );
+    await checkWithClock(el, async () => {
+      expect((el as any).customConnState).to.equal('waiting');
+      expect(el.shadowRoot!.querySelector('[data-key]')).to.exist;
+      expect(
+        fetchStub
+          .getCalls()
+          .some((c) => /aggregate|runtime-sessions/.test(String(c.args[0])))
+      ).to.be.false;
+    });
+  });
+
   async function registerForCheck(
     usage: 'models' | 'mcp' | 'both',
     check: () => Promise<Response>
@@ -1449,6 +1463,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     'detach',
     'pagehide',
     'retarget',
+    'set object',
     'Back',
     'Done',
   ]) {
@@ -1464,6 +1479,10 @@ describe('PreloopDeployWizard custom agent path', () => {
           window.dispatchEvent(new Event('auth-change'));
         if (leave === 'pagehide') window.dispatchEvent(new Event('pagehide'));
         if (leave === 'retarget') el.initialSetSlug = 'replacement';
+        if (leave === 'set object')
+          el.initialSet = { id: 'replacement' } as NonNullable<
+            typeof el.initialSet
+          >;
         if (leave === 'detach') el.remove();
         if (leave === 'Back') (el as any).handleBack();
         if (leave === 'Done')
@@ -1558,6 +1577,7 @@ describe('PreloopDeployWizard custom agent path', () => {
     );
     const el = dialog.querySelector('preloop-deploy-wizard')!;
     await el.updateComplete;
+    await waitUntil(() => (el as any).assignmentReady);
     (el as any).customDisplayName = 'Application';
     await (el as any).handleCustomRegister();
     await el.updateComplete;

@@ -1,4 +1,5 @@
 import { isNewConsole } from './console-preferences';
+import { pendingPolicyProposals } from '../policy-proposals-api';
 import { loadExtensionAttentionItems } from './attention-extension';
 import { loadMCPFindings } from '../mcp-findings-api';
 import {

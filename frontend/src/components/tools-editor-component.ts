@@ -132,6 +132,7 @@ const GROUP_TOOL_LIMIT = 25;
 @customElement('tools-editor-component')
 export class ToolsEditorComponent extends LitElement {
   @property({ attribute: false }) canManageConnections = false;
+  @property({ attribute: false }) memberId?: string;
   @property({ attribute: false }) permissions: UserPermissions;
   private can(permission: string): boolean {
     return hasPermission(this.permissions, permission);
@@ -1217,7 +1218,12 @@ export class ToolsEditorComponent extends LitElement {
       ${server.status === 'error' && !incompleteSignIn(server) ? html`<p class="problem">${server.last_error || 'Preloop could not reach this server. Check its address and authentication, then refresh its tools.'}</p>` : nothing}
       ${
         readOnly ||
-        !this.can('edit_mcp_servers') ||
+        !canManageServer(
+          this.permissions,
+          this.memberId,
+          server,
+          'edit_mcp_servers'
+        ) ||
         (server.connection_mode === 'per_member' && !this.canManageConnections)
           ? nothing
           : html`
@@ -1246,10 +1252,21 @@ export class ToolsEditorComponent extends LitElement {
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
     const canEdit =
-      (!discovery || this.canManageConnections) && this.can('edit_mcp_servers');
+      (!discovery || this.canManageConnections) &&
+      canManageServer(
+        this.permissions,
+        this.memberId,
+        server,
+        'edit_mcp_servers'
+      );
     const canScan =
       (!discovery || this.canManageConnections) &&
-      this.can('manage_mcp_servers');
+      canManageServer(
+        this.permissions,
+        this.memberId,
+        server,
+        'manage_mcp_servers'
+      );
     return html` ${
       group.type === 'imported' &&
       this.mode === 'global' &&
@@ -1277,8 +1294,13 @@ export class ToolsEditorComponent extends LitElement {
       !readOnly &&
       (canEdit ||
         canScan ||
-        this.can('delete_mcp_servers') ||
-        this.can('manage_tools'))
+        canManageServer(
+          this.permissions,
+          this.memberId,
+          server,
+          'delete_mcp_servers'
+        ) ||
+        canWriteToolRules(this.permissions))
         ? html`
             <div
               class="section-actions"
@@ -1507,7 +1529,12 @@ export class ToolsEditorComponent extends LitElement {
                     !readOnly &&
                     (server?.connection_mode !== 'per_member' ||
                       this.canManageConnections) &&
-                    this.can('manage_mcp_servers')
+                    canManageServer(
+                      this.permissions,
+                      this.memberId,
+                      server,
+                      'manage_mcp_servers'
+                    )
                       ? html`<sl-button
                           size="small"
                           variant="text"
@@ -1662,7 +1689,7 @@ export class ToolsEditorComponent extends LitElement {
                     role=${server.auth_type === 'oauth' ? 'status' : nothing}
                     class="card-status ${server.status === 'error' || status === 'Reconnect required' ? 'problem' : ''}"
                     data-testid=${server.status === 'error' ? 'server-error-state' : server.auth_type === 'oauth' ? 'oauth-connection-state' : nothing}
-                    title=${server.last_error || nothing}
+                    title=${incompleteSignIn(server) || server.last_error || nothing}
                     >${status}</span
                   >`
                 : nothing
@@ -1800,7 +1827,7 @@ export class ToolsEditorComponent extends LitElement {
                 ? html`<sl-badge
                     variant="danger"
                     data-testid="server-error-state"
-                    title=${server.last_error || ''}
+                    title=${incompleteSignIn(server) || server.last_error || ''}
                     >${server.connection_mode === 'per_member' ? 'Server · error' : 'Cannot connect'}</sl-badge
                   >`
                 : ''

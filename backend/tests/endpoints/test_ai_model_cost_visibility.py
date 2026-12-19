@@ -301,11 +301,29 @@ def test_model_scope(
             "/overview/usage",
             f"/{model.id}/summary",
             f"/{model.id}/interactions",
+            f"/{model.id}/runtime-sessions",
         ):
             assert _reader(db_session, invalid).get(ROOT + path).status_code in {
                 403,
                 404,
             }
+
+    # A spend grant alone cannot open a model when the decorator is disabled.
+    own_model = _model(db_session, user)
+    monkeypatch.setattr(permissions, "_rbac_checks_enabled", lambda: False)
+    monkeypatch.setattr(
+        permissions,
+        "user_holds_permission",
+        lambda db, user, action: action != "view_ai_models",
+    )
+    for path in (
+        OVERVIEW,
+        "/overview/usage",
+        f"/{own_model.id}/summary",
+        f"/{own_model.id}/interactions",
+        f"/{own_model.id}/runtime-sessions",
+    ):
+        assert client.get(ROOT + path).status_code == 403
 
 
 @pytest.mark.parametrize("restricted", [True, False])
@@ -383,3 +401,30 @@ def test_model_visibility_ceiling(
         for path in ("summary", "interactions"):
             response = client.get(f"{ROOT}/{model.id}/{path}")
             assert response.status_code == (403 if action == "view_ai_models" else 404)
+
+
+@pytest.mark.parametrize("access", ["viewer", "veto", "owner"])
+def test_model_cost_order_requires_cost_access(
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    access: str,
+) -> None:
+    """Refuse explicit cost ordering independently of ordinary model reads."""
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    user = test_viewer_user if access == "viewer" else test_user
+    if access == "veto":
+        monkeypatch.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda context, action, resource: account_hooks.Decision(
+                "deny" if action == "view_cost" else "allow"
+            ),
+        )
+    model = _model(db_session, user)
+    client = _reader(db_session, user)
+    for path in ("/overview", "/overview/usage", f"/{model.id}/runtime-sessions"):
+        assert client.get(ROOT + path).status_code == 200
+        ordered = client.get(ROOT + path, params={"sort": "cost"})
+        assert ordered.status_code == (200 if access == "owner" else 403)

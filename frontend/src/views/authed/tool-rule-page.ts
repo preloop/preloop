@@ -2266,7 +2266,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                         Create workflow
                       </button>
                       <a
-                        href=${'/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : '')}
+                        href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
                         target="_blank"
                         rel="noopener"
                         >Manage workflows ↗</a

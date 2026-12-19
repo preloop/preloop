@@ -128,10 +128,9 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     capability: 'account_hierarchy',
   },
   {
-    legacy: 'settings/users',
+    legacy: 'settings/roles',
     path: 'people/roles',
-    component: 'user-management-view',
-    panel: 'roles',
+    component: 'roles-view',
   },
   {
     legacy: 'settings/users/:userId',

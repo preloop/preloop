@@ -235,6 +235,7 @@ export function consoleChildRoutes(): Route[] {
       path: 'settings/subscriptions',
       component: 'subscriptions-view',
     },
+    { path: 'settings/roles', component: 'roles-view' },
     { path: 'settings/users', component: 'user-management-view' },
     {
       path: 'settings/users/:userId',

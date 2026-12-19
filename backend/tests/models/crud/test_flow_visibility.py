@@ -893,3 +893,87 @@ def test_unsupported_gateway_context_stops_before_request_work(
                 pytest.raises(LookupError),
             ):
                 gateway.count_message_tokens({})
+
+
+def test_console_projections(
+    db_session: Session, test_user: models.User, reserved: models.Flow
+) -> None:
+    """Filter candidates before selecting a trigger, sorting or counting."""
+    from preloop.models.crud.flow_list import FlowListQuery
+
+    db, aid = db_session, test_user.account_id
+    ordinary = _flow(db, aid, "ordinary")
+    assert crud_flow.get_multi(db, account_id=str(aid), lookup="trigger") == [ordinary]
+    catalogue = FlowListQuery(
+        account_id=aid,
+        since=datetime.now(UTC) - timedelta(days=1),
+        search="Manual",
+        types=["custom"],
+        statuses=[],
+        sort=["trigger", "-cost", "runs"],
+        triggers={row.id: "Manual" for row in (reserved, ordinary)},
+        presets={},
+    )
+    scope: dict[str, Any] = dict(account_id=str(aid), catalogue=catalogue)
+    assert crud_flow.count_multi(db, **scope) == 1
+    assert crud_flow.get_multi(db, **scope, limit=1) == [ordinary]
+    assert crud_flow.get_multi(db, **scope, limit=1, skip=1) == []
+
+
+def test_navigation_and_title_search(
+    db_session: Session, test_user: models.User, reserved: models.Flow
+) -> None:
+    """An unsupported resource cannot supply even a navigation witness."""
+    from preloop.models.crud import console_navigation
+
+    db, aid = db_session, test_user.account_id
+    CRUDBase(models.Flow).update(
+        db,
+        db_obj=reserved,
+        obj_in=dict(
+            created_by_user_id=test_user.id,
+            agent_config={"report_kind": "delivery_report"},
+        ),
+    )
+    run = CRUDBase(models.FlowExecution).create(
+        db, obj_in=dict(flow_id=reserved.id, status="FAILED"), commit=False
+    )
+    _runtime(
+        db, aid, session_source_type="flow_execution", session_source_id=str(run.id)
+    )
+    children = {
+        "flows": ["flows"],
+        "runs": ["runs"],
+        "sessions": ["sessions"],
+        "reports": ["delivery"],
+    }
+    for owner in (None, test_user.id):
+        bits, sections = console_navigation.existence(db, test_user, children, owner)
+        assert not any(bits.values())
+        assert not sections
+    CRUDBase(models.FlowConversation).create(
+        db,
+        obj_in=dict(
+            account_id=aid,
+            owner_user_id=test_user.id,
+            flow_id=reserved.id,
+            execution_id=run.id,
+            max_turns=1,
+            idle_timeout_seconds=60,
+            state="ended",
+        ),
+        commit=False,
+    )
+    assert not console_navigation.existence(db, test_user, children, None)[0][
+        "sessions"
+    ]
+    ordinary = _runtime(db, aid, title="Example session")
+    assert console_navigation.existence(db, test_user, children, None)[0]["sessions"]
+    with patch(
+        "preloop.models.crud.session_discovery.opening_prompts", return_value={}
+    ):
+        page = crud_runtime_session.list_account_sessions(
+            db, account_id=str(aid), query="Example", sort="title_match", limit=1
+        )
+    assert page["total"] == 1
+    assert [row["id"] for row in page["items"]] == [str(ordinary.id)]

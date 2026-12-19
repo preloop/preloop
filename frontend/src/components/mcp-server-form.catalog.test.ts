@@ -143,6 +143,8 @@ describe('MCPServerForm catalog', () => {
           'Automation',
           'Editor',
           '2 individual connections',
+          '1 assignments',
+          '1 pending sign-ins',
         ])
           expect(dialog.textContent).to.include(label);
         expect(

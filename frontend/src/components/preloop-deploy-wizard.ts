@@ -59,6 +59,29 @@ import { deployWizardStyles } from '../styles/deploy-wizard';
 type AgentUsage = 'mcp' | 'models' | 'both';
 type OnboardingPath = 'choose' | 'govern' | 'cli' | 'deploy' | 'custom';
 
+// Compare the saved selection independently of row order or unrelated bindings.
+function assignmentScope(set: ToolSet): string {
+  return JSON.stringify([
+    set.id,
+    set.slug,
+    set.name,
+    set.enabled,
+    set.include_builtins,
+    !!set.read_only,
+    !!set.approve_changes,
+    set.members
+      .map(({ mcp_server_id, tool_name }) =>
+        JSON.stringify([mcp_server_id, tool_name])
+      )
+      .sort(),
+    (set.rules ?? [])
+      .map(({ mcp_server_id, tool_name, decision, preset }) =>
+        JSON.stringify([mcp_server_id, tool_name, decision, preset])
+      )
+      .sort(),
+  ]);
+}
+
 interface SetupReceipt {
   agentId: string;
   ownerId?: string | null;
@@ -567,6 +590,7 @@ export class PreloopDeployWizard extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     if (!this.hasUpdated) return;
     if (
+      changed.has('initialSet') ||
       changed.has('initialSetSlug') ||
       changed.has('initialUsage') ||
       (this.receipt &&
@@ -779,11 +803,9 @@ export class PreloopDeployWizard extends LitElement {
     this.setupUnavailable = false;
     this.customDisplayName = '';
     this.customOwner = '';
-    this.customTools = null;
-    this.catalogueLoading = false;
-    this.catalogueError = false;
-    this.selectCustomSet('');
-    this.creatingSet = false;
+    this.customProfile = undefined;
+    this.customOwners = [];
+    this.resetCustomAssignment();
     this.customUsage = this.initialUsage;
     this.customDescription = '';
     this.customTagsInput = '';
@@ -916,7 +938,6 @@ export class PreloopDeployWizard extends LitElement {
     try {
       const owner = this.selectedOwner;
       const set = this.assignedSet;
-      const usage = this.customUsage;
       const description = this.customDescription.trim();
       await this.loadCustomChoices(true);
       if (!registrationCurrent()) return;

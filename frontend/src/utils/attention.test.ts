@@ -915,6 +915,38 @@ describe('deriveAttentionItems', () => {
       ).to.eql(['openrouter/stealth/ox-alpha']);
     });
 
+    it('does not turn a cancellation-only subtotal into a pricing issue', () => {
+      for (const counts of [
+        {},
+        { unpriced_request_count: 0, zero_priced_request_count: 0 },
+      ]) {
+        const items = derive({
+          usageSummary: summary({
+            price_catalog: { fetched_at: daysAgo(1), model_count: 120 },
+            unpriced_requests: 0,
+            usage_by_model: [
+              {
+                ai_model_id: null,
+                model_alias: 'example',
+                provider_name: 'example',
+                request_count: 1,
+                estimated_cost: 0,
+                failed_request_count: 1,
+                token_usage: {
+                  prompt_tokens: 10,
+                  completion_tokens: 0,
+                  total_tokens: 10,
+                },
+                last_request_at: minutesAgo(1),
+                ...counts,
+              },
+            ],
+          }),
+        });
+        expect(items.filter((item) => item.kind === 'pricing')).to.be.empty;
+      }
+    });
+
     it('raises a low-tone question about models priced at $0', () => {
       const items = derive({
         usageSummary: summary({

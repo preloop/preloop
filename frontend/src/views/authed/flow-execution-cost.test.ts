@@ -661,6 +661,7 @@ describe('execution cost access', () => {
             })
       );
       await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (source === 'metrics') await waitUntil(() => !strip('cost'));
       expectWithdrawn();
       for (const type of [
         'token_usage_update',

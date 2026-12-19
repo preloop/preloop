@@ -237,6 +237,32 @@ def owned(
     return row
 
 
+def service_assignment_id(
+    db: Session, server: models.MCPServer, row: models.UpstreamConnection
+) -> UUID | None:
+    """Find the current dedicated binding under the server lifecycle lock."""
+    if row.user_id is not None or server.connection_mode != "per_member":
+        return None
+    try:
+        _, _, personal = principal(db, server, row.agent_id, row.api_key_id)
+    except ConnectionUnavailableError:
+        return None
+    if personal:
+        return None
+    binding_id: UUID | None = (
+        db.query(models.UpstreamAssignment.id)
+        .filter_by(
+            server_id=server.id,
+            mode="service",
+            connection_id=row.id,
+            agent_id=row.agent_id,
+            api_key_id=row.api_key_id,
+        )
+        .scalar()
+    )
+    return binding_id
+
+
 def credentials(row: models.UpstreamConnection) -> dict[str, Any]:
     """Decrypt only the explicitly selected credential."""
     return (
@@ -468,11 +494,12 @@ def assign(
     assert row is not None
     if token is not None and mode == "service":
         write_token(server, row, token)
-    db.add(
-        models.UpstreamAssignment(
-            server_id=server.id, connection_id=row.id, mode=mode, **selector
-        )
+    assignment = models.UpstreamAssignment(
+        server_id=server.id, connection_id=row.id, mode=mode, **selector
     )
+    db.add(assignment)
+    db.flush()
+    return assignment.id
 
 
 def consent(
@@ -559,7 +586,7 @@ def member_states(
     states: dict[UUID, SignIn] = {
         s.id: SignIn("disconnected")
         for s in servers
-        if s.connection_mode == "per_member"
+        if s.connection_mode == "per_member" and s.status != "disabled"
     }
     if states:
         connection = models.UpstreamConnection
@@ -588,7 +615,9 @@ def member_metadata(
         return {"state": "disconnected"}
     return {
         **_sign_in(row)._asdict(),
-        "provider_identity": row.provider_identity,
+        "provider_identity": row.provider_identity
+        if row.state == "connected"
+        else None,
         "last_used_at": row.last_used_at,
     }
 

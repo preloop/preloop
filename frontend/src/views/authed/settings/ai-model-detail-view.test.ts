@@ -442,8 +442,8 @@ describe('AIModelDetailView', () => {
         if (url.includes('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
-              email: 'test@preloop.ai',
-              username: 'test',
+              id: 'member',
+              account_id: 'account',
               permissions,
             }),
             {
@@ -529,6 +529,29 @@ describe('AIModelDetailView', () => {
     for (const value of ['$1.42', '$0.51', '$0.12']) {
       expect(root.innerHTML).not.to.contain(value);
     }
+  });
+
+  it('applies a model refusal to a legacy session page already on screen', async () => {
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    const metrics = (): string =>
+      el
+        .shadowRoot!.querySelector('preloop-session-observer')
+        ?.shadowRoot?.querySelector('session-list-panel')
+        ?.shadowRoot?.querySelector('.metric-row')?.textContent ?? '';
+    await waitUntil(() => !!el['interactions'] && metrics().includes('$0.48'));
+    hitWithheld = true;
+    await el['loadInteractions']();
+    await waitUntil(() => metrics().includes('Withheld'));
+    expect(metrics()).to.include('6 requests');
+    expect(metrics()).not.to.include('$');
+    hitWithheld = false;
+    summaryWithheld = true;
+    await el['loadData']({ preserveLoadingState: true });
+    await waitUntil(() => !el['interactionsLoading']);
+    expect(metrics()).to.include('Withheld');
+    expect(metrics()).not.to.include('$');
   });
 
   it('applies either model veto across already loaded daily and search amounts', async () => {

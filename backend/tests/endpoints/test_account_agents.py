@@ -1409,6 +1409,7 @@ def test_account_agent_detail_endpoint_includes_session_history(
     assert detail_body["agent"]["session_source_id"] == principal_id
     assert detail_body["aggregate"]["session_count"] == 2
     assert detail_body["aggregate"]["total_requests"] == 2
+    assert "model_requests" not in detail_body["aggregate"]
     assert detail_body["aggregate"]["successful_requests"] == 1
     assert detail_body["aggregate"]["failed_requests"] == 1
     assert detail_body["aggregate"]["token_usage"]["prompt_tokens"] == 150

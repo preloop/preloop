@@ -50,6 +50,7 @@ import '../../components/budget-policy-editor.ts';
 import '../../components/tools-editor-component.ts';
 import '../../components/tool-cost-flags-panel.ts';
 import '../../components/preloop-session-observer.ts';
+import { WITHHELD_SESSION_COST } from '../../utils/session-observer';
 import '../../components/token-figures.ts';
 import '../../components/view-header.ts';
 import '../../components/resource-actions.ts';
@@ -161,19 +162,10 @@ import {
   listOnlineDesktopEndpoints,
 } from '../../desktop-api';
 
-type AgentSession = Omit<RuntimeSessionSummary, 'estimated_cost'> & {
-  estimated_cost: number | null;
-  cost_withheld?: boolean;
-};
-
-function withoutSessionSpend(session: AgentSession): AgentSession {
-  return {
-    ...session,
-    cost_is_known: false,
-    cost_withheld: true,
-    estimated_cost: null,
-    optimization_potential_savings_usd: null,
-  };
+function withoutSessionSpend(
+  session: RuntimeSessionSummary
+): RuntimeSessionSummary {
+  return { ...session, ...WITHHELD_SESSION_COST };
 }
 
 interface GovernanceToolDefinition {
@@ -317,7 +309,7 @@ export class AgentDetailView extends LitElement {
   private activityByTool: ManagedAgentToolActivitySummary[] = [];
 
   @state()
-  private sessions: AgentSession[] = [];
+  private sessions: RuntimeSessionSummary[] = [];
 
   /** Sessions across all pages; null until known (or on an older server). */
   @state() private sessionTotal: number | null = null;
@@ -1507,7 +1499,7 @@ export class AgentDetailView extends LitElement {
         return;
       this.checkAccess(detail, verified);
       if (this.sessionsWithheld) return;
-      const rows: AgentSession[] = detail.sessions;
+      const rows = detail.sessions;
       const total =
         typeof detail.session_total === 'number' ? detail.session_total : null;
       // Older servers can omit the section or return an empty unpaged list.
@@ -4629,6 +4621,15 @@ export class AgentDetailView extends LitElement {
 
             ${this.activeTab === 'sessions' ? this.renderSessionsTab() : nothing}
             ${
+              this.activeTab === 'tools' &&
+              this.agent?.id &&
+              !this.agent.is_shared
+                ? html`<upstream-connections
+                    .principalId=${this.agent.id}
+                  ></upstream-connections>`
+                : nothing
+            }
+            ${
               (this.activeTab === 'tools' || this.activeTab === 'models') &&
               !this.editorContextReady
                 ? html`<p role="status">
@@ -4849,13 +4850,6 @@ export class AgentDetailView extends LitElement {
                           }
                         </div>
 
-                        ${
-                          this.agent?.id && !this.agent.is_shared
-                            ? html`<upstream-connections
-                                .principalId=${this.agent.id}
-                              ></upstream-connections>`
-                            : nothing
-                        }
                         <tools-editor-component
                           mode="scoped"
                           ?collapseByDefault=${true}

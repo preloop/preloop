@@ -802,6 +802,42 @@ describe('UserManagementView', () => {
     expect(box.checked).to.equal(true);
   });
 
+  it('refuses changed permissions under the same custom role ID', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      customRole: true,
+    });
+    const element = await mountWithUser();
+    await element.openRoleModal(
+      sampleUser as Parameters<typeof element.openRoleModal>[0]
+    );
+    await element.updateComplete;
+    fetchStub.withArgs('/api/v1/roles').callsFake(async () =>
+      json({
+        roles: [
+          {
+            id: 'custom',
+            name: 'Tool reader',
+            is_system_role: false,
+            permissions: ['manage_tools'],
+          },
+        ],
+      })
+    );
+    const box = element.shadowRoot!.querySelector<HTMLInputElement>(
+      'sl-dialog[label="Manage roles"] sl-checkbox'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() =>
+      element.shadowRoot!.textContent!.includes('Role changed')
+    );
+    expect(box.checked).to.be.false;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'POST')).to.be
+      .false;
+  });
+
   it('assigns the selected account role by ID', async () => {
     fetchStub = createFetchStub({
       users: [sampleUser],
@@ -815,6 +851,13 @@ describe('UserManagementView', () => {
           'sl-dialog[label="Manage roles"] sl-checkbox'
         )
     );
+    let saved = false;
+    fetchStub
+      .withArgs('/api/v1/users/user-1/roles')
+      .callsFake(async (_, init) => {
+        if (init?.method === 'POST') saved = true;
+        return json(saved ? [{ id: 'custom' }] : []);
+      });
     await element.openRoleModal(
       sampleUser as Parameters<typeof element.openRoleModal>[0]
     );
@@ -830,6 +873,7 @@ describe('UserManagementView', () => {
     const req = fetchStub.getCalls().find((c) => c.args[1]?.method === 'POST')!;
     expect(req.args[0]).to.contain('/users/user-1/roles');
     expect(JSON.parse(req.args[1].body)).to.deep.equal({ role_id: 'custom' });
+    await waitUntil(() => !box.disabled && box.checked);
   });
 
   it('lists roles by their display names in the roles dialog', async () => {

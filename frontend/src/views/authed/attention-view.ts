@@ -2008,7 +2008,8 @@ export class AttentionView extends AuthedElement {
         zeroPriced.length > 0
           ? html`<div class="evidence-line">
               These requests used tokens and recorded $0 in spend.
-              Subscription-covered requests are excluded.
+              Subscription-covered requests and client cancellations (HTTP 499)
+              are excluded.
             </div>`
           : nothing
       }
@@ -2741,7 +2742,10 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
     const grouped = groupAttentionItems(items);
     const session = currentConsoleSession();
     const showApprovals =
-      session?.enabled && hasPermission(session.permissions, 'view_approvals');
+      (session?.enabled ?? isNewConsole()) &&
+      this.permissionsReady &&
+      hasPermission(this.permissions, 'view_approvals') &&
+      (!session || hasPermission(session.permissions, 'view_approvals'));
 
     return html`
       <view-header headerText="Needs attention" width="wide">
@@ -2750,7 +2754,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
           // settings need an entry point even when no spend card is open.
           this.canEditSpendSettings || showApprovals
             ? html`<div slot="main-column">
-                ${showApprovals ? html`<a href="/console/inbox/approvals">View all approvals</a>` : nothing}
+                ${showApprovals ? html`<a class="approvals-link" href="/console/inbox/approvals">View all approvals</a>` : nothing}
                 ${
                   this.canEditSpendSettings
                     ? html`<sl-button
@@ -2767,14 +2771,6 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
         <div slot="description">
           Everything waiting on you or degraded right now: approvals, agents,
           flows, models, budgets, spend outliers, and policy notices.
-          ${
-            // The approvals list is otherwise only in the sidebar group.
-            isNewConsole() && hasPermission(this.permissions, 'view_approvals')
-              ? html`<a class="approvals-link" href="/console/inbox/approvals"
-                  >All approval requests</a
-                >`
-              : nothing
-          }
           ${
             this.lastUpdatedAt
               ? html`<span class="updated-at"

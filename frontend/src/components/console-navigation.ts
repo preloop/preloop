@@ -3,7 +3,17 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '../components/logo-component';
 import { Router } from '../router';
+import * as preferences from '../utils/console-preferences';
+import {
+  growNavigation,
+  type Outcome,
+  type Revealable,
+  type Sidebar,
+} from './navigation-growth';
+import { warmDestination } from './navigation-more';
+import './navigation-more';
 import { consolePanel, legacyConsolePath } from '../console-route-aliases';
+import { consolePanelMotion } from '../console-transition';
 
 /**
  * The new console frame: sidebar (232 px), icon rail (64 px, 768 to
@@ -136,6 +146,11 @@ const TREE: readonly EntrySpec[] = [
         label: 'Members',
         href: '/console/people',
         allowed: (a) => a.feature('user_management') && a.can(['view_users']),
+      },
+      {
+        label: 'Roles',
+        href: '/console/people/roles',
+        allowed: (a) => a.feature('rbac') && a.can(['view_users']),
       },
       {
         label: 'Teams',
@@ -467,7 +482,7 @@ const OWNERS: ReadonlyArray<[RegExp, NavEntryId]> = [
     'agents',
   ],
   [
-    /^\/console\/settings\/(users|teams|invitations|access-grants)(\/|$)/,
+    /^\/console\/settings\/(users|roles|teams|invitations|access-grants)(\/|$)/,
     'people',
   ],
   [/^\/console\/settings\/(device-fleet|compliance\/devices)(\/|$)/, 'devices'],
@@ -1036,8 +1051,14 @@ export class ConsoleNavigation extends LitElement {
       data-entry=${entry.id}
       title=${entry.label}
       aria-current=${current ? 'page' : nothing}
-      @pointerenter=${() => warmDestination(entry.href)}
-      @focus=${() => warmDestination(entry.href)}
+      @pointerenter=${() => {
+        warmDestination(entry.href);
+        this.warm?.(entry.href);
+      }}
+      @focus=${() => {
+        warmDestination(entry.href);
+        this.warm?.(entry.href);
+      }}
       @click=${(e: MouseEvent) => this._follow(e, entry.href)}
       ><sl-icon name=${entry.icon} aria-hidden="true"></sl-icon
       ><span class="label">${entry.label}</span>${extra}</a

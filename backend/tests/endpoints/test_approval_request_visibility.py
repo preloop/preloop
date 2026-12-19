@@ -317,3 +317,23 @@ async def test_unbound_name_follows_reader_scope_on_the_relay(
                 allowed and row is ordinary
             )
         assert not await can_share_event(notice, account)
+
+
+def test_inbox_consent_scope(
+    client: TestClient, db_session: Session, test_user: models.User, peer: models.User
+) -> None:
+    """The intermediate console reserves the name and counts only owned consents."""
+    ordinary = _ordinary(db_session, test_user)
+    unbound = _ordinary(db_session, test_user, "owner_consent")
+    mine = _private(db_session, test_user, peer)
+    _private(db_session, peer, test_user)
+    with patch.object(routes, "_record_viewed_event", side_effect=AssertionError):
+        assert client.get(f"{QUEUE}/{unbound.id}").status_code == 404
+    page = client.get(QUEUE, params={"inbox": True, "limit": 1})
+    assert page.headers["X-Total-Count"] == "2"
+    assert [item["id"] for item in page.json()] == [str(mine.id)]
+    count = client.get("/api/v1/console/inbox/count").json()
+    assert count["count"] == 2
+    assert count["next_expiry"] is not None
+    rest = client.get(QUEUE, params={"inbox": True, "skip": 1})
+    assert [item["id"] for item in rest.json()] == [str(ordinary.id)]

@@ -12,7 +12,7 @@ from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.schemas.flow_conversation import InteractiveSettings
 
 
-def _ordinary() -> ColumnElement[bool]:
+def ordinary_conversation() -> ColumnElement[bool]:
     """Check the parent in the query, including runtime and locked lookups."""
     flow = models.Flow
     thread = models.FlowConversation
@@ -40,7 +40,7 @@ def get(
     """Read within an account, optionally taking the admission lock."""
     query = (
         db.query(models.FlowConversation)
-        .filter(_ordinary())
+        .filter(ordinary_conversation())
         .filter_by(id=conversation_id, account_id=account_id)
     )
     if lock:
@@ -59,7 +59,7 @@ def list_conversations(
     """Return a bounded page of account conversations."""
     query = (
         db.query(models.FlowConversation)
-        .filter(_ordinary())
+        .filter(ordinary_conversation())
         .filter_by(account_id=account_id)
     )
     if flow_id:
@@ -90,7 +90,11 @@ def page_flows(db: Session, account_id: UUID, ids: set[UUID]) -> list[models.Flo
 def _ordinary_thread(conversation_id: UUID) -> ColumnElement[bool]:
     """Require the same parent scope for turn and execution projections."""
     thread = models.FlowConversation
-    return select(thread.id).where(thread.id == conversation_id, _ordinary()).exists()
+    return (
+        select(thread.id)
+        .where(thread.id == conversation_id, ordinary_conversation())
+        .exists()
+    )
 
 
 def messages(

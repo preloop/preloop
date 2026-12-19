@@ -1,6 +1,7 @@
 """Tests for MCP server management endpoints."""
 
 import uuid
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -666,6 +667,11 @@ def synthetic_oauth(monkeypatch, request):
                     "WWW-Authenticate": (
                         'Bearer resource_metadata="https://ext.example'
                         '/.well-known/oauth-protected-resource/mcp"'
+                        + (
+                            ', scope="read write"'
+                            if registered_auth == "document_with_dcr"
+                            else ""
+                        )
                     )
                 },
             )
@@ -908,6 +914,10 @@ def test_rejected_document_restarts_once_with_dcr(
     from urllib.parse import parse_qs, urlsplit
 
     from preloop.models.crud import crud_mcp_server
+    from preloop.models.crud.upstream_mcp_oauth import crud_upstream_mcp_oauth
+
+    begin = MagicMock(wraps=crud_upstream_mcp_oauth.begin)
+    monkeypatch.setattr(crud_upstream_mcp_oauth, "begin", begin)
 
     monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
     server = crud_mcp_server.create(
@@ -941,6 +951,12 @@ def test_rejected_document_restarts_once_with_dcr(
         callback.replace("https:", "http:"), params=denied, follow_redirects=False
     )
     assert unbound.status_code == 400
+    ambiguous = client.get(
+        callback,
+        params={"state": denied["state"], "error": ["access_denied", "invalid_client"]},
+        follow_redirects=False,
+    )
+    assert ambiguous.status_code == 400
     assert all(r.url.path != "/register" for r in synthetic_oauth)
     retry = client.get(callback, params=denied, follow_redirects=False)
     assert retry.status_code == 302
@@ -949,7 +965,27 @@ def test_rejected_document_restarts_once_with_dcr(
     assert params["scope"] == ["read"]
     assert params["state"] != original["state"]
     assert params["code_challenge"] != original["code_challenge"]
+    initial, restarted = begin.call_args_list
+    assert initial.kwargs["user_id"] == restarted.kwargs["user_id"] == test_user.id
+    assert restarted.kwargs["browser_nonce"] != initial.kwargs["browser_nonce"]
+    assert restarted.kwargs["verifier"] != initial.kwargs["verifier"]
+    assert initial.kwargs["fallback_metadata"] == {
+        "registration_endpoint": "https://identity.example.com/register"
+    }
+    assert restarted.kwargs["fallback_metadata"] is None
+    assert "registration_endpoint" not in repr(restarted.args[1])
+    assert "registration_endpoint" not in restarted.kwargs["config"]
     assert client.get(callback, params=denied).status_code == 400
+    wrong_issuer = client.get(
+        callback,
+        params={
+            "state": params["state"][0],
+            "iss": "https://other.example.com",
+            "code": "fixture",
+        },
+        follow_redirects=False,
+    )
+    assert wrong_issuer.status_code == 400
     result = client.get(
         callback,
         params={
@@ -1750,11 +1786,18 @@ def test_personal_oauth_redirect_header_size(
     assert 8 * 1024 < header_bytes < 32 * 1024
 
 
+@pytest.mark.parametrize(
+    "synthetic_oauth, retry_client",
+    [({"token_endpoint_auth_method": "none"}, False), ("document_with_dcr", True)],
+    indirect=["synthetic_oauth"],
+)
 def test_shared_oauth_callback_replaces_member_grants(
     client: TestClient,
     db_session: Session,
     test_user: models.User,
     synthetic_oauth: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+    retry_client: bool,
 ) -> None:
     """Only completed administrator consent retires the personal connection."""
     from urllib.parse import parse_qs, urlsplit
@@ -1765,6 +1808,8 @@ def test_shared_oauth_callback_replaces_member_grants(
         crud_upstream_mcp_oauth,
     )
 
+    monkeypatch.setenv("PRELOOP_URL", "https://console.example.com")
+    callback_url = "https://testserver/api/v1/mcp-servers/oauth/callback"
     server = crud_mcp_server.create(
         db_session,
         obj_in={
@@ -1793,7 +1838,7 @@ def test_shared_oauth_callback_replaces_member_grants(
 
     def callback(state: str, code: str) -> str:
         response = client.get(
-            "/api/v1/mcp-servers/oauth/callback",
+            callback_url,
             params={"code": code, "state": state},
             follow_redirects=False,
         )
@@ -1810,7 +1855,7 @@ def test_shared_oauth_callback_replaces_member_grants(
         ("unrecognized-private-value", "authorization_failed"),
     ):
         denied = client.get(
-            "/api/v1/mcp-servers/oauth/callback",
+            callback_url,
             params={
                 "state": authorize(f"{path}/authorize-token"),
                 "error": error,
@@ -1844,10 +1889,23 @@ def test_shared_oauth_callback_replaces_member_grants(
     state = authorize(f"{path}/shared-authorize-token")
     assert server.connection_mode == "per_member"
     assert upstream_connections.owned(db_session, server, owner) is not None
+    if retry_client:
+        retry = client.get(
+            callback_url,
+            params={"state": state, "error": "invalid_client"},
+            follow_redirects=False,
+        )
+        params = parse_qs(urlsplit(retry.headers["location"]).query)
+        assert params["client_id"] == ["synthetic-public-client"]
+        state = params["state"][0]
+        assert server.connection_mode == "per_member"
+        retained = upstream_connections.owned(db_session, server, owner)
+        assert retained is not None and retained.id == member_id
     assert callback(state, "shared-code").endswith("setup_mcp=success")
     assert server.connection_mode == "shared"
     assert upstream_connections.owned(db_session, server, {}) is None
     grant = crud_upstream_mcp_oauth.prepare(db_session, server.id)
+    assert grant is not None
     assert grant.config["access_token"] == "synthetic-access-token"
     assert grant.config["refresh_token"] == "synthetic-refresh-token"
     assert len([r for r in synthetic_oauth if r.url.path == "/token"]) == 3

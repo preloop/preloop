@@ -2528,7 +2528,7 @@ export class AIModelDetailView extends LitElement {
                 ${this.formatNumber(session.token_usage.total_tokens)}
               </div>
               <div class="cell-numeric">
-                ${this.sessionCosts.figure(session)}
+                ${this.sessionCosts.figure(session, { cost_withheld: this.spendWithheld })}
               </div>
               <div>
                 ${this.formatDateTime(
@@ -2925,6 +2925,7 @@ export class AIModelDetailView extends LitElement {
               : html` <preloop-session-observer
                   scope="ai_model"
                   .scopeId=${this.modelId}
+                  .hideCost=${this.spendWithheld || !this.sessionCosts.allowed}
                   .sessions=${this.sessions?.items || []}
                   layout="embedded"
                   .autoSelect=${false}

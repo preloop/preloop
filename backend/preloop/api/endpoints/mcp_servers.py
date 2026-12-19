@@ -1706,7 +1706,15 @@ async def mcp_server_oauth_authorize(
         await run_db_off_loop(lambda: require_admin(db, current_user))
         if server.connection_mode != "per_member":
             raise HTTPException(404, "Member connection unavailable")
-    service_id = UUID(payload["connection_id"]) if purpose == "service" else None
+    service_id = None
+    if purpose == "service":
+        # An older ticket can name a row reused by a different assignment.
+        if not payload.get("assignment_id"):
+            raise HTTPException(401, "Service assignment missing. Start sign-in again.")
+        try:
+            service_id = UUID(str(payload.get("connection_id")))
+        except ValueError:
+            raise HTTPException(401, "Service connection unavailable.") from None
     if member_sign_in:
         if server.connection_mode != "per_member" or not filter_viewable(
             db, current_user, VISIBLE_MCP_SERVER, [server]
@@ -1783,6 +1791,7 @@ async def mcp_server_oauth_authorize(
             switch_shared=purpose == "switch_shared",
             server_url=metadata.get("server_url"),
             fallback_metadata=fallback_metadata,
+            auth_generation=payload.get("gen", 0),
         )
     except (OAuthError, OAuthContextError) as error:
         if isinstance(error, OAuthRedirectRejectedError):
@@ -1823,6 +1832,7 @@ async def _start_authorization(
     switch_shared: bool,
     server_url: str | None,
     fallback_metadata: dict[str, Any] | None = None,
+    auth_generation: int | None = None,
 ) -> RedirectResponse:
     """Bind each trip to consent to its own state, browser cookie and S256 verifier."""
     state = secrets.token_urlsafe(32)
@@ -1841,6 +1851,7 @@ async def _start_authorization(
             switch_shared=switch_shared,
             server_url=server_url,
             fallback_metadata=fallback_metadata,
+            auth_generation=auth_generation,
         )
     )
     response = RedirectResponse(destination, status_code=302)
@@ -1891,6 +1902,12 @@ async def mcp_server_oauth_callback(
 ) -> Response:
     """Consume a durable browser-bound transaction before any token exchange."""
     try:
+        # A second error must not turn a denial into a client rejection.
+        if any(
+            len(request.query_params.getlist(key)) > 1
+            for key in ("state", "code", "iss", "error")
+        ):
+            raise OAuthContextError("Ambiguous OAuth response.")
         snapshot = await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.consume(
                 db,
@@ -1931,21 +1948,27 @@ return to Tools and start sign-in again.</p>
                 snapshot.config, OAuthHTTP(), code=code, verifier=snapshot.verifier
             )
         except OAuthClientRejectedError:
-            if not snapshot.fallback:
+            if not snapshot.fallback_metadata or snapshot.initiator_id is None:
                 raise
+            if code is not None:
+                await run_db_off_loop(
+                    lambda: crud_upstream_mcp_oauth.check_registration_retry(
+                        db, snapshot
+                    )
+                )
             stage = "registration"
             registration = dict(snapshot.config)
             del registration["client_id"]
             registered = await configure_client(
                 registration,
-                snapshot.fallback.metadata,
-                _oauth_callback_uri(),
+                snapshot.fallback_metadata,
+                snapshot.config["redirect_uri"],
                 OAuthHTTP(),
             )
             retry = await _start_authorization(
                 db,
                 snapshot,
-                snapshot.fallback.user_id,
+                snapshot.initiator_id,
                 registered,
                 switch_shared=snapshot.switch_shared,
                 server_url=snapshot.url,

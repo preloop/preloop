@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.models import crud, models
+from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+from preloop.services.openai_gateway import OpenAIGatewayService
 
 
 @pytest.fixture
@@ -153,6 +155,53 @@ def test_completed_calls_only(
     receipt.last_issued_at = datetime.now(UTC)
     db_session.flush()
     check(False, False)
+
+
+def test_gateway_writer_first_use(
+    app: FastAPI,
+    db_session: Session,
+    receipt: models.ManagedAgentCredential,
+    test_user: models.User,
+) -> None:
+    """Check the persisted gateway shape without calling a model provider."""
+    client = TestClient(app)
+    model = crud.crud_ai_model.create_with_account(
+        db_session,
+        account_id=str(receipt.account_id),
+        obj_in={
+            "name": "Example model",
+            "model_identifier": "example",
+            "provider_name": "openai-compatible",
+            "api_endpoint": "https://example.com/v1",
+            "meta_data": {"gateway": {"enabled": True, "model_alias": "example"}},
+        },
+        commit=False,
+    )
+    gateway = OpenAIGatewayService(
+        db_session,
+        ModelGatewayAuthContext(token="", user=test_user, api_key=receipt.api_key),
+    )
+    for status, purpose in ((502, None), (200, "example"), (200, None)):
+        gateway._record_gateway_request(
+            endpoint="/openai/v1/responses",
+            method="POST",
+            status_code=status,
+            duration=0.1,
+            ai_model=model,
+            requested_model="example",
+            response_payload=None,
+            upstream_response={"usage": {"input_tokens": 2, "output_tokens": 1}}
+            if status == 200
+            else None,
+            endpoint_kind="responses",
+            request_payload={"model": "example", "metadata": {"purpose": purpose}}
+            if purpose
+            else {"model": "example"},
+        )
+        result = client.get(_path(receipt))
+        assert result.status_code == 200
+        assert result.json()["mcp_succeeded"] is False
+        assert result.json()["model_succeeded"] is (status == 200 and purpose is None)
 
 
 def test_current_credential_only(

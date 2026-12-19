@@ -21,6 +21,7 @@ describe('Classic review recovery', () => {
   let status: string;
   let settled: () => Promise<void>;
   let eligible: boolean;
+  let pausedRevision: number | null;
   let requests: string[];
   let opened: string[];
   let reply: (response: Response) => void;
@@ -35,6 +36,7 @@ describe('Classic review recovery', () => {
     account = 'account';
     status = 'ERROR';
     eligible = true;
+    pausedRevision = null;
     requests = [];
     opened = [];
     profileReads = 0;
@@ -42,9 +44,12 @@ describe('Classic review recovery', () => {
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
-      const path = new URL(String(input), location.origin).pathname;
+      const { pathname: path, search } = new URL(
+        String(input),
+        location.origin
+      );
       if (init?.method === 'POST' && path.endsWith('/recover-native-review')) {
-        requests.push(path);
+        requests.push(path + search);
         return new Promise<Response>((resolve) => (reply = resolve));
       }
       if (init?.method && init.method !== 'GET')
@@ -85,6 +90,7 @@ describe('Classic review recovery', () => {
           flow_id: 'flow',
           status,
           native_review_recoverable: eligible,
+          paused_project_revision: pausedRevision,
           start_time: '2026-03-01T10:00:00Z',
           end_time: '2026-03-01T10:02:00Z',
           cost_withheld: true,
@@ -633,6 +639,40 @@ describe('Classic review recovery', () => {
     reply(Response.json({ detail: 'Old failure' }, { status: 409 }));
     await settled();
     expect(document.querySelector('sl-alert')).not.to.exist;
+  });
+
+  it('authorizes only the paused revision shown in the question', async () => {
+    pausedRevision = 42;
+    await enter();
+    const confirm = await ask();
+    expect(question()!.textContent).to.contain('flow revision 42');
+    expect(confirm.textContent).to.contain('Authorize one review');
+    await view.fetchExecution();
+    confirm.click();
+    await waitUntil(() => requests.length === 1);
+    expect(requests[0]).to.equal(
+      '/api/v1/flows/executions/run-a/recover-native-review?paused_project_revision=42'
+    );
+    reply(Response.json(child));
+    await settled();
+    expect(opened).to.eql(['child']);
+  });
+
+  it('retires a paused confirmation when the same run changes revision', async () => {
+    pausedRevision = 42;
+    await enter();
+    const old = await ask();
+    pausedRevision = 43;
+    await view.fetchExecution();
+    await waitUntil(() => !question());
+    old.click();
+    await settled();
+    expect(requests).to.be.empty;
+    await ask();
+    expect(question()!.textContent).to.contain('flow revision 43');
+    question()!.querySelector<HTMLElement>('sl-button.cancel')!.click();
+    await settled();
+    expect(requests).to.be.empty;
   });
 
   it('cancels without submitting', async () => {

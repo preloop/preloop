@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
-from sqlalchemy import ColumnElement, Text, and_, cast, func, or_
+from sqlalchemy import ColumnElement, Text, and_, any_, cast, false, func, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, selectinload
@@ -589,12 +589,13 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
         )
 
     def waiting_count(
-        self, db: Session, *, user: models.User, now: datetime
+        self, db: Session, *, user: models.User, viewer_id: UUID | None, now: datetime
     ) -> tuple[int, datetime | None]:
         """Return the waiting total and first expiry without fetching any rows."""
         query = self._account_query(
             db,
             account_id=str(user.account_id),
+            viewer_id=viewer_id,
             status="pending",
             now=now,
             inbox_user=user,

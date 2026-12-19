@@ -233,13 +233,25 @@ def _parse_failed_since(pairs: Optional[List[str]]) -> Dict[str, datetime]:
     return parsed
 
 
-def _can_view_model_cost(db: Session, user: models.User) -> bool:
+def _require_model_reader(db: Session, user: models.User) -> None:
     """Verify the membership before any model usage read, including built-ins."""
     if not user.account_id or not user.id or not user.is_active:
         raise HTTPException(403, "Active membership required")
     member = crud_user.get(db, id=user.id, account_id=str(user.account_id))
     if member is None or not member.is_active:
         raise HTTPException(403, "Active membership required")
+    ensure_permission_in_oss(db, user, "view_ai_models")
+
+
+def _check_model_order(request: Request, can_view_cost: bool) -> None:
+    """Reject explicit spend ordering before reading any model pages."""
+    if not can_view_cost and request.query_params.get("sort") == "cost":
+        raise HTTPException(403, "Cost ordering requires access to spend")
+
+
+def _can_view_model_cost(db: Session, user: models.User) -> bool:
+    """Apply the independent spend decision to an authorized model read."""
+    _require_model_reader(db, user)
     context = AuthorizationContext(account_id=user.account_id, db=db, user=user)
     return (
         has_permission(user, "view_cost", db)
@@ -581,6 +593,7 @@ def _visible_overview_models(
 @heavy_route
 @require_permission("view_ai_models")
 def get_ai_models_overview(
+    request: Request,
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     failed_since: Optional[List[str]] = Query(
@@ -615,6 +628,7 @@ def get_ai_models_overview(
     # interaction and pricing endpoints stay for the detail page, where they
     # are asked for one model at a time.
     can_view_cost = _can_view_model_cost(db, current_user)
+    _check_model_order(request, can_view_cost)
     period_start, period_end = normalize_usage_period(start_date, end_date)
     account_id = str(current_user.account_id)
     models, account_default_kinds = _visible_overview_models(db, current_user)
@@ -738,6 +752,7 @@ def get_ai_models_overview(
 @heavy_route
 @require_permission("view_ai_models")
 def get_ai_models_usage_overview(
+    request: Request,
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     db: Session = Depends(get_db_session),
@@ -745,6 +760,7 @@ def get_ai_models_usage_overview(
 ) -> AIModelsUsageOverviewResponse:
     """Return recorded requests, tokens and cost for each visible model."""
     can_view_cost = _can_view_model_cost(db, current_user)
+    _check_model_order(request, can_view_cost)
     period_start, period_end = normalize_usage_period(start_date, end_date)
     models, _ = _visible_overview_models(db, current_user)
     model_ids = [str(model.id) for model in models]
@@ -999,6 +1015,7 @@ def get_ai_model_usage_summary(
 @require_permission("view_ai_models")
 @require_permission("view_runtime_sessions")
 def list_ai_model_runtime_sessions(
+    request: Request,
     response: Response,
     model_id: uuid.UUID,
     query: Optional[str] = Query(None, min_length=1),
@@ -1018,7 +1035,7 @@ def list_ai_model_runtime_sessions(
     current_user: User = Depends(get_current_active_user),
 ) -> AccountRuntimeSessionListResponse:
     """List runtime sessions that used one durable AI model."""
-    ensure_permission_in_oss(db, current_user, "view_ai_models")
+    _require_model_reader(db, current_user)
     db_model = _get_readable_ai_model(
         db=db, model_id=model_id, current_user=current_user
     )
@@ -1026,6 +1043,7 @@ def list_ai_model_runtime_sessions(
     # No dates means the last 7 days. The console sends the range it shows.
     start_date, end_date = model_detail_window(start_date, end_date)
     allowed = require_session_reader(db, current_user, response)
+    _check_model_order(request, allowed)
     own_only = own_work_user_id(db, current_user)
     listed = RuntimeSessionExplorerService(db).list_account_sessions(
         account=account,

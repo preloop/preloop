@@ -85,6 +85,7 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
     add("inbox", "approvals", can("view_approvals"))
     add("agents", "agents", agents)
     add("people", "members", users and can("view_users"))
+    add("people", "roles", features.get("rbac") is True and can("view_users"))
     add("people", "teams", teams and can("view_teams"))
     add("people", "invitations", invite or ((users or teams) and can("view_users")))
     add(
@@ -169,13 +170,19 @@ def read_waiting_count(
     db: Session = Depends(get_db_session),
 ) -> WaitingCount:
     """Count the pending Inbox preview independently of its first page."""
-    from preloop.api.endpoints.approval_requests import check_global_approval_permission
+    from preloop.api.endpoints.approval_requests import (
+        check_global_approval_permission,
+        consent_viewer,
+    )
 
     check_global_approval_permission(
         "view_approvals", current_user=user, db=db, request=request
     )
     count, expiry = crud_approval_request.waiting_count(
-        db, user=user, now=datetime.now(UTC).replace(tzinfo=None)
+        db,
+        user=user,
+        viewer_id=consent_viewer(user),
+        now=datetime.now(UTC).replace(tzinfo=None),
     )
     return WaitingCount(
         scope=console_preference.scope_key(user, operator),

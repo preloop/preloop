@@ -770,6 +770,34 @@ describe('flow-platform-review-card', () => {
       expect(saved.project_ids).to.deep.equal(['p1', 'p2']);
     });
 
+    it('distinguishes paused triggers from removed checkout projects on save', async () => {
+      const flow = scopedFlow({ ...ON, project_ids: ['p1', 'p2', 'gone'] }, 3, {
+        trigger_project_ids: ['p1', 'p3'],
+        trigger_event_types: ['pull_request_opened'],
+        revision: 42,
+      });
+      Object.assign(flow.git_clone_config, { ci_project_selection: true });
+      const element = await mount(flow);
+      const warning = () =>
+        q(element, '[data-stale-projects]').textContent.replace(/\s+/g, ' ');
+      expect(warning()).to.contain('p2 remains in checkout');
+      expect(warning()).to.contain('automatic triggers');
+      expect(warning()).to.contain('one-off review recovery');
+      expect(warning()).to.contain('gone');
+      expect(q(element, '[data-project="p2"]')).to.equal(null);
+      await chooseScope(element, 'all');
+      expect(warning()).not.to.contain('one-off review recovery');
+      await chooseScope(element, 'selected');
+      await tick(element, 'p3', false);
+      expect(warning()).to.contain('one-off review recovery');
+      const saved = await save(element);
+      expect(saved.project_ids).to.deep.equal(['p1']);
+      expect(putBodies[0]).not.to.have.property('trigger_project_ids');
+      expect(putBodies[0].git_clone_config.repositories).to.deep.equal(
+        repos(3)
+      );
+    });
+
     it('offers no editor on a flow open to every project', async () => {
       const element = await mount(
         scopedFlow(ON, 3, { trigger_project_ids: null })

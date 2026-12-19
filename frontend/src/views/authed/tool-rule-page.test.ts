@@ -6,6 +6,10 @@ import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { Router, type RouterLocation } from '../../router';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import './tool-rule-page';
 import type { ToolRulePage } from './tool-rule-page';
 
@@ -109,6 +113,7 @@ describe('Shared rule page', () => {
       : new Response(JSON.stringify(payload));
   }
   afterEach(() => {
+    resetConsolePreferencesForTest();
     resetConfirmDialogForTests();
     fetch.restore();
     go.restore();
@@ -252,6 +257,37 @@ describe('Shared rule page', () => {
     return page;
   }
   const url = 'draft=one&source=payments&tool=issue_refund';
+  for (const modern of [false, true]) {
+    for (const allowed of [false, true]) {
+      it(`gates workflow creation and management (new frame ${modern}, allowed ${allowed})`, async () => {
+        setNewConsoleForTest(modern);
+        overrides['auth/users/me'] = {
+          id: 'member',
+          account_id: 'account',
+          permissions: [
+            'manage_tools',
+            'view_tools',
+            'manage_policies',
+            ...(allowed ? ['manage_approval_workflows'] : []),
+          ],
+        };
+        const page = await mount(url + '&rule=review&step=decision');
+        const root = page.shadowRoot!;
+        expect(root.textContent).to.contain('Who decides?');
+        expect(root.textContent!.includes('Create workflow')).to.equal(allowed);
+        const link = root.querySelector('a[href*="workflows"]');
+        if (!allowed) {
+          expect(link).to.be.null;
+          return;
+        }
+        expect(link?.getAttribute('href')).to.equal(
+          modern
+            ? '/console/rules/approval-workflows?tab=workflows&edit_workflow=finance'
+            : '/console/tools?tab=workflows&edit_workflow=finance'
+        );
+      });
+    }
+  }
   function click(page: ToolRulePage, label: string): void {
     const button = [...page.shadowRoot!.querySelectorAll('button')].find(
       (el) => el.textContent!.trim() === label
@@ -1342,6 +1378,58 @@ describe('Shared rule page', () => {
       .find((c) => String(c.args[0]).endsWith('/rule-suggestions'))!;
     expect(JSON.parse(request.args[1].body).code_tool).to.equal(tool.name);
   });
+  for (const refused of [false, true]) {
+    it(`proposes a model rule without a direct write (refused: ${refused})`, async () => {
+      overrides.features = { features: { rbac: true } };
+      overrides['auth/users/me'] = {
+        id: 'reader',
+        account_id: 'account',
+        permissions: ['view_policies'],
+      };
+      overrides['policies/model-io-rules'] = { rules: [] };
+      overrides['policies/proposals'] = refused
+        ? Response.json({ detail: 'Review unavailable' }, { status: 403 })
+        : Response.json(
+            { id: 'proposal-one', status: 'pending' },
+            { status: 201 }
+          );
+      const page = await mount('draft=model&step=when');
+      const root = page.shadowRoot!;
+      await waitUntil(() => !!root.querySelector('[data-detector]'));
+      click(page, 'Conditions');
+      await page.updateComplete;
+      click(page, 'Flag prompt injection');
+      enter(page, 'draft=model&step=decision');
+      await waitUntil(() => !!root.querySelector('button.notify'));
+      click(page, 'Notify');
+      enter(page, 'draft=model&step=check');
+      await waitUntil(() => !!root.querySelector('.summary'));
+      click(page, 'Propose change');
+      if (refused) {
+        await waitUntil(() => root.textContent!.includes('Review unavailable'));
+        expect(go.called).to.be.false;
+      } else {
+        await settled(page);
+        expect(root.textContent).to.include('Pending review');
+        expect(root.textContent).to.include('proposal-one');
+        expect(root.textContent).to.include('The live policy is unchanged');
+        expect(go.called).to.be.false;
+        expect(proposalBody()).to.include({
+          op: 'add',
+          model_id: 'flag-injection',
+        });
+      }
+      const writes = fetch
+        .getCalls()
+        .filter((c) => c.args[1]?.method && c.args[1].method !== 'GET');
+      expect(writes.map((c) => c.args[0])).to.deep.equal([
+        '/api/v1/policies/proposals',
+      ]);
+      expect(fetch.getCalls().some((c) => String(c.args[0]).endsWith('/tools')))
+        .to.be.false;
+    });
+  }
+
   it('creates model presets, allows Notify and keeps it out of tool decisions', async () => {
     const page = await mount('draft=model');
     const root = page.shadowRoot!;

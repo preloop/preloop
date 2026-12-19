@@ -945,6 +945,7 @@ describe('Device fleet', () => {
     ).to.equal(false);
     expect(
       capabilityRoutesFor(new Set(['fleet_coverage'])).map((r) => r.path)
+      // The phase 1 alias registers under the same capability.
     ).to.eql(['settings/device-fleet', 'devices']);
   });
   it('without RBAC permits only the selected account owner', () => {

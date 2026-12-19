@@ -345,28 +345,52 @@ def test_authenticated_routes_never_use_discovery(
                 )
                 for kind, uid, credential in (machines[0], machines[-1]):
                     route = path + f"/assignments/{kind}/{uid}"
-                    assert (
-                        client.put(
-                            route, headers=ah, json={"mode": "service"}
-                        ).status_code
-                        == 204
+                    started = client.put(
+                        route,
+                        headers=ah,
+                        json={"mode": "service", "expected_assignment_id": None},
                     )
+                    assert started.status_code == 204
                     assert rpc(client, "/mcp", credential, "incomplete")["isError"]
-                    assert (
-                        client.get(route, headers=ah).json()["credential_kind"]
-                        == "oauth"
+                    previous = client.get(route, headers=ah).json()
+                    assert previous["credential_kind"] == "oauth"
+                    assert previous["id"] == started.headers["X-Assignment-Id"]
+                    replaced = client.put(
+                        route,
+                        headers=ah,
+                        json={
+                            "mode": "service",
+                            "token": "restricted-" + kind,
+                            "expected_assignment_id": previous["id"],
+                        },
                     )
-                    assert (
-                        client.put(
+                    assert replaced.status_code == 204
+                    current = client.get(route, headers=ah).json()
+                    assert current["credential_kind"] == "key"
+                    assert current["id"] == replaced.headers["X-Assignment-Id"]
+                    assert current["id"] != previous["id"]
+                    for token in ("", " padded", "line\nbreak", "a\tb"):
+                        invalid = client.put(
                             route,
                             headers=ah,
-                            json={"mode": "service", "token": "restricted-" + kind},
-                        ).status_code
-                        == 204
+                            json={
+                                "mode": "service",
+                                "token": token,
+                                "expected_assignment_id": current["id"],
+                            },
+                        )
+                        assert invalid.status_code == 422
+                        assert client.get(route, headers=ah).json() == current
+                    stale = client.put(
+                        route,
+                        headers=ah,
+                        json={
+                            "mode": "service",
+                            "expected_assignment_id": previous["id"],
+                        },
                     )
-                    assert (
-                        client.get(route, headers=ah).json()["credential_kind"] == "key"
-                    )
+                    assert stale.status_code == 409
+                    assert client.get(route, headers=ah).json() == current
                     assert (
                         client.post(route + "/authorize-token", headers=ah).status_code
                         == 404
@@ -652,6 +676,15 @@ def test_authenticated_routes_never_use_discovery(
                     ).status_code
                     == 204
                 )
+                # A stale empty editor cannot disconnect a newer assignment.
+                assert (
+                    client.put(
+                        route,
+                        headers=ah,
+                        json={"mode": "unassigned", "expected_assignment_id": None},
+                    ).status_code
+                    == 409
+                )
                 for endpoint in ("/mcp", "/mcp/v1/sets/example"):
                     assert not rpc(client, endpoint, credential, kind)["isError"]
                     assert [
@@ -760,13 +793,26 @@ def test_authenticated_routes_never_use_discovery(
                 -1
             ] == "Bearer B"
             machine_path = path + "/assignments/key/" + str(machine_id)
+            previous = client.get(machine_path, headers=ah).json()["id"]
             assert (
                 client.put(
                     machine_path,
                     headers=ah,
-                    json={"mode": "member", "user_id": str(member_id)},
+                    json={
+                        "mode": "member",
+                        "user_id": str(member_id),
+                        "expected_assignment_id": previous,
+                    },
                 ).status_code
                 == 204
+            )
+            assert (
+                client.put(
+                    machine_path,
+                    headers=ah,
+                    json={"mode": "unassigned", "expected_assignment_id": previous},
+                ).status_code
+                == 409
             )
             pending = rpc(client, "/mcp", key, "pending")
             assert pending["isError"]

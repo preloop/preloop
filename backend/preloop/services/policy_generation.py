@@ -438,15 +438,70 @@ class PolicyGenerationService:
             if plan.scope and plan.scope.server
             else plan.scope_mcp_server_name
         )
-        # A scoped editor can revise a generated Hold or Deny to Allow.
-        # Keep this evidence separate from warnings about the original action.
-        if plan.scope_mcp_server_name and plan.scope_tool_name:
-            server = plan.inventory.servers.get(plan.scope_mcp_server_name)
-            tool = server.tools.get(plan.scope_tool_name) if server else None
-            if server and tool:
-                for match in result["tool_matches"]:
-                    if match["server"] == server.name and match["tool"] == tool.name:
-                        match["allow_warning"] = tool.access.warning
+        if not scoped and (not plan.include_current_config or plan.current is None):
+            server = find_scope_server(plan.prompt, plan.inventory, None)
+            scoped = server.name if server else None
+        requested = named_decisions(
+            plan.prompt, plan.inventory, scoped, plan.scope_tool_name
+        )
+        targets = list(result.pop("_target_servers", [scoped] if scoped else []))
+        targets.extend(server for server, _ in requested)
+
+        def preview(text: str) -> list[dict[str, Any]]:
+            """Use identical coverage and write warnings for either draft."""
+            matches = self.tool_matches(
+                text,
+                plan.inventory,
+                plan.current if plan.include_current_config else None,
+                plan.prompt,
+                target_servers=targets,
+            )
+            # A scoped editor can revise a generated Hold or Deny to Allow.
+            # Keep this evidence separate from warnings about the original action.
+            if plan.scope_mcp_server_name and plan.scope_tool_name:
+                server = plan.inventory.servers.get(plan.scope_mcp_server_name)
+                tool = server.tools.get(plan.scope_tool_name) if server else None
+                if server and tool:
+                    for match in matches:
+                        if (
+                            match["server"] == server.name
+                            and match["tool"] == tool.name
+                        ):
+                            match["allow_warning"] = tool.access.warning
+            return matches
+
+        result["tool_matches"] = preview(result["yaml"])
+        notices, edits = review_decisions(requested, result, plan.inventory)
+        if notices:
+            result["deviations"] = notices
+        if edits:
+            document = PolicyDocument.model_validate(yaml.safe_load(result["yaml"]))
+            apply_decisions(document, edits, plan.inventory, plan.current)
+            text = yaml.safe_dump(
+                document.model_dump(mode="json", exclude_none=True), sort_keys=False
+            )
+            try:
+                matches = preview(text)
+            except PolicyGenerationError:
+                # A rejected alternative must not hide a valid original draft.
+                return result
+            changes = describe_changes(document, plan.current, plan.inventory)
+            revised = {
+                "yaml": text,
+                "tool_matches": matches,
+                "changes": changes,
+                "warnings": unlisted_argument_warnings(
+                    document, plan.current, plan.inventory
+                ),
+                "unchanged_elsewhere": self._only_described_changes(
+                    text, plan.current, changes
+                ),
+            }
+            # A separate policy (e.g. a sensitive-data rule) can still decide
+            # the call. Only offer edits that actually correct the preview.
+            remaining, unresolved = review_decisions(requested, revised, plan.inventory)
+            if not unresolved:
+                result["requested_draft"] = {**revised, "deviations": remaining}
         return result
 
     @staticmethod
