@@ -109,6 +109,24 @@ function content(root: ShadowRoot): string {
   );
 }
 
+function htmlWithoutLitMarkers(root: ShadowRoot): string {
+  // Inspect a copy so removing Lit's part markers cannot disturb a later render.
+  const copy = document.implementation.createHTMLDocument();
+  for (const child of root.childNodes) {
+    copy.body.append(copy.importNode(child, true));
+  }
+  const comments = copy.createNodeIterator(copy.body, NodeFilter.SHOW_COMMENT);
+  let node: Node | null;
+  while ((node = comments.nextNode())) {
+    if (node instanceof Comment && /^\?lit\$\d{9}\$$/.test(node.data)) {
+      node.remove();
+    }
+  }
+  return copy.body.innerHTML;
+}
+
+const runReplyPattern = /foreign-run|protected-run|Report run started|\$4/;
+
 describe('Delivery report access boundaries', () => {
   let data: ReturnType<typeof summary>;
   let permissions: string[] | null | undefined;
@@ -352,6 +370,27 @@ describe('Delivery report access boundaries', () => {
     }
     expect(calls.filter((p) => p === trigger)).to.have.length(1);
   }
+
+  it('ignores only Lit marker comments when checking run replies', () => {
+    const root = document.createElement('div').attachShadow({ mode: 'open' });
+    const marker = '<!--?lit$412345678$-->';
+    root.innerHTML = marker + marker;
+    expect(htmlWithoutLitMarkers(root)).not.to.match(runReplyPattern);
+
+    for (const disclosure of [
+      '<span hidden>$4.12</span>',
+      '<span title="$4"></span>',
+      '<a href="/protected-run"></a>',
+      '<a href="/foreign-run"></a>',
+      'Report run started',
+      '<!--cost $4.12-->',
+      '<!--note ?lit$412345678$-->',
+      '<span data-note="<!--?lit$412345678$-->"></span>',
+    ]) {
+      root.innerHTML = marker + disclosure + marker;
+      expect(htmlWithoutLitMarkers(root), disclosure).to.match(runReplyPattern);
+    }
+  });
 
   for (const native of [false, true]) {
     const mode = native ? 'New' : 'Classic';
@@ -721,7 +760,7 @@ describe('Delivery report access boundaries', () => {
           ? content(root).includes('An admin')
           : root.querySelector('permission-denied')
       );
-      expect(root.innerHTML).not.to.match(/foreign-run|Report run started|\$4/);
+      expect(htmlWithoutLitMarkers(root)).not.to.match(runReplyPattern);
       expect(calls.slice(count)).to.deep.equal([]);
     });
 
@@ -741,9 +780,7 @@ describe('Delivery report access boundaries', () => {
       post.release();
       await waitUntil(() => calls.slice(before).includes(report));
       await waitUntil(() => content(root).includes('permissions changed'));
-      expect(root.innerHTML).not.to.match(
-        /protected-run|Report run started|\$4/
-      );
+      expect(htmlWithoutLitMarkers(root)).not.to.match(runReplyPattern);
       expect(calls.slice(before)).to.deep.equal([profile, report]);
       permissions = ['view_flows', 'execute_flows'];
       renewMember(memberToken(3));
