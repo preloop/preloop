@@ -17,12 +17,59 @@ execution credentials are excluded.
 
 Check the exact alias, upstream model, provider, endpoint and non-secret
 credential reference against your approved configuration. Check that
-`store`, `tools`, `fallback`, `gateway_content_previews` and
+`store`, `tools`, `fallback`, `operator_notes`, `gateway_content_previews` and
 `automatic_summaries` are all explicitly false. The response includes
 `zdr_verified: false`. Provider training, abuse monitoring, prompt caching,
 legal exceptions and retention terms require separate verification.
 
-## Pin the reviewer
+## Run one text review with the CLI
+
+Use this command when you have already prepared the text to review. It reads
+only the supplied text from stdin, up to 1 MiB of UTF-8. It does not open a
+repository, launch Codex, execute tools or change the Codex profile. Existing
+native sessions and their hooks are unaffected.
+
+You need a managed Codex credential with an active binding to the model,
+permission to use it and a Preloop workflow that records a named approval.
+A personal login alone can check a route but cannot authorize this command.
+Use a CLI and server that both support one-shot private review. An older
+server can return a pin without confirming `operator_notes: false`. In that
+case the command stops before submission. Upgrade the server and repeat
+preflight to get a new pin.
+
+For example, point both commands at the same existing, private
+`permission_hook.json` using an absolute path. Start with synthetic input.
+
+```sh
+preloop models private-review-preflight openai/your-alias \
+  --credential-file /absolute/path/to/permission_hook.json
+```
+
+Check the returned facts, then replace `PIN` with the exact pin you approved.
+
+```sh
+preloop models private-review openai/your-alias \
+  --credential-file /absolute/path/to/permission_hook.json \
+  --pin PIN < review.txt
+```
+
+The CLI rechecks the route, then sends a `PrivateReview` permission request
+with the route, byte count and SHA-256 digests of the pin and exact input.
+Those details can appear in the approval record. The request excludes the
+input text. Only a matching, explicitly approved record permits submission.
+An automatic allow, released hook, missing decision or timeout stops the
+command. This approval check runs in the CLI. Other API clients must enforce
+their own approval requirements.
+
+The CLI sends one text request, with no redirects or automatic resubmission.
+Review text goes to stdout and request IDs go to stderr. Protect any saved
+output because it can quote the input. The default 15-minute deadline covers
+preflight, input, approval and inference. Set `--timeout 5m` to shorten it or
+press Ctrl-C to stop waiting. A late approval cannot start a cancelled review.
+Stopping after submission cannot recall data already sent. Check the gateway
+request ID before deciding whether to repeat an interrupted call.
+
+## Pin a custom Responses client
 
 For this invocation only, use the Responses base URL
 `https://preloop.ai/openai/v1/private-review`. The client must send the

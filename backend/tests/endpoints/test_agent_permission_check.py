@@ -1367,3 +1367,34 @@ def test_release_leaves_operator_notes_pending(client, db_session):
     assert response.json()["native_hook_released"] is True
     assert response.json()["operator_note"] is None
     claim.assert_not_called()
+
+
+def test_private_review_leaves_operator_notes_pending(client: TestClient) -> None:
+    """Approval for supplied text cannot consume the agent's unrelated notes."""
+    token = _issue_opencode_runtime_token(client)
+    decide = AsyncMock(return_value=("deny", "Denied.", None, False))
+    with (
+        patch(
+            "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+        ),
+        patch(
+            "preloop.api.endpoints.agent_permission._claim_operator_note",
+            return_value=None,
+        ) as claim,
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "codex_cli",
+                "tool_name": "PrivateReview",
+                "tool_input": {"input_bytes": 100},
+                "client_decision": "ask",
+                "evaluation_phase": "permission_request",
+                "hook_event_name": "PermissionRequest",
+            },
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["decision"] == "deny"
+    decide.assert_awaited_once()
+    claim.assert_not_called()

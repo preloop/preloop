@@ -1391,16 +1391,26 @@ async def _agent_permission_check(
     operator_note = None
     # A released call goes back to the host with no carrying output, so a
     # pending note stays pending for the next call that can carry it.
-    if not released and payload.source not in {
-        "opencode",
-        "pi",
-        "deepseek",
-        "hermes",
-        "openclaw",
-        "nanobot",
-        "devin_cli",
-        "copilot_cli",
-    }:
+    private_review = (
+        payload.source == "codex_cli"
+        and payload.tool_name == "PrivateReview"
+        and payload.evaluation_phase == "permission_request"
+    )
+    if (
+        not released
+        and not private_review
+        and payload.source
+        not in {
+            "opencode",
+            "pi",
+            "deepseek",
+            "hermes",
+            "openclaw",
+            "nanobot",
+            "devin_cli",
+            "copilot_cli",
+        }
+    ):
         operator_note = await run_db_off_loop(
             lambda: _claim_operator_note(
                 identity,

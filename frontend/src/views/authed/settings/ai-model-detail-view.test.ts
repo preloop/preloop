@@ -581,6 +581,41 @@ describe('AIModelDetailView', () => {
     expect(text).not.to.contain('private');
   });
 
+  it('offers a content-free route check only on an eligible Codex model', async () => {
+    Object.assign(modelPayload, {
+      provider_name: 'openai-codex',
+      credential_type: 'oauth_openai_codex',
+      api_endpoint: 'https://chatgpt.com/backend-api/codex',
+      route: {
+        requested_model: 'example',
+        credential_source: 'account',
+        openrouter: false,
+      },
+    });
+    for (const [alias, enabled, expected] of [
+      ['openai/example', true, 'openai/example'],
+      ['unsafe $(example)', true, 'ALIAS'],
+      ['openai/example', false, null],
+    ] as const) {
+      modelPayload.meta_data.gateway = { enabled, model_alias: alias };
+      const el = await fixture(
+        html`<ai-model-detail-view
+          .modelId=${'model-1'}
+        ></ai-model-detail-view>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('[data-model-route]'));
+      const hint = el.shadowRoot!.querySelector('[data-private-review]');
+      if (!expected) {
+        expect(hint).to.equal(null);
+        continue;
+      }
+      expect(hint!.querySelector('code')!.textContent).to.equal(
+        `preloop models private-review-preflight ${expected} --credential-file /absolute/path/to/permission_hook.json`
+      );
+      expect(hint!.textContent).to.contain('store: false');
+    }
+  });
+
   it('does not suggest a preference when pinned or not on OpenRouter', async () => {
     for (const payload of [
       {

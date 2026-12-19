@@ -2180,6 +2180,10 @@ class OpenAIGatewayService:
 
         Costs one indexed lookup when no note exists, which is almost always.
         """
+        # Private reviews cover only the supplied text. Leave pending notes for
+        # the ordinary conversation, even when both share an agent credential.
+        if self.private_review_pin is not None:
+            return
         key = self.auth_context.api_key
         context = (key.context_data or {}) if key else {}
         principal = context.get("runtime_principal") or {}
