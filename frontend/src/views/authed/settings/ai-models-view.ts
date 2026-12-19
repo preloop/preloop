@@ -90,6 +90,7 @@ import {
   type UnpricedAttentionState,
   type UnpricedDismissReason,
 } from '../../../utils/model-attention';
+import { gatewayAliasForModel } from '../../../utils/model-allowlist';
 import { UNPRICED_MODEL_FIX_HINT } from '../../../utils/attention';
 import {
   effectiveViewMode,
@@ -225,7 +226,9 @@ export class AIModelsView extends LitElement {
   @state()
   private isLoading = true;
 
-  @state() private refreshing = false;
+  // The catalogue can render before usage arrives. Only the first load
+  // needs a status row. Realtime reads must not move the list.
+  @state() private initialLoad = true;
   @state() private catalogueFromSnapshot = false;
   @state() private usageFromSnapshot = false;
   @state() private usageReady = false;
@@ -554,7 +557,6 @@ export class AIModelsView extends LitElement {
       if (!localStorage.getItem('accessToken')) {
         this.resetIdentity();
         this.refreshInFlight = false;
-        this.refreshing = false;
         return;
       }
 
@@ -582,6 +584,9 @@ export class AIModelsView extends LitElement {
     this.models = [];
     this.modelOverview = new Map();
     this.isLoading = true;
+    this.initialLoad = true;
+    this.error = null;
+    this.usageUnavailable = false;
     this.catalogueFromSnapshot = false;
     this.usageFromSnapshot = false;
     this.usageReady = false;
@@ -656,10 +661,6 @@ export class AIModelsView extends LitElement {
     const isCurrent = () =>
       this.isConnected && generation === this.fetchGeneration;
     this.lastLoadStartedAt = Date.now();
-    this.isLoading = this.models.length === 0;
-    this.refreshing = true;
-    this.error = null;
-    this.usageUnavailable = false;
 
     const scope = getConsoleSnapshotScope(['view_ai_models']);
     this.snapshotScope = scope;
@@ -686,7 +687,7 @@ export class AIModelsView extends LitElement {
     };
     void scope.then((identity) => {
       if (!isCurrent() || accessDenied) return;
-      if (!catalogueAnswered && this.models.length === 0) {
+      if (this.initialLoad && !catalogueAnswered && this.models.length === 0) {
         const models = readConsoleSnapshot<AIModel[]>(
           identity,
           MODEL_CATALOGUE_KEY
@@ -752,6 +753,7 @@ export class AIModelsView extends LitElement {
         );
         this.usageReady = true;
         this.usageFromSnapshot = false;
+        this.usageUnavailable = false;
         if (
           wantPrior &&
           typeof result.prior_period_estimated_cost === 'number'
@@ -784,7 +786,7 @@ export class AIModelsView extends LitElement {
     }
     if (isCurrent()) {
       this.isLoading = false;
-      this.refreshing = false;
+      this.initialLoad = false;
       this.refreshInFlight = false;
     }
   }
@@ -1318,9 +1320,9 @@ export class AIModelsView extends LitElement {
             }
             ${this.models.length > 0 ? this.renderToolbar() : null}
             ${
-              this.refreshing && !this.isLoading
+              this.initialLoad && !this.isLoading && this.models.length > 0
                 ? html`<div role="status" data-testid="models-refresh">
-                    <sl-spinner></sl-spinner> ${
+                    ${
                       this.catalogueFromSnapshot || this.usageFromSnapshot
                         ? 'Showing saved models while refreshing…'
                         : 'Refreshing model data…'
@@ -1329,7 +1331,7 @@ export class AIModelsView extends LitElement {
                 : null
             }
             ${
-              !this.refreshing &&
+              !this.initialLoad &&
               this.models.length > 0 &&
               (this.error || this.usageUnavailable)
                 ? html`<sl-alert variant="warning" open
@@ -1345,6 +1347,7 @@ export class AIModelsView extends LitElement {
       <add-ai-model-modal
         ?open=${this.isModalOpen}
         .model=${this.editingModel}
+        .takenGatewayAliases=${this.takenGatewayAliases}
         @model-created=${this._handleModelSaved}
         @model-updated=${this._handleModelSaved}
         @close-modal=${this.closeModal}
@@ -2171,8 +2174,20 @@ export class AIModelsView extends LitElement {
     `;
   }
 
+  private takenGatewayAliases: ReadonlySet<string> = new Set();
+
   openAddModelModal() {
     if (!this.editPermissions.allows('create_ai_models')) return;
+    // Freeze suggestions for this dialog so live updates never rewrite a
+    // route while someone is typing. The server still checks uniqueness.
+    this.takenGatewayAliases = new Set(
+      this.models
+        .filter(
+          (model) =>
+            !model.is_built_in && !model.is_shared && isGatewayEnabled(model)
+        )
+        .map(gatewayAliasForModel)
+    );
     this.editingModel = null;
     this.isModalOpen = true;
   }
@@ -2189,6 +2204,7 @@ export class AIModelsView extends LitElement {
   }
 
   closeModal() {
+    this.takenGatewayAliases = new Set();
     this.isModalOpen = false;
     this.editingModel = null;
   }
