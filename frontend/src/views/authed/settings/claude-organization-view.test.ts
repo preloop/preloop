@@ -767,6 +767,37 @@ describe('Claude organization settings', () => {
     );
   });
 
+  it('explains why a disabled connection cannot invite a verified seat', async () => {
+    rows = [{ ...row, enabled: false }];
+    seats = [
+      {
+        email: 'seat@example.com',
+        linked_user_id: null,
+        identity_state: 'verified',
+        first_seen_at: row.created_at,
+        last_seen_at: row.updated_at,
+      },
+    ];
+    const el = await view();
+    const root = el.shadowRoot!.querySelector('claude-org-seats')!.shadowRoot!;
+    const invite = root.querySelector('tbody sl-button')!;
+    expect(invite.disabled).to.equal(true);
+    expect(root.querySelector('tbody')!.textContent).to.include(
+      'Enable this connection to invite seats.'
+    );
+    invite.click();
+    await settle();
+    expect(
+      fetchStub
+        .getCalls()
+        .some(
+          ({ args }) =>
+            String(args[0]).endsWith('/seat-invitations') &&
+            args[1]?.method === 'POST'
+        )
+    ).to.equal(false);
+  });
+
   it('explains claimed seats and allows manual invitations without auto-invite', async () => {
     seats = [
       {
