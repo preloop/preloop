@@ -164,7 +164,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
-import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
@@ -567,11 +567,27 @@ export class ToolsView extends LitElement {
     if (!this.setupBlocked) this.showSetupDialog = true;
   }
 
+  private focusConnectAgent(): void {
+    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
+  }
+
+  private restoreSetupFocus(event: Event): void {
+    // Shoelace remembers the shadow host instead of the Classic toolbar button.
+    if (
+      event.composedPath()[0] instanceof SlDialog &&
+      !isNewConsole() &&
+      !this.showSetupDialog &&
+      !this.setupBlocked &&
+      document.activeElement === document.body
+    )
+      this.focusConnectAgent();
+  }
+
   private async reviewToolSet(): Promise<void> {
     if (!this.memberAccess) return this.loadData();
     this.selectionLost = false;
     await this.updateComplete;
-    this.renderRoot.querySelector<HTMLElement>('[data-connect-agent]')?.focus();
+    this.focusConnectAgent();
   }
   private panelRevision = 0;
 
@@ -5792,6 +5808,7 @@ export class ToolsView extends LitElement {
             .assignedSets=${this.assignments.map((a) => a.name)}
             ?open=${this.showSetupDialog}
             @close=${() => (this.showSetupDialog = false)}
+            @sl-after-hide=${this.restoreSetupFocus}
           ></mcp-setup-dialog>
         </div>
         <div class="side-column"></div>

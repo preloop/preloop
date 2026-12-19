@@ -1,4 +1,5 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
+import { sendKeys } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 import { invalidateUserProfileCache, invalidateApiCaches } from '../../api';
@@ -145,6 +146,38 @@ describe('Classic Tools → Connect an agent', () => {
     ).find((button) => button.textContent?.includes('Refresh setup status'))!;
     return { view, root, connect, dialog, refresh };
   }
+
+  it('returns focus to Connect an agent on Escape after Back', async () => {
+    const view = await selectSet();
+    const root = view.shadowRoot!;
+    const connect = root.querySelector<SlButton>('[data-connect-agent]')!;
+    const dialog = root.querySelector<MCPSetupDialog>('mcp-setup-dialog')!;
+    const client = dialog.shadowRoot!;
+    const modal = client.querySelector('sl-dialog')!;
+    const shown = oneEvent(modal, 'sl-after-show');
+    connect.focus();
+    await sendKeys({ press: 'Enter' });
+    await shown;
+
+    client.querySelector<HTMLElement>('sl-switch')!.click();
+    change(client, '#agent', 'custom');
+    await dialog.updateComplete;
+    const wizard = client.querySelector('preloop-deploy-wizard')!;
+    await waitUntil(
+      () => !!wizard.shadowRoot?.querySelector('[value="set-a"]')
+    );
+    wizard.shadowRoot!.querySelector<HTMLElement>('.wizard-back')!.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => client.activeElement?.id === 'agent');
+    expect(client.querySelector('sl-switch')!.checked).to.be.true;
+
+    const hidden = oneEvent(modal, 'sl-after-hide');
+    await sendKeys({ press: 'Escape' });
+    await hidden;
+    expect(dialog.open).to.be.false;
+    expect(root.activeElement).to.equal(connect);
+    expect(requests).to.be.empty;
+  });
 
   it('keeps a selection on renewal and withdraws it on a permission change', async () => {
     const { view, root, dialog, connect } = await setupRefresh();
