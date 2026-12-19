@@ -394,6 +394,15 @@ export class MCPSetupDialog extends LitElement {
     </div>`;
   }
 
+  private async returnToAgent(): Promise<void> {
+    this.custom = false;
+    await this.updateComplete;
+    const agent = this.renderRoot.querySelector<LitElement>('#agent');
+    if (!agent) return;
+    await agent.updateComplete;
+    if (this.open && agent.isConnected) agent.focus();
+  }
+
   render() {
     return html`<sl-dialog
       label="Connect an agent"
@@ -414,7 +423,7 @@ export class MCPSetupDialog extends LitElement {
                 .initialSet=${this.selectedSet}
                 .initialSetSlug=${this.setSlug}
                 .initialSetId=${this.setId}
-                @deploy-cancel=${() => (this.custom = false)}
+                @deploy-cancel=${this.returnToAgent}
                 @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
               ></preloop-deploy-wizard>`
             : this.renderClientSetup()
@@ -498,6 +507,7 @@ export class MCPSetupDialog extends LitElement {
           : nothing
       }
       <sl-select
+        id="agent"
         label="Agent"
         .value=${this.client}
         ?disabled=${this.pending}
