@@ -56,9 +56,11 @@ def test_execution_cost_projection(
     access: str,
 ) -> None:
     """Keep usage and lineage, independently checking role and account policy."""
-    # Use the real role resolver and seeded grants with the OSS route wrappers.
+    # Select the edition independently of the installed route wrappers.
     if access != "oss":
         monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    else:
+        monkeypatch.setattr(permissions, "_plugin_require_permission", None)
     user, other = test_user, test_viewer_user
     if access in {"viewer", "oss"}:
         user, other = other, user
