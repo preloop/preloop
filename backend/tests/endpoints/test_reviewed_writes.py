@@ -10,6 +10,9 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import Select, create_engine, event, literal, select
+from sqlalchemy.orm import ORMExecuteState, Session
+from sqlalchemy.sql.selectable import CTE
 
 from preloop.api.endpoints import cost, invitations
 from preloop.models import crud, models
@@ -28,7 +31,9 @@ PREVIEW = {**WINDOW, "reviewed": True, "dry_run": True}
 
 
 @pytest.fixture
-def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
+def writes(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[SimpleNamespace]:
     """Route synthetic requests through real checks with inert persistence."""
     user = models.User(id=uuid4(), account_id=uuid4(), username="operator")
     vars(user)["_auth_session_digest"] = "browser"
@@ -42,7 +47,9 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     app.dependency_overrides[cost.get_current_active_user] = lambda: user
     app.dependency_overrides[cost.get_db_session] = lambda: db
 
-    account = SimpleNamespace(organization_name="Example")
+    account = SimpleNamespace(
+        id=user.account_id, primary_user_id=None, organization_name="Example"
+    )
     monkeypatch.setattr(crud.crud_account, "get", MagicMock(return_value=account))
     monkeypatch.setattr(cost, "get_account_or_404", MagicMock(return_value=account))
     monkeypatch.setattr(invitations, "email_exists", MagicMock(return_value=False))
@@ -100,6 +107,49 @@ def writes(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     invalidate = MagicMock()
     monkeypatch.setattr(cost, "invalidate_cost_reads", invalidate)
     allowed = {"invite_users", "manage_budgets"}
+
+    # Keep persistence inert, but run the actual role query for the cost check.
+    # The same operator fixture can change identity between preview and apply.
+    reads = Session(
+        create_engine("sqlite://", connect_args={"check_same_thread": False})
+    )
+    request.addfinalizer(reads.close)
+    db.scalar = reads.scalar
+    role, permission = uuid4(), uuid4()
+
+    def row(model: type[models.Base], **fields: object) -> CTE:
+        """Supply one input row or an empty relation for the role query."""
+        columns = model.__table__.columns
+        data = select(*(literal(fields.get(c.name)).label(c.name) for c in columns))
+        return (data if fields else data.where(False)).cte(model.__tablename__)
+
+    @event.listens_for(reads, "do_orm_execute")
+    def project(state: ORMExecuteState) -> None:
+        """Limit the operator to the reviewed account and budget permission."""
+        if not isinstance(state.statement, Select):
+            raise AssertionError("Only read-only fixture queries are supported")
+        state.statement = state.statement.add_cte(
+            row(
+                models.Role,
+                id=role,
+                account_id=account.id,
+                name="operator",
+                is_system_role=False,
+            ),
+            row(models.UserRole, user_id=user.id, role_id=role),
+            row(
+                models.Permission, id=permission, name="manage_budgets", is_active=True
+            ),
+            row(
+                models.RolePermission,
+                id=permission,
+                permission_id=permission,
+                role_id=role,
+            ),
+            row(models.Team),
+            row(models.TeamRole),
+            row(models.TeamMembership),
+        )
 
     def authorize(
         ctx: Any, action: str, resource: Any = None
