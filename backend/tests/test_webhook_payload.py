@@ -1,8 +1,7 @@
 """Tests for parsing the body of a webhook-triggered flow delivery."""
 
-import json
-import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -47,23 +46,14 @@ def test_valid_nested_json_is_preserved() -> None:
     assert value == 42
 
 
-def test_deeply_nested_json_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exercise a real decoder overflow without changing process stack limits.
+def test_decoder_recursion_error_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Map decoder recursion errors to 400 independently of interpreter limits."""
+    loads = Mock(side_effect=RecursionError)
+    monkeypatch.setattr(webhook_payload, "json", SimpleNamespace(loads=loads))
 
-    The CPython C scanner can parse past sys.getrecursionlimit() on newer
-    interpreters. Select the standard library's Python scanner for this
-    decoder only so the nesting reliably exhausts the Python recursion budget.
-    """
-    decoder = json.JSONDecoder()
-    decoder.scan_once = json.scanner.py_make_scanner(decoder)
-
-    def decode(body: bytes) -> object:
-        return decoder.decode(body.decode("utf-8"))
-
-    monkeypatch.setattr(webhook_payload, "json", SimpleNamespace(loads=decode))
-    depth = sys.getrecursionlimit() + 1
-    body = b"[" * depth + b"]" * depth
     with pytest.raises(HTTPException) as exc:
-        parse_webhook_payload(body)
+        parse_webhook_payload(b"{}")
+
+    loads.assert_called_once_with(b"{}")
     assert exc.value.status_code == 400
     assert exc.value.detail == "Webhook body is not valid JSON"
