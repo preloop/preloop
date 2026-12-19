@@ -32,13 +32,15 @@ const flow = {
 };
 const editor = ['view_flows', 'edit_flows'];
 const reader = ['view_flows'];
+type Preference = boolean | null | 'missing' | 404 | 503;
 
 describe('Flow edit access changes', () => {
   let view: FlowView;
   let stop: () => void;
+  let member: string;
   let permissions: string[];
   let definition: () => Response | Promise<Response>;
-  let reads: number;
+  const reads: { cache?: ConsoleReadCache; signal?: AbortSignal | null }[] = [];
   let writes: number;
   let scope: string;
   const form = () =>
@@ -66,12 +68,13 @@ describe('Flow edit access changes', () => {
     history.replaceState(null, '', '/');
   });
 
-  async function mount(preference: boolean | null | 'failed'): Promise<void> {
+  async function mount(preference: Preference): Promise<void> {
     resetConsolePreferencesForTest();
     localStorage.setItem('accessToken', 'test-only');
     invalidateUserProfileCache();
+    member = 'member';
     permissions = editor;
-    reads = writes = 0;
+    reads.length = writes = 0;
     definition = () => Response.json(flow);
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       if ((init?.method ?? 'GET') !== 'GET' || init?.body) {
@@ -80,21 +83,28 @@ describe('Flow edit access changes', () => {
       }
       switch (new URL(String(input), location.origin).pathname) {
         case '/api/v1/console/me':
-          return preference === 'failed'
-            ? Response.json({}, { status: 503 })
+          return typeof preference === 'number'
+            ? Response.json({}, { status: preference })
             : Response.json({
                 scope: 'test',
                 revision: '1',
-                new_console: preference,
+                new_console: preference === 'missing' ? undefined : preference,
               });
         case '/api/v1/auth/users/me':
           return Response.json({
-            id: 'member',
+            id: member,
             account_id: flow.account_id,
             permissions,
           });
+        case '/api/v1/account/governance/flows/flow-1':
+          return Response.json({ config: {}, has_override: false });
+        case '/api/v1/flows/flow-1/review-grant':
+          return Response.json({ mode: 'flows', flow_ids: [] });
         case '/api/v1/flows/flow-1':
-          reads++;
+          reads.push({
+            cache: currentConsoleSession()?.cache,
+            signal: init?.signal,
+          });
           return definition();
         default:
           return Response.json([]);
@@ -142,23 +152,127 @@ describe('Flow edit access changes', () => {
 
   async function renew(grants: string[], revised = false): Promise<void> {
     let finish: ((cache: ConsoleReadCache | undefined) => void) | undefined;
+    const editing = !!form();
     if (revised) {
       const cache = currentConsoleSession()!.cache;
       cache.permissionCheck = new Promise((resolve) => (finish = resolve));
       setConsoleSession(null);
+    }
+    invalidateUserProfileCache();
+    if (revised) {
       await view.updateComplete;
-      expect(view.inert).true;
+      if (editing) expect(view.inert).true;
       expect(link()).null;
     }
     permissions = grants;
-    invalidateUserProfileCache();
     await getUserProfile();
     finish?.(currentConsoleSession()?.cache);
     await nextFrame();
   }
 
-  for (const preference of [true, false, null, 'failed'] as const) {
-    for (const revised of preference === 'failed' ? [false] : [false, true]) {
+  for (const first of ['pending', 'confirmed'] as const) {
+    it(`rechecks a ${first} read when navigation changes after the profile`, async () => {
+      await mount(true);
+      const original = form()!;
+      const previous = holdDefinition();
+      await renew(reader);
+      expect(original.isConnected).false;
+      expect(link()).null;
+      expect(reads).length(2);
+      if (first === 'confirmed') {
+        previous(Response.json(flow));
+        await waitUntil(() => !!link());
+        expect(view.shadowRoot!.activeElement).equal(link());
+      }
+
+      // The navigation revision retires the first view-only cache. The
+      // shell then publishes a new cache with exactly the same grants.
+      const current = holdDefinition();
+      await renew(reader, true);
+      if (first === 'pending') {
+        previous(Response.json(flow));
+        await nextFrame();
+      }
+      expect(form()).null;
+      expect(link()).null;
+      expect(reads).length(3);
+      expect(reads[1].cache!.disposed).true;
+      expect(reads[1].signal!.aborted).true;
+      expect(reads[2].cache).equal(currentConsoleSession()!.cache);
+      expect(reads[2].signal).instanceOf(AbortSignal);
+      expect(reads[2].signal!.aborted).false;
+      current(Response.json({ ...flow, revision: 8 }));
+      await waitUntil(() => !!link());
+      expect(link()!.textContent).equal('Open flow');
+      expect(view.shadowRoot!.activeElement).equal(link());
+      expect(form()).null;
+      expect(writes).equal(0);
+    });
+  }
+
+  it('keeps a current denial despite an older readable reply', async () => {
+    await mount(true);
+    const previous = holdDefinition();
+    await renew(reader);
+    definition = () => Response.json({}, { status: 403 });
+    await renew(reader, true);
+    await waitUntil(
+      () => !!view.shadowRoot!.querySelector('[data-flow-load-error]')
+    );
+    previous(Response.json(flow));
+    await nextFrame();
+    expect(reads).length(3);
+    expect(view.shadowRoot!.textContent).to.contain('outside your access');
+    expect(link()).null;
+    expect(form()).null;
+  });
+
+  for (const change of ['member', 'scope', 'view grant']) {
+    it(`refuses a change of ${change} on the second refresh`, async () => {
+      await mount(true);
+      const previous = holdDefinition();
+      await renew(reader);
+      if (change === 'member') member = 'another';
+      if (change === 'scope') scope = 'another';
+      await renew(change === 'view grant' ? [] : reader, true);
+      previous(Response.json(flow));
+      await nextFrame();
+      expect(reads).length(2);
+      expect(view.shadowRoot!.textContent).to.contain('outside your access');
+      expect(link()).null;
+      expect(form()).null;
+    });
+  }
+
+  it('respects outside focus and waits for a new definition on regrant', async () => {
+    await mount(true);
+    const previous = holdDefinition();
+    await renew(reader);
+    const outside = await fixture<HTMLButtonElement>(
+      html`<button>Menu</button>`
+    );
+    outside.focus();
+    definition = () => Response.json(flow);
+    await renew(reader, true);
+    await waitUntil(() => !!link());
+    previous(Response.json({}, { status: 403 }));
+    await nextFrame();
+    expect(link()).to.exist;
+    expect(document.activeElement).equal(outside);
+    const current = holdDefinition();
+    await renew(editor);
+    expect(form()).null;
+    expect(link()).null;
+    current(Response.json({ ...flow, revision: 8 }));
+    await waitUntil(() => !!name());
+    expect(form()!.flow.revision).equal(8);
+    expect(form()!.isDirty).false;
+    expect(name()!.value).equal(flow.name);
+    expect(document.activeElement).equal(outside);
+  });
+
+  for (const preference of [true, false, null, 503] as const) {
+    for (const revised of preference === 503 ? [false] : [false, true]) {
       it(`returns focus to the confirmed detail with preference ${preference} and ${revised ? 'revised' : 'stable'} navigation`, async () => {
         await mount(preference);
         const original = form()!;
@@ -168,7 +282,7 @@ describe('Flow edit access changes', () => {
         expect(form()).null;
         expect(link()).null;
         expect(view.shadowRoot!.textContent).not.to.contain('Unsent name');
-        expect(reads).equal(2);
+        expect(reads).length(2);
         finish(Response.json(flow));
         await waitUntil(() => !!link());
         expect(view.shadowRoot!.textContent).to.contain(
@@ -200,7 +314,7 @@ describe('Flow edit access changes', () => {
       await waitUntil(
         () => !!view.shadowRoot!.querySelector('[data-flow-load-error]')
       );
-      expect(reads).equal(2);
+      expect(reads).length(2);
       expect(view.shadowRoot!.textContent).to.contain(
         reply === 503
           ? 'Could not read the flow.'
@@ -215,17 +329,17 @@ describe('Flow edit access changes', () => {
     await mount(false);
     scope = 'another';
     await renew(reader);
-    expect(reads).equal(1);
+    expect(reads).length(1);
     expect(form()).null;
     expect(link()).null;
   });
 
   for (const change of ['withdrawal', 'pending profile']) {
     it(`ignores a delayed definition after ${change}`, async () => {
-      await mount('failed');
+      await mount(503);
       const finish = holdDefinition();
       await renew(reader);
-      expect(reads).equal(2);
+      expect(reads).length(2);
       if (change === 'withdrawal') await renew([]);
       else invalidateUserProfileCache();
       finish(Response.json(flow));
@@ -233,16 +347,83 @@ describe('Flow edit access changes', () => {
       expect(view.shadowRoot!.textContent).to.contain('outside your access');
       expect(link()).null;
       expect(form()).null;
-      expect(reads).equal(2);
+      expect(reads).length(2);
     });
   }
 
+  for (const preference of ['missing', 404, 503] as const) {
+    for (const withdrawal of ['direct', 'staged']) {
+      it(`reopens Classic after ${withdrawal} withdrawal with preference ${preference}`, async () => {
+        await mount(preference);
+        expect(currentConsoleSession()).null;
+        const original = form()!;
+        const previous = holdDefinition();
+        if (withdrawal === 'staged') await renew(reader);
+        await renew([]);
+        previous(Response.json(flow));
+        await nextFrame();
+        expect(original.isConnected).false;
+        expect(form()).null;
+        expect(link()).null;
+        expect(view.shadowRoot!.textContent).to.contain('outside your access');
+
+        const current = holdDefinition();
+        await renew(editor);
+        expect(form()).null;
+        expect(link()).null;
+        expect(reads).length(withdrawal === 'staged' ? 3 : 2);
+        expect(reads[reads.length - 1].signal).instanceOf(AbortSignal);
+        current(Response.json({ ...flow, revision: 8 }));
+        await waitUntil(() => !!name());
+        expect(form()!.flow.revision).equal(8);
+        expect(name()!.value).equal(flow.name);
+        expect(form()!.isDirty).false;
+        expect(writes).equal(0);
+      });
+    }
+  }
+
+  it('rejects a different Classic reader after view was withdrawn', async () => {
+    await mount('missing');
+    await renew([]);
+    member = 'another';
+    await renew(editor);
+    expect(reads).length(1);
+    expect(form()).null;
+    expect(link()).null;
+  });
+
+  it('rejects a stale Classic regrant if view disappears again', async () => {
+    await mount(404);
+    await renew([]);
+    const previous = holdDefinition();
+    await renew(editor);
+    await renew([]);
+    previous(Response.json(flow));
+    await nextFrame();
+    expect(reads).length(2);
+    expect(reads[1].signal!.aborted).true;
+    expect(form()).null;
+    expect(link()).null;
+  });
+
+  it('rejects a Classic regrant for an unverified account', async () => {
+    await mount(503);
+    await renew([]);
+    definition = () => Response.json({ ...flow, account_id: undefined });
+    await renew(editor);
+    expect(reads).length(2);
+    expect(view.shadowRoot!.textContent).to.contain('outside your access');
+    expect(form()).null;
+    expect(link()).null;
+  });
+
   it('ignores an obsolete refusal after a fresh Classic regrant', async () => {
-    await mount('failed');
+    await mount(503);
     const finish = holdDefinition();
     await renew(reader);
     expect(form()).null;
-    expect(reads).equal(2);
+    expect(reads).length(2);
     definition = () => Response.json({ ...flow, revision: 8 });
     await renew(editor);
     await waitUntil(() => !!name());
