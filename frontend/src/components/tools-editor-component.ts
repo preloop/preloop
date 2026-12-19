@@ -1717,7 +1717,13 @@ export class ToolsEditorComponent extends LitElement {
             server.connection_mode !== 'per_member' &&
             incompleteSignIn(server) &&
             !readOnly &&
-            this.mode === 'global'
+            this.mode === 'global' &&
+            canManageServer(
+              this.permissions,
+              this.memberId,
+              server,
+              'edit_mcp_servers'
+            )
               ? html`<sl-button
                   size="small"
                   @click=${() => this.dispatchEvent(new CustomEvent('connect-oauth', { detail: server.id }))}
