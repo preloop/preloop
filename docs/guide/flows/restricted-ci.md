@@ -2367,8 +2367,9 @@ completion callback. It is SHA-256 over this canonical form of the result:
 1. Take `result` as `GET .../result` returns it to the execution's CI
    identity: the stored document without controller-private members (keys
    listed in `result_withheld_paths` are not in it). An account user's
-   `result` holds the whole document; the digest still covers only the
-   restricted form.
+   `result` can include controller fields and omit metering amounts and
+   generated spend summaries when the user lacks `view_cost`. The digest
+   always covers the CI projection of the stored result.
 2. Serialise it as JSON with object keys sorted, no whitespace (separators
    `,` and `:`), non-ASCII characters written as UTF-8 rather than `\u`
    escapes, and no `NaN` or `Infinity`.

@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { Router } from '../router';
@@ -328,7 +329,7 @@ export class RunPresetDialog extends LitElement {
                         <sl-button
                           variant="text"
                           size="small"
-                          href="/console/ai-models"
+                          href=${consoleHref('/console/ai-models')}
                           @click=${() => this.close()}
                           >Models</sl-button
                         >

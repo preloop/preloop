@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.plugins.ci_authorization import can_administer_ci, can_authorize_ci
 from preloop.schemas.ci_principal import CiAction, CiGrant
 
@@ -193,6 +194,7 @@ class CRUDCiPrincipal:
             db.query(models.Flow)
             .populate_existing()
             .filter(
+                ordinary_flow(),
                 models.Flow.id == grant.flow_id,
                 models.Flow.account_id == account_id,
                 models.Flow.is_enabled.is_(True),

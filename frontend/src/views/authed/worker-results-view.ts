@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -275,7 +276,7 @@ export class WorkerResultsView extends LitElement {
       ${row.stop_reason ? html`<p>Stop reason: ${row.stop_reason}</p>` : nothing}
       ${!outcome && status !== 'stopped' ? html`<p>No outcome was declared.</p>` : nothing}
       <footer>
-        ${this.sessionId ? html`<a href="/console/worker-results">Worker results</a>` : target ? html`<a href="/console/runtime-sessions/${encodeURIComponent(target)}${suffix}">${unclaimed ? 'Open parent session' : 'Open session'}</a>` : 'Session unavailable'}
+        ${this.sessionId ? html`<a href=${consoleHref('/console/worker-results')}>Worker results</a>` : target ? html`<a href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(target)}${suffix}`)}>${unclaimed ? 'Open parent session' : 'Open session'}</a>` : 'Session unavailable'}
         ${outcome?.pull_requests.map(pullRequest)}
         ${row.exit_code != null ? html`<small>Exit code ${row.exit_code}</small>` : nothing}
         ${row.exit_signal != null ? html`<small>Signal ${row.exit_signal}</small>` : nothing}
@@ -317,7 +318,7 @@ export class WorkerResultsView extends LitElement {
                 <sl-button
                   slot="main-column"
                   size="small"
-                  href="/console/runtime-sessions"
+                  href=${consoleHref('/console/runtime-sessions')}
                   >Sessions</sl-button
                 >
               </view-header>

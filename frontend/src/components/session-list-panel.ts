@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { terminalLocation, terminalPlace } from '../utils/terminal-location';
 import { cleanSessionSubject } from '../utils/session-subject';
 import type { RuntimeSessionSummary } from '../types';
@@ -13,7 +14,7 @@ import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import type { ObservedSession } from '../utils/session-observer';
-import { formatCost } from '../utils/session-observer';
+import { formatCost, sessionCostWithheld } from '../utils/session-observer';
 import { formatCount, formatCountExact } from '../utils/count-format';
 import {
   noteAuthorIcon,
@@ -490,7 +491,9 @@ export class SessionListPanel extends LitElement {
   private renderWasteBadge(session: ObservedSession) {
     const score = session.optimizationWasteScore;
     if (score === null || score === undefined) return '';
-    const savings = session.optimizationPotentialSavingsUsd;
+    const savings = sessionCostWithheld(session.raw)
+      ? null
+      : session.optimizationPotentialSavingsUsd;
     return html`
       <div class="waste-row">
         <sl-badge class="chip" variant=${this.getWasteVariant(score)} pill>
@@ -650,7 +653,7 @@ export class SessionListPanel extends LitElement {
   /** Native links retain the page filters but drop another session's turn. */
   private sessionHref(id: string): string {
     const url = new URL(window.location.href);
-    url.pathname = '/console/runtime-sessions';
+    url.pathname = consoleHref('/console/runtime-sessions');
     url.searchParams.set('sessionId', id);
     url.searchParams.delete('spawn_id');
     if (this.metadataOnly) url.searchParams.delete('replay');
@@ -813,13 +816,22 @@ export class SessionListPanel extends LitElement {
                               : nothing
                           }
                           ${
-                            (session.raw as Record<string, unknown>)
-                              ?.cost_is_known !== false
-                              ? html`<div class="metric cost">
+                            sessionCostWithheld(session.raw)
+                              ? html`<div
+                                  class="metric cost"
+                                  title="Spend is restricted"
+                                >
                                   ${this.hasMeasuredRequests(session) || totalTokensOf(session.tokenUsage) > 0 ? '·' : nothing}
-                                  ${formatCost(session.estimatedCost)} est.
+                                  Withheld
                                 </div>`
-                              : nothing
+                              : session.estimatedCost !== null &&
+                                  (session.raw as Record<string, unknown>)
+                                    ?.cost_is_known !== false
+                                ? html`<div class="metric cost">
+                                    ${this.hasMeasuredRequests(session) || totalTokensOf(session.tokenUsage) > 0 ? '·' : nothing}
+                                    ${formatCost(session.estimatedCost)} est.
+                                  </div>`
+                                : nothing
                           }
                         </div>
                         ${this.renderWasteBadge(session)}

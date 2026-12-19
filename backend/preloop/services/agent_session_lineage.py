@@ -40,7 +40,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Iterable, List, Mapping, Optional, Sequence
 
-from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -164,20 +163,8 @@ def _sessions_carrying(
     db: Session, *, account_id: Any, external: str
 ) -> List[RuntimeSession]:
     """Sessions keyed by this harness id, bare or principal-prefixed."""
-    normalized = external
-    escaped = normalized.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return (
-        db.query(RuntimeSession)
-        .filter(
-            RuntimeSession.account_id == account_id,
-            or_(
-                RuntimeSession.session_source_id == normalized,
-                RuntimeSession.session_source_id.like(f"%:{escaped}", escape="\\"),
-            ),
-        )
-        .order_by(RuntimeSession.started_at.desc())
-        .limit(5)
-        .all()
+    return crud_runtime_session.carrying_external_id(
+        db, account_id=account_id, external=external
     )
 
 

@@ -2,11 +2,14 @@
 
 from datetime import UTC, datetime
 from typing import Any, Sequence
+from uuid import UUID
 
 from sqlalchemy import String, case, cast, false, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
+from preloop.models.crud.session_supervision import _owned_sessions
 
 OPENING_PROMPT_SEARCH_LIMIT = 500
 
@@ -176,6 +179,7 @@ def family_ids(
     account_id: str,
     session_ids: Sequence[str],
     limit: int = 500,
+    owner_user_id: UUID | None = None,
     since: datetime | None = None,
 ) -> tuple[list[str], bool]:
     """Return ancestors, siblings and children in one account-bounded query.
@@ -187,18 +191,22 @@ def family_ids(
     if not session_ids:
         return [], False
     session = models.RuntimeSession
+    visible = [session.account_id == account_id]
+    if owner_user_id is not None:
+        visible.append(session.id.in_(_owned_sessions(account_id, owner_user_id)))
     ancestors = (
         select(session.id, session.parent_session_id)
-        .where(session.account_id == account_id, session.id.in_(session_ids))
+        .where(*visible, session.id.in_(session_ids))
         .cte("session_ancestors", recursive=True)
     )
     ancestors = ancestors.union(
         select(session.id, session.parent_session_id)
         .join(ancestors, session.id == ancestors.c.parent_session_id)
-        .where(session.account_id == account_id)
+        .where(*visible)
     )
     query = db.query(session.id).filter(
-        session.account_id == account_id,
+        *visible,
+        ordinary_session_id(session.id, account_id),
         or_(
             session.id.in_(select(ancestors.c.id)),
             session.parent_session_id.in_(select(ancestors.c.id)),
@@ -233,6 +241,7 @@ def reserve_initial_titles(
             .where(
                 session.account_id == account_id,
                 session.id.in_(session_ids),
+                ordinary_session_id(session.id, account_id),
                 or_(session.title.is_(None), session.title == ""),
                 session.title_request_count.is_(None),
             )
@@ -252,6 +261,7 @@ def selection_ids(
     account_id: Any,
     session_ids: Sequence[Any] | None = None,
     principals: Sequence[tuple[str, str]] | None = None,
+    owner_user_id: UUID | None = None,
     source_types: Sequence[str] | None = None,
     source_type: str | None = None,
     status: str | None = None,
@@ -265,7 +275,13 @@ def selection_ids(
     )
 
     session = models.RuntimeSession
-    query = db.query(session.id).filter(session.account_id == account_id)
+    query = db.query(session.id).filter(
+        session.account_id == account_id, ordinary_session_id(session.id, account_id)
+    )
+    if owner_user_id is not None:
+        query = query.filter(
+            session.id.in_(_owned_sessions(str(account_id), owner_user_id))
+        )
     if session_ids is not None:
         query = query.filter(session.id.in_(session_ids))
     if principals is not None or source_types is not None:

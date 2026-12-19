@@ -1,11 +1,19 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from '../../test-helpers/member-token';
 import { invalidateApiCaches } from '../../api';
 import './join-invitation-view';
+import type { JoinInvitationView } from './join-invitation-view';
 
 describe('Joining with an existing account', () => {
   let requests: sinon.SinonStub;
   const navigate = sinon.spy();
+  const member = {
+    email: 'member@example.com',
+    id: 'member',
+    person_id: 'person',
+    account_id: 'original',
+  };
   const originalUrl = location.href;
   beforeEach(() => {
     invalidateApiCaches();
@@ -18,11 +26,11 @@ describe('Joining with an existing account', () => {
       if (path.includes('/invitations/public/'))
         return json({
           is_valid: true,
+          existing_account: true,
           organization_name: 'Example',
           email: 'member@example.com',
         });
-      if (path.endsWith('/auth/users/me'))
-        return json({ email: 'member@example.com' });
+      if (path.endsWith('/auth/users/me')) return json(member);
       if (path.endsWith('/accept/existing'))
         return json({ account_id: 'workspace' });
       if (path.endsWith('/switch-account'))
@@ -47,6 +55,154 @@ describe('Joining with an existing account', () => {
     );
     return view.shadowRoot!;
   }
+  function renewOn(path: string): sinon.SinonStub {
+    localStorage.setItem(
+      'accessToken',
+      memberToken(1, member.id, member.account_id)
+    );
+    localStorage.setItem('refreshToken', 'original');
+    requests.withArgs('/api/v1/auth/refresh').callsFake(async () =>
+      Response.json({
+        access_token: memberToken(2, member.id, member.account_id),
+        refresh_token: 'next',
+      })
+    );
+    const call = requests.withArgs('/api/v1/' + path);
+    call.onFirstCall().resolves(new Response(null, { status: 401 }));
+    return call;
+  }
+
+  it('offers explicit Join when the profile lookup renews the session', async () => {
+    renewOn('auth/users/me');
+    const root = await mount();
+    expect(root.textContent).to.contain('Join Example');
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal(
+      'test-invitation'
+    );
+    expect(
+      requests.withArgs('/api/v1/invitations/accept/existing').called
+    ).to.equal(false);
+    expect(navigate.called).to.equal(false);
+  });
+
+  it('keeps an explicit Join available after an authentication refusal without replaying it', async () => {
+    const accept = renewOn('invitations/accept/existing');
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Join Example');
+    expect(accept.callCount).to.equal(1);
+    expect(navigate.called).to.equal(false);
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => navigate.calledWith('/console'));
+    expect(accept.callCount).to.equal(2);
+  });
+
+  it('preserves confirmed membership through switch renewal and retries only the switch', async () => {
+    const switches = renewOn('auth/switch-account');
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent)
+      .to.include('You joined Example')
+      .and.include('Open workspace');
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+    expect(switches.callCount).to.equal(1);
+    expect(navigate.called).to.equal(false);
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => navigate.calledWith('/console'));
+    expect(switches.callCount).to.equal(2);
+    expect(
+      requests.withArgs('/api/v1/invitations/accept/existing').callCount
+    ).to.equal(1);
+  });
+
+  it('keeps a successful response during renewal without replaying or switching until asked', async () => {
+    localStorage.setItem('accessToken', 'current');
+    const root = await mount();
+    const accept = requests.withArgs('/api/v1/invitations/accept/existing');
+    let reply!: (result: Response) => void;
+    accept.returns(new Promise<Response>((resolve) => (reply = resolve)));
+    const action = root.querySelector<HTMLElement>('sl-button')!;
+    action.click();
+    await waitUntil(() => accept.calledOnce);
+    let verify!: (result: Response) => void;
+    const profile = requests.withArgs('/api/v1/auth/users/me');
+    profile.returns(new Promise<Response>((resolve) => (verify = resolve)));
+    invalidateApiCaches('refresh');
+    await waitUntil(() => profile.calledTwice);
+    reply(Response.json({ account_id: 'workspace' }));
+    await waitUntil(() => !sessionStorage.getItem('pendingInvitation'));
+    action.click();
+    expect(root.querySelector('sl-button')).to.be.null;
+    expect(requests.withArgs('/api/v1/auth/switch-account').called).to.equal(
+      false
+    );
+    verify(Response.json(member));
+    await waitUntil(() => root.querySelector('sl-button'));
+    expect(root.textContent).to.contain('Open workspace');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => navigate.calledWith('/console'));
+    expect(accept.callCount).to.equal(1);
+    expect(requests.withArgs('/api/v1/auth/switch-account').callCount).to.equal(
+      1
+    );
+  });
+
+  for (const change of [
+    'same',
+    'membership',
+    'account',
+    'person',
+    'email',
+    'failure',
+  ]) {
+    it(
+      'revalidates a switch-only retry after ' + change + ' on renewal',
+      async () => {
+        localStorage.setItem('accessToken', 'current');
+        const root = await mount();
+        const switches = requests.withArgs('/api/v1/auth/switch-account');
+        switches.onFirstCall().resolves(new Response(null, { status: 503 }));
+        root.querySelector<HTMLElement>('sl-button')!.click();
+        await waitUntil(() => root.textContent!.includes('Open workspace'));
+        const profile = requests.withArgs('/api/v1/auth/users/me');
+        profile.resolves(
+          Response.json(
+            {
+              id: change === 'membership' ? 'changed' : member.id,
+              account_id: change === 'account' ? 'changed' : member.account_id,
+              person_id: change === 'person' ? 'changed' : member.person_id,
+              email: change === 'email' ? 'changed@example.com' : member.email,
+            },
+            { status: change === 'failure' ? 503 : 200 }
+          )
+        );
+        invalidateApiCaches('refresh');
+        await waitUntil(
+          () => profile.calledTwice && !root.querySelector('[role=status]')
+        );
+        expect(navigate.called).to.equal(false);
+        expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+        expect(switches.callCount).to.equal(1);
+        if (change === 'same') {
+          expect(root.textContent)
+            .to.include('You joined Example')
+            .and.include('Open workspace');
+          root.querySelector<HTMLElement>('sl-button')!.click();
+          await waitUntil(() => navigate.calledWith('/console'));
+          expect(switches.callCount).to.equal(2);
+        } else {
+          expect(root.querySelector('sl-button')).to.be.null;
+          expect(root.textContent).not.to.include('Example');
+        }
+        expect(
+          requests.withArgs('/api/v1/invitations/accept/existing').callCount
+        ).to.equal(1);
+      }
+    );
+  }
+
   it('offers sign-in without redeeming the invitation', async () => {
     const root = await mount();
     expect(root.textContent).to.contain('Sign in to accept');
@@ -78,6 +234,140 @@ describe('Joining with an existing account', () => {
     root.querySelector<HTMLElement>('sl-button')!.click();
     expect(navigate.calledWith('/login')).to.equal(true);
     expect(requests.callCount).to.equal(2);
+  });
+
+  it('requires current existing-account eligibility before offering Join', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onFirstCall().resolves(
+      Response.json({
+        is_valid: true,
+        existing_account: false,
+        email: 'member@example.com',
+      })
+    );
+    const view = await fixture(
+      html`<join-invitation-view .navigate=${navigate}></join-invitation-view>`
+    );
+    await waitUntil(() => !view.shadowRoot!.querySelector('[role=status]'));
+    expect(!!view.shadowRoot!.querySelector('sl-button')).to.equal(false);
+    expect(requests.calledOnce).to.equal(true);
+  });
+
+  it('does not use a superseded invitation or remove its replacement', async () => {
+    localStorage.setItem('accessToken', 'current');
+    const root = await mount();
+    sessionStorage.setItem('pendingInvitation', 'replacement');
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(requests.callCount).to.equal(2);
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal('replacement');
+    expect(navigate.called).to.equal(false);
+  });
+
+  for (const change of ['disconnect', 'identity', 'replacement']) {
+    it('does not switch after ' + change + ' during Join', async () => {
+      localStorage.setItem('accessToken', 'current');
+      let finish!: (value: Response) => void;
+      requests
+        .onCall(2)
+        .returns(new Promise<Response>((resolve) => (finish = resolve)));
+      const root = await mount();
+      const button = root.querySelector<HTMLElement>('sl-button')!;
+      button.click();
+      button.click();
+      await waitUntil(() => requests.callCount === 3);
+      if (change === 'disconnect') root.host.remove();
+      if (change === 'replacement')
+        sessionStorage.setItem('pendingInvitation', 'replacement');
+      if (change === 'identity') window.dispatchEvent(new Event('auth-change'));
+      finish(Response.json({ account_id: 'workspace' }));
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      expect(requests.callCount).to.equal(3);
+      expect(navigate.called).to.equal(false);
+      if (change === 'replacement')
+        expect(sessionStorage.getItem('pendingInvitation')).to.equal(
+          'replacement'
+        );
+    });
+  }
+
+  it('retires a successful redemption even when the switch target is missing', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onCall(2).resolves(Response.json({}));
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(root.querySelector('[role=alert]')).to.exist;
+    expect(!!root.querySelector('sl-button')).to.equal(false);
+    expect(requests.callCount).to.equal(3);
+    expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);
+  });
+
+  it('does not apply a held switch after storage changes but before its event arrives', async () => {
+    localStorage.setItem('accessToken', 'current');
+    let reply!: (result: Response) => void;
+    const switches = requests.withArgs('/api/v1/auth/switch-account');
+    switches.returns(new Promise<Response>((resolve) => (reply = resolve)));
+    const root = await mount();
+    const view = root.host as JoinInvitationView;
+    const joining = view['accept']();
+    await waitUntil(() => switches.calledOnce);
+    localStorage.setItem('accessToken', 'replacement');
+    localStorage.setItem('refreshToken', 'replacement-pair');
+    reply(Response.json({ access_token: 'late', refresh_token: 'late-pair' }));
+    await joining;
+    await view.updateComplete;
+    expect(localStorage.getItem('accessToken')).to.equal('replacement');
+    expect(localStorage.getItem('refreshToken')).to.equal('replacement-pair');
+    expect(sessionStorage.getItem('pendingInvitation')).to.be.null;
+    expect(navigate.called).to.equal(false);
+    expect(!!root.querySelector('sl-button')).to.equal(false);
+    expect(switches.callCount).to.equal(1);
+  });
+
+  it('does not apply a late switch after the page is gone', async () => {
+    localStorage.setItem('accessToken', 'current');
+    let finish!: (value: Response) => void;
+    requests
+      .onCall(3)
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => requests.callCount === 4);
+    root.host.remove();
+    finish(Response.json({ access_token: 'late', refresh_token: 'late' }));
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    expect(navigate.called).to.equal(false);
+    expect(localStorage.getItem('accessToken')).to.equal('current');
+  });
+
+  it('explains changed invitation access without exposing the refusal payload', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onCall(2).resolves(
+      Response.json(
+        {
+          detail: { code: 'invitation_scope_stale' },
+        },
+        { status: 409 }
+      )
+    );
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('ask for a new invitation');
+    expect(root.textContent).not.to.contain('invitation_scope_stale');
+    expect(requests.callCount).to.equal(3);
+  });
+
+  it('requires a new validity check after an uncertain result', async () => {
+    localStorage.setItem('accessToken', 'current');
+    requests.onCall(2).rejects(new TypeError('Connection failed'));
+    const root = await mount();
+    root.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.textContent).to.contain('Reopen the invitation');
+    expect(!!root.querySelector('sl-button')).to.equal(false);
+    expect(navigate.called).to.equal(false);
   });
 
   it('retries only the switch once the invitation has been redeemed', async () => {

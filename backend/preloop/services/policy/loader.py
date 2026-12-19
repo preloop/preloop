@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar, Union
 from uuid import UUID, uuid4
 
@@ -22,6 +23,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.crud.audit_chain import postgres_sqlstate
 
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
@@ -2188,12 +2190,27 @@ def _export_workflow_timeout(workflow: Any) -> Optional[int]:
     return clamped
 
 
+@dataclass
+class PolicyExportOrigins:
+    """Optional row identities for checking an editor against this exact export.
+
+    Keep database IDs out of portable conditions and the policy digest.
+    """
+
+    tools: dict[tuple[str, str], tuple[UUID, list[models.ToolAccessRule]]] = field(
+        default_factory=dict
+    )
+    workflows: dict[str, UUID] = field(default_factory=dict)
+
+
 def export_current_policy(
     db: Session,
     account_id: Union[str, UUID],
     policy_name: str = "Exported Policy",
     include_mcp_servers: bool = True,
     include_credentials: bool = False,
+    *,
+    origins: PolicyExportOrigins | None = None,
 ) -> PolicyDocument:
     """Export the current configuration as a policy document.
 
@@ -2201,6 +2218,7 @@ def export_current_policy(
         db: SQLAlchemy database session.
         account_id: The account ID to export from.
         policy_name: Name for the exported policy.
+        origins: Collect the original rows in exported condition order when supplied.
         include_mcp_servers: Whether to include MCP server definitions.
             When True, servers are included but credentials are redacted by default.
             When False, the mcp_servers section is omitted entirely.
@@ -2268,6 +2286,8 @@ def export_current_policy(
 
     # Build workflow name lookup first (needed for escalation workflow resolution)
     workflow_name_map = {str(p.id): p.name for p in policies}
+    if origins is not None:
+        origins.workflows = {p.name: p.id for p in policies}
 
     policy_defs = []
     for policy in policies:
@@ -2342,8 +2362,10 @@ def export_current_policy(
         # Get access rules and convert to conditions
         # Rules are stored with priority, so sort by priority for consistent export
         conditions = []
-        if config.access_rules:
-            sorted_rules = sorted(config.access_rules, key=lambda r: r.priority)
+        sorted_rules = sorted(config.access_rules or [], key=lambda r: r.priority)
+        if origins is not None:
+            origins.tools[(source, config.tool_name)] = (config.id, sorted_rules)
+        if sorted_rules:
             for rule in sorted_rules:
                 # A rule without a condition matches every call. Export it
                 # as ``true`` so applying the export does not delete it.

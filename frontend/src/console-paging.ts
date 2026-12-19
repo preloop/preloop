@@ -1,0 +1,196 @@
+import {
+  type ConsoleQuery,
+  type SavedRead,
+  ConsoleReadCache,
+} from './console-read-cache';
+
+export const CONSOLE_PAGE_SIZE = 50;
+
+export interface CursorPage<Row> {
+  items: readonly Row[];
+  nextCursor: string | null;
+}
+
+export interface ConsoleCount {
+  matched: number;
+  total: number;
+}
+
+/** Bind both reads to the same authorized predicate and stable server order. */
+export interface CursorSource<Row> {
+  page(
+    cursor: string | null,
+    limit: number,
+    signal: AbortSignal
+  ): Promise<CursorPage<Row>>;
+  count(signal: AbortSignal): Promise<ConsoleCount>;
+}
+
+interface Block<Row> extends CursorPage<Row> {
+  cursor: string | null;
+  savedAt: number;
+}
+
+/** A page chain and a separately settling count for one query. */
+export class ConsolePager<Row extends { id: string }> {
+  private blocks: Block<Row>[] = [];
+  private generation = 0;
+  private readonly lifetime = new AbortController();
+  private failedStart = 0;
+  private countTime?: number;
+  private readonly unsubscribe: () => void;
+  rows: Row[] = [];
+  count?: ConsoleCount;
+  loading = false;
+  pageFailed = false;
+  countFailed = false;
+
+  constructor(
+    private readonly cache: ConsoleReadCache,
+    private readonly query: Omit<ConsoleQuery, 'cursor'>,
+    private readonly source: CursorSource<Row>,
+    private readonly changed: () => void
+  ) {
+    this.unsubscribe = cache.disposed
+      ? () => {}
+      : cache.onDispose(() => this.reset());
+  }
+
+  get ready(): boolean {
+    return this.blocks.length > 0;
+  }
+  get hasMore(): boolean {
+    return this.blocks[this.blocks.length - 1]?.nextCursor != null;
+  }
+  get staleSince(): number | undefined {
+    return this.pageFailed
+      ? this.blocks[0]?.savedAt
+      : this.countFailed
+        ? this.countTime
+        : undefined;
+  }
+
+  private reset(): void {
+    this.generation++;
+    this.lifetime.abort();
+    this.blocks = [];
+    this.rows = [];
+    this.count = undefined;
+    this.loading = false;
+    this.changed();
+  }
+
+  disconnect(): void {
+    this.unsubscribe();
+    this.reset();
+  }
+
+  private publish(): void {
+    const byId = new Map<string, Row>();
+    for (const block of this.blocks) {
+      for (const row of block.items)
+        if (!byId.has(row.id)) byId.set(row.id, row);
+    }
+    this.rows = Array.from(byId.values());
+    this.changed();
+  }
+
+  /** Reuse the complete cached chain on Back, including the reader's page. */
+  refresh(): Promise<void> {
+    if (this.cache.disposed || this.lifetime.signal.aborted)
+      return Promise.resolve();
+    const generation = ++this.generation;
+    const countKey = {
+      ...this.query,
+      resource: this.query.resource + '.count',
+    };
+    const count = this.cache.read(
+      countKey,
+      (signal) => this.source.count(signal),
+      this.lifetime.signal
+    );
+    if (count.hit) {
+      this.count = count.hit.value;
+      this.countTime = count.hit.savedAt;
+    }
+    this.countFailed = false;
+    void count.refresh.then(
+      (value) => {
+        if (generation !== this.generation) return;
+        this.count = value;
+        this.countTime = Date.now();
+        this.changed();
+      },
+      () => {
+        if (generation !== this.generation) return;
+        this.countFailed = true;
+        this.changed();
+      }
+    );
+
+    if (!this.ready) {
+      let cursor: string | null = null;
+      do {
+        const hit: SavedRead<CursorPage<Row>> | undefined = this.cache.peek<
+          CursorPage<Row>
+        >({ ...this.query, cursor });
+        if (!hit || this.blocks.some((b) => b.cursor === cursor)) break;
+        this.blocks.push({ ...hit.value, cursor, savedAt: hit.savedAt });
+        cursor = hit.value.nextCursor;
+      } while (cursor != null);
+      this.publish();
+    }
+    return this.load(0, generation);
+  }
+
+  retry(): Promise<void> {
+    return this.pageFailed && this.failedStart > 0 && !this.countFailed
+      ? this.loadMore()
+      : this.refresh();
+  }
+
+  loadMore(): Promise<void> {
+    if (this.loading || !this.hasMore || this.cache.disposed)
+      return Promise.resolve();
+    return this.load(this.blocks.length, this.generation);
+  }
+
+  /** A changed continuation invalidates its suffix, even if it is still cached. */
+  private async load(start: number, generation: number): Promise<void> {
+    this.loading = true;
+    this.pageFailed = false;
+    this.changed();
+    try {
+      const length = Math.max(this.blocks.length, start + 1);
+      const blocks = this.blocks.slice(0, start);
+      const seen = new Set(blocks.map((block) => block.cursor));
+      for (let index = start; index < length; index++) {
+        const cursor = index === 0 ? null : this.blocks[index - 1].nextCursor;
+        if (index && blocks[index - 1].nextCursor !== cursor) break;
+        const page = await this.cache.read(
+          { ...this.query, cursor },
+          (signal) => this.source.page(cursor, CONSOLE_PAGE_SIZE, signal),
+          this.lifetime.signal
+        ).refresh;
+        if (generation !== this.generation) return;
+        seen.add(cursor);
+        if (page.nextCursor !== null && seen.has(page.nextCursor)) {
+          throw new Error('Repeated page cursor');
+        }
+        blocks.push({ ...page, cursor, savedAt: Date.now() });
+      }
+      this.blocks = blocks;
+      this.publish();
+    } catch {
+      if (generation === this.generation) {
+        this.pageFailed = true;
+        this.failedStart = start;
+      }
+    } finally {
+      if (generation === this.generation) {
+        this.loading = false;
+        this.changed();
+      }
+    }
+  }
+}

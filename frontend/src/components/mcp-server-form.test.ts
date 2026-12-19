@@ -509,6 +509,7 @@ describe('MCPServerForm', () => {
     await el.handleSave();
     expect(update.firstCall.args[1].auth_config).to.deep.equal(authConfig);
 
+    el.opened = true;
     (el as any).bearerToken = 'synthetic-new-token';
     await el.handleSave();
     expect(update.secondCall.args[1].auth_config).to.deep.equal({

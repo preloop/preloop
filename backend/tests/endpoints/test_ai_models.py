@@ -7,6 +7,7 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 from pytest_mock import MockerFixture
+from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import ai_models
 from preloop.models import models
@@ -220,27 +221,31 @@ async def test_update_ai_model_repoint_foreign_secret_is_400(
 
 
 @pytest.mark.asyncio
-async def test_delete_ai_model(mock_account: Account, mocker: MockerFixture):
-    """Tests that an AI model is deleted correctly."""
+async def test_delete_ai_model(
+    db_session: Session, test_user: models.User, mocker: MockerFixture
+) -> None:
+    """An unused model in the caller's account can be removed."""
     # Arrange
     model_id = uuid.uuid4()
     mock_crud_ai_model = mocker.patch(
         "preloop.api.endpoints.ai_models.crud_ai_model",
         new_callable=MagicMock,
     )
-    mock_ai_model = MagicMock(account_id=mock_account.account_id)
-    mock_crud_ai_model.get.return_value = mock_ai_model
+    mock_crud_ai_model.get.return_value = models.AIModel(
+        id=model_id, account_id=test_user.account_id, model_identifier="example"
+    )
 
     # Act
-    await maybe_await(
+    response = await maybe_await(
         ai_models.delete_ai_model(
-            db=MagicMock(), model_id=model_id, current_user=mock_account
+            db=db_session, model_id=model_id, current_user=test_user
         )
     )
 
     # Assert
-    mock_crud_ai_model.get.assert_called_once_with(db=mocker.ANY, id=model_id)
-    mock_crud_ai_model.remove.assert_called_once_with(db=mocker.ANY, id=model_id)
+    assert response.status_code == 204
+    mock_crud_ai_model.get.assert_called_once_with(db=db_session, id=model_id)
+    mock_crud_ai_model.remove.assert_called_once_with(db=db_session, id=model_id)
 
 
 def test_available_models_post_route_declares_provenance_response_model():

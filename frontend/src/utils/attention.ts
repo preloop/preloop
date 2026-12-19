@@ -1515,6 +1515,12 @@ function unpricedModelsOf(
 ): AttentionUnpricedModel[] {
   return (usageSummary.usage_by_model || [])
     .filter((model) => {
+      // A legacy zero subtotal alone cannot identify a missing price.
+      if (
+        model.unpriced_request_count === undefined &&
+        !usageSummary.unpriced_requests
+      )
+        return false;
       if (unpricedRequestsOfModel(model, overrideKeys) <= 0) return false;
       return !unpricedModelIsMarked(
         dismissals,

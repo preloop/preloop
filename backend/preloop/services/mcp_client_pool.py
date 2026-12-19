@@ -291,6 +291,7 @@ class MCPClient:
         self._connected = False
         self.connection_server_id: UUID | None = None
         self.connection_version: int | None = None
+        self.grant_revision: UUID | None = None
         self.connection_id: UUID | None = None
         self.oauth_server_id: UUID | None = None
         self.oauth_version: int | None = None
@@ -433,7 +434,8 @@ class MCPClient:
 
     async def _mark_rejected(self, version: int | None) -> None:
         """Invalidate only this exact member credential after a provider 401."""
-        if not self.connection_id or not self.connection_server_id:
+        connection_id, server_id = self.connection_id, self.connection_server_id
+        if not connection_id or not server_id:
             return
         from preloop.models.crud.upstream_connections import mark_rejected
         from preloop.services.db_executor import run_db_async
@@ -441,7 +443,11 @@ class MCPClient:
         if version is not None:
             await run_db_async(
                 lambda db: mark_rejected(
-                    db, self.connection_server_id, self.connection_id, version
+                    db,
+                    server_id,
+                    connection_id,
+                    version,
+                    self.grant_revision,
                 )
             )
 
@@ -817,6 +823,7 @@ class MCPClientPool:
         transport: str = "http-streaming",
         connection_id: str | None = None,
         connection_version: int | None = None,
+        grant_revision: UUID | None = None,
     ) -> MCPClient:
         """Get or create an MCP client for a server.
 
@@ -840,7 +847,7 @@ class MCPClientPool:
         key = f"{server_id}/{connection_id}" if connection_id else server_id
 
         if connection_id:
-            fingerprint = f"{fingerprint}:{connection_version}"
+            fingerprint = f"{fingerprint}:{connection_version}:{grant_revision}"
 
         # Check if client already exists
         if key in self._clients:
@@ -887,6 +894,7 @@ class MCPClientPool:
             client.connection_id = UUID(connection_id) if connection_id else None
             client.connection_server_id = UUID(server_id) if connection_id else None
             client.connection_version = connection_version
+            client.grant_revision = grant_revision
             if auth_type == "oauth":
                 client.oauth_server_id = UUID(server_id)
             await client.connect()

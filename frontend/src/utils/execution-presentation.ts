@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { html, nothing, TemplateResult } from 'lit';
 
 import { approvalStatusVariant } from './approvals';
@@ -431,7 +432,7 @@ export function renderExecutionRunner(
     resolved.kind === 'private'
       ? html`<a
           class="execution-runner-name strip-link"
-          href="/console/settings/runners"
+          href=${consoleHref('/console/settings/runners')}
           >${resolved.name}</a
         >`
       : html`<span class="execution-runner-name">${resolved.name}</span>`;

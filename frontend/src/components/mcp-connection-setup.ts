@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -17,7 +18,12 @@ import {
 import { auditHref } from '../utils/audit-link';
 import { MCP_SETUP_CLIENTS, mcpSignInSetup } from '../utils/ide-configs';
 import type { ToolWithRules } from './tools-editor-component';
-import { incompleteSignIn, memberConnection } from '../utils/mcp-sign-in';
+import {
+  incompleteSignIn,
+  memberConnection,
+  knownState,
+  personalServer,
+} from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import './upstream-connections';
 
@@ -29,6 +35,7 @@ export class McpConnectionSetup extends LitElement {
   @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) tools: ToolWithRules[] = [];
   @property({ type: Boolean }) inventoryReady = false;
+  @property({ type: Boolean }) setupBlocked = false;
   @property({ type: Boolean }) loading = false;
   @property() assignedSlug = '';
   @property() serverId = '';
@@ -42,6 +49,7 @@ export class McpConnectionSetup extends LitElement {
   @state() private clientError = false;
   @state() private checking = false;
   private generation = 0;
+  private refreshingFor: UserProfile | null = null;
 
   static styles = css`
     :host {
@@ -123,12 +131,42 @@ export class McpConnectionSetup extends LitElement {
     }
   `;
 
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (!this.personalServerId) return;
+    const previous = changed.get('user');
+    const target = this.servers.find((server) => server.id === this.serverId);
+    if (
+      !this.inventoryReady ||
+      !this.user?.id ||
+      this.user.enroll_only ||
+      (changed.has('user') &&
+        (previous?.id !== this.user.id ||
+          previous?.account_id !== this.user.account_id)) ||
+      this.serverId !== this.personalServerId ||
+      target?.connection_mode !== 'per_member' ||
+      target.status === 'disabled' ||
+      !personalServer(target) ||
+      !knownState(target.member_connection_state)
+    ) {
+      this.personalServerId = '';
+      this.send('setup-personal-finished');
+    }
+  }
+
   protected updated(changed: PropertyValues<this>): void {
     if (changed.has('user')) {
       this.clients = null;
       this.clientError = false;
-      void this.refreshAccess();
+      // The profile can expire while the guide's own refresh is in flight.
+      if (
+        !this.refreshingFor ||
+        this.refreshingFor.id !== this.user?.id ||
+        this.refreshingFor.account_id !== this.user?.account_id ||
+        this.refreshingFor.enroll_only !== this.user?.enroll_only
+      )
+        void this.refreshAccess();
     }
+    if (!this.loading) this.refreshingFor = null;
   }
 
   focusHeading(): void {
@@ -143,12 +181,12 @@ export class McpConnectionSetup extends LitElement {
     return !!this.user && hasPermission(this.user.permissions, permission);
   }
 
-  private async refreshAccess(): Promise<void> {
+  private async refreshAccess(request?: Promise<ToolSet[]>): Promise<void> {
     const generation = ++this.generation;
     this.sets = null;
     this.setStatus = 'loading';
     if (!this.user || this.user.enroll_only) return;
-    await toolSetRequest<ToolSet[]>()
+    await (request ?? toolSetRequest<ToolSet[]>())
       .then((sets) => {
         if (generation !== this.generation) return;
         if (!Array.isArray(sets)) {
@@ -157,6 +195,8 @@ export class McpConnectionSetup extends LitElement {
         }
         this.sets = sets;
         this.setStatus = 'ready';
+        if (!request && this.isConnected)
+          this.dispatchEvent(new CustomEvent('setup-sets', { detail: sets }));
       })
       .catch((error: unknown) => {
         if (generation !== this.generation) return;
@@ -363,7 +403,8 @@ export class McpConnectionSetup extends LitElement {
             this.inventoryReady &&
             member &&
             server &&
-            server.status !== 'disabled'
+            personalServer(server) &&
+            knownState(server.member_connection_state)
               ? html`<sl-button
                   size="small"
                   @click=${() => {
@@ -393,9 +434,12 @@ export class McpConnectionSetup extends LitElement {
   }
 
   private async refresh(): Promise<void> {
-    if (this.loading) return;
-    this.send('setup-refresh');
-    await this.refreshAccess();
+    if (this.loading || !this.user || this.user.enroll_only) return;
+    // The guide and the saved-set editor must see the same refresh.
+    this.refreshingFor = this.user;
+    const sets = toolSetRequest<ToolSet[]>('', 'GET', undefined, 'no-store');
+    this.dispatchEvent(new CustomEvent('setup-refresh', { detail: sets }));
+    await this.refreshAccess(sets);
   }
 
   private renderScope(tools: ToolWithRules[], sets: ToolSet[]) {
@@ -480,10 +524,16 @@ export class McpConnectionSetup extends LitElement {
     ) {
       return 'Connect this service for discovery first.';
     }
+    if (
+      server.connection_mode === 'per_member' &&
+      (!personalServer(server) || !knownState(server.member_connection_state))
+    )
+      return 'Your connection status is unavailable. Refresh setup status.';
     if (server.connection_mode === 'per_member' && !member?.connected)
       return 'Authorize your own provider sign-in first.';
     if (!toolCount)
       return 'Enable or discover at least one tool for this service.';
+    if (this.setupBlocked) return 'Check tool set access before connecting.';
     if (this.setStatus === 'loading') return 'Checking tool set access…';
     if (this.setStatus === 'error')
       return 'Refresh setup status to check tool set access again.';
@@ -566,7 +616,9 @@ export class McpConnectionSetup extends LitElement {
             @click=${this.checkClient}
             >Check client activity</sl-button
           >
-          <a href="/console/tools?tab=clients">Connected clients</a>
+          <a href=${consoleHref('/console/tools?tab=clients')}
+            >Connected clients</a
+          >
         </div>
         <div role="status">
           ${this.clientError ? html`<p>Blocked: client activity could not be loaded. Try again.</p>` : nothing}

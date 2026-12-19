@@ -73,6 +73,7 @@ from preloop.models.crud import (
     crud_runtime_session_activity,
 )
 from preloop.models.crud.api_usage import consistent_total_tokens
+from preloop.models.crud.flow_visibility import unsupported_gateway_source
 from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
 from preloop.models.crud.runtime_session import IDLE_GENERATION_INFIX
 from preloop.models.db.gateway_session import (
@@ -1359,6 +1360,18 @@ def gateway_database_scope(operation: Callable[..., Any]) -> Callable[..., Any]:
 
             key = getattr(self.auth_context, "api_key", None)
             context = getattr(key, "context_data", None)
+            if isinstance(context, dict) and (
+                context.get("builtin_agent") is True
+                or unsupported_gateway_source(
+                    self.db, account_id=self.auth_context.account_id, context=context
+                )
+            ):
+                raise ModelGatewayAPIError(
+                    provider="openai",
+                    status_code=404,
+                    message="Flow unavailable",
+                    origin="gateway",
+                )
             execution_id = (
                 context.get("flow_execution_id") if isinstance(context, dict) else None
             )
@@ -2116,7 +2129,16 @@ class OpenAIGatewayService:
         context = api_key.context_data or {}
         pinned = context.get("runtime_session_id")
         if pinned:
-            return str(pinned)
+            try:
+                session_id = uuid.UUID(str(pinned))
+            except ValueError:
+                return None
+            row = crud_runtime_session.get_account_session(
+                self.db,
+                account_id=str(self.auth_context.account_id),
+                runtime_session_id=str(session_id),
+            )
+            return str(row.id) if row is not None else None
         principal = context.get("runtime_principal") or {}
         if principal:
             source_type = principal.get("type")
@@ -2156,6 +2178,10 @@ class OpenAIGatewayService:
         if found is not None or not create:
             return found, False
         if not self._client_session_id_is_explicit:
+            return None, False
+        key = self.auth_context.api_key
+        if key is not None and (key.context_data or {}).get("runtime_session_id"):
+            # A pinned identity cannot fall back to creation.
             return None, False
         created_id = self._resolve_runtime_session()
         return created_id, created_id is not None
@@ -2218,6 +2244,10 @@ class OpenAIGatewayService:
         from preloop.services.account_realtime import ACCOUNT_TOPIC_GATEWAY_ACTIVITY
 
         self._live_request_id = str(uuid4())
+        # No usage row exists at request start. Keep the execution link
+        # available for routing even if session resolution failed.
+        key = self.auth_context.api_key
+        context = (key.context_data or {}) if key else {}
         runtime_session_id = self._resolve_runtime_session()
         managed_agent_id = self._resolve_managed_agent_id()
 
@@ -2245,8 +2275,8 @@ class OpenAIGatewayService:
                     "timestamp": datetime.now(timezone.utc).isoformat(),
                 },
                 runtime_session_id=runtime_session_id,
-                execution_id=None,
-                flow_id=None,
+                execution_id=context.get("flow_execution_id"),
+                flow_id=context.get("flow_id"),
             )
         )
 

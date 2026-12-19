@@ -1,5 +1,6 @@
 import { expect } from '@open-wc/testing';
 import sinon from 'sinon';
+import { memberToken } from './test-helpers/member-token';
 import { getAvailableModelsForProvider } from './api';
 import { Router } from './router';
 
@@ -42,6 +43,7 @@ describe('provider discovery authentication contract', () => {
   });
 
   it('refreshes genuine session expiry and retries discovery with the same cancellation signal', async () => {
+    localStorage.setItem('accessToken', memberToken(1));
     const controller = new AbortController();
     fetchStub.onFirstCall().resolves(
       new Response(JSON.stringify({ detail: 'Token expired' }), {
@@ -51,7 +53,7 @@ describe('provider discovery authentication contract', () => {
     fetchStub.onSecondCall().resolves(
       new Response(
         JSON.stringify({
-          access_token: 'renewed-access',
+          access_token: memberToken(2),
           refresh_token: 'renewed-refresh',
         })
       )

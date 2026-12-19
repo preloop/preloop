@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { Router } from '../router';
 
 type Parts = Record<string, HTMLElement>;
@@ -132,7 +133,7 @@ export function openRuleEditor(
         };
         const timer = window.setTimeout(finish, 1000);
         window.addEventListener('rule-page-mounted', finish);
-        if (!Router.go('/console/rule-editor?' + params)) finish();
+        if (!Router.go(consoleHref('/console/rule-editor?' + params))) finish();
       })
   );
 }

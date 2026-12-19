@@ -81,6 +81,11 @@ class ExecutionModelProjection(BaseModel):
             "attributable gateway usage, which is not the same as zero."
         ),
     )
+    cost_withheld: bool = Field(
+        False,
+        exclude_if=lambda value: not value,
+        description="Spend is restricted for this reader, regardless of pricing.",
+    )
     cost_priced_at: Optional[datetime] = Field(
         None,
         description=(
@@ -799,7 +804,10 @@ class BatchRollup(BaseModel):
         0, description="Executions in a terminal state (succeeded/failed/etc.)"
     )
     total_tokens: int = 0
-    total_estimated_cost: float = 0.0
+    # Older readers accept an omitted amount but reject explicit null.
+    total_estimated_cost: float | None = Field(
+        None, exclude_if=lambda value: value is None
+    )
     total_tool_calls: int = 0
 
 

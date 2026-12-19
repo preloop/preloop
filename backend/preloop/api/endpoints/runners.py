@@ -941,9 +941,19 @@ async def _publish_flow_update(execution_id: str, payload: Dict[str, Any]) -> No
         from preloop.sync.services.event_bus import get_nats_client
 
         from preloop.services.execution_realtime import stamp_execution_event_async
+        from preloop.services.realtime_visibility import execution_scope
 
+        scope = await execution_scope(execution_id)
+        if scope is None:
+            return
+        account_id, flow_id = scope
         payload = await stamp_execution_event_async(
-            {**payload, "execution_id": execution_id}
+            {
+                **payload,
+                "execution_id": execution_id,
+                "flow_id": flow_id,
+                "account_id": account_id,
+            }
         )
         nats_client = await get_nats_client()
         await nats_client.publish(

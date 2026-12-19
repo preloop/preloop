@@ -1098,6 +1098,7 @@ def _register_control_plane_routes(
     from preloop.api.endpoints import search as search_router
     from preloop.api.endpoints import delivery_report_policy
     from preloop.api.endpoints import delivery_report_subscription
+    from preloop.api.endpoints import console_navigation, console_preferences
     from preloop.api.endpoints import guide as guide_router
     from preloop.api.endpoints import (
         security_maintenance,
@@ -1394,6 +1395,13 @@ def _register_control_plane_routes(
         # No router-level auth - individual endpoints handle their own auth
         # /register-device and /register-via-token are public (token-based)
     )
+    for console_router in (console_preferences.router, console_navigation.router):
+        app.include_router(
+            console_router,
+            prefix="/api/v1/console",
+            tags=["Console"],
+            dependencies=[Depends(get_current_active_user)],
+        )
     # Each user's own onboarding intent and Next steps dismissals.
     app.include_router(
         guide_router.router,

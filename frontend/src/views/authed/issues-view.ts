@@ -1,9 +1,9 @@
+import { consoleHref } from '../../console-route-aliases';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { LitElement, html, css, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { when } from 'lit/directives/when.js';
-import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -241,12 +241,6 @@ export class IssuesView extends LitElement {
     super.disconnectedCallback();
     this._verdictPage.abort();
     window.removeEventListener('popstate', this.handlePopState);
-
-    // Check if we are still on the issues path before cleaning up.
-    // This prevents a race condition where the URL of the *next* page is cleaned.
-    if (window.location.pathname.includes('/issues')) {
-      window.history.replaceState({}, '', window.location.pathname);
-    }
   }
 
   private handlePopState = () => {
@@ -297,7 +291,7 @@ export class IssuesView extends LitElement {
       params.delete('selectedPair');
     }
 
-    const newUrl = `${window.location.pathname}?${params.toString()}`;
+    const newUrl = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
     window.history.pushState({}, '', newUrl);
   }
 
@@ -931,9 +925,10 @@ export class IssuesView extends LitElement {
                       ${
                         this._hasProjects
                           ? 'No duplicate issues found for the current filters.'
-                          : unsafeHTML(
-                              'No projects found. Did you <a href="/console/trackers">add a tracker</a>?'
-                            )
+                          : html`No projects found. Did you
+                              <a href=${consoleHref('/console/trackers')}
+                                >add a tracker</a
+                              >?`
                       }
                     </sl-alert>
                   `

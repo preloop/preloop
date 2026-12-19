@@ -202,6 +202,12 @@ describe('Run investigation', () => {
                 request_count: 2,
                 estimated_cost: 0.25,
               },
+              {
+                model_alias: 'Unpriced',
+                request_count: 1,
+                estimated_cost: null,
+              },
+              { model_alias: 'Included', request_count: 1, estimated_cost: 0 },
             ],
           },
         },
@@ -215,7 +221,84 @@ describe('Run investigation', () => {
     expect(api.callsTo(path + '/session-1')).to.be.empty;
     root.querySelector('summary')!.click();
     await waitUntil(() => root.textContent!.includes('Small model'));
+    const splits = [...root.querySelectorAll('li')];
+    expect(splits[0].textContent).to.contain('$0.25');
+    expect(splits[1].textContent).to.contain('Unknown');
+    expect(splits[2].textContent).to.contain('$0.00');
     expect(api.callsTo(path + '/session-1')).to.have.length(1);
+  });
+
+  it('drops the model split on a same-session cost refusal', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: path + '/session-1',
+          body: {
+            session: row,
+            usage_by_model: [
+              { model_alias: 'Small', request_count: 2, estimated_cost: 0.17 },
+            ],
+          },
+        },
+      ],
+    });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation .session=${row}></run-investigation>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('summary'));
+    root.querySelector('summary')!.click();
+    await waitUntil(() => root.textContent!.includes('$0.17'));
+    panel.session = { ...panel.session!, cost_withheld: true };
+    await panel.updateComplete;
+    expect(root.textContent).not.to.contain('$');
+    expect(root.textContent).to.contain('Withheld');
+    expect(root.querySelector('a[href*="artifacts"]')).to.exist;
+    expect(api.callsTo(path + '/session-1')).to.have.length(1);
+  });
+
+  it('honors a detail veto even if the list still carries a price', async () => {
+    api = mockApi({
+      routes: [
+        {
+          path: path + '/session-1',
+          body: {
+            session: {
+              ...row,
+              estimated_cost: null,
+              cost_withheld: true,
+              cost_is_known: false,
+            },
+            usage_by_model: [{ request_count: 2, estimated_cost: 0.17 }],
+          },
+        },
+      ],
+    });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation .session=${row}></run-investigation>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('summary'));
+    root.querySelector('summary')!.click();
+    await waitUntil(() => api.callsTo(path + '/session-1').length > 0);
+    await panel.updateComplete;
+    expect(root.textContent).not.to.contain('$');
+    expect(root.textContent).to.contain('Withheld');
+  });
+
+  it('honors a run-level cost refusal while keeping session links', async () => {
+    api = mockApi({ routes: [{ path, body: { items: [row] } }] });
+    const panel = await fixture<RunInvestigation>(
+      html`<run-investigation
+        executionId="run-1"
+        .hideCost=${true}
+      ></run-investigation>`
+    );
+    const root = panel.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('article a'));
+    expect(root.textContent).not.to.contain('Spend');
+    expect(root.textContent).not.to.contain('$0.25');
+    expect(api.callsTo(path + '/session-1')).to.be.empty;
   });
 
   it('denies session reads without permission', async () => {

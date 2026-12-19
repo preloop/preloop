@@ -449,13 +449,26 @@ class PolicyGenerationService:
 
         def preview(text: str) -> list[dict[str, Any]]:
             """Use identical coverage and write warnings for either draft."""
-            return self.tool_matches(
+            matches = self.tool_matches(
                 text,
                 plan.inventory,
                 plan.current if plan.include_current_config else None,
                 plan.prompt,
                 target_servers=targets,
             )
+            # A scoped editor can revise a generated Hold or Deny to Allow.
+            # Keep this evidence separate from warnings about the original action.
+            if plan.scope_mcp_server_name and plan.scope_tool_name:
+                server = plan.inventory.servers.get(plan.scope_mcp_server_name)
+                tool = server.tools.get(plan.scope_tool_name) if server else None
+                if server and tool:
+                    for match in matches:
+                        if (
+                            match["server"] == server.name
+                            and match["tool"] == tool.name
+                        ):
+                            match["allow_warning"] = tool.access.warning
+            return matches
 
         result["tool_matches"] = preview(result["yaml"])
         notices, edits = review_decisions(requested, result, plan.inventory)
@@ -727,6 +740,15 @@ class PolicyGenerationService:
                 )
             try:
                 proposal = parse_proposal(self._extract_yaml(raw), scope)
+                if plan.scope_tool_name:
+                    # This editor can submit one condition, never a tool default.
+                    for rule in proposal.rules:
+                        destination = rule.approval_workflow
+                        rule.approval_workflow = None
+                        if destination and rule.condition.action == "require_approval":
+                            if destination not in plan.workflows:
+                                raise RuleEditError("Unknown approval workflow.")
+                            rule.condition.approval_workflow = destination
                 result = assemble(current, scope, proposal, plan.workflows)
                 problems = find_reference_problems(
                     result.document, current, plan.inventory

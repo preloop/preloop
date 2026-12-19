@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import '../../components/flow-review-grant';
 import '../../components/flow-conversation-list';
 import '../../components/flow-ci-health-card';
@@ -13,16 +14,22 @@ import {
   failureCategoryTooltip,
 } from '../../utils/failure-category';
 import { REST_API_PREFIX } from '../../api-path';
+import { flowPrice } from './flow-price';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
+import { guard } from 'lit/directives/guard.js';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
 import { Router, type RouterCommands, type RouterLocation } from '../../router';
 import type { PreloopFlowForm } from '../../components/preloop-flow-form';
 import {
+  currentUserProfile,
+  getUserProfile,
+  onApiCachesInvalidated,
+  onUserProfileRead,
   getFlow,
   getFlowExecutions,
   createFlow,
@@ -71,7 +78,12 @@ import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
 import '../../components/flow-governance-card';
 import '../../components/flow-platform-review-card';
-import '../../components/flow-verification-profile';
+import { matchesVerificationUpdate } from '../../components/flow-verification-profile';
+import {
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { hasPermission } from '../../permissions';
 import '../../components/preloop-flow-form';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -272,6 +284,10 @@ export class FlowView extends LitElement {
          instead of a long repo name widening the whole table. */
         .executions-table {
           table-layout: fixed;
+          /* On a phone the three fixed columns alone fill the card, which
+           left the subject zero pixels. The floor keeps 160px for it; the
+           table then scrolls inside .table-scroll, not the page. */
+          min-width: 568px;
         }
         /* Fixed layout with no widths split the table in four equal
          columns, so the subject truncated beside hundreds of empty pixels.
@@ -527,9 +543,57 @@ export class FlowView extends LitElement {
   private testRunPlaceholders: Record<string, string> = {};
 
   private unsubscribe?: () => void;
+  private stopSummaryAccess?: () => void;
+  private summaryLogin = getConsoleReaderIdentity();
+  private summaryRevision = 0;
+  private summaryReadRevision: number | undefined = 0;
+  private verificationScope = currentConsoleSession()?.cache;
+  private verificationReader = currentUserProfile();
+
+  private canReadSummaryCost(accountId?: string): boolean {
+    const profile = currentUserProfile();
+    const session = currentConsoleSession();
+    return (
+      !!profile?.account_id &&
+      (!accountId || accountId === profile.account_id) &&
+      this.summaryLogin === getConsoleReaderIdentity() &&
+      matchesConsoleReader(profile) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, 'view_cost') &&
+      hasPermission(session?.permissions, 'view_flows') &&
+      hasPermission(session?.permissions, 'view_cost')
+    );
+  }
+
+  /** A later grant cannot authorize a price read before access changed. */
+  private watchSummaryAccess(): () => void {
+    const withdraw = () => {
+      this.summaryRevision++;
+      this.requestUpdate();
+    };
+    let stopFrame = currentConsoleSession()?.cache.onDispose(withdraw);
+    const stopProfile = onUserProfileRead((profile) => {
+      this.verificationReader ??= profile;
+      stopFrame?.();
+      stopFrame = currentConsoleSession()?.cache.onDispose(withdraw);
+      if (!this.canReadSummaryCost()) withdraw();
+      else this.requestUpdate();
+    });
+    const stopReset = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh') this.verificationReader = null;
+      withdraw();
+    });
+    return () => {
+      stopProfile();
+      stopFrame?.();
+      stopReset();
+      withdraw();
+    };
+  }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.stopSummaryAccess?.();
     this.newWebhookSecret = null;
     ++this.flowLoadGeneration;
     // Disconnect from WebSocket
@@ -538,11 +602,14 @@ export class FlowView extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    this.stopSummaryAccess = this.watchSummaryAccess();
 
     void (async () => {
       try {
-        const { getUserProfile } = await import('../../api');
         const currentUser = await getUserProfile();
+        if (!this.isConnected || currentUser !== currentUserProfile()) return;
+        this.verificationReader ??= currentUser;
+        this.requestUpdate();
         this.isAdmin = currentUser.is_superuser || false;
         this.canEditFlows = hasPermission(
           currentUser.permissions,
@@ -564,6 +631,9 @@ export class FlowView extends LitElement {
   }
 
   private flowLoadGeneration = 0;
+  // Only the detail GET supplies history. Configuration writes can return
+  // null statistics even when the reader can see executions.
+  private historyUnavailable = false;
 
   // The callable picker and review grant need the same paged inventory.
   // Limit reuse to one editor mount, including reloads of the same flow.
@@ -590,6 +660,13 @@ export class FlowView extends LitElement {
 
     if (this.flowId) {
       this.isNew = false;
+      this.summaryLogin = getConsoleReaderIdentity();
+      this.verificationScope = currentConsoleSession()?.cache;
+      this.verificationReader = currentUserProfile();
+      const summaryRevision =
+        currentUserProfile() && !this.canReadSummaryCost()
+          ? undefined
+          : this.summaryRevision;
       let flow: Flow;
       try {
         flow = await getFlow(this.flowId);
@@ -605,6 +682,8 @@ export class FlowView extends LitElement {
         return;
       }
       if (generation !== this.flowLoadGeneration) return;
+      this.summaryReadRevision = summaryRevision;
+      this.historyUnavailable = flow.execution_stats === null;
       this.flow = flow;
       if (!this.isEditing) this.flowReady = true;
 
@@ -617,21 +696,23 @@ export class FlowView extends LitElement {
 
       if (!this.isEditing) {
         void this.loadScheduleNextRuns();
-        void getFlowExecutions({ flowId: this.flowId, limit: 10 })
-          .then((executions) => {
-            if (generation !== this.flowLoadGeneration) return;
-            this.recentExecutions = executions
-              .sort(
-                (a: any, b: any) =>
-                  parseUTCDate(b.start_time).getTime() -
-                  parseUTCDate(a.start_time).getTime()
-              )
-              .slice(0, 10);
-          })
-          .catch((error) =>
-            console.error('Failed to load recent flow executions:', error)
-          );
-        void this.loadExecutionConversations(generation);
+        if (!this.historyUnavailable) {
+          void getFlowExecutions({ flowId: this.flowId, limit: 10 })
+            .then((executions) => {
+              if (generation !== this.flowLoadGeneration) return;
+              this.recentExecutions = executions
+                .sort(
+                  (a: any, b: any) =>
+                    parseUTCDate(b.start_time).getTime() -
+                    parseUTCDate(a.start_time).getTime()
+                )
+                .slice(0, 10);
+            })
+            .catch((error) =>
+              console.error('Failed to load recent flow executions:', error)
+            );
+          void this.loadExecutionConversations(generation);
+        }
 
         this._loadingReferenceData = true;
         try {
@@ -662,7 +743,7 @@ export class FlowView extends LitElement {
           this._loadingReferenceData = false;
         }
 
-        this.connectToFlowUpdates();
+        if (!this.historyUnavailable) this.connectToFlowUpdates();
       }
     } else {
       this.isNew = true;
@@ -869,6 +950,70 @@ export class FlowView extends LitElement {
     `;
   }
 
+  /** Keep a draft during a same-reader profile refresh, without granting a write. */
+  private verificationAccess(): boolean | undefined {
+    const session = currentConsoleSession();
+    const reader = this.verificationReader;
+    if (
+      !this.isConnected ||
+      !this.flowReady ||
+      !this.flowId ||
+      this.flowId !== this.flow.id ||
+      !reader?.account_id ||
+      reader.account_id !== this.flow.account_id ||
+      this.summaryLogin !== getConsoleReaderIdentity() ||
+      session?.cache !== this.verificationScope ||
+      !hasPermission(session?.permissions, 'view_flows') ||
+      !hasPermission(session?.permissions, 'edit_flows')
+    )
+      return false;
+    const profile = currentUserProfile();
+    if (!profile) return undefined;
+    return (
+      matchesConsoleReader(profile) &&
+      profile.id === reader.id &&
+      profile.account_id === reader.account_id &&
+      profile.person_id === reader.person_id &&
+      !(reader.permissions && !profile.permissions) &&
+      hasPermission(profile.permissions, 'view_flows') &&
+      hasPermission(profile.permissions, 'edit_flows')
+    );
+  }
+
+  // The profile can expire between a render and a click. Recheck on activity
+  // without dispatching the write or closing the draft during the read.
+  private checkVerificationAccess = (): boolean => {
+    const allowed = this.verificationAccess();
+    if (allowed === undefined) this.requestUpdate();
+    return allowed === true;
+  };
+
+  protected updated(): void {
+    if (
+      this.flow.git_clone_config?.verification?.profile?.version === 'v1' &&
+      this.verificationAccess() === undefined
+    )
+      void getUserProfile().catch(() => null);
+  }
+
+  private applyVerification(event: CustomEvent<{ flow: Flow }>): void {
+    const saved = event.detail.flow;
+    if (
+      !this.verificationAccess() ||
+      !matchesVerificationUpdate(this.flow, saved)
+    )
+      return;
+    // Only the detail read supplies activity, skip links and scoped spend.
+    this.flow = {
+      ...this.flow,
+      revision: saved.revision,
+      git_clone_config: saved.git_clone_config,
+      effective_publication_policy:
+        saved.effective_publication_policy ??
+        this.flow.effective_publication_policy,
+    };
+  }
+
   private renderPublicationPolicy() {
     const policy = this.flow?.effective_publication_policy;
     if (!policy || policy.mode === 'disabled') return '';
@@ -907,12 +1052,9 @@ export class FlowView extends LitElement {
           this.flow.git_clone_config?.verification?.profile?.version === 'v1'
             ? html`<flow-verification-profile
                 .flow=${this.flow}
-                .editable=${this.canEditFlows}
-                @flow-updated=${(e: CustomEvent) => {
-                  if (e.detail.flow.id === this.flow.id) {
-                    this.flow = { ...this.flow, ...e.detail.flow };
-                  }
-                }}
+                .editable=${this.verificationAccess()}
+                .checkAccess=${this.checkVerificationAccess}
+                @flow-updated=${this.applyVerification}
               ></flow-verification-profile>`
             : nothing
         }
@@ -1365,9 +1507,13 @@ export class FlowView extends LitElement {
               : nothing
           }
           ${this.renderFailingSince()}
-          <flow-ci-health-card
-            .flowId=${this.flowId || ''}
-          ></flow-ci-health-card>
+          ${
+            this.historyUnavailable
+              ? nothing
+              : html`<flow-ci-health-card
+                  .flowId=${this.flowId || ''}
+                ></flow-ci-health-card>`
+          }
           <!-- Recent executions come before the prompt (#1692): the runs are
                why the page is opened, the prompt is reference. -->
           <sl-card data-recent-executions>
@@ -1377,16 +1523,7 @@ export class FlowView extends LitElement {
             </div>
             ${
               this.recentExecutions.length === 0
-                ? html`<p>
-                    No executions yet.
-                    ${
-                      !this.flow.is_enabled
-                        ? 'Choose Resume before starting a run.'
-                        : this.isCiOnlyReview
-                          ? 'Runs start from this flow’s CI identity.'
-                          : 'Run now starts one.'
-                    }
-                  </p>`
+                ? this.renderEmptyHistory()
                 : html`
                     <div class="table-scroll">
                       <table class="styled-table executions-table">
@@ -1453,7 +1590,7 @@ export class FlowView extends LitElement {
                                 >
                                   <a
                                     class="row-link"
-                                    href=${`/console/flows/executions/${exec.id}`}
+                                    href=${consoleHref(`/console/flows/executions/${exec.id}`)}
                                     >${formatRelativeTime(exec.start_time)}</a
                                   >
                                 </td>
@@ -1479,6 +1616,7 @@ export class FlowView extends LitElement {
           </sl-card>
 
           ${
+            !this.historyUnavailable &&
             this.flow.recent_commit_trigger_skips?.length
               ? html`<sl-card>
                   <div slot="header">Skipped triggers</div>
@@ -1489,7 +1627,7 @@ export class FlowView extends LitElement {
                           A run already exists for commit
                           <code>${skip.commit_sha.slice(0, 8)}</code>.
                           <a
-                            href=${`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`}
+                            href=${consoleHref(`/console/flows/executions/${encodeURIComponent(skip.existing_execution_id)}`)}
                             >Open existing run</a
                           >
                         </li>
@@ -1807,7 +1945,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         return;
       }
     }
-    Router.go(`/console/flows/executions/${executionId}`);
+    Router.go(consoleHref(`/console/flows/executions/${executionId}`));
   }
 
   /**
@@ -1832,7 +1970,11 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     if (!stats) return nothing;
     const total = Number(stats.total_execs || 0);
     const running = Number(stats.running_execs || 0);
-    const cost = Number(stats.estimated_cost || 0);
+    const cost =
+      this.summaryReadRevision === this.summaryRevision &&
+      this.canReadSummaryCost(this.flow.account_id)
+        ? flowPrice(stats.estimated_cost, stats.unpriced_requests)
+        : nothing;
     const finished = this.recentExecutions.filter((exec: any) =>
       ['SUCCEEDED', 'FAILED', 'STOPPED', 'CANCELLED', 'TIMEOUT'].includes(
         String(exec.status || '').toUpperCase()
@@ -1879,7 +2021,7 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
             : nothing
         }
-        ${sep}<span title=${formatUsdExact(cost)}>${formatUsd(cost)} est.</span>
+        ${cost === nothing ? nothing : html`${sep}${cost}`}
         ${
           finished.length
             ? html`${sep}<span
@@ -1904,6 +2046,21 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     `;
   }
 
+  private renderEmptyHistory() {
+    if (this.historyUnavailable)
+      return html`<p>Execution history unavailable.</p>`;
+    return html`<p>
+      No executions yet.
+      ${
+        !this.flow.is_enabled
+          ? 'Choose Resume before starting a run.'
+          : this.isCiOnlyReview
+            ? 'Runs start from this flow’s CI identity.'
+            : 'Run now starts one.'
+      }
+    </p>`;
+  }
+
   private renderAllExecutionsLink() {
     const total = Number(this.flow?.execution_stats?.total_execs || 0);
     if (total > 0 && total <= this.recentExecutions.length) return '';
@@ -1914,9 +2071,11 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
     return html`
       <div class="all-executions">
         <a
-          href=${`/console/flows/executions?flow_id=${encodeURIComponent(
-            this.flowId || ''
-          )}`}
+          href=${consoleHref(
+            `/console/flows/executions?flow_id=${encodeURIComponent(
+              this.flowId || ''
+            )}`
+          )}
           title=${total > 0 ? `${formatCountExact(total)} executions` : nothing}
           >${label}</a
         >
@@ -2213,7 +2372,9 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
         m.triggerFlowExecution(this.flowId!, triggerEventData)
       );
       // Navigate to execution view
-      window.location.href = `/console/flows/executions/${execution.id}`;
+      window.location.href = consoleHref(
+        `/console/flows/executions/${execution.id}`
+      );
     } catch (error) {
       console.error('Failed to trigger flow execution:', error);
       // The server says why (a read-only review flow names its CI route).
@@ -2423,12 +2584,14 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
   }
 
   renderForm() {
+    // The form edits its own copy. A profile update must not reassign the
+    // same loaded definition over that draft.
     return repeat(
       this.flowReady ? [this._formInstanceId] : [],
       (instanceId) => instanceId,
       () => html`
         <preloop-flow-form
-          .flow=${this.flow}
+          .flow=${guard([this.flow], () => this.flow)}
           .loadFlows=${this.loadEditorFlows}
           .prefetchedAgents=${this.agentsLoaded ? this.longRunningAgents : null}
           @flow-submit=${(e: CustomEvent) => {

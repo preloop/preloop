@@ -20,11 +20,12 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.report_visibility import ordinary_usage
 from preloop.models.crud.api_usage import (
     exclude_customer_overhead_condition,
     gateway_action_condition,
@@ -170,7 +171,9 @@ def contributor_usage(
         )
     flow_id = func.coalesce(usage.flow_id, execution.flow_id)
     model = func.coalesce(usage.model_alias, "unknown")
+    identifiable = ordinary_usage(account_id).label("identifiable")
     keys = [
+        identifiable,
         usage.flow_execution_id,
         usage.runtime_session_id,
         flow_id,
@@ -182,6 +185,7 @@ def contributor_usage(
     statement = (
         select(
             usage.flow_execution_id.label("flow_execution_id"),
+            identifiable,
             usage.runtime_session_id.label("runtime_session_id"),
             flow_id.label("flow_id"),
             model.label("model"),
@@ -211,7 +215,20 @@ def contributor_usage(
         .group_by(*keys)
         .limit(limit)
     )
-    return list(db.execute(statement).mappings())
+    # Keep internal contributor keys for the even split. Only the named
+    # dimensions are optional, so every request still pays into its work item.
+    rows = statement.subquery()
+    named = {"flow_id", "principal_type", "principal_id", "principal_name"}
+    projection = select(
+        *(
+            case((rows.c.identifiable, column)).label(column.key)
+            if column.key in named
+            else column
+            for column in rows.c
+            if column.key != "identifiable"
+        )
+    )
+    return list(db.execute(projection).mappings())
 
 
 def pull_request_details(

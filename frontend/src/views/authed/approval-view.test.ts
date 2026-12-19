@@ -68,6 +68,28 @@ describe('ApprovalView', () => {
     };
   }
 
+  it('distinguishes a dedicated upstream key from the incoming caller', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        rule_context: {
+          upstream_identity: {
+            mode: 'service',
+            connection_id: 'example',
+            credential_kind: 'key',
+          },
+        },
+      }),
+    });
+    const el = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes(
+        'service example · Dedicated API key'
+      )
+    );
+  });
+
   it('leads with the stated intent and treats it as text', async () => {
     const reason = '<img src=x onerror=alert(1)>';
     fetchStub = createFetchStub({
@@ -2218,6 +2240,23 @@ describe('ApprovalView', () => {
     expect(element.shadowRoot!.textContent).to.contain(
       'Claude Code, signed in as Example member'
     );
+  });
+
+  it('reads the request id from the new approvals path on connection', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/console/approvals/req-7?token=tok-123'
+    );
+    fetchStub = createFetchStub({ request: null });
+    const element = document.createElement('approval-view') as ApprovalView;
+    document.body.append(element);
+    try {
+      expect((element as any).requestId).to.equal('req-7');
+    } finally {
+      element.remove();
+      window.history.replaceState({}, '', '/');
+    }
   });
 
   it('hides the flow grant checkbox on the signed-out token page', async () => {

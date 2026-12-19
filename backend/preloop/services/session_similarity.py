@@ -228,6 +228,7 @@ def similar_sessions(
     max_matches_per_session: int = DEFAULT_SIMILAR_MATCHES_PER_SESSION,
     window_days: Optional[int] = None,
     include_match_text: bool = True,
+    withhold_gateway_cost: bool = False,
     now: Optional[datetime] = None,
 ) -> SimilarSessionsResponse:
     """Rank other sessions of this account by similarity to this one.
@@ -247,6 +248,7 @@ def similar_sessions(
             avoid. A window that is applied is named in the degraded block.
         include_match_text: When false no chunk text is read at all, so a
             caller that only needs the ranking never moves captured content.
+        withhold_gateway_cost: Hide generated gateway prices before clipping previews.
         now: Clock override for the window.
 
     Returns:
@@ -377,6 +379,7 @@ def similar_sessions(
             db,
             account_id=account_id,
             document_ids=[hit.document_id for rows in chosen.values() for hit in rows],
+            withhold_gateway_cost=withhold_gateway_cost,
         )
 
     identities = crud_session_search_document.session_identities(

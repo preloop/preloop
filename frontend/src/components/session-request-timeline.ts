@@ -12,7 +12,12 @@ import type {
   RuntimeSessionRequestItem,
   SubscriptionUsageSummary,
 } from '../types';
-import { formatCost, formatNumber } from '../utils/session-observer';
+import {
+  formatCost,
+  formatNumber,
+  sessionCost,
+  sessionCostWithheld,
+} from '../utils/session-observer';
 
 export type RequestTimelineSort =
   'recent' | 'oldest' | 'costliest' | 'cheapest' | 'type';
@@ -40,6 +45,21 @@ export const CACHE_HIT_RATIO_BASIS =
 export class SessionRequestTimeline extends LitElement {
   @property({ type: Array })
   requests: RuntimeSessionRequestItem[] = [];
+
+  @property({ type: Boolean }) hideCost = false;
+
+  private restricted = false;
+
+  protected willUpdate(): void {
+    this.restricted = this.hideCost || this.requests.some(sessionCostWithheld);
+    if (!this.restricted) return;
+    if (this.thresholdMode === 'usd') {
+      this.thresholdMode = 'tokens';
+      this.threshold = 0;
+    }
+    if (this.sort === 'costliest' || this.sort === 'cheapest')
+      this.sort = 'recent';
+  }
 
   @property({ type: Number })
   total = 0;
@@ -274,7 +294,7 @@ export class SessionRequestTimeline extends LitElement {
     if (this.threshold > 0) {
       rows = rows.filter((row) =>
         this.thresholdMode === 'usd'
-          ? row.estimated_cost >= this.threshold
+          ? (sessionCost(row) ?? -1) >= this.threshold
           : row.total_tokens >= this.threshold
       );
     }
@@ -285,10 +305,12 @@ export class SessionRequestTimeline extends LitElement {
         rows.sort((a, b) => time(a) - time(b));
         break;
       case 'costliest':
-        rows.sort((a, b) => b.estimated_cost - a.estimated_cost);
+        rows.sort((a, b) => (sessionCost(b) ?? -1) - (sessionCost(a) ?? -1));
         break;
       case 'cheapest':
-        rows.sort((a, b) => a.estimated_cost - b.estimated_cost);
+        rows.sort(
+          (a, b) => (sessionCost(a) ?? Infinity) - (sessionCost(b) ?? Infinity)
+        );
         break;
       case 'type':
         rows.sort((a, b) => {
@@ -403,20 +425,25 @@ export class SessionRequestTimeline extends LitElement {
           }
           ${this.renderCacheLine(row)}
         </div>
-        <div class="request-cost">
-          <div class="cost-value">${formatCost(row.estimated_cost)}</div>
-          ${
-            typeof row.api_equivalent_cost === 'number'
-              ? html`<div
-                  class="cost-equivalent"
-                  data-testid="request-api-equivalent"
-                  title="Subscription request: $0 billed here. This is an estimate of the same call at pay-per-use API prices, not a bill."
-                >
-                  est. ${formatCost(row.api_equivalent_cost)} at API prices
-                </div>`
-              : nothing
-          }
-        </div>
+        ${
+          this.restricted
+            ? nothing
+            : html`<div class="request-cost">
+                <div class="cost-value">${formatCost(sessionCost(row))}</div>
+                ${
+                  Number.isFinite(row.api_equivalent_cost)
+                    ? html`<div
+                        class="cost-equivalent"
+                        data-testid="request-api-equivalent"
+                        title="Subscription request: $0 billed here. This is an estimate of the same call at pay-per-use API prices, not a bill."
+                      >
+                        est. ${formatCost(row.api_equivalent_cost)} at API
+                        prices
+                      </div>`
+                    : nothing
+                }
+              </div>`
+        }
       </div>
     `;
   }
@@ -433,6 +460,11 @@ export class SessionRequestTimeline extends LitElement {
     const requests = usage.request_count;
     const noun =
       requests === 1 ? 'subscription request' : 'subscription requests';
+    if (this.restricted || !Number.isFinite(usage.api_equivalent_cost)) {
+      return html`<div class="subscription-estimate">
+        ${formatNumber(requests)} ${noun}
+      </div>`;
+    }
     const text = !covered
       ? `No API-equivalent estimate: none of ${formatNumber(requests)} ${noun} carries a price.`
       : `${covered < requests ? 'At least ' : ''}${formatUsd(usage.api_equivalent_cost)} ` +
@@ -461,7 +493,18 @@ export class SessionRequestTimeline extends LitElement {
    * catalog-priced figure; otherwise the reason is shown instead of a number.
    */
   private renderCacheSummary() {
-    const summary = this.cacheSummary;
+    const summary =
+      this.cacheSummary &&
+      (this.restricted ||
+        !Number.isFinite(this.cacheSummary.estimated_cache_savings_usd))
+        ? {
+            ...this.cacheSummary,
+            estimated_cache_savings_usd: null,
+            savings_omitted_reason: this.restricted
+              ? null
+              : this.cacheSummary.savings_omitted_reason,
+          }
+        : this.cacheSummary;
     if (!summary || !summary.requests_with_cache_data) return nothing;
     const ratio =
       summary.cache_hit_ratio === null
@@ -584,8 +627,12 @@ export class SessionRequestTimeline extends LitElement {
           >
             <option value="recent">Recent first</option>
             <option value="oldest">Oldest first</option>
-            <option value="costliest">Costliest first</option>
-            <option value="cheapest">Cheapest first</option>
+            ${
+              this.restricted
+                ? nothing
+                : html`<option value="costliest">Costliest first</option>
+                    <option value="cheapest">Cheapest first</option>`
+            }
             <option value="type">Group by type</option>
           </select>
         </label>
@@ -611,8 +658,10 @@ export class SessionRequestTimeline extends LitElement {
                 .value as ThresholdMode;
             }}
           >
-            <option value="usd">$ spend</option>
-            <option value="tokens">tokens</option>
+            ${this.restricted ? nothing : html`<option value="usd" ?selected=${this.thresholdMode === 'usd'}>$ spend</option>`}
+            <option value="tokens" ?selected=${this.thresholdMode === 'tokens'}>
+              tokens
+            </option>
           </select>
         </label>
         <sl-button

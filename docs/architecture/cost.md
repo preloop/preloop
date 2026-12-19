@@ -153,13 +153,42 @@ other tenant's rows, so the cost grew with the whole table, not the account.
 *   **Accounting Self-Check:** `GET /api/v1/cost/health` verifies the accounting chain end-to-end per account over a lookback window (gateway traffic seen → streaming requests record tokens → costs priced → provider-reported usage share → audit events present), so silent accounting breakage (like streaming rows recording 0 tokens) is caught immediately instead of weeks later. Two more checks cover #1401: `token_details_normalized` warns when the raw `meta_data.usage_details` carries a cache or reasoning count that the normalized `cache_read_tokens` / `cache_creation_tokens` / `reasoning_tokens` column is missing or contradicts, and `subscription_billing_coverage` warns whenever subscription-covered rows exist, because the API-equivalent cost is an estimate and billed subscription dollars are not tracked. Check and overall status is `pass`, `warn`, `fail` or `skip`; a warning is never reported as healthy.
 *   **Subscription Workload:** `GET /api/v1/cost/summary` returns `subscription_usage` as a separate block (requests, tokens, the summed `api_equivalent_cost` labelled as an estimate, and `coverage`, the share of subscription rows that carry that estimate). `billed` is always null and `billed_available` false: billed subscription dollars and provider credits are never derived from tokens. Subscription rows add $0 to `estimated_cost`.
 *   **Effective Price Read-Back:** `GET /api/v1/ai-models/{id}/pricing` (`view_ai_models`) answers what one model is priced at right now and where that number came from, resolving in the gateway's own order: an account price override, then the pricing configured on the model, then the vendored catalog, then `source="none"`. `POST /api/v1/ai-models/{id}/pricing/fetch` (`edit_ai_models`) reads a provider's published price (OpenRouter's public model list, or Alibaba Cloud Model Studio's native catalog on USD sites) and never writes it: a fetched number is confirmed by a person through the price override endpoints before it changes what spend means. Both are account-scoped through the model, and a malformed stored price reads as unpriced rather than failing the page.
-*   **Priced, Unpriced, and Zero:** each `usage_by_model` row carries `unpriced_request_count` (tokens spent with no price at all, so that cost is missing from every total), `zero_priced_request_count` (tokens were consumed and the request recorded zero cost, excluding subscription-covered usage), `failed_request_count`, and `last_request_at`. The split exists because a $0.00 total means two different things, and only one of them is an accounting hole. `unpriced_request_count` reuses the `get_gateway_usage_summary` condition, so the per-model counts sum to the account total.
+*   **Priced, Unpriced, and Zero:** each `usage_by_model` row carries `unpriced_request_count` (tokens spent with no price at all, so that cost is missing from every total), `zero_priced_request_count` (tokens were consumed and the request recorded zero cost, excluding subscription-covered usage and HTTP 499 cancellations), `failed_request_count`, and `last_request_at`. The split exists because a $0.00 total means two different things, and only one of them is an accounting hole. `unpriced_request_count` reuses the `get_gateway_usage_summary` condition, so the per-model counts sum to the account total.
 *   **OSS API Surface:** Core endpoints should provide aggregate summaries, grouped breakdowns, raw usage drill-downs, and budget-health alerts derived from gateway account/flow limits. Core endpoints also provide runtime-session optimization recommendations, one-click apply, and replay verification (`preloop/api/endpoints/session_optimization.py`), with hosted-model analysis gateable via the `preloop.services.optimization_gating` authorizer hook. Enterprise billing plugin endpoints provide budget policy CRUD, enforcement, and model price override CRUD behind feature flags.
 *   **OSS UX Boundary:** Open source should answer "how much was spent?", "who or what spent it?", and "which budget applies?" with enough drill-down to inspect the related session timeline.
 *   **Enterprise UX Boundary:** Enterprise should answer "why was it spent?", "was it worth it?", and "how could it be optimized?" at scale with LLM-assisted reviews, anomaly detection, forecasting, showback/chargeback, credits/promotions, exports, and workflow automation.
 *   **Default AI Model Use:** Enterprise session-value analysis should call the account's default AI model through the Preloop Gateway, producing an auditable meta-usage record for the evaluation itself. The analysis should reference redacted session summaries, gateway events, tool calls, approvals, and final outcomes rather than unrestricted raw prompts.
 *   **Plugin Boundary:** Backend features beyond OSS summaries and budget-health tracking must live in Preloop Enterprise plugins (the billing plugin, which is not part of this repository) for budget policy enforcement, pricing overrides, FinOps, credits, promotions, forecasting, exports, and value-review jobs. The shared frontend should gate those panels with feature flags.
 *   **Budget Actions:** Core enforcement should continue to block or warn before upstream dispatch. Enterprise plugins can add escalations, Slack/mobile notifications, approval requirements for expensive calls, and post-hoc anomaly workflows.
+
+## Agent and session visibility
+
+Agent list, control and detail reads check agent visibility independently of
+session and cost access. A restricted agent keeps its identity. When
+`cost_withheld` is true, the summary's `estimated_cost`, price coverage and
+subscription estimate are null. Detail returns a null aggregate and no model
+rows. A permitted session keeps its token counts with `cost_is_known=false`,
+`cost_withheld=true` and null cost and USD savings. When `sessions_withheld`
+is true, discard cached sessions and activity. Their arrays are empty and
+`session_total` is null.
+
+A null amount without withholding means pricing is unavailable or unread.
+A positive unpriced request count marks missing prices. Null coverage means
+it was unchecked or withheld. Clients must preserve these distinctions on
+refresh. Older numeric decoders may reject null, and readers that substitute
+zero can display a false price.
+
+Standalone session reads apply the same cost decision after checking session
+access and ownership. A reader without cost access keeps the permitted
+sessions, request counts, tokens and captured content. Cost ordering falls
+back to last activity before pagination. Detail, interactions, activity,
+requests and stored gateway events withhold structured prices and savings.
+For these readers, keyword matches, ranks and previews use gateway text
+without generated charge fields. User messages and tool inputs stay intact.
+Readers must discard cached amounts on a withheld response, including amounts
+on related sessions and earlier pages. A session end event shared across
+the account always withholds cost. An authorized reader can refresh the
+session to get its current amount.
 
 ## Cost per work item
 

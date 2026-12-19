@@ -1,0 +1,499 @@
+"""Navigation projects only evidence from readable children in this membership."""
+
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.orm import Session
+
+from preloop.api.endpoints import console_navigation as api
+from preloop.models import models
+from preloop.models.crud import console_navigation as crud
+from preloop.plugins import account_hooks
+
+NAV = "/api/v1/console/navigation"
+ME = "/api/v1/console/me"
+
+SOURCES = {
+    "agents": ("agent", "candidate", "client", "credential", "ci"),
+    "people": ("member", "invite"),
+    "devices": ("expected", "device"),
+    "tools": ("server", "set"),
+    "models": ("model", "tokens", "free"),
+    "rules": ("tool_rule", "access_rule", "workflow", "applied"),
+    "flows": ("flow", "tracker", "runner"),
+    "runs": ("run",),
+    "sessions": ("runtime", "conversation"),
+    "spend": ("paid", "budget"),
+    "reports": ("delivery", "failed", "weekly", "agent_check", "extension_check"),
+}
+
+
+@pytest.fixture
+def features(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """Enable optional children independently of installed plugins."""
+    flags = dict.fromkeys(
+        [
+            "user_management",
+            "team_management",
+            "account_hierarchy",
+            "fleet_coverage",
+            "governance_review",
+            "policies_console",
+        ],
+        True,
+    )
+    manager = SimpleNamespace(get_enabled_features=lambda: {"features": flags})
+    monkeypatch.setattr(api, "get_plugin_manager", lambda: manager)
+    return flags
+
+
+def _seed(db: Session, user: models.User, source: str) -> Any:
+    """Insert one minimal source with all required references."""
+    now = datetime.now(UTC)
+    naive = now.replace(tzinfo=None)
+    name = uuid4().hex
+
+    def add(model: Any, **values: Any) -> Any:
+        row = model(account_id=user.account_id, **values)
+        db.add(row)
+        db.flush()
+        return row
+
+    if source == "agent":
+        return add(
+            models.ManagedAgent,
+            session_source_type="client",
+            session_source_id=name,
+            display_name=name,
+            agent_kind="example",
+            owner_user_id=user.id,
+            lifecycle_updated_at=naive,
+            last_seen_at=naive,
+        )
+    if source in ("candidate", "agent_check"):
+        row = add(
+            models.DiscoveredAgentCandidate,
+            workstation_fingerprint=name,
+            agent_kind="example",
+            config_path_hash=name,
+            first_seen_at=naive,
+            last_seen_at=naive,
+        )
+        if source == "agent_check":
+            return add(
+                models.AgentApproval, agent_kind="example", approval_state="approved"
+            )
+        return row
+    if source == "extension_check":
+        key = {"agent_kind": "example", "extension_kind": "skill", "extension_id": name}
+        add(
+            models.DiscoveredExtension,
+            **key,
+            workstation_fingerprint=name,
+            scope="user",
+            source_kind="file",
+            first_seen_at=now,
+            last_seen_at=now,
+        )
+        return add(models.ExtensionApproval, **key, approval_state="unapproved")
+    if source == "client":
+        return add(
+            models.OAuthMCPAccessToken, user_id=user.id, client_id=name, token_hash=name
+        )
+    if source == "credential":
+        agent = _seed(db, user, "agent")
+        key = add(models.ApiKey, name=name, key_hash=name)
+        return add(
+            models.ManagedAgentCredential,
+            managed_agent_id=agent.id,
+            api_key_id=key.id,
+            name=name,
+            last_issued_at=naive,
+        )
+    if source == "ci":
+        tracker = _seed(db, user, "tracker")
+        org = models.Organization(name=name, identifier=name, tracker_id=tracker.id)
+        db.add(org)
+        db.flush()
+        project = models.Project(name=name, identifier=name, organization_id=org.id)
+        db.add(project)
+        db.flush()
+        return add(
+            models.CiPrincipal,
+            name=name,
+            project_id=project.id,
+            tracker_id=tracker.id,
+            repository_identifier=name,
+            repository_binding={},
+            grant={},
+        )
+    if source == "member":
+        return add(models.User, username=name, email=f"{name}@example.com")
+    if source == "invite":
+        return add(models.UserInvitation, invited_by=user.id, email="jane@example.com")
+    if source == "expected":
+        return add(
+            models.ExpectedDevice, device_ref_hash=name, platform="linux", attributes={}
+        )
+    if source == "device":
+        return add(
+            models.DiscoveryDevice, workstation_fingerprint=name, reported_at=now
+        )
+    if source == "server":
+        return add(models.MCPServer, name=name, url="https://example.com")
+    if source == "set":
+        return add(models.ToolSet, name=name, slug=name)
+    if source == "model":
+        return add(
+            models.AIModel, name=name, provider_name="fake", model_identifier=name
+        )
+    if source in ("paid", "free", "tokens", "empty"):
+        return add(
+            models.ApiUsage,
+            endpoint="/example",
+            method="POST",
+            status_code=200,
+            duration=1,
+            action_type="model_gateway",
+            total_tokens=0 if source == "tokens" else None,
+            estimated_cost={"paid": 0.001, "free": 0}.get(source),
+        )
+    if source == "tool_rule":
+        tool = add(models.ToolConfiguration, tool_name=name)
+        return add(models.ToolAccessRule, tool_configuration_id=tool.id, action="deny")
+    if source == "access_rule":
+        return add(
+            models.AccessRule, name=name, effect="forbid", actions=["resource:view"]
+        )
+    if source == "workflow":
+        return add(models.ApprovalWorkflow, name=name)
+    if source == "applied":
+        return add(
+            models.PolicySnapshot, version_number=1, snapshot_data={}, is_active=True
+        )
+    if source == "tracker":
+        return add(models.Tracker, name=name, tracker_type="github")
+    if source == "runner":
+        return add(models.FlowRunner, name=name, token_hash=name)
+    if source in ("flow", "run", "delivery", "failed", "conversation"):
+        config = (
+            {"report_kind": "delivery_report"}
+            if source in ("delivery", "failed")
+            else {}
+        )
+        flow = add(
+            models.Flow,
+            name=name,
+            prompt_template="test",
+            agent_config=config,
+            created_by_user_id=user.id,
+        )
+        if source == "flow":
+            return flow
+        if source == "conversation":
+            return add(
+                models.FlowConversation,
+                flow_id=flow.id,
+                owner_user_id=user.id,
+                max_turns=1,
+                idle_timeout_seconds=60,
+            )
+        run = models.FlowExecution(
+            flow_id=flow.id,
+            status="FAILED" if source == "failed" else "SUCCEEDED",
+            result={} if source == "delivery" else None,
+        )
+        db.add(run)
+        db.flush()
+        return run
+    if source == "runtime":
+        return add(
+            models.RuntimeSession,
+            session_source_type="client",
+            session_source_id=name,
+            started_at=naive,
+        )
+    if source == "budget":
+        return add(
+            models.BudgetPolicy,
+            subject_type="account",
+            period="monthly",
+            hard_limit_usd=1,
+        )
+    if source == "weekly":
+        return add(
+            models.GovernanceReviewRun, window_start=now, window_end=now, started_at=now
+        )
+    raise AssertionError(source)
+
+
+@pytest.mark.parametrize(
+    ("entry", "source"), [(e, s) for e, names in SOURCES.items() for s in names]
+)
+def test_each_source(
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    features: dict[str, bool],
+    entry: str,
+    source: str,
+) -> None:
+    """Absent, unrelated, present and unavailable for every growth trigger."""
+    children = api.permitted_children(db_session, test_user)
+
+    def bits() -> dict[str, bool]:
+        return crud.existence(db_session, test_user, children, None)[0]
+
+    assert not bits()[entry]
+    _seed(db_session, test_viewer_user, source)
+    assert not bits()[entry]
+    _seed(db_session, test_user, source)
+    assert bits()[entry]
+    del children[entry]
+    assert entry not in bits()
+
+
+@pytest.mark.parametrize(
+    ("entry", "source", "field", "value"),
+    [
+        ("agents", "client", "is_revoked", True),
+        ("agents", "client", "expires_at", 1),
+        ("people", "member", "is_active", False),
+        ("people", "invite", "status", "accepted"),
+        ("people", "invite", "expires_at", datetime.now(UTC) - timedelta(days=1)),
+        ("rules", "applied", "is_active", False),
+        ("flows", "tracker", "is_deleted", True),
+        ("flows", "flow", "is_preset", True),
+        ("reports", "delivery", "result", None),
+        ("reports", "agent_check", "approval_state", "unknown"),
+        ("reports", "extension_check", "approval_state", "unknown"),
+    ],
+)
+def test_unqualified_evidence(
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    entry: str,
+    source: str,
+    field: str,
+    value: Any,
+) -> None:
+    """Inactive evidence alone does not grow the tree."""
+    setattr(_seed(db_session, test_user, source), field, value)
+    db_session.flush()
+    children = api.permitted_children(db_session, test_user)
+    assert not crud.existence(db_session, test_user, children, None)[0][entry]
+
+
+def test_bounded_and_metered(
+    db_session: Session, test_user: models.User, features: dict[str, bool]
+) -> None:
+    """Regardless of traffic volume the projection returns a single row once."""
+    children = api.permitted_children(db_session, test_user)
+    for _ in range(50):
+        _seed(db_session, test_user, "empty")
+    statements = []
+
+    def record(*args: Any) -> None:
+        statements.append(args[2])
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        bits, _ = crud.existence(db_session, test_user, children, None)
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert len(statements) == 1
+    assert "count(" not in statements[0].lower()
+    assert not bits["models"] and not bits["spend"]
+    _seed(db_session, test_user, "free")
+    bits, sections = crud.existence(db_session, test_user, children, None)
+    assert bits["models"] and not bits["spend"] and "usage" in sections
+    _seed(db_session, test_user, "paid")
+    assert crud.existence(db_session, test_user, children, None)[0]["spend"]
+
+
+def test_resource_checks_use_one_snapshot(
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The resource hook inspects bounded witnesses from the same statement."""
+    for source in ("agent", "model", "server", "delivery", "runner"):
+        _seed(db_session, test_user, source)
+    db_session.expire_all()
+    children = api.permitted_children(db_session, test_user)
+    seen = set()
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        assert action == account_hooks.ACTION_RESOURCE_VIEW
+        assert resource.account_id == test_user.account_id
+        kind = ctx.attributes["resource_type"]
+        seen.add(kind)
+        if kind == account_hooks.VISIBLE_MANAGED_AGENT:
+            return account_hooks.ALLOW
+        return account_hooks.Decision("deny")
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
+    statements = []
+
+    def record(*args: Any) -> None:
+        statements.append(args[2])
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        bits, _ = crud.existence(db_session, test_user, children, None)
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert len(statements) == 1
+    assert seen == {"managed_agent", "ai_model", "mcp_server", "flow", "runner"}
+    assert bits["agents"]
+    assert not any(bits[key] for key in ("tools", "models", "flows", "runs", "reports"))
+
+
+def test_access_and_restore(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Audit is permanent for readers. Lost children mask saved pins immediately."""
+    _seed(db_session, test_user, "device")
+    full = client.get(NAV).json()
+    assert full["exists"]["audit"] and full["exists"]["devices"]
+    assert full["scope"] == client.get(ME).json()["scope"]
+    patch = {"revision": client.get(ME).json()["revision"], "revealed": ["devices"]}
+    assert client.patch(ME, json=patch).status_code == 200
+    features["fleet_coverage"] = False
+    partial = client.get(NAV).json()
+    assert "devices" not in partial["exists"]
+    assert "devices" not in partial["children"]
+    assert partial["permission_revision"] != full["permission_revision"]
+    assert client.get(ME).json()["revealed"] == []
+    assert client.patch(ME, json=patch).status_code == 403
+    features["fleet_coverage"] = True
+    assert client.get(ME).json()["revealed"] == ["devices"]
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: [])
+    restricted = client.get(NAV).json()
+    assert restricted["children"] == {
+        "home": ["briefing"],
+        "inbox": ["attention"],
+        "settings": ["personal"],
+    }
+    assert restricted["sections"] == []
+
+
+@pytest.mark.parametrize(
+    ("permission", "entry", "expected"),
+    [
+        ("view_policies", "audit", ["records"]),
+        ("view_runtime_sessions", "audit", ["artifacts"]),
+        ("view_audit_logs", "audit", ["events", "records"]),
+        ("view_cost", "reports", ["weekly"]),
+        ("view_flows", "reports", ["delivery"]),
+        ("view_agents", "reports", ["compliance"]),
+        ("view_teams", "people", ["teams"]),
+        ("invite_users", "people", ["invitations"]),
+        ("view_users", "people", ["members", "invitations"]),
+        ("manage_users", "people", ["grants"]),
+        ("view_trackers", "flows", ["trackers"]),
+        ("view_flows", "flows", ["flows", "runners"]),
+        ("manage_kill_switch", "emergency", ["emergency"]),
+        ("invite_users", "invite", ["invite"]),
+    ],
+)
+def test_permitted_children(
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+    permission: str,
+    entry: str,
+    expected: list[str],
+) -> None:
+    """A single permission opens only the corresponding siblings."""
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: [permission])
+    assert api.permitted_children(db_session, test_user)[entry] == expected
+
+
+def test_roles_without_user_management(
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The role catalogue needs its own feature and an authorized reader."""
+    features.update(user_management=False, team_management=False, rbac=True)
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: ["view_users"])
+    assert api.permitted_children(db_session, test_user)["people"] == ["roles"]
+    features["rbac"] = False
+    assert "people" not in api.permitted_children(db_session, test_user)
+    features["rbac"] = True
+    monkeypatch.setattr(api, "get_user_permissions", lambda *_: [])
+    assert "people" not in api.permitted_children(db_session, test_user)
+
+
+def test_scope_and_denied_siblings(
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A visible reports or flows group cannot expose an unreadable sibling."""
+    _seed(db_session, test_user, "delivery")
+    _seed(db_session, test_user, "runtime")
+    _seed(db_session, test_user, "conversation")
+    children = api.permitted_children(db_session, test_user)
+    bits, _ = crud.existence(db_session, test_user, children, uuid4())
+    assert not bits["runs"] and not bits["reports"] and bits["sessions"]
+    children["reports"] = ["compliance"]
+    children["flows"] = ["trackers"]
+    bits, _ = crud.existence(db_session, test_user, children, None)
+    assert not bits["flows"] and not bits["reports"]
+    monkeypatch.setattr(
+        account_hooks, "_authorizer", lambda *args: account_hooks.Decision("deny")
+    )
+    assert not crud.existence(db_session, test_user, children, None)[0]["runs"]
+
+
+def test_disabled_features(
+    db_session: Session, test_user: models.User, features: dict[str, bool]
+) -> None:
+    """Feature-disabled routes remain absent even for a fully privileged user."""
+    features.update(dict.fromkeys(features, False))
+    children = api.permitted_children(db_session, test_user)
+    assert not {"people", "devices", "rules", "invite"}.intersection(children)
+    assert children["reports"] == ["delivery", "compliance"]
+    test_user.is_superuser = True
+    assert "rules" in api.permitted_children(db_session, test_user)
+
+
+def test_other_members_work(
+    db_session: Session, test_user: models.User, features: dict[str, bool]
+) -> None:
+    """A private run, report, conversation or session cannot promote a sibling."""
+    member = _seed(db_session, test_user, "member")
+    _seed(db_session, member, "delivery")
+    _seed(db_session, member, "conversation")
+    agent = _seed(db_session, member, "agent")
+    session = _seed(db_session, member, "runtime")
+    session.session_source_id = agent.session_source_id
+    db_session.flush()
+    children = api.permitted_children(db_session, test_user)
+    bits, _ = crud.existence(db_session, test_user, children, test_user.id)
+    assert not bits["runs"] and not bits["reports"] and not bits["sessions"]
+    bits, _ = crud.existence(db_session, member, children, member.id)
+    assert bits["runs"] and bits["reports"] and bits["sessions"]

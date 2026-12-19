@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import './tool-description';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
@@ -1663,7 +1664,10 @@ export class ToolCard extends LitElement {
                     <sl-tooltip content=${this.tool.unsupported_reason}>
                       <sl-icon name="info-circle"></sl-icon>
                     </sl-tooltip>
-                    <a href="/console/trackers" class="unsupported-link">
+                    <a
+                      href=${consoleHref('/console/trackers')}
+                      class="unsupported-link"
+                    >
                       Manage trackers
                     </a>
                   </div>
@@ -1857,7 +1861,10 @@ export class ToolCard extends LitElement {
                       >
                         Select Existing Policy
                       </h4>
-                      <sl-button size="small" href="/console/policies">
+                      <sl-button
+                        size="small"
+                        href=${consoleHref('/console/policies')}
+                      >
                         <sl-icon slot="prefix" name="shield-lock"></sl-icon>
                         Manage in Policies
                       </sl-button>

@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { router, Router, LOCATION_CHANGED } from '../router';
 import { CapabilityRouteGate } from '../lazy-routes';
 import { invalidateApiCaches } from '../api';
+import { resetConsolePreferencesForTest } from '../utils/console-preferences';
 
 import type { LitApp } from './lit-app';
 import { consoleRouteLoaders } from './console-route-loaders';
@@ -41,7 +42,7 @@ describe('LitApp routing', () => {
     // reach the test server and its auth handling, which made the file
     // hang under CI load.
     if (!fetchStub) fetchStub = sinon.stub(window, 'fetch');
-    fetchStub.resetHistory();
+    fetchStub.reset();
     fetchStub.callsFake(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/v1/features')) {
@@ -50,6 +51,8 @@ describe('LitApp routing', () => {
           headers: { 'Content-Type': 'application/json' },
         });
       }
+      if (url.includes('/agent-sessions') || url.includes('/runtime-sessions'))
+        return Response.json({ items: [], total: 0 });
       // Endpoints that expect list payloads
       if (
         url.includes('/api/v1/approval-requests') ||
@@ -135,6 +138,43 @@ describe('LitApp routing', () => {
           ?.childElementCount,
       'Expected /forgot-password to load its chunk and render'
     );
+  });
+
+  it('loads a cold public Join route without mounting the console or accepting', async () => {
+    localStorage.clear();
+    history.replaceState(null, '', '/join-invitation');
+    sessionStorage.setItem('pendingInvitation', 'synthetic');
+    expect(definedElements(['join-invitation-view'])).to.deep.equal([]);
+    fetchStub.callsFake(async (url) =>
+      Response.json(
+        String(url).endsWith('/invitations/public/synthetic')
+          ? {
+              is_valid: true,
+              existing_account: true,
+              email: 'member@example.com',
+            }
+          : { features: {} }
+      )
+    );
+    try {
+      const app = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      await waitUntil(() =>
+        app.shadowRoot
+          ?.querySelector('join-invitation-view')
+          ?.shadowRoot?.textContent?.includes('Sign in to accept')
+      );
+      expect(definedElements(['console-shell'])).to.deep.equal([]);
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/join-invitation'
+      );
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).includes('/invitations/accept'))
+      ).to.equal(false);
+    } finally {
+      sessionStorage.removeItem('pendingInvitation');
+    }
   });
 
   it('redirects a disabled /register before fetching its chunk', async () => {
@@ -559,4 +599,264 @@ describe('LitApp routing', () => {
     expect(view).to.exist;
     expect(view.src).to.equal('/content/dora.md');
   });
+
+  it('keeps the previous Sessions default and respects explicit runtime links', async () => {
+    invalidateApiCaches();
+    window.history.replaceState({}, '', '/console/sessions');
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    const main = el.shadowRoot!.querySelector('main')!;
+    await waitUntil(() => main.querySelector('agent-sessions-view'));
+    const shell = main.querySelector('console-shell')!;
+    await waitUntil(() => shell.shadowRoot?.querySelector('#console-nav'));
+    expect(location.search).to.equal('');
+    await router.render('/console/sessions?view=all');
+    expect(main.querySelector('runtime-sessions-view')).to.exist;
+    await router.render('/console/sessions?sessionId=example');
+    expect(main.querySelector('runtime-sessions-view')).to.exist;
+    expect(main.querySelector('console-shell')).to.equal(shell);
+  });
+
+  function holdChoice(choice: boolean | null = true, status = 200) {
+    resetConsolePreferencesForTest();
+    invalidateApiCaches();
+    let release!: () => void;
+    const pending = new Promise<void>((done) => (release = done));
+    const calls: string[] = [];
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (!init?.method || init.method === 'GET') calls.push(url);
+        if (
+          url.includes('/agent-sessions') ||
+          url.includes('/runtime-sessions')
+        )
+          return Response.json({ items: [], total: 0 });
+        if (url.endsWith('/console/me')) {
+          await pending;
+          if (status !== 200) return new Response(null, { status });
+          return Response.json({
+            scope: 'one',
+            revision: '1',
+            new_console: choice,
+            revealed: [],
+          });
+        }
+        if (url.endsWith('/auth/users/me'))
+          return Response.json({
+            id: 'member',
+            account_id: 'account',
+            permissions: null,
+          });
+        if (url.endsWith('/account/details'))
+          return Response.json({ id: 'account', organization_name: 'Example' });
+        if (url.endsWith('/features')) return Response.json({ features: {} });
+        if (url.endsWith('/console/navigation'))
+          return Response.json({
+            scope: 'one',
+            children: { sessions: ['sessions'] },
+            exists: {},
+            sections: [],
+          });
+        return Response.json([]);
+      }
+    );
+    return { calls, release };
+  }
+
+  for (const [choice, status] of [
+    [null, 200],
+    [false, 200],
+    [null, 403],
+    [null, 404],
+    [null, 503],
+  ] as const) {
+    it(`boots Classic Sessions without New reads for ${choice} (${status})`, async () => {
+      const { calls, release } = holdChoice(choice, status);
+      history.replaceState({}, '', '/console/sessions');
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      release();
+      const main = el.shadowRoot!.querySelector('main')!;
+      await waitUntil(() => main.querySelector('agent-sessions-view'));
+      await router.render('/console/runtime-sessions?sessionId=example', {
+        history: 'push',
+      });
+      expect(main.querySelector('runtime-sessions-view')).to.exist;
+      expect(location.search).to.equal('?sessionId=example');
+      expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
+        1
+      );
+      expect(
+        calls.some((url) =>
+          /\/(console\/navigation|account\/details)$/.test(url)
+        )
+      ).to.be.false;
+    });
+  }
+
+  for (const choice of [null, false, true]) {
+    it(`opens Roles without user management and follows the alias (frame=${choice})`, async () => {
+      const { release } = holdChoice(choice);
+      fetchStub
+        .withArgs('/api/v1/features')
+        .callsFake(async () => Response.json({ features: { rbac: true } }));
+      fetchStub.withArgs('/api/v1/auth/users/me').callsFake(async () =>
+        Response.json({
+          id: 'member',
+          account_id: 'account',
+          permissions: ['view_users'],
+        })
+      );
+      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+        Response.json({
+          scope: 'one',
+          children: { people: ['roles'] },
+          exists: { people: true },
+          sections: [],
+        })
+      );
+      fetchStub
+        .withArgs('/api/v1/roles?include_permissions=true')
+        .callsFake(async () =>
+          Response.json({
+            roles: [
+              {
+                id: 'one',
+                name: 'reader',
+                is_system_role: false,
+                permissions: ['view_tools'],
+              },
+            ],
+            permissions: [{ name: 'view_tools', category: 'tools' }],
+            can_manage: true,
+          })
+        );
+      history.replaceState(
+        {},
+        '',
+        choice ? '/console/people/roles' : '/console/settings/roles'
+      );
+      const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+      release();
+      const shell = () => el.shadowRoot!.querySelector('console-shell');
+      const page = () => shell()?.querySelector('roles-view')?.shadowRoot;
+      await waitUntil(
+        () => !!page()?.querySelector('[data-edit]'),
+        'role catalogue',
+        { timeout: 5000 }
+      );
+      expect(page()!.textContent).to.include('Reader');
+      expect(page()!.host.checkVisibility()).to.be.true;
+      page()!.querySelector<HTMLElement>('[data-edit]')!.click();
+      await waitUntil(() => !!page()?.querySelector('form'));
+      page()!.querySelector<HTMLElement>('form sl-button')!.click();
+      await waitUntil(() => !page()?.querySelector('form'));
+      await router.render('/console/people/%72oles?filter=tools#access', {
+        history: 'push',
+      });
+      expect(location.pathname).to.equal('/console/people/roles');
+      expect(location.hash).to.equal('#access');
+      expect(shell()!.querySelector('user-detail-view')).to.be.null;
+      expect(
+        fetchStub
+          .getCalls()
+          .some(
+            (c) =>
+              c.args[1]?.method === 'POST' &&
+              String(c.args[0]).includes('/roles')
+          )
+      ).to.be.false;
+    });
+  }
+
+  it('refuses the Roles alias without RBAC before any catalogue read', async () => {
+    const { release, calls } = holdChoice(true);
+    history.replaceState({}, '', '/console/people/roles');
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    release();
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('roles-view')
+        ?.shadowRoot?.textContent?.includes('unavailable')
+    );
+    expect(calls.some((url) => url.includes('/roles'))).to.be.false;
+  });
+
+  it('resolves a cold Sessions link once, after the frame and identity', async () => {
+    const { calls, release } = holdChoice();
+    const target = '/console/sessions?range=week#selected';
+    window.history.replaceState({}, '', target);
+    const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+    const main = el.shadowRoot!.querySelector('main')!;
+    await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+    try {
+      expect(main.querySelector('agent-sessions-view,runtime-sessions-view')).to
+        .be.null;
+      expect(
+        main
+          .querySelector('console-shell')
+          ?.shadowRoot?.querySelector('#console-nav')
+      ).not.to.exist;
+    } finally {
+      release();
+    }
+    await waitUntil(() => main.querySelector('runtime-sessions-view'));
+    const shell = main.querySelector('console-shell')!;
+    await waitUntil(() =>
+      shell.shadowRoot?.querySelector('console-navigation')
+    );
+    expect(location.pathname + location.search + location.hash).to.equal(
+      target
+    );
+    expect(calls.filter((url) => url.endsWith('/console/me'))).to.have.length(
+      1
+    );
+    for (const path of ['/console/navigation', '/account/details']) {
+      expect(
+        calls.filter((url) => url.endsWith(path)),
+        path
+      ).to.have.length(1);
+    }
+    expect(
+      shell.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
+    ).to.equal('Example');
+    for (const path of ['sessions', 'runtime-sessions']) {
+      await router.render(
+        '/console/' + path + '/example?range=last-7#selected',
+        { history: 'push' }
+      );
+      expect(location.pathname + location.search + location.hash).to.equal(
+        '/console/sessions?range=last-7&sessionId=example#selected'
+      );
+    }
+    await router.render('/console/sessions?view=continue');
+    expect(main.querySelector('agent-sessions-view')).to.exist;
+    expect(main.querySelector('console-shell')).to.equal(shell);
+  });
+
+  for (const tab of ['clients', 'workflows']) {
+    it(
+      'does not open a remembered ' + tab + ' tab on a cold Tools link',
+      async () => {
+        const { calls, release } = holdChoice();
+        localStorage.setItem('preloop.tools.tab', tab);
+        window.history.replaceState({}, '', '/console/tools');
+        const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
+        const main = el.shadowRoot!.querySelector('main')!;
+        await waitUntil(() => calls.some((url) => url.endsWith('/console/me')));
+        try {
+          expect(main.querySelector('tools-view')).to.be.null;
+          expect(
+            calls.some((url) =>
+              /\/(console\/navigation|account\/details)$/.test(url)
+            )
+          ).to.be.false;
+        } finally {
+          release();
+        }
+        await waitUntil(() => main.querySelector('tools-view'));
+        expect(main.querySelector('tools-view')!['activeTab']).to.equal('mcp');
+        expect(location.search).not.to.contain(tab);
+      }
+    );
+  }
 });

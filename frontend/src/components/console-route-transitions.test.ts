@@ -13,6 +13,8 @@ import { expect, fixtureCleanup, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../api';
+import { router } from '../router';
+import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
 import './lit-app';
 
 /** A route as the table declares it and as the console must render it. */
@@ -203,6 +205,7 @@ const TRACKERS_GROUP = [
 
 type RoutedElement = HTMLElement & {
   location?: { params: Record<string, string> };
+  updateComplete?: Promise<boolean>;
 };
 
 const FLOW = {
@@ -241,6 +244,7 @@ const APPROVAL = {
   expires_at: '2026-12-03T10:00:00Z',
   request_data: {},
   arguments: {},
+  tool_args: {},
 };
 const AGENT = {
   id: 'agent-1',
@@ -266,6 +270,7 @@ const TRACKER = {
  * is reachable only by a read that names the actions it wants.
  */
 const GATEWAY_TRAFFIC = Array.from({ length: 50 }, (_, index) => ({
+  sub_events: [],
   correlation_id: null,
   outcome: 'success',
   primary_event: {
@@ -279,6 +284,7 @@ const GATEWAY_TRAFFIC = Array.from({ length: 50 }, (_, index) => ({
   },
 }));
 const AUDIT_HISTORY = Array.from({ length: 20 }, (_, index) => ({
+  sub_events: [],
   correlation_id: null,
   outcome: 'executed',
   primary_event: {
@@ -313,9 +319,36 @@ function stubbedBody(url: string): unknown {
     };
   }
   if (path.endsWith('/api/v1/features')) return { features: {}, plugins: [] };
+  // Match these before the generic list and detail fallbacks. A malformed
+  // response can abort a render before its heading or exit links appear.
+  if (path.endsWith('/flows/summary')) return [FLOW];
+  if (path.endsWith('/runners')) return [];
+  if (path.endsWith('/runtime-sessions') || path.endsWith('/interactions'))
+    return { items: [], total: 0 };
+  if (path.endsWith('/artifacts'))
+    return { items: [], facets: { kind: {}, site: {} } };
+  if (path.endsWith('/outcomes/definitions')) return { items: [], builtin: [] };
+  if (path.endsWith('/gateway-usage/rate-limits'))
+    return {
+      totals: { rate_limited_requests: 0, blocked_ms: 0 },
+      latest_snapshots: [],
+    };
+  if (path.endsWith('/auth/api-keys/key-1'))
+    return { id: 'key-1', name: 'Key' };
+  if (path.endsWith('/cost/work-items'))
+    return { groups: [], total_groups: 0, total_tokens: 0, estimated_cost: 0 };
+  if (path.endsWith('/cost/by-issue'))
+    return {
+      issues: [],
+      by_project: [],
+      by_flow: [],
+      unassigned: { run_count: 0 },
+    };
   if (path.endsWith('/api/v1/tool-sets')) return [];
   if (path.endsWith('/api/v1/auth/users/me')) {
     return {
+      id: 'member',
+      account_id: 'account',
       username: 'operator',
       email: 'operator@example.com',
       email_verified: true,
@@ -338,6 +371,7 @@ function stubbedBody(url: string): unknown {
   if (path.includes('/api/v1/trackers')) return [TRACKER];
   // Everything else: a list where a list is plausible, an object otherwise.
   if (
+    !/\/ai-models\/[^/]+\/summary$/u.test(path) &&
     /(models|keys|policies|tools|issues|projects|sessions|logs|events|users|teams|invitations|rules|servers|bypasses|workflows|providers|plans|budgets)/u.test(
       path
     )
@@ -358,6 +392,15 @@ function stubbedBody(url: string): unknown {
       ...zeroTokens,
       total_cost: 0,
       total_requests: 0,
+      budget: {
+        current_spend_usd: 0,
+        monthly_limit_usd: null,
+        soft_limit_usd: null,
+      },
+      usage_by_model: [],
+      usage_by_flow: [],
+      usage_by_session: [],
+      requests_by_day: [],
       items: [],
       series: [],
     };
@@ -372,6 +415,9 @@ describe('console route transitions', () => {
 
   const outlet = () => app.shadowRoot!.querySelector('main')!;
   const shell = () => outlet().querySelector('console-shell');
+  // History can update before the view commits. Two consecutive redirects
+  // can even share a pathname and a tag, as the Spend tabs do.
+  let lastLocation = router.location;
 
   /** The deepest element the router attached, whatever it nested it under. */
   const deepest = (): RoutedElement | null => {
@@ -400,10 +446,14 @@ describe('console route transitions', () => {
     // The initial route loads its module graph on a cold browser.
     const timeout = how.startsWith('first load') ? 30_000 : 10_000;
     await waitUntil(
-      () => window.location.pathname === url,
+      () =>
+        router.location !== lastLocation &&
+        router.location?.pathname === url &&
+        window.location.pathname === url,
       `${how}: expected the URL to be ${url}, got ${window.location.pathname}`,
       { timeout }
     );
+    lastLocation = router.location;
     const selector = entry.atOutlet
       ? `main > ${entry.tag}`
       : `console-shell > ${entry.tag}`;
@@ -424,6 +474,7 @@ describe('console route transitions', () => {
     expect(view.localName, `${how}: rendered element at ${url}`).to.equal(
       entry.tag
     );
+    await view.updateComplete;
     // The routed view is the shell's only child, and nothing hangs off it.
     // A view nested inside the view it was reached from is exactly the #499
     // regression: right URL, right params, wrong page on screen.
@@ -470,6 +521,9 @@ describe('console route transitions', () => {
     }
     if (entry.undefinedElement) {
       expect(customElements.get(entry.tag)).to.equal(undefined);
+    } else {
+      expect(view.matches(':defined'), `${how}: ${entry.tag} upgraded`).to.be
+        .true;
     }
   }
 
@@ -508,6 +562,8 @@ describe('console route transitions', () => {
 
   before(async () => {
     invalidateApiCaches();
+    sinon.stub(unifiedWebSocketManager, 'connect').resolves();
+    localStorage.setItem('preloop:disableTelemetry', 'true');
     (window as Window & { BRAND_CONFIG?: unknown }).BRAND_CONFIG = {
       name: 'Preloop',
       domain: 'preloop.ai',
@@ -551,12 +607,25 @@ describe('console route transitions', () => {
         ?.shadowRoot?.querySelector('.route-announcement')
         ?.textContent?.trim()
     ).to.equal('');
+
+    // Keep the first visit cold. The walk checks real navigation, but paying
+    // for every first import in series can exhaust the whole file's deadline.
+    // Use only the installed routes for these destinations, including redirects.
+    const loaders = new Set(
+      MATRIX.map(({ path, url }) => {
+        const chain = router.match(url ?? path)?.chain;
+        return chain?.[chain.length - 1]?.load;
+      })
+    );
+    await Promise.all([...loaders].map((load) => load?.()));
   });
 
   after(() => {
     app.remove();
     fixtureCleanup();
-    fetchStub.restore();
+    router.setOutlet(null);
+    router.unsubscribe();
+    sinon.restore();
     localStorage.clear();
     delete (window as Window & { BRAND_CONFIG?: unknown }).BRAND_CONFIG;
     window.history.replaceState({}, '', startUrl);

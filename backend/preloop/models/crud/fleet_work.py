@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from preloop.models import models
+from preloop.models.crud import flow_visibility
 
 ASSIGNED_LINKS = (
     "lifecycle",
@@ -114,6 +115,7 @@ def list_pull_requests(
         .where(
             x.account_id == account_id,
             x.pr_key == p.pr_key,
+            flow_visibility.ordinary_flow(),
             x.link.in_(ASSIGNED_LINKS),
             p.ambiguous.is_(False),
             p.merged_at.between(since, until),
@@ -261,6 +263,7 @@ def list_run_links(
         .where(
             x.account_id == account_id,
             x.link.in_(ASSIGNED_LINKS),
+            flow_visibility.ordinary_flow(),
             or_(p.id.is_(None), p.ambiguous.is_(False)),
             at.is_not(None),
         )
@@ -287,6 +290,7 @@ def list_run_links(
         .join(e, e.id == l.execution_id)
         .join(f, (f.id == e.flow_id) & (f.account_id == account_id))
         .where(l.account_id == account_id, lifecycle_at.is_not(None))
+        .where(flow_visibility.ordinary_flow())
     )
     links = union_all(costs, lifecycle).subquery()
     return list(
@@ -345,6 +349,7 @@ def list_execution_subjects(
             .outerjoin(p, (p.pr_key == x.pr_key) & (p.account_id == account_id))
             .where(
                 at.is_not(None),
+                flow_visibility.ordinary_flow(),
                 or_(subject.is_not(None), e.result["pr_url"].as_string().is_not(None)),
             )
             .order_by(at.desc(), e.id)

@@ -2,8 +2,10 @@
 
 import asyncio
 import inspect
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
@@ -27,9 +29,11 @@ from preloop.api.endpoints import (
     retention,
     tools,
 )
+from preloop.api.permission_dependencies import permission_routes
 from preloop.config import settings
 from preloop.models import crud, models
 from preloop.models.db.session import get_db_session
+from preloop.models.schemas.mcp_server import ReviewedMCPServerUpdate
 from preloop.models.schemas.tool_configuration import ToolConfigurationCreate
 from preloop.plugins import account_hooks
 from preloop.utils import permissions
@@ -73,7 +77,7 @@ ROUTES = [
         "GET",
         "/api/v1/approval-requests/00000000-0000-0000-0000-000000000001/original-args",
         "decide_approvals",
-        "crud_approval_request.get",
+        "crud_approval_request.get_visible",
         None,
     ),
     RouteCase(
@@ -192,6 +196,15 @@ ROUTES = [
         "edit_mcp_servers",
         "crud_mcp_server.get",
         {"name": "Updated"},
+    ),
+    RouteCase(
+        mcp_servers,
+        "update_reviewed_mcp_server",
+        "PUT",
+        "/api/v1/mcp-servers/00000000-0000-0000-0000-000000000001/reviewed",
+        "edit_mcp_servers",
+        "crud_mcp_server.get",
+        {"expected_grant_revision": "00000000-0000-0000-0000-000000000002"},
     ),
     RouteCase(
         mcp_servers,
@@ -706,6 +719,201 @@ def test_route_permission_boundary(
         assert response.status_code in {409, 500}, response.text
 
 
+def test_reviewed_edit_uses_server_update_permission_boundary(
+    route_client: TestClient,
+    permission_actor: models.User,
+    db_session: Session,
+    mocker: MockerFixture,
+) -> None:
+    """Keep distinct input validation and pass the typed edit to the protected PUT."""
+    path = "/api/v1/mcp-servers/{server_id}"
+    routes = {(p, f) for p, f, _ in permission_routes(route_client.app)}
+    assert (path, mcp_servers.update_mcp_server) in routes
+    assert (path + "/reviewed", mcp_servers.update_reviewed_mcp_server) in routes
+    assert not inspect.iscoroutinefunction(mcp_servers.update_mcp_server)
+    assert not inspect.iscoroutinefunction(mcp_servers.update_reviewed_mcp_server)
+    server_id, revision = uuid4(), uuid4()
+    url = path.format(server_id=server_id) + "/reviewed"
+    update = mocker.spy(mcp_servers, "update_mcp_server")
+    write = mocker.patch.object(crud.crud_mcp_server, "update")
+    policy = mocker.Mock(return_value=account_hooks.Decision("deny"))
+    account_hooks.register_authorizer(policy)
+
+    for invalid in (
+        {},
+        {"expected_grant_revision": None},
+        {"expected_grant_revision": "invalid"},
+    ):
+        assert route_client.put(url, json=invalid).status_code == 422
+    update.assert_not_called()
+    body = {"expected_grant_revision": str(revision), "name": "Example"}
+    assert route_client.put(url, json=body).status_code == 403
+    update.assert_called_once_with(
+        server_id=server_id,
+        server_update=ReviewedMCPServerUpdate.model_validate(body),
+        current_user=permission_actor,
+        db=db_session,
+    )
+    policy.assert_called_once_with(mocker.ANY, "edit_mcp_servers", None)
+    write.assert_not_called()
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_server_edit_keeps_session_on_worker(
+    reviewed: bool,
+    route_client: TestClient,
+    permission_actor: models.User,
+    db_session: Session,
+    mocker: MockerFixture,
+) -> None:
+    """Keep synchronous edits on one worker and pooled clients on the request loop."""
+    assert route_client.portal is not None
+    loop = route_client.portal.call(asyncio.get_running_loop)
+    loop_thread = route_client.portal.call(threading.get_ident)
+    now = datetime.now(timezone.utc)
+    server = models.MCPServer(
+        id=uuid4(),
+        account_id=permission_actor.account_id,
+        grant_revision=uuid4(),
+        name="Example",
+        url="https://example.com/mcp",
+        tool_prefix="old",
+        tools=[models.MCPTool(name="read")],
+        created_at=now,
+        updated_at=now,
+    )
+    steps: list[tuple[str, int]] = []
+    loops: list[asyncio.AbstractEventLoop] = []
+
+    def observe(step: str, result: Any = None) -> Callable[..., Any]:
+        def record(db: Session, *args: Any, **kwargs: Any) -> Any:
+            assert db is db_session
+            steps.append((step, threading.get_ident()))
+            return result
+
+        return record
+
+    def update(db: Session, **kwargs: Any) -> models.MCPServer:
+        assert db is db_session
+        steps.append(("update", threading.get_ident()))
+        server.tool_prefix = kwargs["obj_in"]["tool_prefix"]
+        return server
+
+    async def evict(server_id: UUID) -> None:
+        assert server_id == server.id
+        loops.append(asyncio.get_running_loop())
+
+    def unregister(account_id: str, server_id: UUID, names: list[str]) -> None:
+        assert (account_id, server_id, names) == (
+            str(server.account_id),
+            server.id,
+            ["old_read"],
+        )
+        loops.append(asyncio.get_running_loop())
+
+    servers = crud.crud_mcp_server
+    mocker.patch.object(servers, "get", side_effect=observe("lock", server))
+    write = mocker.patch.object(servers, "update", side_effect=update)
+    mocker.patch.object(mcp_servers, "_evict_mcp_client", evict)
+    mocker.patch.object(mcp_servers, "_unregister_proxied_tools", unregister)
+    mocker.patch.object(mcp_servers, "log_config_change", side_effect=observe("audit"))
+    mocker.patch.object(
+        mcp_servers, "recompute_and_audit", side_effect=observe("tools")
+    )
+    mocker.patch.object(
+        mcp_servers, "server_warnings", side_effect=observe("response", [])
+    )
+
+    url = f"/api/v1/mcp-servers/{server.id}"
+    body = {"tool_prefix": "new"}
+    if reviewed:
+        url += "/reviewed"
+        body["expected_grant_revision"] = str(server.grant_revision)
+    response = route_client.put(url, json=body)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] == str(server.id)
+    assert response.json()["tool_prefix"] == "new"
+    write.assert_called_once_with(
+        db_session,
+        db_obj=server,
+        obj_in={"tool_prefix": "new"},
+        allow_connection_reset=not reviewed,
+    )
+    worker = steps[0][1]
+    assert worker != loop_thread
+    assert steps == [
+        ("lock", worker),
+        ("update", worker),
+        ("audit", worker),
+        ("tools", worker),
+        ("response", worker),
+    ]
+    assert loops == [loop, loop]
+
+
+@pytest.mark.parametrize("reviewed", [False, True])
+@pytest.mark.parametrize("owner", ["current", "other", "lost", "inactive"])
+def test_edit_own_server_requires_current_ownership(
+    reviewed: bool,
+    owner: str,
+    route_client: TestClient,
+    permission_actor: models.User,
+    test_user: models.User,
+    db_session: Session,
+    ee_fallback: None,
+    mocker: MockerFixture,
+) -> None:
+    """An earlier ownership read cannot authorize a different locked owner."""
+    _grant_permission(db_session, permission_actor, "manage_own_mcp_servers")
+    if owner == "inactive":
+        crud.crud_user.update(
+            db_session, db_obj=permission_actor, obj_in={"is_active": False}
+        )
+    current_owner = test_user if owner in {"other", "lost"} else permission_actor
+    servers = crud.crud_mcp_server
+    server = servers.create(
+        db_session,
+        obj_in={
+            "account_id": permission_actor.account_id,
+            "owner_user_id": current_owner.id,
+            "name": "Example",
+            "url": "https://example.com/mcp",
+        },
+    )
+    if owner == "lost":
+        # The unlocked read saw the actor before a concurrent reassignment.
+        earlier = models.MCPServer(id=server.id, owner_user_id=permission_actor.id)
+        lookup = mocker.patch.object(servers, "get", side_effect=[earlier, server])
+    write = mocker.patch.object(
+        servers, "update", side_effect=HTTPException(409, "Update reached")
+    )
+    url = f"/api/v1/mcp-servers/{server.id}"
+    body = {"name": "Updated"}
+    if reviewed:
+        url += "/reviewed"
+        body["expected_grant_revision"] = str(server.grant_revision)
+    response = route_client.put(url, json=body)
+    if owner == "current":
+        assert response.status_code == 409
+        write.assert_called_once_with(
+            db_session,
+            db_obj=server,
+            obj_in={"name": "Updated"},
+            allow_connection_reset=not reviewed,
+        )
+    else:
+        assert response.status_code == 403
+        write.assert_not_called()
+        if owner == "lost":
+            lookup.assert_called_with(
+                db_session,
+                id=server.id,
+                account_id=str(permission_actor.account_id),
+                for_update=True,
+            )
+
+
 @pytest.mark.parametrize("bound_owner", [False, True])
 def test_single_decision_admits_any_member_in_core(
     bound_owner: bool,
@@ -799,6 +1007,8 @@ def test_batch_requires_global_permission_even_for_private_owner(
         case
         for case in ROUTES
         if inspect.iscoroutinefunction(getattr(case.module, case.handler))
+        # Keep both edit paths covered after moving them to sync dispatch.
+        or case.handler in {"update_mcp_server", "update_reviewed_mcp_server"}
     ],
     ids=lambda case: case.handler,
 )

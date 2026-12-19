@@ -936,22 +936,9 @@ def session_for_execution(
     the account on both sides.
     """
     from preloop.models.crud import crud_runtime_session
-    from preloop.models.models.api_usage import ApiUsage
 
-    row = (
-        db.query(ApiUsage.runtime_session_id)
-        .filter(
-            ApiUsage.account_id == account_id,
-            ApiUsage.flow_execution_id == execution_id,
-            ApiUsage.runtime_session_id.isnot(None),
-        )
-        .order_by(ApiUsage.timestamp.desc())
-        .first()
-    )
-    if row is None or row[0] is None:
-        return None
-    return crud_runtime_session.get_account_session(
-        db, account_id=account_id, runtime_session_id=row[0]
+    return crud_runtime_session.for_execution(
+        db, account_id=account_id, execution_id=execution_id
     )
 
 

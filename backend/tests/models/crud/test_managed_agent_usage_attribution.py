@@ -592,6 +592,7 @@ def test_the_agent_detail_response_carries_the_subscription_block(
         db_session,
         account_id=fleet["account_id"],
         agent_id=str(agent.id),
+        current_user=test_user,
         start_date=NOW - timedelta(days=30),
         sections=frozenset(),
     )
@@ -713,7 +714,7 @@ def test_the_list_reads_latest_models_in_one_statement(
 
 
 def test_the_agent_detail_resolves_its_sessions_once(
-    db_session: Session, fleet: dict[str, Any]
+    db_session: Session, fleet: dict[str, Any], test_user: models.User
 ) -> None:
     from preloop.api.endpoints.account import (
         MANAGED_AGENT_DETAIL_SECTIONS,
@@ -726,6 +727,7 @@ def test_the_agent_detail_resolves_its_sessions_once(
             account_id=fleet["account_id"],
             agent_id=str(fleet["a"].id),
             start_date=NOW - timedelta(days=30),
+            current_user=test_user,
             sections=frozenset({"usage_by_model"}) & MANAGED_AGENT_DETAIL_SECTIONS,
         )
     session_matches = [
@@ -773,7 +775,11 @@ def _assert_stored_matches_source(db: Session, account_id: str) -> None:
     for principal in principals:
         actual = dict(stored[principal])
         assert actual.pop("_stored_totals") is True
-        expected = source[principal]
+        expected = dict(source[principal])
+        assert expected.pop("unpriced_requests") == 0
+        assert actual.pop("unpriced_requests") == (
+            None if expected["total_tokens"] else 0
+        )
         assert actual.pop("estimated_cost") == pytest.approx(expected["estimated_cost"])
         expected = {k: v for k, v in expected.items() if k != "estimated_cost"}
         assert actual == expected
@@ -972,10 +978,14 @@ def test_all_time_detail_reads_stored_totals_with_identical_figures(
 
         expected, expected_cost = _without_cost(live_aggregate)
         actual, actual_cost = _without_cost(stored_aggregate)
+        assert expected.pop("unpriced_requests") == 0
+        assert actual.pop("unpriced_requests") is None
         assert actual == expected
         assert actual_cost == pytest.approx(expected_cost)
         expected, expected_cost = _without_cost(live_summary)
         actual, actual_cost = _without_cost(stored_summary)
+        assert expected.pop("cost_unpriced_requests") == 0
+        assert actual.pop("cost_unpriced_requests") is None
         assert actual == expected
         assert actual_cost == pytest.approx(expected_cost)
 

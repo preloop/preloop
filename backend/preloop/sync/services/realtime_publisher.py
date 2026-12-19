@@ -18,6 +18,7 @@ limit. ``submit`` never blocks and never raises.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import time
@@ -241,6 +242,25 @@ class RealtimePublisher:
             if client is None or getattr(client, "is_closed", False):
                 self._record_drop("not_connected")
                 return
+            # Check the queued snapshot on the owner loop. Submitters may
+            # hold a transaction or have no event loop of their own.
+            if subject.startswith(("account-updates.", "flow-updates.")):
+                from preloop.services.realtime_visibility import can_share_event
+
+                event = json.loads(payload)
+                account_id = event.get("account_id")
+                target = (
+                    event.get("execution_id")
+                    if subject.startswith("flow-updates.")
+                    else account_id
+                )
+                if (
+                    not target
+                    or subject.partition(".")[2] != target
+                    or not await can_share_event(event, account_id)
+                ):
+                    self._record_drop("visibility")
+                    return
             # nats-py buffers while reconnecting and raises when that buffer is
             # full; a forced flush with no flush_timeout can otherwise wait
             # indefinitely, so every publish is bounded here as well.

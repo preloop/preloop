@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import '../../components/runner-compliance';
 import { hasPermission, type UserPermissions } from '../../permissions';
 import { resolveAccountPoolLabel } from '../../utils/runner-pool';
@@ -1425,7 +1426,7 @@ export class RunnersView extends LitElement {
                                         ${this.runningIdsOf(row).map(
                                           (executionId) =>
                                             html`<a
-                                              href="/console/flows/executions/${executionId}"
+                                              href=${consoleHref(`/console/flows/executions/${executionId}`)}
                                               >${executionId.slice(0, 8)}…</a
                                             >`
                                         )}
@@ -1448,9 +1449,11 @@ export class RunnersView extends LitElement {
         @runner-session-dialog-hide=${() => (this.sessionRunnerId = '')}
         @runner-session-started=${(e: CustomEvent<RunnerSessionStarted>) =>
           Router.go(
-            `/console/runtime-sessions?sessionId=${encodeURIComponent(
-              e.detail.session_id
-            )}`
+            consoleHref(
+              `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                e.detail.session_id
+              )}`
+            )
           )}
       ></new-runner-session-dialog>
       <capability-extension

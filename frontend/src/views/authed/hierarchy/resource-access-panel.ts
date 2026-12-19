@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -793,7 +794,7 @@ export class ResourceAccessPanel extends LitElement {
                     </ul>`
                   : nothing
               }
-              ${this.shares.some((s) => s.is_automatic) ? html`<p class="muted">Applied sharing rules also manage this resource. Change these rules in <a href="/console/policies">Policies</a>.</p>` : nothing}
+              ${this.shares.some((s) => s.is_automatic) ? html`<p class="muted">Applied sharing rules also manage this resource. Change these rules in <a href=${consoleHref('/console/policies')}>Policies</a>.</p>` : nothing}
               ${
                 this.canShare
                   ? html`
@@ -875,7 +876,9 @@ export class ResourceAccessPanel extends LitElement {
                                       <p class="muted">
                                         Tag targets use a persisted sharing
                                         rule. Manage rules in
-                                        <a href="/console/policies">Policies</a
+                                        <a
+                                          href=${consoleHref('/console/policies')}
+                                          >Policies</a
                                         >.
                                       </p>
                                       ${this.ruleError ? html`<p class="error" role="alert">${this.ruleError}</p>` : nothing}

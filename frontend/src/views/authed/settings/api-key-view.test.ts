@@ -241,6 +241,27 @@ describe('ApiKeyView', () => {
     expect(panel.textContent).to.contain('Assign member');
   });
 
+  it('uses only the bound agent for a managed key', async () => {
+    fetchStub = createFetchStub({ key: { managed_agent_id: 'agent' } });
+    const el = await mount();
+    const panel = el.shadowRoot!.querySelector('upstream-connections')!;
+    expect(panel).to.have.property('principalId', 'agent');
+    expect(panel).to.have.property('kind', 'agent');
+    expect(panel).to.have.property('sourceKeyId', 'key-1');
+  });
+
+  for (const key of [
+    { activity_status: 'revoked' },
+    { expires_at: '2000-01-01T00:00:00Z' },
+    { runtime_principal_type: 'managed_agent' },
+  ]) {
+    it(`does not offer an assignment for ${Object.keys(key)[0]}`, async () => {
+      fetchStub = createFetchStub({ key });
+      const el = await mount();
+      expect(el.shadowRoot!.querySelector('upstream-connections')).to.be.null;
+    });
+  }
+
   it('loads and renders API key details', async () => {
     fetchStub = createFetchStub();
     const element = (await fixture(

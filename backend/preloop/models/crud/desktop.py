@@ -15,6 +15,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_session_id
 
 DesktopEndpoint = models.DesktopEndpoint
 DesktopView = models.DesktopView
@@ -196,6 +197,7 @@ class CRUDDesktop:
         runtime_session = (
             db.query(models.RuntimeSession)
             .filter(
+                ordinary_session_id(models.RuntimeSession.id, account_id),
                 models.RuntimeSession.id == session_pk,
                 models.RuntimeSession.account_id == account_id,
             )

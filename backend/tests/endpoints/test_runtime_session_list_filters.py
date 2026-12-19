@@ -560,3 +560,41 @@ def test_database_error_wrapped_in_http_exception_is_generic(
     response = client.get("/api/v1/runtime-sessions")
     assert response.status_code == status
     assert response.json() == {"detail": expected}
+
+
+def test_find_session_title_before_paging(
+    client: Any, db_session: Session, account_id: Any, test_viewer_user: models.User
+) -> None:
+    """Find ranks exact titles in scope while ordinary search keeps activity order."""
+    exact = _session(db_session, account_id, "old", active_ago=timedelta(minutes=30))
+    exact.title = "Review"
+    _session(db_session, test_viewer_user.account_id, "other").title = "Review"
+    recent = _session(db_session, account_id, "recent")
+    recent.title = "Review changes"
+    _session(db_session, account_id, "review-hidden").title = "Unrelated"
+    path = "/api/v1/runtime-sessions?limit=1"
+    body = {"query": "review"}
+    found = client.post(path + "&name_only=true", json=body)
+    assert _ids(found) == {str(exact.id)}
+    assert found.json()["total"] == 2
+    assert _ids(client.post(path + "&name_only=true&offset=1", json=body)) == {
+        str(recent.id)
+    }
+    assert str(exact.id) not in _ids(client.post(path, json=body))
+
+
+def test_find_agent_name_before_paging(
+    client: Any, db_session: Session, account_id: Any, test_viewer_user: models.User
+) -> None:
+    """Exact display names precede recently active agents only in Find."""
+    exact = _agent(db_session, account_id, "Review", "custom")
+    exact.last_seen_at = _now() - timedelta(hours=2)
+    _agent(db_session, test_viewer_user.account_id, "Review", "custom")
+    recent = _agent(db_session, account_id, "Review changes", "custom")
+    _agent(db_session, account_id, "Unrelated", "review")
+    path = "/api/v1/agents?limit=1&query=review"
+    found = client.get(path + "&name_only=true")
+    assert _ids(found) == {str(exact.id)}
+    assert found.json()["total"] == 2
+    assert _ids(client.get(path + "&name_only=true&offset=1")) == {str(recent.id)}
+    assert str(exact.id) not in _ids(client.get(path))

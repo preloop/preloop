@@ -16,6 +16,10 @@ class MCPServerAuthConfigError(ValueError):
     """The update would leave an auth_type and auth_config that cannot work."""
 
 
+class ConnectionReviewRequiredError(ValueError):
+    """The proposed update would reset individual access without review."""
+
+
 class CRUDMCPServer(CRUDBase[models.MCPServer]):
     """CRUD operations for MCPServer model."""
 
@@ -82,6 +86,7 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         db_obj: models.MCPServer,
         obj_in: dict[str, Any],
         commit: bool = True,
+        allow_connection_reset: bool = True,
     ) -> models.MCPServer:
         """Serialize configuration replacement with callbacks and refresh results."""
         from .upstream_mcp_oauth import (
@@ -153,22 +158,6 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
         )
         if invalid:
             raise MCPServerAuthConfigError(invalid)
-        new_name = changes.get("name", server.name)
-        new_prefix = changes.get("tool_prefix", server.tool_prefix)
-        if (new_name, new_prefix) != (server.name, server.tool_prefix):
-            from .mcp_tool_references import rename_references
-
-            rename_references(db, server, new_name, new_prefix)
-        for key, value in changes.items():
-            setattr(server, key, value)
-        changed = (
-            old_url != server.url
-            or old_type != server.auth_type
-            or old_transport != server.transport
-            or old_disabled != (server.status == "disabled")
-            # Header preferences are not part of the credential binding.
-            or without_identity_flags(next_config) != without_identity_flags(config)
-        )
         # A new discovery token does not change a member's provider account.
         binding_fields = (
             "issuer",
@@ -187,14 +176,41 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             (next_config or {}).get(key) != (config or {}).get(key)
             for key in binding_fields
         )
-        if (
+        destination_changed = (
+            old_url != changes.get("url", old_url)
+            or old_type != auth_type
+            or old_transport != changes.get("transport", old_transport)
+        )
+        disabled = changes.get("status", server.status) == "disabled"
+        reset_connections = (
             old_mode != mode
-            or old_url != server.url
-            or old_type != server.auth_type
-            or old_transport != server.transport
-            or server.status == "disabled"
+            or destination_changed
+            or disabled
             or member_binding_changed
+        )
+        if (
+            reset_connections
+            and not allow_connection_reset
+            and (old_mode == "per_member" or mode == "per_member")
         ):
+            raise ConnectionReviewRequiredError(
+                "Review affected callers before saving."
+            )
+        new_name = changes.get("name", server.name)
+        new_prefix = changes.get("tool_prefix", server.tool_prefix)
+        if (new_name, new_prefix) != (server.name, server.tool_prefix):
+            from .mcp_tool_references import rename_references
+
+            rename_references(db, server, new_name, new_prefix)
+        for key, value in changes.items():
+            setattr(server, key, value)
+        changed = (
+            destination_changed
+            or old_disabled != disabled
+            # Header preferences are not part of the credential binding.
+            or without_identity_flags(next_config) != without_identity_flags(config)
+        )
+        if reset_connections:
             db.query(models.UpstreamConnection).filter_by(server_id=server.id).delete(
                 synchronize_session=False
             )

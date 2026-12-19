@@ -84,6 +84,7 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       };
       const el = await fixture<ToolsEditorComponent>(
         html`<tools-editor-component
+          .canManageConnections=${true}
           .serverDirectory=${true}
           .mcpServers=${[row]}
           .tools=${[tool]}
@@ -176,6 +177,43 @@ describe('ToolsEditorComponent – MCP server actions', () => {
       fetch.restore();
       localStorage.removeItem('accessToken');
     }
+  });
+
+  it('requires account management as well as edit and scan permissions for discovery', async () => {
+    const row = {
+      ...server,
+      auth_type: 'oauth',
+      status: 'active',
+      connection_mode: 'per_member',
+      connection_state: 'connected',
+      member_connection_state: 'disconnected',
+    };
+    const el = await fixture<ToolsEditorComponent>(
+      html`<tools-editor-component
+        .permissions=${['edit_mcp_servers', 'manage_mcp_servers']}
+        .detailView=${true}
+        .mcpServers=${[row]}
+        .tools=${[tool]}
+      ></tools-editor-component>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.querySelector('upstream-connections')).to.exist;
+    expect(root.textContent).not.to.contain('Sign in for discovery');
+    expect(root.textContent).not.to.contain('Edit connection');
+    expect(root.querySelector('[data-action=refresh], [data-action=edit]')).to
+      .be.null;
+    el.canManageConnections = true;
+    el.permissions = ['manage_account'];
+    await el.updateComplete;
+    expect(root.textContent).not.to.contain('Sign in for discovery');
+    el.permissions = [
+      'manage_account',
+      'edit_mcp_servers',
+      'manage_mcp_servers',
+    ];
+    await el.updateComplete;
+    expect(root.textContent).to.contain('Sign in for discovery');
+    expect(root.textContent).to.contain('Edit connection');
   });
 
   it('keeps the admin and discovery states out of scoped tool badges', async () => {

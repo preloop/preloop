@@ -7,6 +7,7 @@ import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ConfirmDialog } from '../../components/confirm-dialog';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
+  usePricedExecutions,
   FINISHED_EXECUTION,
   FINISHED_EXECUTION_COST,
   FINISHED_EXECUTION_TOOL_CALLS,
@@ -62,6 +63,7 @@ const TOKEN_EXECUTION = {
 };
 
 describe('FlowExecutionsView', () => {
+  usePricedExecutions();
   let fetchStub: sinon.SinonStub;
 
   beforeEach(() => {

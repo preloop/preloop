@@ -67,9 +67,14 @@ async def test_live_request_publishes_question_choices_and_form() -> None:
     }
     publish = AsyncMock()
     service, _ = make_service()
-    with patch(
-        "preloop.services.approval_service.get_task_publisher",
-        new=AsyncMock(return_value=MagicMock(nc=MagicMock(publish=publish))),
+    with (
+        patch(
+            "preloop.services.realtime_visibility.can_share_event", return_value=True
+        ),
+        patch(
+            "preloop.services.approval_service.get_task_publisher",
+            new=AsyncMock(return_value=MagicMock(nc=MagicMock(publish=publish))),
+        ),
     ):
         await service._broadcast_approval_update(request, "created", webhook=False)
 

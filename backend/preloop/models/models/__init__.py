@@ -151,6 +151,7 @@ from .approval_request import (
 from .approval_event import ApprovalEvent
 from .tool_access_rule import ToolAccessRule
 from .notification_preferences import NotificationPreferences
+from .console_preference import ConsoleAccountPreference, ConsolePreference
 from .user_guide_preference import UserGuidePreference
 from .registration_token import RegistrationToken
 from .team import Team, TeamMembership
@@ -456,6 +457,8 @@ __all__ = [
     "ApprovalEvent",
     "ToolAccessRule",
     "NotificationPreferences",
+    "ConsoleAccountPreference",
+    "ConsolePreference",
     "UserGuidePreference",
     "RegistrationToken",
     "Team",

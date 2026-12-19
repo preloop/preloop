@@ -1,0 +1,682 @@
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
+import sinon from 'sinon';
+import {
+  resetInputModalityForTests,
+  trackInputModality,
+} from '../../utils/input-modality';
+import { setConsoleSession } from '../../console-session';
+import { Router } from '../../router';
+import { invalidateApiCaches } from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
+import type { ConsoleWindowedList } from '../../components/console-windowed-list';
+import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
+import type { FlowsView } from './flows-view';
+import './flows-view';
+
+const flow = (i: number) => ({
+  id: 'flow-' + i,
+  name: 'Review ' + i,
+  is_enabled: true,
+  trigger_event_source: 'webhook',
+  execution_stats: { total_execs: i },
+  prompt: 'not a list field',
+});
+function response(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'X-Total-Count': '500', 'Content-Type': 'application/json' },
+  });
+}
+const list = (view: FlowsView): ConsoleWindowedList | null =>
+  view.shadowRoot!.querySelector('flow-windowed-list');
+const shape = (view: FlowsView): ConsoleRouteSkeleton =>
+  view.shadowRoot!.querySelector('console-route-skeleton')!;
+const mount = (
+  cache: ConsoleReadCache,
+  permissions: string[] | null = null
+): Promise<FlowsView> =>
+  fixture<FlowsView>(
+    html`<flows-view
+      .consoleSession=${{ enabled: true, cache, permissions, transitioned: true }}
+    ></flows-view>`
+  );
+
+describe('Flows shared list behind the personal switch', () => {
+  let originalUrl: string;
+  let cache: ConsoleReadCache;
+  let fetchStub: sinon.SinonStub;
+  let page: () => Promise<Response>;
+  let write: () => Promise<Response>;
+  let load: sinon.SinonStub;
+
+  beforeEach(async () => {
+    originalUrl = location.href;
+    await loadShoelaceTokens();
+    localStorage.setItem('accessToken', 'test-only');
+    cache = new ConsoleReadCache({
+      person: 'operator',
+      effectivePerson: 'member',
+      scope: 'own',
+      account: 'one',
+      accessRevision: '1',
+    });
+    page = async () => response(Array.from({ length: 50 }, (_, i) => flow(i)));
+    write = async () => response({ is_enabled: false });
+    sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
+    load = sinon.stub(consoleRouteLoaders, 'flow-view').resolves();
+    fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (init?.method === 'PUT') return write();
+      if (url.pathname.endsWith('/presets/summary'))
+        return response([
+          {
+            id: 'sample',
+            name: 'Review changes',
+            description: 'Review pull requests',
+          },
+        ]);
+      if (!url.pathname.endsWith('/flows/summary')) return response([]);
+      if (url.searchParams.get('limit') === '0') return response([]);
+      if (url.searchParams.get('limit') === '1') return response([flow(0)]);
+      return page();
+    });
+  });
+  afterEach(() => {
+    history.replaceState(null, '', originalUrl);
+    setConsoleSession(null);
+    sinon.restore();
+    cache.dispose();
+    localStorage.clear();
+    invalidateApiCaches();
+  });
+
+  it('keeps the keyboard ring when the Flows list replaces its loading title', async () => {
+    trackInputModality();
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      const view = await mount(cache);
+      const root = shape(view).shadowRoot!;
+      await waitUntil(() => root.activeElement?.localName === 'h1');
+      expect(getComputedStyle(root.activeElement!).outlineStyle).to.equal(
+        'solid'
+      );
+    } finally {
+      resetInputModalityForTests();
+    }
+  });
+
+  for (const width of [360, 390, 820, 1280, 1440]) {
+    it(`reserves the final slots on a delayed read at ${width}px`, async () => {
+      await setViewport({ width, height: 800 });
+      // The list and the preset filter load independently. Exercise the order
+      // where rows paint first and the page status still tracks the presets.
+      let finishPresets!: (value: Response) => void;
+      const presets = new Promise<Response>((resolve) => {
+        finishPresets = resolve;
+      });
+      fetchStub
+        .withArgs(sinon.match(/\/flows\/presets\/summary$/))
+        .returns(presets);
+      let finish!: (value: Response) => void;
+      page = () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        });
+      const view = await mount(cache);
+      await nextFrame();
+      const root = shape(view).shadowRoot!;
+      const placeholders = list(view)!.shadowRoot!;
+      const box = (element: Element): number[] => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return [x, y, width, height];
+      };
+      const geometry = (body: ShadowRoot): number[][] => [
+        ...['h1', 'nav', '.count'].map((selector) =>
+          box(root.querySelector(selector)!)
+        ),
+        ...['tr.data', 'tr.data:nth-child(2)', 'td.name', 'td.action'].map(
+          (selector) => box(body.querySelector(selector)!)
+        ),
+      ];
+      const initial = geometry(placeholders);
+      expect(root.querySelector('nav')!.querySelectorAll('a')).to.have.length(
+        4
+      );
+      expect(root.querySelector('.count')!.textContent).to.contain('500');
+      expect(root.querySelector('sl-spinner')).to.equal(null);
+      expect(placeholders.querySelector('[data-skeleton-row]')).to.exist;
+      const reads = fetchStub.args.map(
+        (args) => new URL(args[0], location.origin)
+      );
+      expect(
+        reads.some(
+          (url) =>
+            url.pathname.endsWith('/flows') &&
+            url.searchParams.get('limit') === '0'
+        )
+      ).to.equal(true);
+      const summary = reads.find(
+        (url) => url.pathname === '/api/v1/flows/summary'
+      )!;
+      expect(summary.searchParams.get('skip')).to.equal('0');
+      expect(summary.searchParams.get('limit')).to.equal('50');
+      expect(summary.searchParams.get('sort')).to.equal('-last_run');
+      expect(summary.searchParams.get('stats_since')).to.be.a('string');
+      const heading = root.querySelector('h1')!;
+      expect(root.activeElement).to.equal(heading);
+      expect(getComputedStyle(heading).outlineStyle).to.equal('none');
+      finish(response(Array.from({ length: 50 }, (_, i) => flow(i))));
+      await waitUntil(() => !!list(view)?.shadowRoot?.querySelector('tbody a'));
+      await nextFrame();
+      expect(geometry(list(view)!.shadowRoot!)).to.deep.equal(initial);
+      expect(shape(view).busy).to.be.false;
+      const status = view.shadowRoot!.querySelector('[data-console-status]')!;
+      expect(status.textContent).to.equal('Loading updates.');
+      finishPresets(response([]));
+      await waitUntil(() => status.textContent !== 'Loading updates.');
+      expect(status.textContent).to.equal('Page ready.');
+      expect(
+        JSON.stringify(
+          cache.peek({
+            resource: 'flows',
+            sort: '-last_run',
+            range: 'month',
+            filters: { query: '', presets: [], statuses: [] },
+          })?.value
+        )
+      ).not.to.include('not a list field');
+    });
+  }
+
+  for (const width of [390, 1440]) {
+    it(`anchors the open actions menu to its row at ${width}px`, async () => {
+      await setViewport({ width, height: 900 });
+      const view = await mount(cache);
+      await waitUntil(() => !!list(view)?.rows.length);
+      const root = list(view)!.shadowRoot!;
+      const trigger = root.querySelector<HTMLButtonElement>('.action button')!;
+      const menu = root.querySelector('sl-menu')!;
+      const opened = new Promise((resolve) =>
+        trigger
+          .closest('sl-dropdown')!
+          .addEventListener('sl-after-show', resolve, { once: true })
+      );
+      trigger.click();
+      await opened;
+      const button = trigger.getBoundingClientRect();
+      const panel = menu.getBoundingClientRect();
+      expect(panel.right).to.be.closeTo(button.right, 1);
+      expect(
+        Math.min(
+          Math.abs(panel.top - button.bottom),
+          Math.abs(button.top - panel.bottom)
+        )
+      ).to.be.closeTo(8, 1);
+    });
+  }
+
+  it('warms only the detail module on focus or hover and makes a paused row pending before restoring a refusal', async () => {
+    const view = await mount(cache);
+    await waitUntil(() => !!list(view)?.rows.length);
+    const root = list(view)!.shadowRoot!;
+    const link = root.querySelector<HTMLAnchorElement>('.name a')!;
+    link.dispatchEvent(new PointerEvent('pointerenter'));
+    link.focus();
+    await nextFrame();
+    expect(load.calledOnce).to.be.true;
+    // Module only: no per-row data read.
+    expect(fetchStub.args.some((args) => String(args[0]).includes('limit=1')))
+      .to.be.false;
+    expect(fetchStub.args.some((args) => args[1]?.method === 'PUT')).to.be
+      .false;
+    let finish!: (value: Response) => void;
+    write = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    root.querySelector<HTMLButtonElement>('.action button')!.click();
+    await nextFrame();
+    const button = root.querySelector<HTMLButtonElement>('.action button')!;
+    const pause = root.querySelector<HTMLElement>('sl-menu-item[value=pause]')!;
+    pause.click();
+    pause.click();
+    await nextFrame();
+    expect(root.querySelector('.data')!.textContent).to.include('Pausing');
+    expect(pause.hasAttribute('disabled')).to.equal(true);
+    expect(
+      fetchStub.args.filter((args) => args[1]?.method === 'PUT')
+    ).to.have.length(1);
+    finish(response({ detail: 'This flow changed.' }, 422));
+    await waitUntil(() => !!view.shadowRoot!.querySelector('[role=alert]'));
+    expect(root.activeElement).to.equal(button);
+    expect(root.querySelector('.data')!.textContent).to.include('Enabled');
+    expect(view.shadowRoot!.textContent).to.include('This flow changed.');
+  });
+
+  it('uses the receipt, invalidates Home and revalidates the visible list', async () => {
+    await cache.read({ resource: 'home' }, async () => 1).refresh;
+    const view = await mount(cache);
+    await waitUntil(() => !!list(view)?.rows.length);
+    const root = list(view)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('.action button')!.click();
+    await nextFrame();
+    page = async () => response([{ ...flow(0), is_enabled: false }]);
+    root.querySelector<HTMLElement>('sl-menu-item[value=pause]')!.click();
+    await waitUntil(() => !!root.querySelector('sl-menu-item[value=resume]'));
+    expect(cache.peek({ resource: 'home' })).to.equal(undefined);
+    expect(
+      fetchStub.args.filter((args) => args[0].includes('limit=50'))
+    ).to.have.length(2);
+  });
+
+  it('shows a cached hit during refresh, reports its age on transient failure and purges the mounted view on logout', async () => {
+    const first = await mount(cache);
+    await waitUntil(() => !!list(first)?.rows.length);
+    first.remove();
+    let finish!: (value: Response) => void;
+    page = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const back = await mount(cache);
+    expect(list(back)?.rows[0].name).to.equal('Review 0');
+    expect(shape(back).busy).to.be.false;
+    finish(response({}, 503));
+    await waitUntil(() => !!back.shadowRoot!.querySelector('[role=alert]'));
+    expect(back.shadowRoot!.textContent).to.include('Showing results saved');
+    expect(list(back)?.rows[0].id).to.equal('flow-0');
+    // Sign-out (not a token refresh) drops the list and its access.
+    invalidateApiCaches();
+    window.dispatchEvent(new CustomEvent('auth-change'));
+    await nextFrame();
+    expect(list(back)).to.equal(null);
+    expect(back.shadowRoot!.textContent).to.include(
+      'Access to flows is unavailable'
+    );
+  });
+
+  it('restores a scrolled and focused row after the old leaf disconnects', async () => {
+    await setViewport({ width: 390, height: 800 });
+    const first = await mount(cache);
+    await waitUntil(() => !!list(first)?.rows.length);
+    const previous = list(first)!;
+    await nextFrame();
+    await nextFrame();
+    const body = previous.shadowRoot!.querySelector('tbody')!;
+    body.scrollTop = 1500;
+    await waitUntil(() => !!body.querySelector('[data-id="flow-20"]'));
+    body
+      .querySelector<HTMLAnchorElement>('[data-id="flow-20"] a')!
+      .focus({ preventScroll: true });
+    await nextFrame();
+    const anchor = previous.anchor()!;
+    expect(anchor.id).not.to.equal('flow-0');
+    first.remove();
+    const back = await fixture<FlowsView>(
+      html`<flows-view
+        .consoleSession=${{ enabled: true, cache, permissions: null, back: true, transitioned: true }}
+      ></flows-view>`
+    );
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+    expect(list(back)?.anchor()?.id).to.equal(anchor.id);
+    expect(list(back)?.shadowRoot?.activeElement?.textContent).to.contain(
+      'Review 20'
+    );
+  });
+
+  it('never restores an earlier permitted page after a 403 refresh', async () => {
+    const first = await mount(cache);
+    await waitUntil(() => !!list(first)?.rows.length);
+    first.remove();
+    page = async () => response({}, 403);
+    const back = await mount(cache);
+    await waitUntil(() => cache.disposed);
+    await nextFrame();
+    expect(list(back)).to.equal(null);
+    const denied = await mount(cache);
+    expect(denied.shadowRoot!.textContent).to.include(
+      'Access to flows is unavailable'
+    );
+  });
+
+  it('replaces the list in both directions in the mounted leaf, including a late legacy reply', async () => {
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    const view = await fixture<FlowsView>(html`<flows-view></flows-view>`);
+    await waitUntil(() => !!list(view)?.rows.length);
+    let resolve!: (value: Response) => void;
+    page = () =>
+      new Promise((r) => {
+        resolve = r;
+      });
+    setConsoleSession({ enabled: false, cache, permissions: null });
+    view.requestUpdate();
+    await waitUntil(() => !!resolve);
+    expect(view.shadowRoot!.querySelector('view-header')).to.exist;
+    expect(list(view)).to.be.null;
+    page = async () => response([flow(11)]);
+    setConsoleSession({ enabled: true, cache, permissions: null });
+    view.requestUpdate();
+    await waitUntil(() => list(view)?.rows[0]?.id === 'flow-11');
+    resolve(response([flow(99)]));
+    await nextFrame();
+    expect(list(view)!.rows[0].id).to.equal('flow-11');
+    expect(view.shadowRoot!.querySelector('view-header')).to.be.null;
+  });
+
+  it('offers presets, actions, card layout, keyboard selection and the last run at phone width', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const go = sinon.stub(Router, 'go');
+    page = async () =>
+      response(
+        Array.from({ length: 5 }, (_, i) => ({
+          ...flow(i),
+          ci_only: i === 0,
+          is_enabled: i !== 1,
+          execution_stats: {
+            total_execs: 5,
+            since: '2026-01-01',
+            runs: 3,
+            failed: 1,
+            last_run: {
+              id: 'run-1',
+              status: 'FAILED',
+              start_time: '2026-02-01T00:00:00Z',
+            },
+          },
+        }))
+      );
+    const view = await mount(cache);
+    await waitUntil(() => !!list(view)?.rows.length);
+    const root = list(view)!.shadowRoot!;
+    const rows = [...root.querySelectorAll<HTMLElement>('tr.data')];
+    expect(
+      rows[0].querySelector<HTMLAnchorElement>('.last a')!.href
+    ).to.contain('run-1');
+    expect(
+      rows[0].querySelector<HTMLElement>('.last')!.offsetWidth
+    ).to.be.greaterThan(44);
+    expect(rows[0].querySelector('.last')!.textContent).to.contain('Failed');
+    expect(
+      rows[0].querySelector('[value=run-now]')!.hasAttribute('disabled')
+    ).to.equal(true);
+    expect(rows[1].querySelector('[value=resume]')).to.exist;
+    rows[0].focus();
+    const key = (row: HTMLElement, key: string, shiftKey = false) =>
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key,
+          shiftKey,
+          bubbles: true,
+          composed: true,
+        })
+      );
+    key(rows[0], 'ArrowDown');
+    await nextFrame();
+    expect(root.activeElement).to.equal(rows[1]);
+    key(rows[1], ' ');
+    key(rows[3], 'x', true);
+    expect(view.selection.count).to.equal(3);
+    key(rows[3], 'Escape');
+    expect(view.selection.count).to.equal(0);
+    await nextFrame();
+    view
+      .shadowRoot!.querySelector<HTMLElement>('.page-actions sl-button')!
+      .click();
+    await waitUntil(
+      () =>
+        !!view.shadowRoot!.querySelector('.preset-dialog .flow-card sl-button')
+    );
+    view
+      .shadowRoot!.querySelector<HTMLElement>(
+        '.preset-dialog .flow-card sl-button'
+      )!
+      .click();
+    expect(go.calledWith('/console/flows/new?preset_id=sample')).to.equal(true);
+  });
+
+  it('keeps trigger, outcome and window totals visible in phone cards', async () => {
+    await setViewport({ width: 390, height: 844 });
+    page = async () =>
+      response([
+        {
+          ...flow(1),
+          execution_stats: {
+            since: '2026-01-01',
+            runs: 7,
+            failed: 1,
+            total_execs: 9,
+            last_run: {
+              id: 'run',
+              status: 'FAILED',
+              start_time: '2026-02-01T00:00:00Z',
+            },
+          },
+        },
+      ]);
+    const view = await mount(cache);
+    await waitUntil(() => !!list(view)?.rows.length);
+    view
+      .shadowRoot!.querySelector<HTMLElement>(
+        'list-toolbar sl-button[aria-expanded]'
+      )!
+      .click();
+    await nextFrame();
+    view
+      .shadowRoot!.querySelector<HTMLElement>('.extra-filters sl-button')!
+      .click();
+    await nextFrame();
+    const root = list(view)!.shadowRoot!;
+    expect(
+      root.querySelector<HTMLElement>('.trigger')!.offsetWidth
+    ).to.be.greaterThan(0);
+    expect(root.querySelector('.last')!.textContent).to.contain('Failed');
+    expect(root.querySelector('.summary')!.textContent).to.contain('Runs 7');
+  });
+
+  it('paginates by 50 and sends search, filters, range and sorting to the server', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const view = await mount(cache);
+    await waitUntil(() => list(view)?.rows.length === 50);
+    const body = list(view)!.shadowRoot!;
+    page = async () =>
+      response(Array.from({ length: 50 }, (_, i) => flow(50 + i)));
+    body.querySelector<HTMLButtonElement>('.more')!.click();
+    await waitUntil(() => list(view)?.rows.length === 100);
+    expect(
+      fetchStub.args.some(([url]) => String(url).includes('skip=50&limit=50'))
+    ).to.be.true;
+    expect(body.querySelectorAll('tr.data').length).to.be.lessThan(50);
+    const reads = () =>
+      fetchStub.args
+        .map(([url]) => new URL(String(url), location.origin))
+        .filter((url) => url.pathname === '/api/v1/flows/summary');
+    const original = reads()[0].searchParams.get('stats_since');
+    expect(reads()[1].searchParams.get('stats_since')).to.equal(original);
+    const toolbar = view.shadowRoot!.querySelector('list-toolbar')!;
+    let late!: (value: Response) => void;
+    page = () =>
+      new Promise((resolve) => {
+        late = resolve;
+      });
+    const search = (value: string) =>
+      toolbar.dispatchEvent(
+        new CustomEvent('search-change', { detail: { value } })
+      );
+    search('earlier');
+    await waitUntil(() => !!late);
+    page = async () => response([flow(250)]);
+    search('0250');
+    await waitUntil(() => list(view)?.rows[0]?.id === 'flow-250');
+    late(response([flow(12)]));
+    await nextFrame();
+    expect(list(view)?.rows[0]?.id).to.equal('flow-250');
+    const setFilter = (selector: string, values: string[]) => {
+      const control = view.shadowRoot!.querySelector<
+        HTMLElement & { value: string[] }
+      >(selector)!;
+      control.value = values;
+      control.dispatchEvent(new CustomEvent('sl-change'));
+    };
+    setFilter('.preset-filter', ['custom']);
+    setFilter('.status-filter', ['paused', 'failing']);
+    view
+      .shadowRoot!.querySelector('time-range-select')!
+      .dispatchEvent(
+        new CustomEvent('range-change', { detail: { value: 'day' } })
+      );
+    view.table.setSorting([
+      { id: 'tokens', desc: true },
+      { id: 'flow', desc: false },
+    ]);
+    await waitUntil(() =>
+      reads().some((url) => url.searchParams.get('sort') === '-tokens')
+    );
+    const filtered = reads().filter((url) => url.searchParams.has('status'));
+    const count = filtered.find(
+      (url) => url.searchParams.get('limit') === '0'
+    )!;
+    const summary = filtered.find(
+      (url) => url.searchParams.get('limit') === '50'
+    )!;
+    for (const url of [summary, count]) {
+      expect(url.searchParams.get('search')).to.equal('0250');
+      expect(url.searchParams.getAll('type')).to.deep.equal(['custom']);
+      expect(url.searchParams.getAll('status')).to.deep.equal([
+        'paused',
+        'failing',
+      ]);
+      expect(url.searchParams.get('stats_since')).to.equal(
+        count.searchParams.get('stats_since')
+      );
+      expect(url.searchParams.get('stats_since')).not.to.equal(original);
+    }
+    expect(summary.searchParams.getAll('sort')).to.deep.equal([
+      '-tokens',
+      'flow',
+    ]);
+    expect(summary.searchParams.get('skip')).to.equal('0');
+  });
+
+  it('keeps checked ids on a sort and applies only allowed bulk actions, with column and density controls', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    const view = await mount(cache, ['view_flows', 'edit_flows']);
+    await waitUntil(() => list(view)?.rows.length === 50);
+    const root = list(view)!.shadowRoot!;
+    const picker = root.querySelector('column-picker')!;
+    picker.dispatchEvent(
+      new CustomEvent('column-toggle', {
+        detail: { id: 'cost', visible: false },
+      })
+    );
+    picker.dispatchEvent(
+      new CustomEvent('density-change', { detail: { density: 'compact' } })
+    );
+    await nextFrame();
+    expect(root.querySelector('[data-sort-key=cost]')).to.be.null;
+    expect(list(view)!.hasAttribute('compact')).to.be.true;
+    view.selection.toggle('flow-0');
+    await nextFrame();
+    const bar = view.shadowRoot!.querySelector('list-bulk-bar')!;
+    const actions = () =>
+      (bar as HTMLElement & { actions: Array<{ id: string }> }).actions.map(
+        (a) => a.id
+      );
+    expect(actions()).to.deep.equal(['pause']);
+    page = async () =>
+      response(Array.from({ length: 50 }, (_, i) => flow(250 + i)));
+    root.querySelector<HTMLButtonElement>('[data-sort-key=flow]')!.click();
+    await waitUntil(() => list(view)?.rows[0]?.id === 'flow-250');
+    expect([...view.selection.selectedIds]).to.deep.equal(['flow-0']);
+    view.selection.clear();
+    view.selection.toggle('flow-250');
+    page = async () =>
+      response(Array.from({ length: 50 }, (_, i) => flow(251 + i)));
+    await view.refreshExecutions();
+    await waitUntil(() => list(view)?.rows[0]?.id === 'flow-251');
+    expect(view.selection.count).to.equal(0);
+    await nextFrame();
+    view
+      .shadowRoot!.querySelector('list-toolbar')!
+      .dispatchEvent(
+        new CustomEvent('view-change', { detail: { value: 'cards' } })
+      );
+    await nextFrame();
+    expect(list(view)!.hasAttribute('cards')).to.equal(true);
+    expect(root.querySelector('.summary')).to.exist;
+    expect(root.querySelector('sl-menu-item[value=delete]')).to.be.null;
+    expect(root.querySelector('sl-menu-item[value=run-now]')).to.be.null;
+    expect(root.querySelector('sl-menu-item[value=edit]')).to.exist;
+  });
+
+  it('separates no matches from an empty account and retries an independent count without hiding rows', async () => {
+    page = async () => response([flow(7)]);
+    let offline = true;
+    fetchStub.callsFake(async (input: string) => {
+      const url = new URL(input, location.origin);
+      if (url.searchParams.get('limit') === '0')
+        return offline ? response({}, 503) : response([]);
+      return url.pathname === '/api/v1/flows/summary' ? page() : response([]);
+    });
+    const view = await mount(cache);
+    await waitUntil(() => !!list(view)?.rows.length);
+    expect(view.shadowRoot!.textContent).to.contain(
+      'Could not load the flow count'
+    );
+    offline = false;
+    view
+      .shadowRoot!.querySelector<HTMLElement>('[role=alert] sl-button')!
+      .click();
+    expect(list(view)?.rows[0].id).to.equal('flow-7');
+    await waitUntil(() => shape(view).count?.total === 500);
+    expect(view.shadowRoot!.querySelector('[role=alert]')).to.be.null;
+    page = async () => response([]);
+    view
+      .shadowRoot!.querySelector('list-toolbar')!
+      .dispatchEvent(
+        new CustomEvent('search-change', { detail: { value: 'nothing' } })
+      );
+    await waitUntil(
+      () => !!view.shadowRoot!.textContent?.includes('No matching flows')
+    );
+    expect(view.shadowRoot!.textContent).to.contain('Clear filters');
+    expect(view.shadowRoot!.textContent).not.to.contain('No flows yet');
+  });
+
+  it('keeps the previous page when the switch is off', async () => {
+    const legacy = await fixture<FlowsView>(
+      html`<flows-view
+        .consoleSession=${{ enabled: false, cache, permissions: null }}
+      ></flows-view>`
+    );
+    await waitUntil(() => !!legacy.shadowRoot!.querySelector('list-toolbar'));
+    expect(legacy.shadowRoot!.querySelector('view-header')).to.exist;
+    expect(shape(legacy)).to.equal(null);
+    expect(fetchStub.args.some((args) => args[0].includes('limit=0'))).to.be
+      .false;
+  });
+
+  it('omits denied links and writes, and makes no requests without view access', async () => {
+    const denied = await mount(cache, []);
+    expect(shape(denied)).to.equal(null);
+    expect(fetchStub.called).to.be.false;
+    const member = await mount(cache, ['view_flows']);
+    await waitUntil(() => !!list(member)?.rows.length);
+    expect(shape(member).shadowRoot!.textContent).not.to.include('Trackers');
+    const root = list(member)!.shadowRoot!;
+    root.querySelector<HTMLButtonElement>('.action button')!.click();
+    await nextFrame();
+    expect(
+      root.querySelector(
+        'sl-menu-item[value=edit],sl-menu-item[value=pause],sl-menu-item[value=run-now],sl-menu-item[value=delete]'
+      )
+    ).to.equal(null);
+    expect(root.querySelector('sl-menu-item[value=open]')).to.exist;
+    expect(shape(member).shadowRoot!.querySelector('.primary')).to.equal(null);
+  });
+});

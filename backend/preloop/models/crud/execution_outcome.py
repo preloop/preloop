@@ -7,6 +7,7 @@ from sqlalchemy import Select, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 
 DEFINITION_PAGE_SIZE = 16384
 SELECTION_PAGE_SIZE = 16
@@ -36,6 +37,7 @@ def _owned(
             run.id.in_(execution_id)
             if isinstance(execution_id, list)
             else run.id == execution_id,
+            ordinary_flow(),
             models.Flow.account_id == account_id,
         )
     )

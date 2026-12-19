@@ -8,6 +8,7 @@ export {
   LEGACY_LOCATION_CHANGED,
   flattenRoutes,
   normalizePath,
+  compilePath,
 } from './router';
 export type {
   Route,

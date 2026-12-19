@@ -412,6 +412,14 @@ class TestGetApprovalRequestForUpdate:
 class TestBroadcastApprovalUpdate:
     """Test _broadcast_approval_update method."""
 
+    @pytest.fixture(autouse=True)
+    def ordinary_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """These serialization tests use a request without a backing row."""
+        monkeypatch.setattr(
+            "preloop.services.realtime_visibility.can_share_event",
+            AsyncMock(return_value=True),
+        )
+
     def _make_serializable_approval_request(self):
         """Create approval request with all JSON-serializable attributes."""
         req = MagicMock(spec=ApprovalRequest)

@@ -1,0 +1,227 @@
+import { isTokenRefresh, onApiCachesInvalidated } from './api';
+
+/** One verified identity and permission revision for the lifetime of a cache. */
+export interface ConsoleScope {
+  readonly person: string;
+  readonly effectivePerson: string;
+  readonly account: string;
+  readonly scope: string;
+  readonly accessRevision: string;
+}
+
+/** Use public identifiers and structured predicates only. Never pass a request URL. */
+export interface ConsoleQuery {
+  resource: string;
+  filters?: Readonly<
+    Record<string, string | number | boolean | readonly string[]>
+  >;
+  range?: string;
+  sort?: string;
+  cursor?: string | null;
+}
+
+export interface SavedRead<T> {
+  value: T;
+  savedAt: number;
+}
+
+interface Entry {
+  resource: string;
+  saved?: SavedRead<unknown>;
+  pending?: Promise<unknown>;
+  controller?: AbortController;
+  observers: number;
+}
+
+export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
+  return (
+    a.person === b.person &&
+    a.effectivePerson === b.effectivePerson &&
+    a.account === b.account &&
+    a.scope === b.scope &&
+    a.accessRevision === b.accessRevision
+  );
+}
+
+export function readStatus(error: unknown): number | undefined {
+  return (error as { status?: number } | null)?.status;
+}
+
+/**
+ * The frame owns one cache per resolved scope. Dispose before switching scope,
+ * impersonating or applying a new access revision. A disposed cache cannot be
+ * repopulated by a dangling event handler. Store only safe projected values.
+ */
+export class ConsoleReadCache {
+  readonly scope: ConsoleScope;
+  private readonly entries = new Map<string, Entry>();
+  private readonly lifetime = new AbortController();
+  private readonly unsubscribe: () => void;
+
+  constructor(
+    scope: ConsoleScope,
+    private readonly capacity = 64
+  ) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1)
+      throw new RangeError('Invalid cache capacity');
+    this.scope = Object.freeze({ ...scope });
+    // API cache invalidation (a token refresh included) drops the saved
+    // reads but keeps the cache and every pending read: a refresh runs inside
+    // the 401'd request, which retries on the same signal. A mounted list
+    // stays bound. A new
+    // identity or sign-out disposes it; the shell also disposes it on any
+    // scope, impersonation or access revision change.
+    const stopInvalidate = onApiCachesInvalidated(() => this.dropSaved());
+    const onAuth = (event: Event): void => {
+      if (!isTokenRefresh(event)) this.dispose();
+    };
+    window.addEventListener('auth-change', onAuth);
+    this.unsubscribe = () => {
+      stopInvalidate();
+      window.removeEventListener('auth-change', onAuth);
+    };
+  }
+
+  get disposed(): boolean {
+    return this.lifetime.signal.aborted;
+  }
+
+  onDispose(reset: () => void): () => void {
+    const signal = this.lifetime.signal;
+    if (signal.aborted) reset();
+    else signal.addEventListener('abort', reset, { once: true });
+    return () => signal.removeEventListener('abort', reset);
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.unsubscribe();
+    this.invalidate();
+    this.lifetime.abort();
+  }
+
+  /**
+   * Forget saved values without aborting pending reads. A read in flight
+   * belongs to the same person and still saves its result.
+   */
+  private dropSaved(): void {
+    for (const [key, entry] of this.entries) {
+      if (entry.pending) entry.saved = undefined;
+      else this.entries.delete(key);
+    }
+  }
+
+  /** Invalidate the affected list, count, detail and Home resources together. */
+  invalidate(...resources: string[]): void {
+    for (const [key, entry] of this.entries) {
+      if (!resources.length || resources.includes(entry.resource)) {
+        this.entries.delete(key);
+        entry.controller?.abort();
+      }
+    }
+  }
+
+  private key({
+    resource,
+    filters,
+    range,
+    sort,
+    cursor,
+  }: ConsoleQuery): string {
+    // The map belongs exclusively to this.scope, never to the browser or a URL.
+    return JSON.stringify([
+      resource,
+      Object.keys(filters ?? {})
+        .sort()
+        .map((k) => [k, filters![k]]),
+      range,
+      sort,
+      cursor,
+    ]);
+  }
+
+  peek<T>(query: ConsoleQuery): SavedRead<T> | undefined {
+    const key = this.key(query);
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.saved as SavedRead<T> | undefined;
+  }
+
+  /** Cancel a shared request only after the last interested view leaves. */
+  private observe(entry: Entry, signal?: AbortSignal): void {
+    const controller = entry.controller!;
+    entry.observers++;
+    if (!signal) return;
+    signal.addEventListener(
+      'abort',
+      () => {
+        entry.observers--;
+        if (!entry.observers) {
+          controller.abort();
+          entry.pending = undefined;
+        }
+      },
+      { once: true, signal: controller.signal }
+    );
+  }
+
+  /** Paint hit synchronously. All observers share the same background refresh. */
+  read<T>(
+    query: ConsoleQuery,
+    load: (signal: AbortSignal) => Promise<T>,
+    observer?: AbortSignal
+  ): {
+    hit?: SavedRead<T>;
+    refresh: Promise<T>;
+  } {
+    this.lifetime.signal.throwIfAborted();
+    observer?.throwIfAborted();
+    const key = this.key(query);
+    const hit = this.peek<T>(query);
+    const entry: Entry = this.entries.get(key) ?? {
+      resource: query.resource,
+      observers: 0,
+    };
+    if (entry.pending) {
+      this.observe(entry, observer);
+      return { hit, refresh: entry.pending as Promise<T> };
+    }
+    if (!this.entries.has(key) && this.entries.size >= this.capacity) {
+      const oldest = this.entries.keys().next().value!;
+      this.entries.get(oldest)?.controller?.abort();
+      this.entries.delete(oldest);
+    }
+    this.entries.set(key, entry);
+    const controller = new AbortController();
+    entry.controller = controller;
+    entry.observers = 0;
+    this.observe(entry, observer);
+    const refresh = (async (): Promise<T> => {
+      try {
+        const value = await Promise.resolve().then(() => {
+          controller.signal.throwIfAborted();
+          return load(controller.signal);
+        });
+        controller.signal.throwIfAborted();
+        entry.saved = { value, savedAt: Date.now() };
+        return value;
+      } catch (error) {
+        controller.signal.throwIfAborted();
+        if ([401, 403].includes(readStatus(error) ?? 0)) this.dispose();
+        throw error;
+      } finally {
+        if (entry.controller === controller) {
+          entry.pending = undefined;
+          entry.controller = undefined;
+          if (!entry.saved && this.entries.get(key) === entry)
+            this.entries.delete(key);
+        }
+        controller.abort();
+      }
+    })();
+    entry.pending = refresh;
+    return { hit, refresh };
+  }
+}

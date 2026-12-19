@@ -1,5 +1,7 @@
+import { resetConfirmDialogForTests } from './confirm-dialog';
 import { html, fixture, expect, waitUntil, oneEvent } from '@open-wc/testing';
 import sinon from 'sinon';
+import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 
 import './mcp-server-form';
 import { normalizeToolPrefix, type MCPServerForm } from './mcp-server-form';
@@ -64,6 +66,7 @@ describe('MCPServerForm catalog', () => {
         requests.push({ url, method, body });
         if (url.endsWith('/mode-change'))
           return Response.json({
+            review: 'a'.repeat(64),
             grants: 2,
             assignments: 1,
             pending: 1,
@@ -86,9 +89,16 @@ describe('MCPServerForm catalog', () => {
           });
         if (url.endsWith('/mcp-servers/catalog')) {
           return new Response(JSON.stringify([STRIPE, TOKEN_SERVER]), {
+            headers: { 'X-Preloop-Agent-Key-Header': '1' },
             status: 200,
           });
         }
+        if (url.endsWith('/mcp-servers/reports/reviewed') && method === 'PUT')
+          return Response.json({
+            id: 'reports',
+            ...body,
+            connection_state: 'connected',
+          });
         if (url.endsWith('/mcp-servers') && method === 'POST') {
           return new Response(JSON.stringify({ id: 'srv-new', ...body }), {
             status: 200,
@@ -102,6 +112,7 @@ describe('MCPServerForm catalog', () => {
   });
 
   afterEach(() => {
+    resetConfirmDialogForTests();
     fetchStub.restore();
     localStorage.clear();
     sessionStorage.clear();
@@ -111,7 +122,8 @@ describe('MCPServerForm catalog', () => {
     it(`warns before switching from ${mode} and supports cancellation and apply`, async () => {
       const el = await fixture<MCPServerForm>(
         html`<mcp-server-form
-          .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: mode }}
+          .canManageConnections=${true}
+          .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: mode }}
         ></mcp-server-form>`
       );
       (el as any).connectionMode = mode === 'shared' ? 'per_member' : 'shared';
@@ -131,6 +143,8 @@ describe('MCPServerForm catalog', () => {
           'Automation',
           'Editor',
           '2 individual connections',
+          '1 assignments',
+          '1 pending sign-ins',
         ])
           expect(dialog.textContent).to.include(label);
         expect(
@@ -157,7 +171,8 @@ describe('MCPServerForm catalog', () => {
       .resolves(new Response(null, { status: 503 }));
     const el = await fixture<MCPServerForm>(
       html`<mcp-server-form
-        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', connection_mode: 'shared' }}
+        .canManageConnections=${true}
+        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
       ></mcp-server-form>`
     );
     (el as any).connectionMode = 'per_member';
@@ -167,6 +182,29 @@ describe('MCPServerForm catalog', () => {
       'Unable to check affected callers'
     );
     expect(requests.some((r) => r.method === 'PUT')).to.be.false;
+  });
+
+  it('refuses a confirmed mode switch if management was withdrawn during review', async () => {
+    const el = await fixture<MCPServerForm>(
+      html`<mcp-server-form
+        .canManageConnections=${true}
+        .server=${{ id: 'reports', name: 'Reports', url: 'https://example.com', auth_type: 'bearer', grant_revision: 'reviewed', connection_mode: 'shared' }}
+      ></mcp-server-form>`
+    );
+    el['connectionMode'] = 'per_member';
+    el['bearerToken'] = 'synthetic';
+    const save = el.handleSave();
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => !!confirm());
+    el.canManageConnections = false;
+    confirm()!.click();
+    await save;
+    expect(requests.some((r) => r.method !== 'GET')).to.be.false;
   });
 
   async function form(): Promise<MCPServerForm> {
@@ -204,8 +242,19 @@ describe('MCPServerForm catalog', () => {
     expect(root.querySelector('sl-input[name="url"]')).to.exist;
   });
 
+  it('does not offer per-member discovery to a server creator without account management', async () => {
+    const el = await form();
+    el.canManageConnections = false;
+    pick(el, 'custom');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('sl-option[value="per_member"]')).to.be
+      .null;
+    expect(el.shadowRoot!.querySelector('sl-option[value="shared"]')).to.exist;
+  });
+
   it('shows and saves the agent key header only for per-member OAuth', async () => {
     const el = await form();
+    el.canManageConnections = true;
     pick(el, 'stripe');
     await el.updateComplete;
     const header = () =>
@@ -228,8 +277,231 @@ describe('MCPServerForm catalog', () => {
     ).to.equal('X-API-Key');
   });
 
+  const oauthServer = {
+    id: 'reports',
+    name: 'Reports',
+    url: 'https://example.com',
+    auth_type: 'oauth',
+    connection_mode: 'per_member',
+    agent_key_header: 'X-Example',
+    grant_revision: 'reviewed',
+    connection_state: 'connected',
+    auth_config: { scopes: ['read'], send_identity_headers: false },
+  };
+
+  async function edit(overrides: object = {}): Promise<MCPServerForm> {
+    return fixture<MCPServerForm>(
+      html`<mcp-server-form
+        .canManageConnections=${true}
+        .server=${{ ...oauthServer, ...overrides }}
+      ></mcp-server-form>`
+    );
+  }
+
+  it('resets the header without deleting grants, changing scopes or opening discovery', async () => {
+    const el = await edit({ connection_state: 'connecting' });
+    expect(el['agentKeyHeader']).to.equal('X-Example');
+    expect(el.shadowRoot!.textContent).to.contain('keeps existing sign-ins');
+    el['agentKeyHeader'] = '';
+    await el.handleSave();
+    const writes = requests.filter((r) => r.method !== 'GET');
+    expect(writes.map((r) => r.method)).to.deep.equal(['PUT']);
+    expect(writes[0].body).to.include({
+      agent_key_header: 'Authorization',
+      expected_grant_revision: 'reviewed',
+    });
+    expect(writes[0].body.auth_config).to.deep.equal(oauthServer.auth_config);
+    expect(requests.some((r) => r.url.endsWith('/mode-change'))).to.be.false;
+  });
+
+  it('keeps the reviewed header draft on an old writer without resubmitting', async () => {
+    const el = await edit();
+    const update = fetchStub
+      .withArgs('/api/v1/mcp-servers/reports/reviewed')
+      .resolves(new Response('Do not display this', { status: 404 }));
+    el['agentKeyHeader'] = 'X-Changed';
+    await el.handleSave(true);
+    await el.handleSave();
+    expect(update.callCount).to.equal(1);
+    expect(update.firstCall.args[1].redirect).to.equal('error');
+    expect(el['errorMessage'])
+      .to.include('Refresh')
+      .and.not.contain('Do not display');
+    expect(el.opened).to.be.true;
+    expect(el['agentKeyHeader']).to.equal('X-Changed');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('rejects a custom header on create without support from the catalog handler', async () => {
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/catalog')
+      .resolves(Response.json([STRIPE]));
+    const el = await form();
+    el.canManageConnections = true;
+    pick(el, 'stripe');
+    el['connectionMode'] = 'per_member';
+    el['agentKeyHeader'] = 'X-Example';
+    await el.handleSave();
+    expect(el['errorMessage']).to.include('Update the server');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  for (const blocked of [
+    { grant_revision: undefined },
+    { read_only: true },
+    { is_shared: true },
+  ]) {
+    it(`blocks an unsupported or read-only edit (${Object.keys(blocked)[0]})`, async () => {
+      const el = await edit(blocked);
+      el['agentKeyHeader'] = 'X-Changed';
+      await el.handleSave();
+      expect(el['errorMessage']).not.to.be.empty;
+      expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    });
+  }
+
+  it('checks caller loss for a same-mode scope edit and cancels on draft changes', async () => {
+    const el = await edit();
+    el['oauthScope'] = 'read write';
+    const saving = el.handleSave();
+    await waitUntil(
+      () =>
+        !!document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('sl-dialog[open]')
+    );
+    el['agentKeyHeader'] = 'X-Changed';
+    expect(await answerConfirmDialog(true)).to.include(
+      'Reset individual connections'
+    );
+    await saving;
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    const valid = el.handleSave();
+    await answerConfirmDialog(true);
+    await valid;
+    const writes = requests.filter((r) => r.method === 'PUT');
+    expect(writes).to.have.length(1);
+    expect(writes[0].url).to.equal('/api/v1/mcp-servers/reports/reviewed');
+    expect(writes[0].body.expected_connection_review).to.equal('a'.repeat(64));
+  });
+
+  it('keeps individual grants until administrator OAuth succeeds and never replays the save', async () => {
+    const el = await edit();
+    el['connectionMode'] = 'shared';
+    el['oauthScope'] = 'read write';
+    await el.handleSave();
+    expect(el['errorMessage']).to.include('individual mode first');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    el['oauthScope'] = 'read';
+    const saving = el.handleSave();
+    expect(await answerConfirmDialog(true)).to.include(
+      'Other edits are saved before sign-in'
+    );
+    await saving;
+    const writes = requests.filter((r) => r.method !== 'GET');
+    expect(writes.map((r) => r.method)).to.deep.equal(['PUT', 'POST']);
+    expect(writes[0].body).to.include({
+      connection_mode: 'per_member',
+      expected_connection_review: 'a'.repeat(64),
+    });
+    expect(writes[1].url).to.match(/reports\/shared-authorize-token$/);
+    expect(el['errorMessage']).to.include('Refresh');
+  });
+
+  it('does not continue on a mismatched reply or replay a denied update', async () => {
+    const el = await edit();
+    const response = fetchStub.withArgs('/api/v1/mcp-servers/reports/reviewed');
+    response
+      .onFirstCall()
+      .resolves(
+        Response.json({ ...oauthServer, connection_state: 'disconnected' })
+      );
+    response
+      .onSecondCall()
+      .resolves(
+        Response.json({ detail: { code: 'step_up_required' } }, { status: 401 })
+      );
+    el['agentKeyHeader'] = 'X-Changed';
+    await el.handleSave(true);
+    expect(el['errorMessage']).to.include('Refresh');
+    await el.handleSave();
+    expect(response.callCount).to.equal(2);
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+    expect(el.opened).to.be.true;
+  });
+
+  it('never opens OAuth on an unexpected saved method', async () => {
+    const el = await edit();
+    fetchStub.withArgs('/api/v1/mcp-servers/reports/reviewed').resolves(
+      Response.json({
+        ...oauthServer,
+        auth_type: 'bearer',
+        connection_state: 'disconnected',
+      })
+    );
+    await el.handleSave(true);
+    expect(el['errorMessage']).to.include('Refresh');
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('retires the form and clears secrets on a changed server binding', async () => {
+    const el = await edit();
+    el['oauthClientSecret'] = 'discarded';
+    el.server = { ...oauthServer, grant_revision: 'other' };
+    await el.updateComplete;
+    expect(el['oauthClientSecret']).to.equal('');
+    expect(el.opened).to.be.false;
+    await el.handleSave();
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('does not redirect or save again after disposal during a reviewed update', async () => {
+    const el = await edit();
+    let release!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/mcp-servers/reports/reviewed')
+      .callsFake(() => new Promise((resolve) => (release = resolve)));
+    const saving = el.handleSave(true);
+    await waitUntil(() => !!release);
+    el.remove();
+    release(Response.json(oauthServer));
+    await saving;
+    expect(requests.every((r) => r.method === 'GET')).to.be.true;
+  });
+
+  it('keeps API-key servers on their original raw header and clears a catalog draft', async () => {
+    const el = await edit({
+      auth_type: 'api_key',
+      auth_config: {
+        api_key: '***REDACTED***',
+        key_name: 'Authorization',
+        send_instance_id: false,
+      },
+    });
+    expect(el.shadowRoot!.querySelector('[name="agent_key_header"]')).to.be
+      .null;
+    el['bearerToken'] = 'synthetic';
+    await el.handleSave();
+    const body = requests.find((r) => r.method === 'PUT')!.body;
+    expect(body).not.to.have.property('agent_key_header');
+    expect(body.auth_config).to.deep.equal({
+      api_key: 'synthetic',
+      key_name: 'Authorization',
+      send_instance_id: false,
+    });
+    const add = await form();
+    add.canManageConnections = true;
+    pick(add, 'stripe');
+    add['agentKeyHeader'] = 'X-Changed';
+    add['_showCatalog']();
+    await add.updateComplete;
+    pick(add, 'custom');
+    expect(add['agentKeyHeader']).to.equal('Authorization');
+  });
+
   it('saves the selected tool layout and member connection mode together', async () => {
     const el = await form();
+    el.canManageConnections = true;
     (el as any).existingServers = [
       { name: TOKEN_SERVER.name, url: TOKEN_SERVER.url },
     ];

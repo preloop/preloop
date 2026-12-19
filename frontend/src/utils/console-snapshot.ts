@@ -8,6 +8,9 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 32;
 const MAX_ENTRY_LENGTH = 32 * 1024;
 
+/** A refused Flow summary read on either Flows or Agents invalidates every range. */
+export const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
+
 export interface ConsoleSnapshotScope {
   readonly owner: string;
   readonly generation: number;

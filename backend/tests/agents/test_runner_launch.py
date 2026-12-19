@@ -8,15 +8,18 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
-
-from preloop.utils.execve_limits import PROMPT_ENV_PREFIX, PROMPT_FILE_PATH
+from sqlalchemy.orm import Session
 
 from preloop.agents.runner_launch import (
     build_runner_launch,
+    flow_launch_fingerprint,
     hydrate_runner_job,
     validate_runner_completion,
 )
+from preloop.models import models
+from preloop.models.crud import CRUDBase, crud_flow
 from preloop.services.runner_service import persistable_job_payload
+from preloop.utils.execve_limits import PROMPT_ENV_PREFIX, PROMPT_FILE_PATH
 
 
 @pytest.mark.asyncio
@@ -381,10 +384,7 @@ async def test_prepare_failure_is_delivered_without_leaking_exception(
 
 @pytest.mark.asyncio
 async def test_flow_model_edit_rejects_replay_before_minting_credentials(monkeypatch):
-    from preloop.agents.runner_launch import (
-        flow_launch_fingerprint,
-        prepare_runner_delivery,
-    )
+    from preloop.agents.runner_launch import prepare_runner_delivery
     from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
 
     flow = SimpleNamespace(agent_type="codex", agent_config={}, ai_model_id=uuid4())
@@ -450,14 +450,81 @@ async def test_shared_launch_prepares_clone_setup_and_git_credentials(caplog):
     assert "git-secret" not in caplog.text
 
 
-def test_flow_refresh_bypasses_cached_definition_and_model():
-    from preloop.models.crud import crud_flow
+@pytest.mark.parametrize("for_execution", [False, True])
+def test_flow_refresh_bypasses_cached_definition_and_model(
+    db_session: Session, test_user: models.User, for_execution: bool
+) -> None:
+    """Redelivery must see edits to both the flow and its selected model."""
+    account_id = test_user.account_id
+    model_rows = CRUDBase(models.AIModel)
+    flow_rows = CRUDBase(models.Flow)
+    model = model_rows.create(
+        db_session,
+        obj_in=dict(
+            account_id=account_id,
+            name="Example",
+            provider_name="example",
+            model_identifier="model-v1",
+        ),
+        commit=False,
+    )
+    flow = flow_rows.create(
+        db_session,
+        obj_in=dict(
+            account_id=account_id,
+            name="Example",
+            prompt_template="Original",
+            agent_config={},
+            ai_model_id=model.id,
+        ),
+        commit=False,
+    )
 
-    db = MagicMock()
-    crud_flow.get(db, id=uuid4(), refresh=True)
-    query = db.query.return_value.filter.return_value
-    query.populate_existing.assert_called_once_with()
-    query.populate_existing.return_value.options.assert_called_once()
+    # Share the fixture transaction, but keep the reader's identity map separate.
+    with Session(
+        db_session.connection(), join_transaction_mode="rollback_only"
+    ) as reader:
+        cached = crud_flow.get(reader, id=flow.id, account_id=account_id)
+        assert cached is not None
+        cached_model = cached.ai_model
+        assert cached_model is not None
+        fingerprint = flow_launch_fingerprint(cached)
+
+        flow_rows.update(
+            db_session, db_obj=flow, obj_in={"prompt_template": "Edited"}, commit=False
+        )
+        model_rows.update(
+            db_session,
+            db_obj=model,
+            obj_in={"model_identifier": "model-v2"},
+            commit=False,
+        )
+        denied = crud_flow.get(
+            reader,
+            id=flow.id,
+            account_id=uuid4(),
+            refresh=True,
+            for_execution=for_execution,
+        )
+        assert denied is None
+        assert cached.prompt_template == "Original"
+        assert cached_model.model_identifier == "model-v1"
+
+        # The runner learns the account from the selected flow.
+        refreshed = crud_flow.get(
+            reader,
+            id=flow.id,
+            account_id=None if for_execution else account_id,
+            refresh=True,
+            for_execution=for_execution,
+        )
+
+    # Read after detaching so a lazy load cannot hide a missing model refresh.
+    assert refreshed is not None
+    assert refreshed.prompt_template == "Edited"
+    assert refreshed.ai_model_id == refreshed.ai_model.id == model.id
+    assert refreshed.ai_model.model_identifier == "model-v2"
+    assert flow_launch_fingerprint(refreshed) != fingerprint
 
 
 @pytest.mark.parametrize(

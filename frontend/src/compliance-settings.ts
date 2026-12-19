@@ -1,3 +1,4 @@
+import { consoleHref } from './console-route-aliases';
 /**
  * Policy settings shown on Settings > Compliance.
  *
@@ -150,7 +151,7 @@ export const SECTION_IDS = {
 export type SectionKey = keyof typeof SECTION_IDS;
 
 export function complianceSectionHref(section: SectionKey): string {
-  return `/console/settings/compliance#${SECTION_IDS[section]}`;
+  return consoleHref(`/console/settings/compliance#${SECTION_IDS[section]}`);
 }
 
 /**

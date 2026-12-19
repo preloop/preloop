@@ -106,7 +106,10 @@ def test_summary_stats_carry_the_last_run(db_session, test_user) -> None:
         include_stats=True,
         stats_since=now - timedelta(days=30),
         current_user=SimpleNamespace(
-            account_id=test_user.account_id, id=test_user.id, is_superuser=True
+            account_id=test_user.account_id,
+            id=test_user.id,
+            is_superuser=True,
+            is_active=True,
         ),
     )
     by_id = {row.id: row for row in rows}

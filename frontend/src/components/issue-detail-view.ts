@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
@@ -143,7 +144,7 @@ export class IssueDetailView extends LitElement {
       return html`
         <p class="verdict-copy">
           No AI model configured. Set a default model under
-          <a href="/console/ai-models">Models</a>.
+          <a href=${consoleHref('/console/ai-models')}>Models</a>.
         </p>
       `;
     }

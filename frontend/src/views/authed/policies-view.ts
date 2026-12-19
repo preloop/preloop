@@ -1,7 +1,10 @@
+import { consoleHref, consolePanel } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 export {
   MODEL_IO_PRESETS,
   conditionTypeFor,
 } from '../../utils/model-rule-options';
+import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { openRuleEditor } from '../../utils/rule-motion';
 import { Router } from '../../router';
 import {
@@ -277,6 +280,10 @@ export class PoliciesView extends LitElement {
     consoleDialogStyles,
     unsafeCSS(consoleStyles),
     css`
+      sl-tab-group[page-tabs]::part(nav) {
+        display: none;
+      }
+
       :host {
         display: block;
       }
@@ -847,8 +854,14 @@ export class PoliciesView extends LitElement {
    * An unsaved YAML draft is not lost to a click on the nav (03-25): the
    * same discard question the flow form asks.
    */
-  async onBeforeLeave(_location: RouterLocation, commands: RouterCommands) {
+  async onBeforeLeave(next: RouterLocation, commands: RouterCommands) {
     if (!this._yamlDirty) return;
+    if (
+      isNewConsole() &&
+      next.route?.reuseAcrossAliases &&
+      next.route.component === this.localName
+    )
+      return;
     if (!(await this._confirmDiscardYaml())) return commands.prevent();
     this._yamlDirty = false;
   }
@@ -871,22 +884,19 @@ export class PoliciesView extends LitElement {
 
   disconnectedCallback() {
     window.removeEventListener('beforeunload', this._beforeUnload);
+    window.removeEventListener('auth-change', this._onExportAuthChange);
+    this._exportRequest?.abort();
+    this._showGenerateDialog = false;
     super.disconnectedCallback();
   }
 
   connectedCallback() {
     super.connectedCallback();
     window.addEventListener('beforeunload', this._beforeUnload);
-    const accessTab = new URLSearchParams(window.location.search).get('tab');
-    if (
-      accessTab === 'access-rules' ||
-      accessTab === 'files' ||
-      accessTab === 'governance' ||
-      accessTab === 'sensitive-data'
-    )
-      this._activeTab = accessTab;
-    // Settings > Compliance links straight to the redaction settings.
-    if (accessTab === 'sensitive-data') void this._loadSensitiveOptions();
+    window.addEventListener('auth-change', this._onExportAuthChange);
+    this._activeTab = this._linkedPanel(
+      new URLSearchParams(window.location.search)
+    );
     void this._loadIfPermitted();
   }
 
@@ -982,8 +992,10 @@ export class PoliciesView extends LitElement {
     const params = new URLSearchParams(location.search);
     if (params.has('from_approval') && this._canManageTools) {
       Router.go(
-        '/console/rule-editor?from_approval=' +
-          encodeURIComponent(params.get('from_approval')!)
+        consoleHref(
+          '/console/rule-editor?from_approval=' +
+            encodeURIComponent(params.get('from_approval')!)
+        )
       );
       return;
     }
@@ -991,10 +1003,32 @@ export class PoliciesView extends LitElement {
     if (!this._error) this._openRuleLink(params);
   }
 
-  /** A query-only link in the Policies editor reuses the mounted view. */
+  private _linkedPanel(params: URLSearchParams): string {
+    const panel = consolePanel(window.location.pathname, params);
+    return panel &&
+      [
+        'access-rules',
+        'files',
+        'governance',
+        'sensitive-data',
+        'tools-seen',
+      ].includes(panel)
+      ? panel
+      : 'rules';
+  }
+
+  /** A query-only panel change reuses both the view and its tab group. */
   onAfterEnter(location: RouterLocation): void {
-    if (!this._loading && !this._permissionDenied && !this._error)
-      this._openRuleLink(location.searchParams);
+    if (this._permissionDenied) return;
+    const panel = this._linkedPanel(location.searchParams);
+    if (this._loading) {
+      this._activeTab = panel;
+      return;
+    }
+    const group = this.renderRoot.querySelector('sl-tab-group');
+    const available = group?.querySelector(`sl-tab[panel="${panel}"]`);
+    group?.show(available ? panel : 'rules');
+    if (!this._error) this._openRuleLink(location.searchParams);
   }
 
   private _openRuleLink(params: URLSearchParams): void {
@@ -1080,11 +1114,16 @@ export class PoliciesView extends LitElement {
       this._approvalPolicies = policies;
       this._features = featuresResponse.features || {};
       if (
-        this._activeTab === 'governance' &&
-        !hasCapability(this._features, 'governance_review')
+        (this._activeTab === 'governance' &&
+          !hasCapability(this._features, 'governance_review')) ||
+        (this._activeTab === 'access-rules' &&
+          !hasCapability(this._features, 'abac_rules'))
       ) {
         this._activeTab = 'rules';
       }
+      if (this._activeTab === 'sensitive-data')
+        void this._loadSensitiveOptions();
+      if (this._activeTab === 'tools-seen') void this._loadRegistry();
       this._modelIORules = modelIORules;
 
       // One row per access rule. Tools with a config but no rules keep a
@@ -1148,30 +1187,48 @@ export class PoliciesView extends LitElement {
     }
   }
 
-  private async _refreshCurrentExport(): Promise<boolean> {
-    this._savedDefaults = null;
+  private _exportRequest?: AbortController;
+  private _exportIdentity: string | null = null;
+
+  private _onExportAuthChange = (): void => {
+    if (this._exportIdentity !== getConsoleAuthIdentity()) {
+      this._exportRequest?.abort();
+      this._showGenerateDialog = false;
+    }
+  };
+
+  /** A superseded export must neither open the dialog nor replace its baseline. */
+  private async _refreshCurrentExport(
+    request = new AbortController()
+  ): Promise<boolean | null> {
+    this._exportRequest?.abort();
+    this._exportRequest = request;
+    const identity = getConsoleAuthIdentity();
+    this._exportIdentity = identity;
+    const current = () =>
+      this.isConnected &&
+      !request.signal.aborted &&
+      identity === getConsoleAuthIdentity();
+    let yaml = '';
     try {
       const response = await fetchWithAuth(
-        REST_API_PREFIX + '/policies/export?format=yaml'
+        REST_API_PREFIX + '/policies/export?format=yaml',
+        { signal: request.signal }
       );
-      if (!response.ok) {
-        this._currentExportYaml = '';
-        this._currentExportFailed = true;
-        return false;
-      }
-      this._currentExportYaml = await response.text();
-      this._currentExportFailed = false;
-      this._savedDefaults = this._policyDefaults(this._currentExportYaml);
-      // An edited draft is the user's work: only resync when it is untouched.
-      if (!this._yamlDirty) {
-        this._yamlDraft = this._currentExportYaml;
-      }
-      return true;
+      if (!current()) return null;
+      if (response.ok) yaml = await response.text();
     } catch {
-      this._currentExportYaml = '';
-      this._currentExportFailed = true;
-      return false;
+      // Report a failed read only if it still belongs to this view.
     }
+    if (!current()) return null;
+    this._currentExportYaml = yaml;
+    this._currentExportFailed = !yaml.trim();
+    this._savedDefaults = this._currentExportFailed
+      ? null
+      : this._policyDefaults(yaml);
+    if (this._currentExportFailed) return false;
+    if (!this._yamlDirty) this._yamlDraft = yaml;
+    return true;
   }
 
   /** Nothing to validate or save: the export failed and nothing was typed. */
@@ -1193,8 +1250,16 @@ export class PoliciesView extends LitElement {
    * so the model diffs against reality rather than a stale export.
    */
   private _openGenerateDialog = async () => {
+    if (this._showGenerateDialog) return;
     this._error = null;
-    const loaded = await this._refreshCurrentExport();
+    const request = new AbortController();
+    const loaded = await this._refreshCurrentExport(request);
+    if (
+      loaded === null ||
+      request.signal.aborted ||
+      this._exportIdentity !== getConsoleAuthIdentity()
+    )
+      return;
     if (!loaded) {
       this._error =
         'Could not load the current policy YAML, so there is nothing to ' +
@@ -1204,11 +1269,24 @@ export class PoliciesView extends LitElement {
     this._showGenerateDialog = true;
   };
 
-  /** The generate dialog saved its proposal itself; show the new state. */
-  private _onGeneratedSaved = async () => {
+  private _closeGenerateDialog = async (event: Event): Promise<void> => {
+    if (!this._showGenerateDialog) return;
     this._showGenerateDialog = false;
-    this._yamlDirty = false;
-    await this.loadData();
+    const identity = this._exportIdentity;
+    const dialog = event.currentTarget;
+    // The file editor may hold unrelated unsaved work.
+    if (event.type === 'policy-saved') await this.loadData();
+    // Wait for the modal to release its focus trap.
+    await new Promise(requestAnimationFrame);
+    if (
+      this.isConnected &&
+      !this._showGenerateDialog &&
+      identity === getConsoleAuthIdentity() &&
+      (!this.shadowRoot?.activeElement ||
+        this.shadowRoot.activeElement === dialog)
+    ) {
+      this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
+    }
   };
 
   private async toggleModelIOEnabled(rule: ModelIORule) {
@@ -1726,6 +1804,17 @@ export class PoliciesView extends LitElement {
     name: 'rules' | 'files',
     focusDefaults = false
   ): Promise<void> {
+    if (
+      isNewConsole() &&
+      this._linkedPanel(new URLSearchParams(location.search)) !== name
+    ) {
+      Router.go(
+        name === 'files'
+          ? '/console/rules/policy-file'
+          : '/console/rules?defaults=1'
+      );
+      return;
+    }
     this.shadowRoot
       ?.querySelector<HTMLElement & { show: (panel: string) => void }>(
         'sl-tab-group'
@@ -2692,8 +2781,10 @@ export class PoliciesView extends LitElement {
 
   private _workflowEditorHref(workflow?: ApprovalWorkflow): string {
     return workflow
-      ? `/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`
-      : '/console/tools?tab=workflows';
+      ? consoleHref(
+          `/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`
+        )
+      : consoleHref('/console/tools?tab=workflows');
   }
 
   private renderPolicyFilesTab() {
@@ -3648,7 +3739,8 @@ defaults:
     if (this._activeTab === 'sensitive-data')
       this._sensitivePanelVisited = true;
     this._activeTab = name;
-    if (name === 'tools-seen') void this._loadRegistry();
+    if (name === 'tools-seen' && !this._registryLoading)
+      void this._loadRegistry();
     if (name === 'files' && !this._yamlDirty) {
       void this._refreshCurrentExport();
     }
@@ -3727,6 +3819,7 @@ defaults:
                   size="small"
                   variant="primary"
                   ?disabled=${this._loading || !this._canManagePolicies}
+                  id="generate-policy"
                   @click=${this._openGenerateDialog}
                 >
                   <sl-icon slot="prefix" name="magic"></sl-icon>
@@ -3796,7 +3889,10 @@ defaults:
                   </div>
                 `
               : html`
-                  <sl-tab-group @sl-tab-show=${this._handleTabShow}>
+                  <sl-tab-group
+                    ?page-tabs=${isNewConsole()}
+                    @sl-tab-show=${this._handleTabShow}
+                  >
                     <sl-tab
                       slot="nav"
                       panel="rules"
@@ -3929,8 +4025,8 @@ defaults:
                     .open=${this._showGenerateDialog}
                     .currentYaml=${this._currentExportYaml}
                     .workflows=${this._approvalPolicies}
-                    @policy-saved=${this._onGeneratedSaved}
-                    @closed=${() => (this._showGenerateDialog = false)}
+                    @policy-saved=${this._closeGenerateDialog}
+                    @closed=${this._closeGenerateDialog}
                   ></policy-generate-dialog>
                 `
           }

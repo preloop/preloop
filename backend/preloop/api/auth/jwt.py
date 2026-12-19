@@ -994,6 +994,9 @@ def get_current_user(
             user._auth_bound_channel_action = channel_action
             user._auth_cli_session = token_data.sid is not None
             user._auth_context = context
+            if request is not None and token_data.claims.get("impersonated_by"):
+                # Only expose the delegation after validating the signed session.
+                request.state.impersonated_by = token_data.claims["impersonated_by"]
             if channel_action:
                 request.state.paired_channel_action = True
                 request.state.channel_provider = token_data.claims.get(

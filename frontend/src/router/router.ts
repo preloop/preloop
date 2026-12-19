@@ -61,6 +61,10 @@ export interface Route {
   path: string;
   /** Custom element name to render when this route matches. */
   component?: string;
+  /** Keep a stateful host when its sibling aliases select different panels. */
+  reuseAcrossAliases?: boolean;
+  /** Disambiguate pages sharing a pathname before loading either module. */
+  matchesSearch?: (params: URLSearchParams) => boolean;
   /** Navigate here instead of rendering. Replaces the current history entry. */
   redirect?: string;
   children?: readonly Route[];
@@ -108,6 +112,8 @@ export interface LoadingSlot {
    * paint; without this, `replaceChildren` would clobber the current view.
    */
   isCurrent?: () => boolean;
+  /** The path being loaded, so a renderer can draw that page's skeleton. */
+  pathname?: string;
 }
 
 /** How the router should render a pending or failed `Route.load()`. */
@@ -191,7 +197,7 @@ export function baseHrefPrefix(): string {
 }
 
 /** Compile `/console/agents/:agentId` (or `(.*)`) into a matcher. */
-function compilePath(path: string): { pattern: RegExp; keys: string[] } {
+export function compilePath(path: string): { pattern: RegExp; keys: string[] } {
   const keys: string[] = [];
   if (path.includes('(.*)')) {
     // The wildcard is relative to where it sits: `/(.*)` matches anything,
@@ -410,10 +416,12 @@ export class Router {
    * route (a path that rendered not-found before its route existed).
    */
   async refreshRoutes(options: { render?: boolean } = {}): Promise<void> {
-    const before = this.match(window.location.pathname)?.chain ?? [];
+    const before =
+      this.match(window.location.pathname, window.location.search)?.chain ?? [];
     this.#flat = flattenRoutes(this.#routes);
     if (!options.render || !this.#outlet) return;
-    const after = this.match(window.location.pathname)?.chain ?? [];
+    const after =
+      this.match(window.location.pathname, window.location.search)?.chain ?? [];
     if (before[before.length - 1] === after[after.length - 1]) return;
     const { pathname, search, hash } = window.location;
     await this.render({ pathname, search, hash }, { history: 'replace' });
@@ -429,12 +437,17 @@ export class Router {
 
   /** Match a pathname without rendering. Exposed for tests. */
   match(
-    pathname: string
+    pathname: string,
+    search = ''
   ): { chain: Route[]; params: Record<string, string> } | null {
     const normalized = normalizePath(pathname);
     for (const candidate of this.#flat) {
       const found = candidate.pattern.exec(normalized);
       if (!found) continue;
+      const matchesSearch =
+        candidate.chain[candidate.chain.length - 1]?.matchesSearch;
+      if (matchesSearch && !matchesSearch(new URLSearchParams(search)))
+        continue;
       const params: Record<string, string> = {};
       let decoded = true;
       for (let index = 0; index < candidate.keys.length; index++) {
@@ -532,7 +545,7 @@ export class Router {
   }> {
     const outlet = this.#outlet;
     if (!outlet) return { stale: true };
-    const hit = this.match(target.pathname);
+    const hit = this.match(target.pathname, target.search);
     if (!hit) return { stale: true };
 
     const context: RouterLocation = {
@@ -590,7 +603,10 @@ export class Router {
       const reusable =
         !diverged &&
         !element &&
-        this.#chain[level] === route &&
+        (this.#chain[level] === route ||
+          (route.reuseAcrossAliases &&
+            this.#chain[level]?.reuseAcrossAliases &&
+            route.component === this.#chain[level]?.component)) &&
         this.#elements[level]?.parentElement === parent &&
         (!route.component ||
           this.#elements[level]?.localName === route.component);
@@ -693,6 +709,7 @@ export class Router {
       renderId === this.#renderId
         ? this.#loading?.pending({
             ...slot,
+            pathname: target.pathname,
             isCurrent: () => renderId === this.#renderId,
           })
         : undefined;
@@ -713,7 +730,7 @@ export class Router {
       if (renderId !== this.#renderId) return 'failed';
       if (!this.#loading) throw error;
       stopPending?.();
-      this.#loading.failed(slot, error);
+      this.#loading.failed({ ...slot, pathname: target.pathname }, error);
       return 'failed';
     } finally {
       stopPending?.();

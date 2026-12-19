@@ -385,6 +385,23 @@ describe('inventory-card', () => {
     expect(select().value).to.equal('calls');
   });
 
+  it('removes model spend ordering and tooltips when the reader loses access', async () => {
+    const rows = [
+      modelRow({ id: 'one', alias: 'Quiet', requests: 2, cost: 81.52 }),
+      modelRow({ id: 'two', alias: 'Busy', requests: 10, cost: 0 }),
+    ];
+    const el = await card({ modelRows: rows });
+    await showTab(el, 'models');
+    expect(el['sortedModels'][0].alias).to.equal('Quiet');
+    expect(el.shadowRoot!.textContent).to.contain('$0.00');
+    el.modelRows = rows.map((row) => ({ ...row, costWithheld: true }));
+    await el.updateComplete;
+    expect(el['sortedModels'][0].alias).to.equal('Busy');
+    expect(el.shadowRoot!.querySelector('sl-option[value="spend"]')).to.be.null;
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$81.52');
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$0.00');
+  });
+
   it('sorts agents by last active by default and by spend on request', async () => {
     const el = await card({
       agentRows: [

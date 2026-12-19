@@ -126,6 +126,296 @@ describe('console-header user menu trigger', () => {
  * Only unread notification rows put a red number on the bell.
  * Published findings and live approval counts belong on the Attention link.
  */
+describe('console-header in the new frame', () => {
+  let restoreFetch: () => void;
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    restoreFetch = stubFetch();
+    (window as any).BRAND_CONFIG = {
+      ...((window as any).BRAND_CONFIG ?? {}),
+      name: 'Preloop',
+      docs_url: 'https://docs.example.com',
+    };
+  });
+
+  afterEach(() => {
+    restoreFetch();
+    localStorage.removeItem('accessToken');
+  });
+
+  it('keeps only account, Find, Add and person in the bar and moves Help into the person menu', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame></console-header>`
+    );
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.help-menu')).to.equal(null);
+    expect(root.querySelector('.attention-link')).to.equal(null);
+    expect(root.querySelector('.notification-button')).to.be.null;
+    const help = root.querySelector('[data-testid="person-help"]');
+    expect(help?.textContent).to.contain('Help');
+    expect(
+      help?.querySelector('sl-menu[slot="submenu"]')?.textContent
+    ).to.contain('Documentation');
+    expect(root.textContent).to.contain('Notifications');
+    expect(root.textContent).not.to.contain('Notification preferences');
+  });
+
+  it('names the person menu and sets every row in the frame type, switch or not', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame></console-header>`
+    );
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    const trigger = root.querySelector('button.user-menu-trigger')!;
+    expect(trigger.getAttribute('aria-label')).to.equal('Person menu');
+    const menu = root.querySelector('sl-menu.person-menu') as HTMLElement;
+    // The switch row is hidden until preferences load; the items must
+    // still use the frame's 14 px type rather than the 16 px default.
+    expect(getComputedStyle(menu).fontSize).to.equal('14px');
+    const item = menu.querySelector('sl-menu-item')!;
+    await (item as any).updateComplete;
+    const label = item.shadowRoot!.querySelector('[part~="label"]')!;
+    expect(getComputedStyle(label).fontSize).to.equal('14px');
+    const old = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await old.updateComplete;
+    expect(
+      old
+        .shadowRoot!.querySelector('button.user-menu-trigger')!
+        .getAttribute('aria-label')
+    ).to.equal('User Menu');
+  });
+
+  it('keeps session notices across a refresh and clears them on identity change', async () => {
+    const original = window.fetch;
+    window.fetch = async (input, init) =>
+      String(input).includes('/flows/executions?')
+        ? Response.json([
+            {
+              id: 'run',
+              flow_id: 'flow',
+              flow_name: 'Example run',
+              status: 'RUNNING',
+              start_time: new Date().toISOString(),
+            },
+          ])
+        : original(input, init);
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame .canViewRuns=${true}></console-header>`
+    );
+    el['_userNotifications'] = [
+      {
+        id: 'one',
+        type: 'system',
+        message: 'Review the change',
+        title: 'Example notice',
+        read: false,
+        created_at: new Date().toISOString(),
+      },
+    ];
+    window.dispatchEvent(
+      new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+    );
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { altKey: true, key: 'i' })
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('sl-dialog[open] .execution-item')
+    );
+    expect(
+      el.shadowRoot!.querySelector('.notification-item')?.textContent
+    ).to.contain('Example notice');
+    expect(
+      el.shadowRoot!.querySelector('.execution-item')?.textContent
+    ).to.contain('Example run');
+    window.dispatchEvent(new Event('auth-change'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).not.to.contain('Example notice');
+    expect(el['_userNotifications']).to.be.empty;
+  });
+
+  for (const shortcut of [false, true]) {
+    it(`returns to the ${shortcut ? 'focused control after Alt+I' : 'person trigger after Review Inbox'}`, async () => {
+      const el = await fixture<ConsoleHeader>(
+        html`<console-header
+          new-frame
+          .inboxScope=${'current'}
+        ></console-header>`
+      );
+      const root = el.shadowRoot!;
+      const trigger =
+        root.querySelector<HTMLButtonElement>('.user-menu-trigger')!;
+      const host = await fixture<HTMLElement>(html`<div></div>`);
+      const button = document.createElement('button');
+      host.attachShadow({ mode: 'open' }).append(button);
+      button.focus();
+      if (shortcut)
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'i',
+            altKey: true,
+            bubbles: true,
+            composed: true,
+          })
+        );
+      else
+        root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+      await waitUntil(() => root.querySelector('sl-dialog[open]'));
+      const dialog = root.querySelector('sl-dialog')!;
+      await waitUntil(() => !!dialog.shadowRoot?.activeElement);
+      await dialog.hide();
+      await waitUntil(() => !root.querySelector('sl-dialog'));
+      expect(
+        shortcut
+          ? host.shadowRoot!.activeElement === button
+          : root.activeElement === trigger
+      ).to.be.true;
+    });
+  }
+
+  it('drops a late preview when permissions change in the same account', async () => {
+    const original = window.fetch;
+    let reply!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => (reply = resolve));
+    let read = false;
+    window.fetch = (input, init) => {
+      if (String(input).includes('/approval-requests?')) {
+        read = true;
+        return pending;
+      }
+      return original(input, init);
+    };
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header
+        new-frame
+        .inboxScope=${'current'}
+        .inboxRevision=${'first'}
+      ></console-header>`
+    );
+    const root = el.shadowRoot!;
+    root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() => read);
+    el.inboxRevision = 'second';
+    await el.updateComplete;
+    reply(
+      Response.json([
+        { id: 'example', tool_name: 'Earlier', status: 'pending' },
+      ])
+    );
+    await waitUntil(() => !el['loadingPendingApprovals']);
+    expect(root.querySelector('sl-dialog')).to.be.null;
+    expect(el['_pendingApprovals']).to.be.empty;
+  });
+
+  it('reviews waiting decisions on demand in place and refreshes the total after a vote', async () => {
+    const original = window.fetch;
+    let pending = true;
+    const requests: string[] = [];
+    window.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/console/inbox/count'))
+        return Response.json({
+          scope: 'current',
+          count: pending ? 1250 : 1249,
+        });
+      if (url.endsWith('/approval-requests/one/approve')) {
+        expect(init?.method).to.equal('POST');
+        pending = false;
+        return Response.json({ status: 'approved' });
+      }
+      if (url.includes('/approval-requests?')) {
+        requests.push(url);
+        return Response.json(
+          pending
+            ? [
+                {
+                  id: 'one',
+                  tool_name: 'check',
+                  requested_at: new Date().toISOString(),
+                  status: 'pending',
+                },
+              ]
+            : []
+        );
+      }
+      return original(input, init);
+    };
+    const seen: number[] = [];
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header
+        new-frame
+        .inboxScope=${'current'}
+        .canDecide=${true}
+        @inbox-count=${(e: CustomEvent<number>) => seen.push(e.detail)}
+      ></console-header>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() => seen.includes(1250));
+    expect(requests).to.be.empty;
+    const page = location.href;
+    root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
+    await waitUntil(() =>
+      root.querySelector('sl-dialog[open] .approval-actions sl-button')
+    );
+    expect(requests[0]).to.contain('inbox=true');
+    root.querySelector<HTMLElement>('.approval-actions sl-button')!.click();
+    await waitUntil(() => seen.includes(1249));
+    expect(location.href).to.equal(page);
+    expect(root.querySelector('.approval-item')).to.be.null;
+    el.inboxScope = '';
+    await el.updateComplete;
+    expect(root.querySelector('sl-dialog[open]')).to.be.null;
+    expect(root.querySelector('[aria-keyshortcuts="Alt+I"]')).to.be.null;
+  });
+
+  it('ignores late count responses and never accepts a different scope', async () => {
+    const original = window.fetch;
+    const reads: ((r: Response) => void)[] = [];
+    window.fetch = (input, init) =>
+      String(input).endsWith('/console/inbox/count')
+        ? new Promise<Response>((resolve) => reads.push(resolve))
+        : original(input, init);
+    const seen: (number | null)[] = [];
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header
+        new-frame
+        .inboxScope=${'first'}
+        @inbox-count=${(e: CustomEvent<number | null>) => seen.push(e.detail)}
+      ></console-header>`
+    );
+    await waitUntil(() => reads.length > 0);
+    const first = reads.length;
+    el.inboxScope = 'second';
+    await waitUntil(() => reads.length > first);
+    reads[reads.length - 1](Response.json({ scope: 'second', count: 1250 }));
+    await waitUntil(() => seen.includes(1250));
+    for (const resolve of reads.slice(0, first))
+      resolve(Response.json({ scope: 'first', count: 51 }));
+    const second = reads.length;
+    window.dispatchEvent(new Event('focus'));
+    await waitUntil(() => reads.length > second);
+    reads[reads.length - 1](Response.json({ scope: 'first', count: 12 }));
+    await waitUntil(() => seen[seen.length - 1] == null);
+    expect(seen.filter((n) => n != null)).to.deep.equal([1250]);
+  });
+
+  it('keeps the bell and help in the old frame', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header></console-header>`
+    );
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-testid="person-help"]')).to.equal(null);
+    const bell = root
+      .querySelector('.notification-button')!
+      .closest('sl-dropdown')!;
+    expect(getComputedStyle(bell).display).not.to.equal('none');
+  });
+});
+
 describe('console-header notification button', () => {
   let restoreFetch: () => void;
   let el: ConsoleHeader;

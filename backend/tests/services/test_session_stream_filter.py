@@ -1,6 +1,7 @@
 """A session-attached socket only receives its session's events (#1149)."""
 
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -71,8 +72,9 @@ async def test_broadcast_applies_the_filter_only_to_attached_sockets() -> None:
 
     mine: dict[str, Any] = {"topic": "runtime_sessions", "runtime_session_id": SESSION}
     theirs: dict[str, Any] = {"topic": "runtime_sessions", "runtime_session_id": OTHER}
-    await manager.broadcast_json(mine, account_id="acct")
-    await manager.broadcast_json(theirs, account_id="acct")
+    with patch("preloop.services.websocket_manager.can_share_event", return_value=True):
+        await manager.broadcast_json(mine, account_id="acct")
+        await manager.broadcast_json(theirs, account_id="acct")
 
     assert len(console.sent) == 2
     assert len(attached.sent) == 1 and SESSION in attached.sent[0]

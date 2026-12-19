@@ -33,6 +33,9 @@ describe('lazy route modules', () => {
     expect(routes.map((route) => route.path)).to.eql([
       'governance/findings/:findingId',
       'governance',
+      // The same pages at their paths in the new navigation.
+      'reports/weekly-review/findings/:findingId',
+      'reports/weekly-review',
     ]);
     for (const route of routes)
       expect(route.load).to.equal(capabilityRouteLoaders['governance-view']);

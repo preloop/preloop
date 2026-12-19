@@ -10,8 +10,9 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.orm import Session
 
-from preloop.models.models.webhook_endpoint import WebhookDelivery
+from preloop.models import models
 from preloop.services.event_webhooks import emitters, outbox
 from preloop.services.event_webhooks.events import (
     EVENT_AI_MODEL_CREDENTIAL_REJECTED,
@@ -39,8 +40,8 @@ NOW = datetime(2026, 9, 8, 12, 0, 0, tzinfo=timezone.utc)
 
 def _only_payload(db_session, account_id):
     rows = (
-        db_session.query(WebhookDelivery)
-        .filter(WebhookDelivery.account_id == account_id)
+        db_session.query(models.WebhookDelivery)
+        .filter(models.WebhookDelivery.account_id == account_id)
         .all()
     )
     assert len(rows) == 1, f"expected one delivery, got {len(rows)}"
@@ -233,20 +234,38 @@ def test_policy_denied_envelope(db_session, account, make_endpoint):
     assert data["details"] == {"source": "policy_evaluator"}
 
 
-def test_session_ended_envelope(db_session, account, make_endpoint):
+@pytest.fixture
+def completion_run(
+    db_session: Session, account: models.Account
+) -> models.FlowExecution:
+    """Give the envelope fixtures an account-bound execution."""
+    flow = models.Flow(
+        account_id=account.id, name="Example", prompt_template="", agent_config={}
+    )
+    db_session.add(flow)
+    db_session.flush()
+    execution = models.FlowExecution(flow_id=flow.id, status="SUCCEEDED")
+    db_session.add(execution)
+    db_session.flush()
+    return execution
+
+
+def test_session_ended_envelope(db_session, account, make_endpoint, completion_run):
     make_endpoint()
-    session = SimpleNamespace(
+    session = models.RuntimeSession(
         id=uuid.uuid4(),
         account_id=account.id,
         session_source_type="flow_execution",
-        session_source_id="exec-9",
+        session_source_id=str(completion_run.id),
         runtime_principal_type="flow_execution",
         runtime_principal_name="Nightly audit",
-        runtime_principal_id="exec-9",
+        runtime_principal_id=str(completion_run.id),
         started_at=datetime(2026, 9, 8, 10, 0, 0),
         ended_at=datetime(2026, 9, 8, 10, 30, 0),
     )
 
+    db_session.add(session)
+    db_session.flush()
     emitters.emit_session_ended(db_session, session, reason="execution_finished")
 
     payload = _only_payload(db_session, account.id)
@@ -338,18 +357,20 @@ def test_gateway_budget_webhook_survives_caller_rollback(
     db_session.rollback()
 
     rows = (
-        db_session.query(WebhookDelivery)
-        .filter(WebhookDelivery.account_id == account.id)
+        db_session.query(models.WebhookDelivery)
+        .filter(models.WebhookDelivery.account_id == account.id)
         .all()
     )
     assert len(rows) == 1
     assert rows[0].event_type == EVENT_BUDGET_EXCEEDED
 
 
-def test_flow_execution_finished_envelope(db_session, account, make_endpoint):
+def test_flow_execution_finished_envelope(
+    db_session, account, make_endpoint, completion_run
+):
     make_endpoint()
     execution = SimpleNamespace(
-        id=uuid.uuid4(),
+        id=completion_run.id,
         trigger_type="schedule",
         start_time=datetime(2026, 9, 8, 9, 0, 0),
         end_time=datetime(2026, 9, 8, 9, 15, 0),
@@ -370,7 +391,9 @@ def test_flow_execution_finished_envelope(db_session, account, make_endpoint):
             "integrity_verified": False,
         },
     )
-    flow = SimpleNamespace(id=uuid.uuid4(), account_id=account.id, name="Nightly audit")
+    flow = SimpleNamespace(
+        id=completion_run.flow_id, account_id=account.id, name="Nightly audit"
+    )
 
     emitters.emit_flow_execution_finished(
         db_session, execution, flow, status="completed"
@@ -394,16 +417,20 @@ def test_flow_execution_finished_envelope(db_session, account, make_endpoint):
     assert receipt["legal_hold"] is False
 
 
-def test_flow_execution_without_a_receipt_says_none(db_session, account, make_endpoint):
+def test_flow_execution_without_a_receipt_says_none(
+    db_session, account, make_endpoint, completion_run
+):
     make_endpoint()
     execution = SimpleNamespace(
-        id=uuid.uuid4(),
+        id=completion_run.id,
         trigger_type="manual",
         start_time=None,
         end_time=None,
         evidence_receipt=None,
     )
-    flow = SimpleNamespace(id=uuid.uuid4(), account_id=account.id, name="Ad hoc")
+    flow = SimpleNamespace(
+        id=completion_run.flow_id, account_id=account.id, name="Ad hoc"
+    )
 
     emitters.emit_flow_execution_finished(db_session, execution, flow, status="failed")
 
@@ -476,19 +503,21 @@ def test_agent_onboarded_outcome_classification():
     ],
 )
 def test_flow_execution_finished_carries_result_schema_valid(
-    db_session, account, make_endpoint, validation, expected
+    db_session, account, make_endpoint, validation, expected, completion_run
 ):
     """#868: a consumer can skip the result fetch for an invalid run."""
     make_endpoint()
     execution = SimpleNamespace(
-        id=uuid.uuid4(),
+        id=completion_run.id,
         trigger_type="manual",
         start_time=None,
         end_time=None,
         evidence_receipt=None,
         result_schema_validation=validation,
     )
-    flow = SimpleNamespace(id=uuid.uuid4(), account_id=account.id, name="Analysis")
+    flow = SimpleNamespace(
+        id=completion_run.flow_id, account_id=account.id, name="Analysis"
+    )
 
     emitters.emit_flow_execution_finished(
         db_session,

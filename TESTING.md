@@ -188,6 +188,80 @@ The tests verify the entire request/response cycle, including authentication, da
 
 UI functional tests are written using Playwright. They simulate user actions, such as logging in, navigating the application, and interacting with UI elements. The tests are configured to record screenshots and generate videos on failure.
 
+### Local console timing
+
+The opt-in Playwright suite uses production assets, a loopback API and a
+disposable PostgreSQL database with pgvector. Use an isolated local instance
+without provider keys, outbound integrations or workers. Use a fresh checkout
+without an instance `.env`, or set `PRELOOP_DISABLE_TELEMETRY=true` there too.
+Run from the repository root with the development virtual environment active.
+
+```sh
+export PRELOOP_DISABLE_TELEMETRY=true TESTING=true PRELOOP_SERVICE_ROLE=api
+export PYTHONPATH="$PWD/backend" LITELLM_LOCAL_MODEL_COST_MAP=True
+export DATABASE_URL=postgresql+psycopg://127.0.0.1/console_scale_test
+export CONSOLE_SEED=3238
+createdb -h 127.0.0.1 console_scale_test
+(cd backend/preloop/models && alembic upgrade head)
+python -m tests.e2e_support.seed_console_scale --seed "$CONSOLE_SEED"
+python -m uvicorn preloop.api.app:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+The assumed profile has 500 flows, 50,000 runs, 20,000 sessions, 300 tools,
+5,000 approvals and 200,000 audit events. The command accepts `--flows`,
+`--runs`, `--sessions`, `--tools`, `--approvals`, `--events`, `--batch-size`
+and `--clock` (ISO 8601 UTC, default `2026-12-16T00:00:00`). To keep the
+data within live date filters, pass a recent fixed UTC instant for both
+comparisons. Runs need at least one flow. The seed checks exact totals and
+leaves an identical profile alone. Change sizes before signing in. If the
+stack adds unrelated rows or seals the audit chain, use a fresh database for
+a different profile. Keep the empty account for the isolation check.
+
+In another terminal, build and serve the frontend with its API proxy.
+
+```sh
+export PRELOOP_DISABLE_TELEMETRY=true VITE_API_PROXY_TARGET=http://127.0.0.1:8000
+cd frontend
+npm ci
+npx playwright install chromium
+npm run build
+npx vite preview --host 127.0.0.1 --port 4173 --strictPort
+```
+
+In a third terminal, use the same seed label and the Chromium version from
+the lockfile. Start with `--grep old` on a build that predates the switch.
+Omit the filter to compare both frames on the integrated build. The new
+frame check requires the person menu switch and fails if it is absent.
+
+```sh
+export PRELOOP_DISABLE_TELEMETRY=true CONSOLE_SEED=3238
+export CONSOLE_URL=http://127.0.0.1:4173
+cd frontend
+npx playwright test -c playwright.console-timing.config.ts --grep old
+```
+
+Each route runs serially at 390, 820, 1280 and 1440 CSS pixels with 30
+samples per mode. Cold taps use fresh authenticated contexts without hover.
+Warm visits prime the result, leave and return via pointer or keyboard focus
+with reduced motion for keyboard. For a short diagnostic run, prefix the
+command with `CONSOLE_SAMPLES=1 CONSOLE_GROUP='1280 Flows (cold|pointer)'`.
+Use the full sample count for comparisons.
+
+The probe matches input and visible elements to Chromium frame presentations.
+Only real rows, case facts or an actionable Home section count as useful.
+Every paint must be within 100 ms and tap feedback within 50 ms. Nearest-rank
+p95 useful content must be within 1,000 ms cold and 400 ms warm. Missing
+samples, tasks over 200 ms, layout shifts, shell replacement, a first page
+other than 50, missing separate counts and more than two live pages fail the
+suite. Legacy pages can fail these checks. The default tests exclude the
+timing suite.
+
+Inspect `frontend/test-results/` for group timing JSON and sanitized frame
+timelines on failure. Save these locally before running Playwright again.
+They include the browser, hardware, revision, seed, width and cache mode.
+Keep them out of Git. After stopping both servers, remove only the disposable
+database with `dropdb -h 127.0.0.1 console_scale_test`.
+
 ## Production Smoke Tests
 
 Production smoke tests are designed to perform a quick, high-level check to ensure that the production and staging environments are up and running. They simulate a standard user workflow to verify that the core functionality is working as expected.

@@ -1,28 +1,79 @@
-/**
- * A server added through an OAuth sign-in, waiting for the user to choose tool access.
- *
- * Adding an OAuth server leaves the page for the provider's consent screen,
- * and the server's tools are only known after that. The server id waits here
- * (this tab only); the Tools page asks how tools should be governed once it sees
- * the server connected.
- */
+import { tokenSubject } from '../api';
+import { currentConsoleSession } from '../console-session';
+import { getConsoleAuthIdentity } from './console-auth-identity';
 
 const KEY = 'preloop.pendingRuleSuggestions';
+// The sign-in transaction lasts ten minutes. Allow time for exchange and scan.
+const RETURN_WINDOW_MS = 11 * 60 * 1000;
 
-/** Remember to offer the access choice for `serverId` after sign-in. */
+interface PendingReview {
+  serverId: string;
+  scope: string | null;
+  createdAt: number;
+}
+
+/** Bind the choice to the resolved membership, never to a stored credential. */
+function reviewScope(): string | null {
+  const session = currentConsoleSession();
+  if (!session) return null;
+  const { scope, person, effectivePerson, account } = session.cache.scope;
+  const token = localStorage.getItem('accessToken');
+  const subject = tokenSubject(token);
+  if (!scope || !person || !account || !subject || subject !== effectivePerson)
+    return null;
+  const identity = getConsoleAuthIdentity(token);
+  if (
+    identity !== JSON.stringify([subject, account]) &&
+    identity !== JSON.stringify([subject, null])
+  )
+    return null;
+  return JSON.stringify([scope, person, account, identity]);
+}
+
+/** A new OAuth server leaves this tab before its inventory is available. */
 export function rememberRuleSuggestions(serverId: string): void {
   try {
-    sessionStorage.setItem(KEY, serverId);
+    sessionStorage.setItem(
+      KEY,
+      JSON.stringify({ serverId, scope: reviewScope(), createdAt: Date.now() })
+    );
   } catch {
-    // Storage can be unavailable (private mode); the server row still offers
-    // the access choice.
+    // Do not leave an older server selected if replacing the marker failed.
+    clearRuleSuggestions();
   }
 }
 
-/** The server id waiting for the access choice, without forgetting it. */
-export function pendingRuleSuggestions(): string | null {
+/** Claim the marker before any asynchronous frame or inventory reads. */
+export function readPendingReview(
+  mode: 'peek' | 'take' = 'peek'
+): PendingReview | null {
   try {
-    return sessionStorage.getItem(KEY);
+    const raw = sessionStorage.getItem(KEY);
+    if (raw === null) return null;
+    if (mode === 'take') sessionStorage.removeItem(KEY);
+    const review = JSON.parse(raw);
+    if (
+      typeof review?.serverId !== 'string' ||
+      !review.serverId.trim() ||
+      !(review.scope === null || typeof review.scope === 'string') ||
+      !Number.isSafeInteger(review.createdAt)
+    )
+      return null;
+    return review;
+  } catch {
+    return null;
+  }
+}
+
+/** An unscoped legacy setup can select a service but never open rule review. */
+export function pendingRuleSuggestions(
+  review = readPendingReview()
+): string | null {
+  if (!review) return null;
+  const age = Date.now() - review.createdAt;
+  if (age < 0 || age > RETURN_WINDOW_MS) return null;
+  try {
+    return review.scope === reviewScope() ? review.serverId : null;
   } catch {
     return null;
   }

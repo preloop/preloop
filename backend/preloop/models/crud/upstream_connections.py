@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -16,6 +17,10 @@ from preloop.utils.encryption import decrypt_value, encrypt_value
 
 if TYPE_CHECKING:
     from preloop.models.schemas.mcp_server import ConnectionState
+
+
+class AssignmentConflictError(ValueError):
+    """A dedicated assignment would be replaced without review."""
 
 
 class ConnectionUnavailableError(ValueError):
@@ -57,9 +62,21 @@ def record_use(db: Session, row: models.UpstreamConnection) -> None:
 
 
 def mark_rejected(
-    db: Session, server_id: UUID, connection_id: UUID, version: int
+    db: Session,
+    server_id: UUID,
+    connection_id: UUID,
+    version: int,
+    grant_revision: UUID | None = None,
 ) -> None:
     """A stale 401 cannot invalidate a credential the member already replaced."""
+    if grant_revision is not None:
+        revision = db.scalar(
+            select(models.MCPServer.grant_revision)
+            .filter_by(id=server_id)
+            .with_for_update()
+        )
+        if grant_revision != revision:
+            return
     db.query(models.UpstreamConnection).filter_by(
         server_id=server_id, id=connection_id, version=version
     ).update({"state": "reconnect_required"})
@@ -104,7 +121,14 @@ def _eligible_keys(db: Session, account_id: UUID) -> Query[models.ApiKey]:
     return (
         db.query(key)
         .options(
-            load_only(key.id, key.user_id, key.name, key.context_data, key.tool_set_id)
+            load_only(
+                key.id,
+                key.user_id,
+                key.name,
+                key.context_data,
+                key.tool_set_id,
+                key.scopes,
+            )
         )
         .filter(
             key.account_id == account_id,
@@ -121,6 +145,30 @@ def _eligible_keys(db: Session, account_id: UUID) -> Query[models.ApiKey]:
                 & key.ci_actions.is_(None),
             ),
         )
+    )
+
+
+def _agent_bound_key(key: models.ApiKey) -> bool:
+    """Match the managed principal used by dispatch and key detail."""
+    context = key.context_data or {}
+    runtime = context.get("runtime_principal")
+    return bool(
+        context.get("managed_agent_id")
+        or (isinstance(runtime, dict) and runtime.get("type") == "managed_agent")
+    )
+
+
+def _standalone_key(key: models.ApiKey) -> bool:
+    """Exclude bound, review and discovery-only keys from machine grants."""
+    from preloop.api.auth.key_scopes import (
+        is_read_only_review_api_key,
+        mcp_scope_allowed,
+    )
+
+    return (
+        not _agent_bound_key(key)
+        and not is_read_only_review_api_key(key)
+        and mcp_scope_allowed(key.scopes, "mcp:write")
     )
 
 
@@ -161,7 +209,7 @@ def principal(
         key = (
             (keys.with_for_update() if lock else keys).populate_existing().one_or_none()
         )
-        if key and not (key.context_data or {}).get("managed_agent_id"):
+        if key and _standalone_key(key):
             return {"api_key_id": key.id}, key.user_id, _personal_key(key)
     raise ConnectionUnavailableError(
         "Machine principal unavailable.", "assignment_required"
@@ -189,6 +237,32 @@ def owned(
     return row
 
 
+def service_assignment_id(
+    db: Session, server: models.MCPServer, row: models.UpstreamConnection
+) -> UUID | None:
+    """Find the current dedicated binding under the server lifecycle lock."""
+    if row.user_id is not None or server.connection_mode != "per_member":
+        return None
+    try:
+        _, _, personal = principal(db, server, row.agent_id, row.api_key_id)
+    except ConnectionUnavailableError:
+        return None
+    if personal:
+        return None
+    binding_id: UUID | None = (
+        db.query(models.UpstreamAssignment.id)
+        .filter_by(
+            server_id=server.id,
+            mode="service",
+            connection_id=row.id,
+            agent_id=row.agent_id,
+            api_key_id=row.api_key_id,
+        )
+        .scalar()
+    )
+    return binding_id
+
+
 def credentials(row: models.UpstreamConnection) -> dict[str, Any]:
     """Decrypt only the explicitly selected credential."""
     return (
@@ -196,14 +270,13 @@ def credentials(row: models.UpstreamConnection) -> dict[str, Any]:
     )
 
 
-def write_token(
-    server: models.MCPServer, row: models.UpstreamConnection, value: str
-) -> None:
-    """Replace a bearer or API key. The caller commits the transaction."""
-    field = {"bearer": "token", "api_key": "api_key"}.get(server.auth_type)
-    service_key = server.auth_type == "oauth" and bool(row.agent_id or row.api_key_id)
-    if service_key:
-        field = "api_key"
+def _token_field(auth_type: str, service_key: bool, value: str) -> str:
+    """Validate a replacement before clearing the current connection."""
+    field = (
+        "api_key"
+        if service_key
+        else {"bearer": "token", "api_key": "api_key"}.get(auth_type)
+    )
     if (
         not field
         or not value.strip()
@@ -219,6 +292,15 @@ def write_token(
         raise ConnectionUnavailableError(
             "Supply a valid token for this authentication type."
         )
+    return field
+
+
+def write_token(
+    server: models.MCPServer, row: models.UpstreamConnection, value: str
+) -> None:
+    """Replace a bearer or API key. The caller commits the transaction."""
+    service_key = server.auth_type == "oauth" and bool(row.agent_id or row.api_key_id)
+    field = _token_field(server.auth_type, service_key, value)
     row.is_service_key = service_key
     row.encrypted_config = encrypt_value(json.dumps({field: value}))
     row.state = "connected"
@@ -357,17 +439,38 @@ def assign(
     mode: str,
     user_id: UUID | None,
     token: str | None,
-) -> None:
-    """Replace a machine assignment and reset consent on every reassignment."""
+    assignment_checked: bool = False,
+) -> UUID | None:
+    """Replace a machine assignment and reset consent on every reassignment.
+
+    Set assignment_checked only after comparing the expected assignment ID
+    under the server lock. An explicit null means the caller was unassigned.
+    """
     selector, owner, personal_key = principal(db, server, agent_id, key_id, lock=True)
     if personal_key:
         raise ConnectionUnavailableError(
             "This interactive MCP client key uses its member's own connection."
         )
-    # Also erase orphaned secrets and pending callbacks from older assignments.
-    clear_machine(db, server_id=server.id, **selector)
-    if mode == "unassigned":
-        return
+    if token is not None and mode != "service":
+        raise ConnectionUnavailableError("Only a dedicated connection takes a token.")
+    # Older consoles save before starting OAuth, even on a retry. The server
+    # revision alone cannot identify the assignment the administrator saw.
+    if (
+        mode == "service"
+        and server.auth_type == "oauth"
+        and token is None
+        and not assignment_checked
+    ):
+        existing = db.scalar(
+            select(models.UpstreamAssignment.id).filter_by(
+                server_id=server.id, mode="service", **selector
+            )
+        )
+        if existing is not None:
+            raise AssignmentConflictError(
+                "Refresh and review the dedicated connection in the updated console "
+                "before retrying sign-in or replacing it."
+            )
     if mode in {"owner", "member"}:
         target = owner if mode == "owner" else user_id
         if not target:
@@ -378,18 +481,25 @@ def assign(
     elif mode == "service":
         if server.auth_type != "oauth" and token is None:
             raise ConnectionUnavailableError("Supply a restricted credential.")
+        if token is not None:
+            _token_field(server.auth_type, server.auth_type == "oauth", token)
         connection_owner = selector
-    else:
+    elif mode != "unassigned":
         raise ConnectionUnavailableError("Unknown assignment mode.")
+    # Validate the target and credential before removing even an orphaned grant.
+    clear_machine(db, server_id=server.id, **selector)
+    if mode == "unassigned":
+        return None
     row = owned(db, server, connection_owner, create=True)
     assert row is not None
     if token is not None and mode == "service":
         write_token(server, row, token)
-    db.add(
-        models.UpstreamAssignment(
-            server_id=server.id, connection_id=row.id, mode=mode, **selector
-        )
+    assignment = models.UpstreamAssignment(
+        server_id=server.id, connection_id=row.id, mode=mode, **selector
     )
+    db.add(assignment)
+    db.flush()
+    return assignment.id
 
 
 def consent(
@@ -476,7 +586,7 @@ def member_states(
     states: dict[UUID, SignIn] = {
         s.id: SignIn("disconnected")
         for s in servers
-        if s.connection_mode == "per_member"
+        if s.connection_mode == "per_member" and s.status != "disabled"
     }
     if states:
         connection = models.UpstreamConnection
@@ -505,7 +615,9 @@ def member_metadata(
         return {"state": "disconnected"}
     return {
         **_sign_in(row)._asdict(),
-        "provider_identity": row.provider_identity,
+        "provider_identity": row.provider_identity
+        if row.state == "connected"
+        else None,
         "last_used_at": row.last_used_at,
     }
 
@@ -682,18 +794,8 @@ def machine_roster(
                 )
             )
     if kind != "agent":
-        from preloop.api.auth.key_scopes import mcp_scope_allowed
-
-        if include_bindings:
-            keys = keys.options(load_only(models.ApiKey.scopes))
         for item in keys:
-            context = item.context_data or {}
-            if context.get("managed_agent_id"):
-                continue
-            if include_bindings and (
-                context.get("read_only_review") is True
-                or not mcp_scope_allowed(item.scopes, "mcp:write")
-            ):
+            if not _standalone_key(item):
                 continue
             personal = _personal_key(item)
             callers.append(
@@ -785,10 +887,14 @@ def machine_roster(
                 api_key_id=key_id,
                 last_used_at=row.last_used_at if row else None,
                 provider_identity=row.provider_identity
-                if row and mode == "service"
+                if row
+                and mode == "service"
+                and not row.is_service_key
+                and server.auth_type == "oauth"
+                and state in {"connected", "confirmation_required"}
                 else None,
                 authorization_id=row.authorization_id
-                if row and state == "confirmation_required"
+                if row and not row.is_service_key and state == "confirmation_required"
                 else None,
                 **(
                     {"tool_set_id": binding, "caller_user_id": owner}
@@ -813,7 +919,14 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
     server = (
         db.query(model)
         .options(
-            load_only(model.id, model.account_id, model.connection_mode, model.name)
+            load_only(
+                model.id,
+                model.account_id,
+                model.connection_mode,
+                model.name,
+                model.grant_revision,
+                model.auth_type,
+            )
         )
         .filter_by(id=server_id, account_id=user.account_id)
         .one_or_none()
@@ -900,16 +1013,31 @@ def mode_change(db: Session, server_id: UUID, user: models.User) -> dict[str, An
                 binding=client["tool_set_id"],
                 member_id=client["user_id"],
             )
+
+    def bindings(model: Any) -> list[str]:
+        """Get stable IDs for the rows that changing the binding would remove."""
+        query = select(model.id).filter_by(server_id=server_id)
+        if model is models.UpstreamMCPOAuthTransaction:
+            query = query.filter(model.connection_id.is_not(None))
+        return sorted(str(uid) for uid in db.scalars(query))
+
+    grants = bindings(models.UpstreamConnection)
+    assignments = bindings(models.UpstreamAssignment)
+    pending = bindings(models.UpstreamMCPOAuthTransaction)
+    review = json.dumps(
+        [
+            server.grant_revision,
+            grants,
+            assignments,
+            pending,
+            sorted(json.dumps(c, default=str, sort_keys=True) for c in callers),
+        ],
+        default=str,
+    )
     return dict(
         callers=callers,
-        grants=db.query(models.UpstreamConnection.id)
-        .filter_by(server_id=server_id)
-        .count(),
-        assignments=db.query(models.UpstreamAssignment)
-        .filter_by(server_id=server_id)
-        .count(),
-        pending=db.query(models.UpstreamMCPOAuthTransaction.id)
-        .filter_by(server_id=server_id)
-        .filter(models.UpstreamMCPOAuthTransaction.connection_id.is_not(None))
-        .count(),
+        grants=len(grants),
+        assignments=len(assignments),
+        pending=len(pending),
+        review=hashlib.sha256(review.encode()).hexdigest(),
     )

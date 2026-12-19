@@ -1,7 +1,10 @@
+import { consoleHref, consolePanel } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import { getConsoleAuthIdentity } from '../../utils/console-auth-identity';
 import { claimedBadge, claimedName } from '../../utils/claimed-identity';
 import {
+  FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
@@ -20,10 +23,30 @@ import {
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../utils/money';
+import { formatUsd } from '../../utils/money';
+import { flowAmount, flowPrice } from './flow-price';
+import {
+  type AgentAccess,
+  AGENT_SNAPSHOT_PREFIX,
+  readAgentAccess,
+  visibleAgent,
+  watchAgentAccess,
+  agentSpend,
+  forgetAgentSnapshots,
+  agentUsageRead,
+  renderSpend,
+  spendFigure,
+} from './agent-spend';
 import { editionOf } from '../../capabilities';
 import type { Edition } from '../../api';
-import { LitElement, css, html, unsafeCSS, nothing } from 'lit';
+import {
+  LitElement,
+  css,
+  html,
+  unsafeCSS,
+  nothing,
+  type TemplateResult,
+} from 'lit';
 import { Router } from '../../router';
 import { styleMap } from 'lit/directives/style-map.js';
 import { customElement, state } from 'lit/decorators.js';
@@ -86,8 +109,8 @@ import {
   getFeatures,
   updateAccountAgent,
   getUserProfile,
-  onApiCachesInvalidated,
   ApiError,
+  type FlowSummary,
   type ManagedAgentListParams,
 } from '../../api';
 import type {
@@ -222,13 +245,13 @@ export interface AgentListRow {
   modelTitle: string;
   modelId: string | null;
   modelGated: boolean;
-  requests: number;
+  requests: number | null;
   /**
    * The token split behind the spend, or null for a row nothing measured
    * tokens for (a flow node, whose stats window may hold no run).
    */
   tokenUsage: GatewayTokenUsage | null;
-  spend: number;
+  spend: number | null;
   withoutSubscriptions: SubscriptionEstimate | null;
   withoutSubscriptionsStale?: boolean;
   lastSeen: string | null;
@@ -242,8 +265,16 @@ const CANVAS_CARD_HALF_HEIGHT = 118;
 const CANVAS_CARD_GAP = 48;
 
 const AGENT_SNAPSHOT_LIMIT = 25;
-const AGENT_SNAPSHOT_PREFIX = 'agents-list-v1:';
 const AGENT_GATEWAY_SNAPSHOT_KEY = 'agents-gateway-v1';
+
+// A saved page can establish history, never current price access. Apply this
+// on restore too, since earlier versions saved the subscription calculation.
+const uncheckedSpend = {
+  estimated_cost: null,
+  cost_unpriced_requests: null,
+  subscription_usage: null,
+  subscription_usage_computed: false,
+};
 
 /** Keep the first page's display fields. Control and edit state come from live rows. */
 function agentListSnapshot(
@@ -283,9 +314,9 @@ function agentListSnapshot(
       failed_requests: agent.failed_requests,
       usage_computed: agent.usage_computed,
       token_usage: agent.token_usage,
-      estimated_cost: agent.estimated_cost,
-      subscription_usage: agent.subscription_usage,
-      subscription_usage_computed: agent.subscription_usage_computed,
+      is_shared: agent.is_shared,
+      cost_withheld: agent.cost_withheld,
+      ...uncheckedSpend,
       configured_model_alias: agent.configured_model_alias,
       configured_model_id: agent.configured_model_id,
       latest_model_alias: agent.latest_model_alias,
@@ -305,21 +336,32 @@ function agentListSnapshot(
 
 type AgentGatewaySnapshot = Pick<
   AccountGatewayUsageSummaryResponse,
-  'period_start' | 'period_end' | 'token_usage' | 'requests_by_day'
->;
+  'period_start' | 'period_end' | 'token_usage'
+> & { days?: number };
 
 function gatewaySummaryDays(summary: AgentGatewaySnapshot): number {
   // Prefer timeseries length when present; otherwise derive from the period
   // window so include_breakdown=false still yields a sensible tokens/day.
-  if (summary.requests_by_day?.length > 0) {
-    return summary.requests_by_day.length;
-  }
+  if (summary.days) return summary.days;
   const start = Date.parse(summary.period_start);
   const end = Date.parse(summary.period_end);
   if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
     return Math.max(1, Math.ceil((end - start) / (24 * 60 * 60 * 1000)));
   }
   return 1;
+}
+
+/** Flow rows can be included alongside the agents in all three views. */
+function withoutFlowSpend(flow: FlowSummary): FlowSummary {
+  return {
+    ...flow,
+    execution_stats: flow.execution_stats && {
+      ...flow.execution_stats,
+      estimated_cost: null,
+      unpriced_requests: null,
+      token_usage: null,
+    },
+  };
 }
 
 @customElement('agents-view')
@@ -1285,7 +1327,29 @@ export class AgentsView extends LitElement {
     }
   }
 
+  private get extensionsPage(): boolean {
+    return (
+      consolePanel(location.pathname, new URLSearchParams(location.search)) ===
+      'extensions'
+    );
+  }
+
+  private get inlineExtensions(): boolean {
+    return (
+      this.extensionsPage &&
+      (isNewConsole() || location.pathname === '/console/agents/extensions')
+    );
+  }
+
+  onAfterEnter(): void {
+    this.requestUpdate();
+  }
+
   private openExtensions(): void {
+    if (isNewConsole()) {
+      Router.go('/console/agents/extensions');
+      return;
+    }
     this.extensionsMounted = true;
     this.extensionsOpen = true;
   }
@@ -1294,12 +1358,14 @@ export class AgentsView extends LitElement {
     super.connectedCallback();
     this.extensionSessionIdentity = getConsoleAuthIdentity();
     void this.loadExtensionCount();
-    if (
-      new URLSearchParams(window.location.search).get('section') ===
-      'extensions'
-    )
-      this.openExtensions();
-    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
+    if (this.extensionsPage && !this.inlineExtensions) this.openExtensions();
+    this.unsubscribeCacheReset = watchAgentAccess((reason) => {
+      // On entry the pending page already awaits this profile. Restarting it
+      // here would issue the same list request twice on a cost revision.
+      if (reason === 'cost' && this.loading && !this.access && !this.agents)
+        return;
+      forgetAgentSnapshots(this.access?.scope ?? null);
+      this.access = null;
       const identity = getConsoleAuthIdentity();
       if (identity !== this.extensionSessionIdentity) {
         this.extensionsMounted = false;
@@ -1404,7 +1470,12 @@ export class AgentsView extends LitElement {
       });
       if (!isCurrent()) return;
       received = true;
-      this.gatewaySummary = gatewayData;
+      this.gatewaySummary = {
+        period_start: gatewayData.period_start,
+        period_end: gatewayData.period_end,
+        token_usage: gatewayData.token_usage,
+        days: gatewayData.requests_by_day?.length,
+      };
       void scope.then((identity) => {
         if (isCurrent())
           writeConsoleSnapshot(identity, AGENT_GATEWAY_SNAPSHOT_KEY, {
@@ -1485,6 +1556,10 @@ export class AgentsView extends LitElement {
     super.disconnectedCallback();
     this.unsubscribeCacheReset?.();
     this.unsubscribeCacheReset = null;
+    this.access = null;
+    this.agents = null;
+    this.flows = [];
+    this.exitingCanvasItems.clear();
     this.subscriptionEstimates.clear();
     ++this.agentsLoadGeneration;
     this.unsubscribeRealtime?.();
@@ -1640,9 +1715,52 @@ export class AgentsView extends LitElement {
     );
   }
 
+  private access: AgentAccess | null = null;
+
+  private async checkAccess(generation: number): Promise<AgentAccess> {
+    const access = await readAgentAccess();
+    if (generation !== this.agentsLoadGeneration) return access;
+    const previous = this.access;
+    this.access = access;
+    if (!access.canSpend || previous?.scope?.owner !== access.scope?.owner) {
+      this.subscriptionEstimates.clear();
+      this.exitingCanvasItems.clear();
+      if (previous) {
+        forgetAgentSnapshots(previous.scope);
+        this.flows = this.flows.map(withoutFlowSpend);
+        if (this.agents)
+          this.agents = {
+            ...this.agents,
+            items: this.agents.items.map((row) => visibleAgent(row, false)),
+          };
+      }
+    }
+    return access;
+  }
+
+  private clearListSpend(): void {
+    this.subscriptionEstimates.clear();
+    this.exitingCanvasItems.clear();
+    if (this.agents)
+      this.agents = {
+        ...this.agents,
+        items: this.agents.items.map((row) => ({ ...row, ...uncheckedSpend })),
+      };
+  }
+
+  private discardDeniedPage(): void {
+    this.agents = null;
+    this.showingAgentSnapshot = false;
+    this.exitingCanvasItems.clear();
+    this.subscriptionEstimates.clear();
+    forgetAgentSnapshots(this.access?.scope ?? null);
+  }
+
   private rememberSubscriptionEstimates(agents: ManagedAgentSummary[]): void {
     for (const agent of agents) {
-      if (this.hasSubscriptionEstimate(agent)) {
+      if (!agentSpend(agent).complete) {
+        this.subscriptionEstimates.delete(agent.id);
+      } else if (this.hasSubscriptionEstimate(agent)) {
         // Retain the entire previous calculation; never add stale subscription
         // pricing to fresh metered spend from a partial response.
         this.subscriptionEstimates.set(
@@ -1679,7 +1797,7 @@ export class AgentsView extends LitElement {
     }
     // We handle the 'flows' display separately in frontend
     const includeFlows = this.agentKinds.includes('flows');
-    const previousCanvasItems = this.getCanvasItems({ includeExiting: false });
+    let previousCanvasItems = this.getCanvasItems({ includeExiting: false });
 
     if (this.lastSeenAfter !== 'all') {
       const now = Date.now();
@@ -1748,28 +1866,68 @@ export class AgentsView extends LitElement {
       this.agents = null;
       this.flows = [];
       this.showingAgentSnapshot = false;
+    } else if (this.agents && !this.access?.canSpend) {
+      this.clearListSpend();
     }
     this.loading = true;
 
     // Free-text queries and shifting last-seen cutoffs have no disk snapshot.
-    const snapshotKey =
+    const filter =
       !skipAgentsFetch &&
       !this.searchQuery.trim() &&
       this.lastSeenAfter === 'all'
-        ? AGENT_SNAPSHOT_PREFIX + (params.agentKind || 'all')
+        ? params.agentKind || 'all'
         : null;
-    const scope = snapshotKey ? getConsoleSnapshotScope(['view_agents']) : null;
+    const snapshotKey = filter && AGENT_SNAPSHOT_PREFIX + filter;
+    const previousScope = this.access?.scope;
+    const access = this.checkAccess(generation);
     const isCurrent = () => generation === this.agentsLoadGeneration;
+
+    const onFlowError = async (error: unknown): Promise<FlowSummary[]> => {
+      if (!isCurrent()) return [];
+      if (!(error instanceof ApiError) || ![401, 403].includes(error.status))
+        return this.flows;
+
+      // The managed page may still be pending. Drop refused Flows from both
+      // the running exits and the items that could start exiting on its return.
+      this.flows = [];
+      previousCanvasItems = previousCanvasItems.filter(
+        (item) => 'display_name' in item
+      );
+      for (const [id, item] of this.exitingCanvasItems) {
+        if (!('display_name' in item)) this.exitingCanvasItems.delete(id);
+      }
+      this.agentTable.data = this.agentTable.data.filter((row) => !row.isFlow);
+      this.initializeNodePositions(false);
+
+      // A verified scope can retire saved ranges during a profile refresh.
+      // On first load wait for the scope of this read and recheck its generation.
+      const scope = previousScope ?? (await access).scope;
+      if (isCurrent()) removeConsoleSnapshots(scope, FLOW_SNAPSHOT_PREFIX);
+      return [];
+    };
+
     let received = false;
-    if (snapshotKey && scope)
-      void scope.then((identity) => {
-        if (received || !isCurrent() || this.agents) return;
+    if (snapshotKey)
+      void access.then(({ scope, canList, canSpend }) => {
+        if (received || !isCurrent() || !canList || this.agents) return;
         const snapshot = readConsoleSnapshot<AccountManagedAgentListResponse>(
-          identity,
+          scope,
           snapshotKey
         );
         if (!Array.isArray(snapshot?.items) || !snapshot.items.length) return;
-        this.agents = snapshot;
+        const items = snapshot.items.map((row) =>
+          visibleAgent({ ...row, ...uncheckedSpend }, canSpend)
+        );
+        this.agents = { ...snapshot, items };
+        // Never renew a saved page on a failed refresh.
+        if (
+          snapshot.items.some(
+            (row) =>
+              row.estimated_cost != null || row.subscription_usage != null
+          )
+        )
+          forgetAgentSnapshots(scope);
         this.showingAgentSnapshot = true;
         this.loading = false;
         this.initializeNodePositions(false);
@@ -1812,28 +1970,30 @@ export class AgentsView extends LitElement {
         })
         .catch(() => undefined);
       const [agentsData, flowsData] = await Promise.all([
-        firstPage.then((page) => {
+        firstPage.then(async (page) => {
           // A page without items (an older server, a partial stub) is an
           // empty page. Every count below reads items.length, and one
           // missing array used to crash the whole render.
+          const { scope, canList, canSpend } = await access;
+          const items = Array.isArray(page?.items) ? page.items : [];
           const data = {
             ...page,
-            items: Array.isArray(page?.items) ? page.items : [],
+            items: items.map((row) => visibleAgent(row, canSpend)),
           };
           if (isCurrent()) {
             received = true;
             this.showingAgentSnapshot = false;
-            if (snapshotKey && scope)
-              void scope.then((identity) => {
-                if (!isCurrent()) return;
-                if (data.items.length)
-                  writeConsoleSnapshot(
-                    identity,
-                    snapshotKey,
-                    agentListSnapshot(data)
-                  );
-                else removeConsoleSnapshot(identity, snapshotKey);
-              });
+            if (!canList || !canSpend || items.some((row) => row.cost_withheld))
+              forgetAgentSnapshots(scope);
+            if (snapshotKey && filter && canList) {
+              if (items.length)
+                writeConsoleSnapshot(
+                  scope,
+                  snapshotKey,
+                  agentListSnapshot(data)
+                );
+              else forgetAgentSnapshots(scope, filter);
+            }
             this.rememberSubscriptionEstimates(data.items);
             this.agents = data;
             this.loading = false;
@@ -1842,7 +2002,7 @@ export class AgentsView extends LitElement {
           return data;
         }),
         includeFlows
-          ? getFlowSummaries({ includeStats: true }).catch(() => this.flows)
+          ? getFlowSummaries({ includeStats: true }).catch(onFlowError)
           : Promise.resolve([]),
       ]);
       if (generation !== this.agentsLoadGeneration) return;
@@ -1850,11 +2010,11 @@ export class AgentsView extends LitElement {
 
       // Registration can precede credential delivery. Keep the wizard open
       // until the user finishes, even when a fleet refresh finds new agents.
-      this.agents = agentsData;
       // Only a first visit with no agents at all opens the wizard. A filter
       // that matches nothing (a kind hidden last time, a search) is not "no
       // agents": it gets the filtered empty state instead.
       if (
+        !this.extensionsPage &&
         !this.hasAutoOpenedOnboarding &&
         !this.agentFiltersActive &&
         (agentsData.total ?? 0) === 0 &&
@@ -1870,6 +2030,9 @@ export class AgentsView extends LitElement {
           ? flowsData
           : (flowsData as any).items || []
         : [];
+
+      if (!this.access?.canSpend)
+        activeFlows = activeFlows.map(withoutFlowSpend);
 
       // Filter flows locally by query
       if (params.query) {
@@ -1910,7 +2073,7 @@ export class AgentsView extends LitElement {
 
       this.updateCanvasItemTransitions(
         this.getCanvasItems({ includeExiting: false }),
-        previousCanvasItems
+        this.access?.canSpend ? previousCanvasItems : []
       );
 
       const items = this.getCanvasItems({ includeExiting: false });
@@ -1932,13 +2095,10 @@ export class AgentsView extends LitElement {
       if (generation !== this.agentsLoadGeneration) return;
       if (error instanceof ApiError && [401, 403].includes(error.status)) {
         received = true;
-        this.agents = null;
-        this.showingAgentSnapshot = false;
-        this.exitingCanvasItems.clear();
-        void (scope ?? getConsoleSnapshotScope()).then((identity) =>
-          removeConsoleSnapshots(identity, AGENT_SNAPSHOT_PREFIX)
-        );
-      }
+        await access;
+        if (!isCurrent()) return;
+        this.discardDeniedPage();
+      } else this.clearListSpend();
       console.error('Failed to load managed agents or gateway summary:', error);
       this.error =
         error instanceof Error
@@ -2958,13 +3118,21 @@ export class AgentsView extends LitElement {
     };
 
     this.liveActivity = { ...this.liveActivity, [agentId]: next };
+    if (!this.agents) return;
+    if (payload.cost_withheld === true) {
+      this.subscriptionEstimates.delete(agentId);
+      forgetAgentSnapshots(this.access?.scope ?? null);
+    }
     this.agents = {
       ...(this.agents as any),
       items: this.agents!.items.map((agent) =>
         agent.id !== agentId
           ? agent
           : {
-              ...agent,
+              ...visibleAgent(
+                agent,
+                !!this.access?.canSpend && payload.cost_withheld !== true
+              ),
               activity_status: 'active_now',
               last_seen_at: next.lastActivityAt ?? agent.last_seen_at,
               last_activity_at: next.lastActivityAt ?? agent.last_activity_at,
@@ -2990,7 +3158,7 @@ export class AgentsView extends LitElement {
     try {
       const scope = getConsoleSnapshotScope(['view_agents']);
       await removeAccountAgent(agent.id, { detachSubscriptions: true });
-      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
+      forgetAgentSnapshots(await scope);
       await this.loadAgents();
     } catch (error) {
       console.error('Failed to remove managed agent:', error);
@@ -3011,7 +3179,7 @@ export class AgentsView extends LitElement {
     try {
       const scope = getConsoleSnapshotScope(['view_agents']);
       await updateAccountAgent(agent.id, payload);
-      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
+      forgetAgentSnapshots(await scope);
       await this.loadAgents();
     } catch (error) {
       console.error('Failed to update managed agent:', error);
@@ -3459,8 +3627,7 @@ export class AgentsView extends LitElement {
         }),
       { verb: wording.verb, verbPast: wording.verbPast, noun: 'agent' }
     );
-    if (result.succeeded.length)
-      removeConsoleSnapshots(await scope, AGENT_SNAPSHOT_PREFIX);
+    if (result.succeeded.length) forgetAgentSnapshots(await scope);
     await this.loadAgents();
   }
 
@@ -3794,26 +3961,34 @@ export class AgentsView extends LitElement {
     }
     const generation = this.agentsLoadGeneration;
     this.loadingMoreAgents = true;
+    const access = this.checkAccess(generation);
     try {
       const page = await getAccountAgents({
         ...this.lastAgentListParams,
         offset: this.agents.items.length,
       });
+      const { scope, canSpend } = await access;
       if (generation !== this.agentsLoadGeneration || !this.agents) return;
-      const seen = new Set(this.agents.items.map((item) => item.id));
-      this.rememberSubscriptionEstimates(
-        page.items.filter((item) => !seen.has(item.id))
-      );
+      // An overlapping page may contain a newer refusal for a displayed row.
+      const rows = new Map(this.agents.items.map((item) => [item.id, item]));
+      const items = page.items.map((item) => visibleAgent(item, canSpend));
+      for (const item of items) rows.set(item.id, item);
+      if (page.items.some((agent) => agent.cost_withheld))
+        forgetAgentSnapshots(scope);
+      this.rememberSubscriptionEstimates(items);
       this.agents = {
         ...this.agents,
         total: page.total,
-        items: [
-          ...this.agents.items,
-          ...page.items.filter((item) => !seen.has(item.id)),
-        ],
+        items: [...rows.values()],
       };
       this.initializeNodePositions(false);
     } catch (error) {
+      if (generation !== this.agentsLoadGeneration) return;
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        await access;
+        if (generation !== this.agentsLoadGeneration) return;
+        this.discardDeniedPage();
+      }
       showToast(
         error instanceof Error && error.message
           ? `Could not load more agents: ${error.message}`
@@ -3906,8 +4081,10 @@ export class AgentsView extends LitElement {
           modelId: item.ai_model_id || null,
           modelGated: Boolean(item.ai_model_id),
           requests: stats.total_execs || 0,
-          tokenUsage: stats.token_usage || null,
-          spend: stats.estimated_cost || 0,
+          tokenUsage: this.access?.canSpend ? stats.token_usage || null : null,
+          spend: this.access?.canSpend
+            ? flowAmount(stats.estimated_cost)
+            : null,
           withoutSubscriptions: null,
           lastSeen: stats.last_seen_at || null,
           source: item,
@@ -3918,6 +4095,8 @@ export class AgentsView extends LitElement {
       const chip = getAgentStatusChip(agent);
       const model = this.getAgentModelPresentation(agent);
       const live = this.liveActivity[agent.id];
+      const spend = agentSpend(agent);
+      const measured = agentUsageRead(agent);
       return {
         id: agent.id,
         isFlow: false,
@@ -3942,12 +4121,17 @@ export class AgentsView extends LitElement {
         modelTitle: model.title,
         modelId: model.modelId,
         modelGated: model.gated,
-        requests: agent.total_requests || 0,
-        tokenUsage: agent.token_usage || null,
-        spend: agent.estimated_cost || 0,
-        withoutSubscriptions: this.hasSubscriptionEstimate(agent)
-          ? subscriptionEstimate(agent.estimated_cost, agent.subscription_usage)
-          : (this.subscriptionEstimates.get(agent.id) ?? null),
+        requests: measured ? (agent.total_requests ?? null) : null,
+        tokenUsage: measured ? (agent.token_usage ?? null) : null,
+        spend: spend.amount,
+        withoutSubscriptions: !spend.complete
+          ? null
+          : this.hasSubscriptionEstimate(agent)
+            ? subscriptionEstimate(
+                agent.estimated_cost,
+                agent.subscription_usage
+              )
+            : (this.subscriptionEstimates.get(agent.id) ?? null),
         withoutSubscriptionsStale:
           this.showingAgentSnapshot ||
           this.loading ||
@@ -4062,7 +4246,7 @@ export class AgentsView extends LitElement {
           row.modelId
             ? html`<a
                 class="row-link"
-                href="/console/ai-models/${encodeURIComponent(row.modelId)}"
+                href=${consoleHref(`/console/ai-models/${encodeURIComponent(row.modelId)}`)}
                 >${row.modelLabel}</a
               >`
             : row.modelGated
@@ -4079,12 +4263,14 @@ export class AgentsView extends LitElement {
         // agents are listed, not the window their numbers cover (U-16).
         headerTitle: 'Requests, all time',
         headerLabel: 'Requests, all time',
-        value: (row) => row.requests || 0,
+        value: (row) => row.requests ?? Number.NEGATIVE_INFINITY,
         searchText: () => '',
         cell: (row) =>
-          html`<span title=${formatCountExact(row.requests || 0)}
-            >${formatCount(row.requests || 0)}</span
-          >`,
+          row.requests == null
+            ? '—'
+            : html`<span title=${formatCountExact(row.requests)}
+                >${formatCount(row.requests)}</span
+              >`,
       },
       {
         // The list states the total; in, out and the cache split are in the
@@ -4113,12 +4299,14 @@ export class AgentsView extends LitElement {
         width: 110,
         headerTitle: 'Estimated spend, all time',
         headerLabel: 'Estimated spend, all time',
-        value: (row) => row.spend,
+        value: (row) =>
+          row.spend ?? (row.isFlow ? undefined : Number.NEGATIVE_INFINITY),
+        sortUndefined: 'last',
         searchText: () => '',
         cell: (row) =>
-          html`<span title=${formatUsdExact(row.spend)}
-            >${formatUsd(row.spend)}</span
-          >`,
+          row.isFlow
+            ? this.renderFlowSpend(row.source)
+            : renderSpend(agentSpend(row.source)),
       },
       {
         id: 'without_subscriptions',
@@ -4233,6 +4421,16 @@ export class AgentsView extends LitElement {
     this.navigateToCardTarget(event.detail.row.detailUrl);
   };
 
+  private renderFlowSpend(flow: FlowSummary): TemplateResult {
+    const stats = this.access?.canSpend ? flow.execution_stats : null;
+    const price = flowPrice(
+      stats?.estimated_cost,
+      stats?.unpriced_requests,
+      true
+    );
+    return price === nothing ? renderSpend(spendFigure(null)) : price;
+  }
+
   private renderAgentCard(item: any) {
     const isFlow =
       'flow_status' in item || ('name' in item && !('display_name' in item));
@@ -4258,12 +4456,14 @@ export class AgentsView extends LitElement {
     const sessionSourceId = isFlow
       ? flowNode?.description || ''
       : agent?.session_source_id;
-    const totalRequests = isFlow
-      ? flowNode?.execution_stats?.total_execs || 0
-      : agent?.total_requests;
-    const estimatedCost = isFlow
-      ? flowNode?.execution_stats?.estimated_cost || 0
-      : agent?.estimated_cost || 0;
+    const totalRequests = agent
+      ? agentUsageRead(agent)
+        ? agent.total_requests
+        : null
+      : flowNode?.execution_stats?.total_execs || 0;
+    const spend = agent
+      ? renderSpend(agentSpend(agent))
+      : this.renderFlowSpend(item);
     const model = agent
       ? this.getAgentModelPresentation(agent)
       : {
@@ -4439,7 +4639,7 @@ export class AgentsView extends LitElement {
                       ${
                         model.modelId
                           ? html`<a
-                              href=${`/console/ai-models/${encodeURIComponent(model.modelId)}`}
+                              href=${consoleHref(`/console/ai-models/${encodeURIComponent(model.modelId)}`)}
                               @pointerdown=${(event: Event) => event.stopPropagation()}
                               @click=${(event: Event) => event.stopPropagation()}
                               >${model.label}</a
@@ -4464,9 +4664,11 @@ export class AgentsView extends LitElement {
                       <a
                         href=${
                           agent.runtime_session_id
-                            ? `/console/runtime-sessions?sessionId=${encodeURIComponent(
-                                agent.runtime_session_id
-                              )}`
+                            ? consoleHref(
+                                `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                                  agent.runtime_session_id
+                                )}`
+                              )
                             : `/console/agents/${encodeURIComponent(agent.id)}`
                         }
                         @pointerdown=${(e: Event) => e.stopPropagation()}
@@ -4526,15 +4728,13 @@ export class AgentsView extends LitElement {
           </details>
           <div class="metric-row">
             <span class="label">Estimated spend</span>
-            <span class="value numeric"
-              >${html`<span title=${formatUsdExact(estimatedCost!)}>${formatUsd(estimatedCost!)}</span>`}</span
-            >
+            <span class="value numeric">${spend}</span>
           </div>
 
           <div class="metric-row">
             <span class="label">${isFlow ? 'Executions' : 'Requests'}</span>
             <span class="value numeric"
-              >${(totalRequests || 0).toLocaleString()}</span
+              >${totalRequests?.toLocaleString() ?? '—'}</span
             >
           </div>
 
@@ -4723,9 +4923,9 @@ export class AgentsView extends LitElement {
                   const totalExecs = isFlow
                     ? item.execution_stats?.total_execs || 0
                     : 0;
-                  const totalSpend = isFlow
-                    ? item.execution_stats?.estimated_cost || 0
-                    : agent?.estimated_cost || 0;
+                  const spend = agent
+                    ? renderSpend(agentSpend(agent))
+                    : this.renderFlowSpend(item);
                   const lastSeenFlow = isFlow
                     ? item.execution_stats?.last_seen_at
                     : null;
@@ -4922,9 +5122,11 @@ export class AgentsView extends LitElement {
                                     <a
                                       href=${
                                         agent.runtime_session_id
-                                          ? `/console/runtime-sessions?sessionId=${encodeURIComponent(
-                                              agent.runtime_session_id
-                                            )}`
+                                          ? consoleHref(
+                                              `/console/runtime-sessions?sessionId=${encodeURIComponent(
+                                                agent.runtime_session_id
+                                              )}`
+                                            )
                                           : `/console/agents/${encodeURIComponent(
                                               agent.id
                                             )}`
@@ -4962,9 +5164,11 @@ export class AgentsView extends LitElement {
                                     style="color: var(--sl-color-primary-500);"
                                   ></sl-icon>
                                   <a
-                                    href="/console/ai-models/${encodeURIComponent(
-                                      (agent as any).ai_model_id
-                                    )}"
+                                    href=${consoleHref(
+                                      `/console/ai-models/${encodeURIComponent(
+                                        (agent as any).ai_model_id
+                                      )}`
+                                    )}
                                     style="max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline;"
                                     @click=${(e: Event) => e.stopPropagation()}
                                     >${(agent as any).ai_model_id}</a
@@ -4982,9 +5186,11 @@ export class AgentsView extends LitElement {
                                     style="color: var(--sl-color-primary-500);"
                                   ></sl-icon>
                                   <a
-                                    href="/console/ai-models/${encodeURIComponent(
-                                      flowNode.ai_model_id
-                                    )}"
+                                    href=${consoleHref(
+                                      `/console/ai-models/${encodeURIComponent(
+                                        flowNode.ai_model_id
+                                      )}`
+                                    )}
                                     style="max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; text-decoration: underline;"
                                     @click=${(e: Event) => e.stopPropagation()}
                                     >${flowNode.ai_model_id}</a
@@ -5050,7 +5256,11 @@ export class AgentsView extends LitElement {
                               >
                               <strong
                                 >${
-                                  isFlow ? totalExecs : agent?.total_requests
+                                  agent
+                                    ? agentUsageRead(agent)
+                                      ? agent.total_requests
+                                      : '—'
+                                    : totalExecs
                                 }</strong
                               >
                             </div>
@@ -5061,20 +5271,7 @@ export class AgentsView extends LitElement {
                                 style="opacity: 0.7; font-size: 0.75rem; text-transform: uppercase;"
                                 >Spend</span
                               >
-                              <strong
-                                >${html`<span
-                                  title=${formatUsdExact(
-                                    isFlow
-                                      ? totalSpend
-                                      : agent?.estimated_cost || 0
-                                  )}
-                                  >${formatUsd(
-                                    isFlow
-                                      ? totalSpend
-                                      : agent?.estimated_cost || 0
-                                  )}</span
-                                >`}</strong
-                              >
+                              <strong>${spend}</strong>
                             </div>
                             <div
                               style="display: flex; flex-direction: column; text-align: right;"
@@ -5193,7 +5390,7 @@ export class AgentsView extends LitElement {
   }
 
   private handleDeployAgentSuccess(event: CustomEvent): void {
-    const mockAgent = event.detail.agent;
+    const mockAgent = visibleAgent(event.detail.agent, !!this.access?.canSpend);
     if (this.agents) {
       this.agents = {
         ...this.agents,
@@ -5216,6 +5413,14 @@ export class AgentsView extends LitElement {
   }
 
   render() {
+    if (this.inlineExtensions) {
+      return html`<view-header
+          headerText="Extensions"
+          width="extra-wide"
+        ></view-header>
+        <extension-inventory-settings></extension-inventory-settings>
+        <extension-inventory></extension-inventory>`;
+    }
     return html`
       <div
         class="page ${

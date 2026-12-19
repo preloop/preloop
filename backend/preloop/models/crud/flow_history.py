@@ -21,6 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.flow_visibility import ordinary_flow
 from preloop.models.crud import execution_outcome
 
 
@@ -33,7 +34,7 @@ def _scoped(
     query = (
         query.select_from(run)
         .join(flow, flow.id == run.flow_id)
-        .where(flow.account_id == account_id, flow.id == flow_id)
+        .where(ordinary_flow(), flow.account_id == account_id, flow.id == flow_id)
     )
     if project_id:
         project = execution_outcome.recorded_project()

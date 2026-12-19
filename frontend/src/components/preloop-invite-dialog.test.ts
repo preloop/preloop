@@ -2,6 +2,7 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../api';
+import { memberToken } from '../test-helpers/member-token';
 import { takeInviteDraft } from './invitation-checkout';
 import './preloop-invite-dialog';
 import type { PreloopInviteDialog } from './preloop-invite-dialog';
@@ -217,6 +218,376 @@ describe('PreloopInviteDialog', () => {
     );
   });
 
+  describe('team options', () => {
+    const email = 'reader@example.com';
+    const manager = {
+      id: 'owner',
+      account_id: 'one',
+      permissions: ['invite_users', 'view_users', 'view_teams'],
+    };
+    const viewer = {
+      id: 'role-1',
+      name: 'viewer',
+      is_system_role: true,
+      permissions: ['view_agents'],
+    };
+    const team = { id: 'team-1', name: 'Support', account_id: 'one' };
+    const teams = '/api/v1/teams?skip=0&limit=100';
+    const roles = '/api/v1/roles';
+    const profile = '/api/v1/auth/users/me';
+    const features = '/api/v1/features';
+    const invitations = '/api/v1/invitations';
+
+    function reply(path: string, data: unknown, status = 200): void {
+      fetchStub.withArgs(path).callsFake(async () => json(data, status));
+    }
+
+    beforeEach(() => {
+      fetchStub = createFetchStub();
+      reply(profile, manager);
+      reply(features, { features: { user_management: true, rbac: true } });
+      reply(roles, { roles: [viewer] });
+      reply(
+        teams,
+        { detail: 'Insufficient permissions. Required: view_teams' },
+        403
+      );
+      reply(invitations, { detail: 'Refused' }, 400);
+    });
+
+    async function openDialog(): Promise<PreloopInviteDialog> {
+      const dialog = await fixture<PreloopInviteDialog>(
+        html`<preloop-invite-dialog open></preloop-invite-dialog>`
+      );
+      await waitUntil(() => !dialog['isLoading']);
+      await dialog.updateComplete;
+      return dialog;
+    }
+
+    function fillEmail(dialog: PreloopInviteDialog): void {
+      const field = dialog.shadowRoot!.querySelector('sl-textarea')!;
+      field.value = email;
+      field.dispatchEvent(new Event('sl-input'));
+    }
+
+    function chooseViewer(dialog: PreloopInviteDialog): void {
+      const box = dialog.shadowRoot!.querySelector('sl-checkbox')!;
+      expect(box.checked).to.equal(false);
+      box.checked = true;
+      box.dispatchEvent(new Event('sl-change'));
+    }
+
+    function expectOnlyRequest(body: object): void {
+      const sends = fetchStub.withArgs(invitations);
+      expect(sends.callCount).to.equal(1);
+      expect(JSON.parse(sends.firstCall.args[1].body)).to.deep.equal(body);
+    }
+
+    for (const rbac of [false, true]) {
+      it(`allows an ordinary invitation after a Teams 403 (rbac=${rbac})`, async () => {
+        if (!rbac) {
+          reply(profile, { ...manager, permissions: null });
+          reply(features, { features: { user_management: true, rbac } });
+        }
+        const dialog = await openDialog();
+        const root = dialog.shadowRoot!;
+        expect(fetchStub.withArgs(teams).calledOnce).to.equal(true);
+        expect(fetchStub.withArgs(roles).called).to.equal(rbac);
+        expect(
+          root
+            .querySelector('sl-button[slot=footer][variant=primary]')!
+            .hasAttribute('disabled')
+        ).to.equal(false);
+        expect(root.querySelector('sl-select:not([disabled])')).to.be.null;
+        expect(root.textContent).to.contain('Team options are unavailable');
+        fillEmail(dialog);
+        if (rbac) {
+          await dialog.handleSendInvitations();
+          expect(posts()).to.deep.equal([]);
+          expect(dialog['error']).to.contain('Choose at least one role');
+          chooseViewer(dialog);
+        }
+        await dialog.handleSendInvitations();
+        expectOnlyRequest(rbac ? { email, role_ids: [viewer.id] } : { email });
+        expect(dialog['failedInvites']).to.deep.equal([
+          { email, reason: 'Refused' },
+        ]);
+      });
+    }
+
+    it('keeps Roles mandatory even when the inviter cannot read Teams', async () => {
+      reply(profile, { ...manager, permissions: ['invite_users'] });
+      reply(roles, {}, 403);
+      const dialog = await openDialog();
+      expect(fetchStub.withArgs(teams).called).to.equal(false);
+      expect(fetchStub.withArgs(roles).calledOnce).to.equal(true);
+      expect(dialog['loadFailed']).to.equal(true);
+      await dialog.handleSendInvitations();
+      expect(posts()).to.deep.equal([]);
+    });
+
+    it('can retry the unavailable picker without changing the intended role', async () => {
+      const dialog = await openDialog();
+      fillEmail(dialog);
+      chooseViewer(dialog);
+      reply(teams, { teams: [team] });
+      dialog
+        .shadowRoot!.querySelector<HTMLElement>('.team-status sl-button')!
+        .click();
+      await dialog['validation'];
+      await dialog.updateComplete;
+      expect(dialog.shadowRoot!.querySelector('sl-option')!.value).to.equal(
+        team.id
+      );
+      expect(dialog.shadowRoot!.querySelector('sl-checkbox')!.checked).to.equal(
+        true
+      );
+      expect(dialog['emailsText']).to.equal(email);
+      expect(posts()).to.deep.equal([]);
+    });
+
+    for (const change of ['renewed', 'another account', 'signed out']) {
+      it(`does not replay a refused role-only request when ${change}`, async () => {
+        const original = memberToken(1, manager.id, manager.account_id);
+        localStorage.setItem('accessToken', original);
+        const dialog = await openDialog();
+        fillEmail(dialog);
+        chooseViewer(dialog);
+        let release!: (response: Response) => void;
+        fetchStub
+          .withArgs(invitations)
+          .callsFake(
+            () => new Promise<Response>((resolve) => (release = resolve))
+          );
+        const pending = dialog.handleSendInvitations();
+        await waitUntil(() => !!release);
+        const next = memberToken(
+          2,
+          manager.id,
+          change === 'another account' ? 'two' : manager.account_id
+        );
+        const refresh = '/api/v1/auth/refresh';
+        reply(refresh, { access_token: next, refresh_token: 'renewed' });
+        if (change === 'another account') {
+          localStorage.setItem('accessToken', next);
+          localStorage.setItem('refreshToken', 'replaced');
+        } else if (change === 'signed out') {
+          localStorage.clear();
+        }
+        release(json({ detail: 'Expired' }, 401));
+        await pending;
+        expectOnlyRequest({ email, role_ids: [viewer.id] });
+        expect(fetchStub.withArgs(refresh).callCount).to.equal(
+          change === 'renewed' ? 1 : 0
+        );
+        expect(localStorage.getItem('accessToken')).to.equal(
+          change === 'signed out' ? null : next
+        );
+        if (change === 'renewed') {
+          expect(fetchStub.withArgs(teams).calledTwice).to.equal(true);
+          expect(dialog['selectedRoleIds']).to.deep.equal([viewer.id]);
+          expect(dialog['failedInvites']).to.have.length(1);
+          reply(invitations, { detail: 'Refused' }, 400);
+          await dialog.handleSendInvitations();
+          const sends = fetchStub.withArgs(invitations);
+          expect(sends.callCount).to.equal(2);
+          const options = sends.lastCall.args[1];
+          expect(options.headers.get('Authorization')).to.equal(
+            `Bearer ${next}`
+          );
+          expect(JSON.parse(options.body)).to.deep.equal({
+            email,
+            role_ids: [viewer.id],
+          });
+        }
+      });
+    }
+
+    it('does not replay a challenged role-only invitation under a new membership', async () => {
+      const dialog = await openDialog();
+      fillEmail(dialog);
+      chooseViewer(dialog);
+      reply(invitations, { detail: { code: 'step_up_required' } }, 401);
+      await dialog.handleSendInvitations();
+      expect(dialog['failedInvites']).to.have.length(1);
+      reply(profile, { ...manager, id: 'another' });
+      invalidateApiCaches('refresh');
+      await dialog['validation'];
+      expect(dialog.open).to.equal(false);
+      await dialog.handleSendInvitations();
+      expectOnlyRequest({ email, role_ids: [viewer.id] });
+    });
+
+    for (const [label, path, body, status] of [
+      ['profile refusal', profile, {}, 403],
+      ['changed membership', profile, { ...manager, id: 'another' }, 200],
+      [
+        'lost permission',
+        profile,
+        { ...manager, permissions: ['view_teams'] },
+        200,
+      ],
+      ['feature refusal', features, {}, 503],
+      [
+        'disabled invitations',
+        features,
+        { features: { user_management: false, rbac: true } },
+        200,
+      ],
+      ['unknown RBAC', features, { features: { user_management: true } }, 200],
+      ['invalid role', roles, { roles: [{ ...viewer, id: '' }] }, 200],
+      [
+        'foreign role',
+        roles,
+        { roles: [{ ...viewer, account_id: 'other' }] },
+        200,
+      ],
+    ] as const) {
+      it(`stops a pending no-team send on renewed ${label}`, async () => {
+        const dialog = await openDialog();
+        fillEmail(dialog);
+        chooseViewer(dialog);
+        const send = dialog.handleSendInvitations();
+        reply(path, body, status);
+        invalidateApiCaches('refresh');
+        await send;
+        expect(posts()).to.deep.equal([]);
+        expect(
+          !dialog.open || dialog['loadFailed'] || dialog['reviewAccess']
+        ).to.equal(true);
+      });
+    }
+
+    it('preserves a selected team through a refused renewal and a verified retry', async () => {
+      reply(teams, { teams: [team] });
+      const dialog = await openDialog();
+      fillEmail(dialog);
+      chooseViewer(dialog);
+      const select = dialog.shadowRoot!.querySelector('sl-select')!;
+      select.value = [team.id];
+      select.dispatchEvent(new Event('sl-change'));
+      reply(teams, {}, 403);
+      invalidateApiCaches('refresh');
+      await dialog['validation'];
+      await dialog.handleSendInvitations();
+      expect(posts()).to.deep.equal([]);
+      expect(dialog['loadFailed']).to.equal(true);
+      expect(dialog['selectedTeamIds']).to.deep.equal([team.id]);
+      expect(dialog['selectedRoleIds']).to.deep.equal([viewer.id]);
+      reply(teams, { teams: [team] });
+      await dialog.loadData();
+      await dialog.updateComplete;
+      await waitUntil(() => select.value.includes(team.id));
+      await dialog.handleSendInvitations();
+      expectOnlyRequest({ email, role_ids: [viewer.id], team_ids: [team.id] });
+    });
+
+    it('keeps a restored team pending verification after a Teams refusal', async () => {
+      const original = location.href;
+      try {
+        history.replaceState(null, '', '/console/settings/users?invite=resume');
+        sessionStorage.setItem(
+          'invitationCheckout',
+          JSON.stringify({
+            id: manager.id,
+            account_id: manager.account_id,
+            created: Date.now(),
+            emails: email,
+            roleIds: [viewer.id],
+            teamIds: [team.id],
+          })
+        );
+        const dialog = await fixture<PreloopInviteDialog>(
+          html`<preloop-invite-dialog resume="users"></preloop-invite-dialog>`
+        );
+        await waitUntil(() => dialog.open && !dialog['isLoading']);
+        await dialog.handleSendInvitations();
+        expect(dialog['loadFailed']).to.equal(true);
+        expect(dialog['selectedTeamIds']).to.deep.equal([team.id]);
+        expect(dialog['selectedRoleIds']).to.deep.equal([viewer.id]);
+        expect(posts()).to.deep.equal([]);
+      } finally {
+        history.replaceState(null, '', original);
+        sessionStorage.removeItem('invitationCheckout');
+      }
+    });
+
+    it('keeps a Team plan refusal gated through a failed recheck', async () => {
+      reply(teams, { teams: [] });
+      reply(invitations, { detail: { required_plan: 'team' } }, 402);
+      const dialog = await openDialog();
+      fillEmail(dialog);
+      chooseViewer(dialog);
+      await dialog.handleSendInvitations();
+      reply(teams, {}, 403);
+      invalidateApiCaches('refresh');
+      await dialog['validation'];
+      await dialog.handleSendInvitations();
+      await dialog['checkout']();
+      expect(dialog['teamRequired']).to.equal(true);
+      expect(dialog['loadFailed']).to.equal(true);
+      expect(
+        fetchStub.withArgs('/api/v1/billing/create-checkout-session').called
+      ).to.equal(false);
+      expectOnlyRequest({ email, role_ids: [viewer.id] });
+    });
+
+    for (const change of ['unchanged', 'permissions', 'removed', 'refused']) {
+      it(`waits for late roles on a Teams 403 during renewal (${change})`, async () => {
+        reply(teams, { teams: [team] });
+        const dialog = await openDialog();
+        fillEmail(dialog);
+        chooseViewer(dialog);
+        reply(teams, {}, 403);
+        let finish!: (response: Response) => void;
+        const pending = new Promise<Response>((resolve) => (finish = resolve));
+        fetchStub.withArgs(roles).returns(pending);
+        invalidateApiCaches('refresh');
+        await waitUntil(() => fetchStub.withArgs(roles).calledTwice);
+        await dialog.handleSendInvitations();
+        expect(posts()).to.deep.equal([]);
+        const role =
+          change === 'removed'
+            ? { ...viewer, id: 'other' }
+            : change === 'permissions'
+              ? { ...viewer, permissions: ['manage_users'] }
+              : viewer;
+        finish(json({ roles: [role] }, change === 'refused' ? 403 : 200));
+        await dialog['validation'];
+        await dialog.updateComplete;
+        await dialog.handleSendInvitations();
+        if (change === 'unchanged') {
+          expectOnlyRequest({ email, role_ids: [viewer.id] });
+        } else {
+          expect(posts()).to.deep.equal([]);
+          if (change === 'refused') expect(dialog['loadFailed']).to.equal(true);
+          else
+            expect(dialog.shadowRoot!.textContent).to.contain('Confirm access');
+        }
+      });
+    }
+
+    for (const [label, body, status] of [
+      ['malformed list', { teams: null }, 200],
+      ['foreign team', { teams: [{ ...team, account_id: 'other' }] }, 200],
+      ['invalid scope', { teams: [{ ...team, account_id: '' }] }, 200],
+      [
+        'sign-in challenge',
+        { detail: { code: 'strong_sign_in_required' } },
+        403,
+      ],
+      ['service failure', {}, 503],
+    ] as const) {
+      it(`keeps Send locked on a Teams ${label}`, async () => {
+        reply(teams, body, status);
+        const dialog = await openDialog();
+        expect(dialog['loadFailed']).to.equal(true);
+        await dialog.handleSendInvitations();
+        expect(posts()).to.deep.equal([]);
+      });
+    }
+  });
+
   it('keeps sending disabled when the role catalogue fails', async () => {
     fetchStub = createFetchStub({ rolesFail: true });
     const element = await fixture<PreloopInviteDialog>(
@@ -377,7 +748,7 @@ describe('PreloopInviteDialog', () => {
         JSON.stringify({ ...draft, account_id: account })
       );
       return fixture<PreloopInviteDialog>(
-        html`<preloop-invite-dialog></preloop-invite-dialog>`
+        html`<preloop-invite-dialog resume="users"></preloop-invite-dialog>`
       );
     };
     try {
@@ -396,6 +767,128 @@ describe('PreloopInviteDialog', () => {
     }
   });
 
+  it('rejects invalid, expired, future and foreign drafts without opening or sending', async () => {
+    fetchStub = createFetchStub();
+    const original = location.href;
+    const valid = {
+      id: 'owner',
+      account_id: 'one',
+      created: Date.now(),
+      emails: 'member@example.com',
+      roleIds: [],
+      teamIds: [],
+    };
+    try {
+      for (const raw of [
+        '{',
+        'null',
+        JSON.stringify({ ...valid, id: 'other' }),
+        JSON.stringify({ ...valid, created: Date.now() - 3_600_000 }),
+        JSON.stringify({ ...valid, created: Date.now() + 60_000 }),
+        JSON.stringify({ ...valid, roleIds: [null] }),
+        JSON.stringify({ ...valid, teamIds: [''] }),
+      ]) {
+        history.replaceState(
+          null,
+          '',
+          '/console/settings/users?invite=resume#list'
+        );
+        sessionStorage.setItem('invitationCheckout', raw);
+        expect(await takeInviteDraft()).to.equal(null);
+        expect(sessionStorage.getItem('invitationCheckout')).to.equal(null);
+        expect(location.search + location.hash).to.equal('#list');
+      }
+      expect(posts()).to.deep.equal([]);
+    } finally {
+      history.replaceState(null, '', original);
+      sessionStorage.removeItem('invitationCheckout');
+    }
+  });
+
+  it('leaves the draft for the active host and never takes a replacement', async () => {
+    fetchStub = createFetchStub();
+    const original = location.href;
+    const draft = JSON.stringify({
+      id: 'owner',
+      account_id: 'one',
+      created: Date.now(),
+      emails: 'member@example.com',
+      roleIds: [],
+      teamIds: [],
+    });
+    try {
+      history.replaceState(null, '', '/console/settings/users?invite=resume');
+      sessionStorage.setItem('invitationCheckout', draft);
+      await fixture<PreloopInviteDialog>(
+        html`<preloop-invite-dialog></preloop-invite-dialog>`
+      );
+      expect(await takeInviteDraft('invitations')).to.equal(null);
+      expect(sessionStorage.getItem('invitationCheckout')).to.equal(draft);
+      const old = takeInviteDraft();
+      sessionStorage.setItem('invitationCheckout', 'replacement');
+      expect(await old).to.equal(null);
+      expect(sessionStorage.getItem('invitationCheckout')).to.equal(
+        'replacement'
+      );
+      expect(location.search).to.equal('?invite=resume');
+    } finally {
+      history.replaceState(null, '', original);
+      sessionStorage.removeItem('invitationCheckout');
+    }
+  });
+
+  it('withholds sending when restored access choices are no longer available', async () => {
+    fetchStub = createFetchStub();
+    const original = location.href;
+    try {
+      history.replaceState(null, '', '/console/settings/users?invite=resume');
+      sessionStorage.setItem(
+        'invitationCheckout',
+        JSON.stringify({
+          id: 'owner',
+          account_id: 'one',
+          created: Date.now(),
+          emails: 'member@example.com',
+          roleIds: ['missing'],
+          teamIds: ['missing'],
+        })
+      );
+      const element = await fixture<PreloopInviteDialog>(
+        html`<preloop-invite-dialog resume="users"></preloop-invite-dialog>`
+      );
+      await waitUntil(() => element.open && !element['isLoading']);
+      await element.handleSendInvitations();
+      expect(posts()).to.deep.equal([]);
+      expect(element.shadowRoot!.textContent).to.contain('Review');
+    } finally {
+      history.replaceState(null, '', original);
+      sessionStorage.removeItem('invitationCheckout');
+    }
+  });
+
+  it('ignores a late refusal after the editor has been reopened', async () => {
+    fetchStub = createFetchStub();
+    const element = await mount();
+    element['emailsText'] = 'member@example.com';
+    element['selectedRoleIds'] = ['role-1'];
+    let finish!: (response: Response) => void;
+    fetchStub
+      .withArgs('/api/v1/invitations')
+      .returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const sent = element.handleSendInvitations();
+    await waitUntil(() => posts().length === 1);
+    element.open = false;
+    await element.updateComplete;
+    element.open = true;
+    element['emailsText'] = 'another@example.com';
+    await element.updateComplete;
+    finish(json({ detail: { required_plan: 'team' } }, 402));
+    await sent;
+    await element.updateComplete;
+    expect(element['emailsText']).to.equal('another@example.com');
+    expect(!!element.shadowRoot!.querySelector('.error-alert')).to.equal(false);
+  });
+
   it('keeps an ordinary refusal visible without a checkout action', async () => {
     fetchStub = createFetchStub({ failFor: ['member@example.com'] });
     const element = await mount();
@@ -406,7 +899,7 @@ describe('PreloopInviteDialog', () => {
     const alert = element.shadowRoot!.querySelector('.error-alert')!;
     await waitUntil(() => alert.getBoundingClientRect().height > 0);
     expect(alert.textContent).to.contain('User is already a member');
-    expect(alert.querySelector('sl-button')).to.equal(null);
+    expect(alert.querySelector('sl-button')).not.to.exist;
     expect(element.open).to.equal(true);
     expect(element['emailsText']).to.equal('member@example.com');
   });

@@ -3,6 +3,10 @@ import { expect, fixture, html } from '@open-wc/testing';
 import './not-found-view';
 import { notFoundAction, type NotFoundView } from './not-found-view';
 import { pageTitle } from '../../utils/page-title';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 
 describe('NotFoundView', () => {
   it('explains the miss and offers one way back', async () => {
@@ -70,6 +74,41 @@ describe('NotFoundView', () => {
       });
       // A path that merely starts with the letters is not the console.
       expect(notFoundAction('/consoles', false).href).to.equal('/');
+    });
+  });
+
+  describe('in the new frame', () => {
+    let originalUrl: string;
+    beforeEach(() => {
+      originalUrl = window.location.href;
+      setNewConsoleForTest(true);
+    });
+    afterEach(() => {
+      resetConsolePreferencesForTest();
+      window.history.replaceState(null, '', originalUrl);
+    });
+
+    it('uses the page header and leads Home', async () => {
+      window.history.replaceState(null, '', '/console/does-not-exist');
+      const el = (await fixture(
+        html`<not-found-view></not-found-view>`
+      )) as NotFoundView;
+      const header = el.shadowRoot!.querySelector('view-header')!;
+      expect(header.getAttribute('headerText')).to.equal('Page not found');
+      expect(header.textContent).to.contain('This link may be out of date.');
+      const button = el.shadowRoot!.querySelector('sl-button')!;
+      expect(button.textContent!.trim()).to.equal('Go Home');
+      expect(button.getAttribute('href')).to.equal('/console');
+      expect(el.shadowRoot!.textContent).not.to.contain('Overview');
+    });
+
+    it('keeps the public 404 as it was', async () => {
+      window.history.replaceState(null, '', '/agents');
+      const el = (await fixture(
+        html`<not-found-view></not-found-view>`
+      )) as NotFoundView;
+      expect(el.shadowRoot!.querySelector('view-header')).to.equal(null);
+      expect(el.shadowRoot!.querySelector('.wrapper')).to.exist;
     });
   });
 });

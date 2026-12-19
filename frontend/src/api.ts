@@ -1,3 +1,7 @@
+import {
+  getConsoleAuthIdentity,
+  getConsoleReaderIdentity,
+} from './utils/console-auth-identity';
 import { measureSession } from './utils/session-timing';
 import type { RunnerDiscoveryStatus } from './utils/discovery-freshness';
 import {
@@ -10,7 +14,7 @@ import type { FlowPrecheck, PrecheckEvaluation } from './utils/flow-precheck';
 import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
 import { withSafeIcon } from './utils/icon-name';
-import { Router } from './router';
+import { LOCATION_CHANGED, Router } from './router';
 import { DEFAULT_SIMILARITY_THRESHOLD } from './config';
 import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
@@ -133,7 +137,11 @@ interface RefreshResult {
   // session must be preserved so a deploy blip does not log the user out.
   terminal: boolean;
 }
-let refreshPromise: Promise<RefreshResult> | null = null;
+let refreshPromise: {
+  current: () => boolean;
+  request: Promise<RefreshResult>;
+} | null = null;
+let sessionEpoch = 0;
 
 // Short-TTL in-memory caches with single-flight dedupe for hot auth/bootstrap
 // endpoints. Invalidated on logout / auth-change so navigations reuse results
@@ -149,9 +157,32 @@ type TimedCacheEntry<T> = {
 let featuresCache: TimedCacheEntry<FeaturesResponse> | null = null;
 let featuresInflight: Promise<FeaturesResponse> | null = null;
 let featuresEpoch = 0;
-let userProfileCache: TimedCacheEntry<UserProfile> | null = null;
+interface ProfileEntry extends TimedCacheEntry<UserProfile> {
+  bootAccount?: { pathname: string; details: AccountOrganization };
+}
+let userProfileCache: ProfileEntry | null = null;
 let userProfileInflight: Promise<UserProfile> | null = null;
 let userProfileEpoch = 0;
+let userProfileIdentity: string | null = null;
+const profileReaders = new Set<(profile: UserProfile) => void>();
+
+/** Observe accepted profile replies without starting another read or retry. */
+export function onUserProfileRead(
+  reader: (profile: UserProfile) => void
+): () => void {
+  profileReaders.add(reader);
+  return () => profileReaders.delete(reader);
+}
+
+/** Only the current login's unexpired result can update a mounted reader. */
+export function currentUserProfile(): UserProfile | null {
+  return userProfileCache &&
+    userProfileCache.expiresAt > Date.now() &&
+    userProfileIdentity &&
+    userProfileIdentity === getConsoleReaderIdentity()
+    ? userProfileCache.data
+    : null;
+}
 
 /**
  * GETs that are in the air right now, keyed by URL.
@@ -163,7 +194,14 @@ let userProfileEpoch = 0;
  * clone of its response; nothing is remembered once it settles, so this is a
  * coalescer, not a cache, and no caller can ever read a stale body.
  */
-const inFlightGets = new Map<string, Promise<Response>>();
+const inFlightGets = new Map<
+  string,
+  {
+    token: string | null;
+    profileScope?: UserProfile | number;
+    request: Promise<Response>;
+  }
+>();
 
 /**
  * Drop the cached profile, and nothing else.
@@ -174,6 +212,7 @@ const inFlightGets = new Map<string, Promise<Response>>();
  * the next read of the profile agrees with the server.
  */
 export function invalidateUserProfileCache(): void {
+  userProfileIdentity = null;
   userProfileCache = null;
   userProfileInflight = null;
   userProfileEpoch += 1;
@@ -185,9 +224,10 @@ export function invalidateUserProfileCache(): void {
  * Module stores outside this file that hold account data register here, so
  * the sign-out broom reaches them without this file importing each one.
  */
-const apiCacheResetHooks = new Set<() => void>();
+type ApiCacheReset = (reason?: 'refresh') => void;
+const apiCacheResetHooks = new Set<ApiCacheReset>();
 
-export function onApiCachesInvalidated(reset: () => void): () => void {
+export function onApiCachesInvalidated(reset: ApiCacheReset): () => void {
   apiCacheResetHooks.add(reset);
   return () => {
     apiCacheResetHooks.delete(reset);
@@ -266,13 +306,14 @@ export async function cachedCostRead<T>(
   }
 }
 
-export function invalidateApiCaches(): void {
+export function invalidateApiCaches(reason?: 'refresh'): void {
   resetConsoleSnapshotScopes();
-  for (const reset of apiCacheResetHooks) reset();
+  for (const reset of apiCacheResetHooks) reset(reason);
   clearCostReadCache();
   featuresCache = null;
   featuresInflight = null;
   featuresEpoch += 1;
+  userProfileIdentity = null;
   userProfileCache = null;
   userProfileInflight = null;
   userProfileEpoch += 1;
@@ -286,6 +327,9 @@ export function invalidateApiCaches(): void {
   invalidateOverviewLoads();
   if (typeof sessionStorage !== 'undefined') {
     try {
+      // A renewal during the return lookup still needs the draft so the
+      // new profile can verify its account, membership and invite permission.
+      if (reason !== 'refresh') sessionStorage.removeItem('invitationCheckout');
       sessionStorage.removeItem('preloop.agents.gateway_summary.v1');
       // The bell reads these counts from sessionStorage, which survives the
       // full page navigation sign-out does, so without this the next account
@@ -303,17 +347,66 @@ export function invalidateApiCaches(): void {
   }
 }
 
+/** The `sub` claim of an access token, or null when absent or unreadable. */
+export function tokenSubject(token: string | null | undefined): string | null {
+  const part = token?.split('.')[1];
+  if (!part) return null;
+  try {
+    const json = atob(part.replace(/-/g, '+').replace(/_/g, '/'));
+    const sub = (JSON.parse(json) as { sub?: unknown }).sub;
+    return typeof sub === 'string' && sub ? sub : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True for an `auth-change` that only renewed the same person's token.
+ * Sign-in, sign-out and another identity are not refreshes.
+ */
+export function isTokenRefresh(event: Event): boolean {
+  return (
+    (event as CustomEvent<{ reason?: string } | undefined>).detail?.reason ===
+    'refresh'
+  );
+}
+
+/** A renewal can retain a UI session only for the same recognized membership. */
+export function sameTokenMembership(
+  previous: string | null,
+  next: string | null
+): boolean {
+  return (
+    tokenSubject(previous) !== null &&
+    tokenSubject(next) !== null &&
+    getConsoleAuthIdentity(previous) === getConsoleAuthIdentity(next)
+  );
+}
+
+function notifyTokenChange(previous: string | null, next: string | null): void {
+  const refresh = sameTokenMembership(previous, next);
+  window.dispatchEvent(
+    new CustomEvent('auth-change', {
+      bubbles: true,
+      composed: true,
+      detail: refresh ? { reason: 'refresh' } : undefined,
+    })
+  );
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     // Notify the app when the accessToken is changed by another tab
-    if (event.key === 'accessToken') {
-      window.dispatchEvent(
-        new CustomEvent('auth-change', { bubbles: true, composed: true })
-      );
+    if (event.key === 'accessToken' || event.key === null) {
+      notifyTokenChange(event.oldValue, event.newValue);
     }
   });
-  window.addEventListener('auth-change', () => {
-    invalidateApiCaches();
+  window.addEventListener('auth-change', (event) => {
+    if (!isTokenRefresh(event)) {
+      sessionEpoch++;
+      refreshPromise = null;
+    }
+    invalidateApiCaches(isTokenRefresh(event) ? 'refresh' : undefined);
   });
   // A plan change moves every limit the nudges measure.
   window.addEventListener('billing-subscription-changed', () => {
@@ -392,22 +485,27 @@ function endSessionAndRedirect(): void {
   });
 }
 
-async function refreshToken(): Promise<RefreshResult> {
-  // If a refresh is already in progress, wait for it
-  if (refreshPromise) {
-    return refreshPromise;
+async function refreshToken(
+  accessToken: string,
+  refreshTokenValue: string | null
+): Promise<RefreshResult> {
+  // Only wait for a renewal of this pair, even before a storage event.
+  if (refreshPromise?.current()) return refreshPromise.request;
+
+  if (!refreshTokenValue) {
+    endSessionAndRedirect();
+    return { token: null, terminal: true };
   }
 
-  // Start a new refresh
-  refreshPromise = (async (): Promise<RefreshResult> => {
+  // A reply belongs to the session that requested it, including a success
+  // that arrives after sign-out or a switch to another account.
+  const session = sessionEpoch;
+  const current = (): boolean =>
+    session === sessionEpoch &&
+    localStorage.getItem('accessToken') === accessToken &&
+    localStorage.getItem('refreshToken') === refreshTokenValue;
+  const request = (async (): Promise<RefreshResult> => {
     try {
-      const refreshTokenValue = localStorage.getItem('refreshToken');
-      if (!refreshTokenValue) {
-        console.error('No refresh token available');
-        endSessionAndRedirect();
-        return { token: null, terminal: true };
-      }
-
       let response: Response | null = null;
       try {
         response = await attemptRefresh(refreshTokenValue);
@@ -418,7 +516,7 @@ async function refreshToken(): Promise<RefreshResult> {
 
       // Retry once on transient failure (network error or 5xx). Only a
       // definitive 401/403 means the refresh token itself is dead.
-      if (!response || response.status >= 500) {
+      if ((!response || response.status >= 500) && current()) {
         try {
           response = await attemptRefresh(refreshTokenValue);
         } catch {
@@ -437,17 +535,8 @@ async function refreshToken(): Promise<RefreshResult> {
         return { token: null, terminal: false };
       }
 
+      if (!current()) return { token: null, terminal: false };
       if (!response.ok) {
-        // A new pair stored while this refresh was in flight (a fresh
-        // sign-in, another tab) is a live session: the refusal concerns only
-        // the old one, so keep the new pair instead of signing it out.
-        const current = localStorage.getItem('accessToken');
-        if (
-          current &&
-          localStorage.getItem('refreshToken') !== refreshTokenValue
-        ) {
-          return { token: current, terminal: false };
-        }
         // Definitive rejection (401/403/4xx): session is over.
         console.error(`Token refresh rejected with status ${response.status}`);
         rememberSessionEnd(response.headers.get('X-Session-End-Reason'));
@@ -456,14 +545,12 @@ async function refreshToken(): Promise<RefreshResult> {
       }
 
       const data = await response.json();
+      if (!current()) return { token: null, terminal: false };
       localStorage.setItem('accessToken', data.access_token);
       localStorage.setItem('refreshToken', data.refresh_token);
 
       if (typeof window !== 'undefined') {
-        // Dispatch to current window
-        window.dispatchEvent(
-          new CustomEvent('auth-change', { bubbles: true, composed: true })
-        );
+        notifyTokenChange(accessToken, data.access_token);
       }
 
       return { token: data.access_token, terminal: false };
@@ -472,13 +559,12 @@ async function refreshToken(): Promise<RefreshResult> {
       // broken deploy cannot log everyone out.
       console.error('Error refreshing token:', error);
       return { token: null, terminal: false };
-    } finally {
-      // Clear the refresh promise so future requests can refresh again
-      refreshPromise = null;
     }
-  })();
-
-  return refreshPromise;
+  })().finally(() => {
+    if (refreshPromise?.request === request) refreshPromise = null;
+  });
+  refreshPromise = { current, request };
+  return request;
 }
 
 export async function fetchWithTimeout(
@@ -521,6 +607,12 @@ export async function fetchWithTimeout(
  */
 export interface AuthFetchOptions extends RequestInit {
   passive?: boolean;
+  /** Only join reads started under the same profile. */
+  profileScoped?: boolean;
+  /** A superseded operation must not be replayed after authentication. */
+  isCurrent?: () => boolean;
+  /** A reviewed write must not be replayed under a refreshed session. */
+  retryAuth?: boolean;
 }
 
 /**
@@ -632,7 +724,7 @@ export async function signOut(options: SignOutOptions = {}): Promise<string> {
 
   localStorage.removeItem('accessToken');
   localStorage.removeItem('refreshToken');
-  invalidateApiCaches();
+  // The synchronous auth-change listener invalidates the caches once.
   window.dispatchEvent(
     new CustomEvent('auth-change', { bubbles: true, composed: true })
   );
@@ -670,6 +762,7 @@ export async function fetchWithAuth(
     // A write makes every read already in the air a read of the past: a
     // caller that asks again after this must get a request of its own, not
     // join one that started before the change.
+    clearBootAccount();
     inFlightGets.clear();
     invalidateOverviewLoads();
     // A reprice, backfill or import can change any window, closed or not.
@@ -683,6 +776,8 @@ export async function fetchWithAuth(
     method === 'GET' &&
     !options.body &&
     !options.signal &&
+    !options.isCurrent &&
+    options.retryAuth !== false &&
     !options.headers &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store';
@@ -694,15 +789,22 @@ export async function fetchWithAuth(
     // first.
     const key = coalesceKey(url, options.passive);
     const pending = inFlightGets.get(key);
-    if (pending) {
-      return (await pending).clone();
+    // A cross-tab storage event can arrive after this request starts.
+    const token = localStorage.getItem('accessToken');
+    // A profile can renew without token rotation. Distinguish invalidations
+    // even while the next profile is still being fetched.
+    const profileScope = options.profileScoped
+      ? (currentUserProfile() ?? userProfileEpoch)
+      : undefined;
+    if (pending?.token === token && pending.profileScope === profileScope) {
+      return (await pending.request).clone();
     }
-    const request = performFetchWithAuth(url, options).finally(() => {
-      if (inFlightGets.get(key) === request) {
+    const request = performFetchWithAuth(url, options, token).finally(() => {
+      if (inFlightGets.get(key)?.request === request) {
         inFlightGets.delete(key);
       }
     });
-    inFlightGets.set(key, request);
+    inFlightGets.set(key, { token, profileScope, request });
     // The first caller gets a clone too, so every caller reads its own body.
     return (await request).clone();
   }
@@ -748,13 +850,25 @@ async function rateLimitMessage(response: Response): Promise<string> {
 
 async function performFetchWithAuth(
   url: string,
-  requested: AuthFetchOptions = {}
+  requested: AuthFetchOptions = {},
+  accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
-  // `passive` is a rule about this console, not about the request: strip it
-  // here so nothing downstream can mistake it for a fetch option.
-  const { passive: isPassive, ...options } = requested;
+  // Keep the console's effect and lifetime guards out of the fetch options.
+  const {
+    passive: isPassive,
+    profileScoped: _profileScoped,
+    isCurrent,
+    retryAuth = true,
+    ...options
+  } = requested;
   const passive = isPassive === true;
-  let accessToken = localStorage.getItem('accessToken');
+  const session = sessionEpoch;
+  // A response can arrive before abort while its body is still being parsed.
+  const current = (): boolean =>
+    session === sessionEpoch &&
+    !options.signal?.aborted &&
+    (!isCurrent || isCurrent());
+  const originalRefresh = localStorage.getItem('refreshToken');
 
   if (!accessToken) {
     // This case should ideally not be hit if the app is correctly protecting routes
@@ -782,6 +896,7 @@ async function performFetchWithAuth(
     !options.signal &&
     !options.body &&
     !requested.headers &&
+    retryAuth &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store'
       ? readOverviewInput(url, accessToken)
@@ -789,56 +904,59 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
 
-  if (response.status === 401) {
+  if (!current()) return response;
+  if (response.status === 401 && retryAuth) {
     // Check if the 401 is actually a gateway upstream error (e.g., invalid Anthropic or OpenAI API key).
     // Gateway errors return a JSON envelope with an 'error' object rather than FastAPI's 'detail'.
-    let isUpstreamGatewayError = false;
-    try {
-      const errorData = await response.clone().json();
-      if (errorData?.detail?.code === 'step_up_required') {
-        if (passive) return response;
-        const { requestStepUp } = await import('./components/step-up-dialog');
-        if (await requestStepUp(errorData.detail.methods || ['enroll'])) {
-          headers.set(
-            'Authorization',
-            `Bearer ${localStorage.getItem('accessToken')}`
-          );
-          // A second refusal is returned to the original caller, never retried.
-          return fetch(url, { ...options, headers });
-        }
-        return response;
-      }
+    const errorData = await response
+      .clone()
+      .json()
+      .catch(() => null);
+    if (!current()) return response;
+
+    // Storage can change before the corresponding event. Recheck the
+    // original membership and the exact token before any replay.
+    const retryWith = async (token: string | null): Promise<Response> => {
       if (
-        ['invalid_code', 'challenge_expired', 'challenge_locked'].includes(
-          errorData?.detail?.code
-        )
+        !token ||
+        !current() ||
+        !sameTokenMembership(accessToken, token) ||
+        localStorage.getItem('accessToken') !== token
       )
         return response;
-      if (errorData && typeof errorData === 'object' && 'error' in errorData) {
-        isUpstreamGatewayError = true;
-      }
-    } catch (e) {
-      // Ignore parse errors, assume it's a normal access token expiration
-    }
-
-    if (isUpstreamGatewayError) {
-      return response;
-    }
-
-    // If another tab or process already refreshed the token, use the new one directly
-    const currentToken = localStorage.getItem('accessToken');
-    if (currentToken && currentToken !== accessToken) {
-      headers.set('Authorization', `Bearer ${currentToken}`);
-      options.headers = headers;
+      headers.set('Authorization', `Bearer ${token}`);
+      // A second refusal goes to the caller without another retry.
       return fetch(url, options);
+    };
+    if (errorData?.detail?.code === 'step_up_required') {
+      const unchanged = (): boolean =>
+        localStorage.getItem('accessToken') === accessToken &&
+        localStorage.getItem('refreshToken') === originalRefresh;
+      if (passive || !unchanged()) return response;
+      const { requestStepUp } = await import('./components/step-up-dialog');
+      if (!current() || !unchanged()) return response;
+      if (!(await requestStepUp(errorData.detail.methods || ['enroll'])))
+        return response;
+      return retryWith(localStorage.getItem('accessToken'));
     }
+    if (
+      ['invalid_code', 'challenge_expired', 'challenge_locked'].includes(
+        errorData?.detail?.code
+      ) ||
+      (errorData && typeof errorData === 'object' && 'error' in errorData)
+    )
+      return response;
 
-    const refreshResult = await refreshToken();
-    if (refreshResult.token) {
-      headers.set('Authorization', `Bearer ${refreshResult.token}`);
-      options.headers = headers;
-      // Retry the request with the new token
-      response = await fetch(url, options);
+    const currentToken = localStorage.getItem('accessToken');
+    if (!currentToken || (isCurrent && currentToken !== accessToken))
+      return response;
+    if (currentToken !== accessToken) return retryWith(currentToken);
+
+    if (localStorage.getItem('refreshToken') !== originalRefresh)
+      return response;
+    const refreshResult = await refreshToken(accessToken, originalRefresh);
+    if (refreshResult.token && current()) {
+      response = await retryWith(refreshResult.token);
     } else if (refreshResult.terminal) {
       // Refresh token definitively rejected; refreshToken() already cleared
       // storage and redirected to /login.
@@ -848,12 +966,14 @@ async function performFetchWithAuth(
     // response without destroying the session. The next request retries.
   }
 
+  if (!current()) return response;
   if (response.status === 403) {
     const body = await response
       .clone()
       .json()
       .catch(() => null);
     if (
+      current() &&
       body?.detail?.code === 'strong_sign_in_required' &&
       body.detail.enroll_only === true
     ) {
@@ -869,10 +989,12 @@ async function performFetchWithAuth(
     // pushes per minute, operator notes per hour, a full delivery queue), and
     // on a deployment that sells nothing the upgrade dialog led to a page
     // saying there are no plans. Say what the server said, as a toast.
+    const message = await rateLimitMessage(response);
+    if (!current()) return response;
     window.dispatchEvent(
       new CustomEvent('show-toast', {
         detail: {
-          message: await rateLimitMessage(response),
+          message,
           variant: 'warning',
         },
       })
@@ -891,6 +1013,7 @@ async function performFetchWithAuth(
     } catch {
       // Non-JSON 402: still show the generic upgrade modal.
     }
+    if (!current()) return response;
     window.dispatchEvent(
       new CustomEvent('show-upgrade-modal', {
         detail: { feature, code: 'upgrade_required' },
@@ -954,9 +1077,10 @@ let _checkoutInFlight = false;
 export async function startCheckout(
   planId: string,
   interval: 'month' | 'year',
-  returnTo?: string
+  returnTo?: string,
+  isCurrent?: () => boolean
 ): Promise<CheckoutOutcome | null> {
-  return runCheckout(planId, interval, returnTo, false);
+  return runCheckout(planId, interval, returnTo, false, isCurrent);
 }
 
 /**
@@ -981,7 +1105,8 @@ async function runCheckout(
   planId: string,
   interval: 'month' | 'year',
   returnTo: string | undefined,
-  anonymous: boolean
+  anonymous: boolean,
+  isCurrent?: () => boolean
 ): Promise<CheckoutOutcome | null> {
   if (_checkoutInFlight) return null; // double-click guard: one Stripe tab
   _checkoutInFlight = true;
@@ -1002,7 +1127,7 @@ async function runCheckout(
         )
       : await fetchWithAuth(
           REST_API_PREFIX + '/billing/create-checkout-session',
-          request
+          { ...request, isCurrent }
         );
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -1024,6 +1149,7 @@ async function runCheckout(
       typeof result?.message === 'string' && result.message.trim()
         ? result.message
         : '';
+    if (isCurrent && !isCurrent()) return null;
     const outcome: CheckoutOutcome = {
       action: typeof result?.action === 'string' ? result.action : '',
       code: typeof result?.code === 'string' ? result.code : undefined,
@@ -1402,6 +1528,7 @@ export interface RuntimeSessionListParams extends GatewayUsageSummaryParams {
   workspaceId?: string;
   sort?: 'last_activity' | 'started' | 'cost' | 'requests';
   query?: string;
+  nameOnly?: boolean;
   sessionSourceType?: string;
   /**
    * Agent kind: sessions of managed agents of that kind or recorded from
@@ -1429,6 +1556,7 @@ export interface RuntimeSessionInteractionsParams {
 
 export interface ManagedAgentListParams {
   query?: string;
+  nameOnly?: boolean;
   tags?: string;
   ownerUsername?: string;
   agentKind?: string;
@@ -1505,6 +1633,7 @@ function buildRuntimeSessionListQuery(
   params: RuntimeSessionListParams = {}
 ): string {
   const queryParams = new URLSearchParams();
+  if (params.nameOnly) queryParams.set('name_only', 'true');
 
   if (params.sort) queryParams.set('sort', params.sort);
   if (params.startDate) {
@@ -1554,6 +1683,7 @@ function buildManagedAgentListQuery(
   params: ManagedAgentListParams = {}
 ): string {
   const queryParams = new URLSearchParams();
+  if (params.nameOnly) queryParams.set('name_only', 'true');
 
   if (params.query) {
     queryParams.set('query', params.query);
@@ -2813,7 +2943,8 @@ export async function getAccountGatewayUsageSearch(
 }
 
 export async function getAccountRuntimeSessions(
-  params: RuntimeSessionListParams = {}
+  params: RuntimeSessionListParams = {},
+  signal?: AbortSignal
 ): Promise<AccountRuntimeSessionListResponse> {
   const { query, ...filters } = params;
   const response = await fetchWithAuth(
@@ -2823,6 +2954,7 @@ export async function getAccountRuntimeSessions(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ query }),
+          ...(signal && { signal, passive: true }),
         }
       : undefined
   );
@@ -2937,10 +3069,12 @@ export async function searchRuntimeSessions(
 }
 
 export async function getAccountAgents(
-  params: ManagedAgentListParams = {}
+  params: ManagedAgentListParams = {},
+  signal?: AbortSignal
 ): Promise<AccountManagedAgentListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/agents${buildManagedAgentListQuery(params)}`
+    `${REST_API_PREFIX}/agents${buildManagedAgentListQuery(params)}`,
+    signal ? { signal, passive: true } : undefined
   );
   if (!response.ok) {
     throw new ApiError('Failed to fetch managed agents', response.status);
@@ -3219,6 +3353,7 @@ export interface ManagedAgentCredentialSummary {
   key_prefix?: string | null;
   status: string;
   created_at: string;
+  last_issued_at?: string;
   last_used_at?: string | null;
   expires_at?: string | null;
 }
@@ -3254,6 +3389,42 @@ export async function createManagedAgentCredential(
     );
   }
   return response.json();
+}
+
+interface ManagedAgentCredentialFirstUse {
+  agent_id: string;
+  owner_user_id: string;
+  credential_id: string;
+  api_key_id: string;
+  last_issued_at: string;
+  model_succeeded: boolean;
+  mcp_succeeded: boolean;
+}
+
+/** Older servers have no first-use proof. Distinguish that from lost access. */
+export async function getManagedAgentCredentialFirstUse(
+  agentId: string,
+  credentialId: string,
+  signal: AbortSignal
+): Promise<ManagedAgentCredentialFirstUse | 'denied' | 'unknown'> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/agents/${encodeURIComponent(agentId)}/credentials/${encodeURIComponent(credentialId)}/first-use`,
+    { signal, cache: 'no-store', passive: true }
+  );
+  if (response.status === 401 || response.status === 403) return 'denied';
+  if (response.status !== 200) return 'unknown';
+  const data = await response.json().catch(() => null);
+  if (
+    !data?.agent_id ||
+    !data.owner_user_id ||
+    !data.credential_id ||
+    !data.api_key_id ||
+    !data.last_issued_at ||
+    typeof data.model_succeeded !== 'boolean' ||
+    typeof data.mcp_succeeded !== 'boolean'
+  )
+    return 'unknown';
+  return data;
 }
 
 /** List metadata only; the full key is never returned by this endpoint. */
@@ -4977,6 +5148,12 @@ export async function deleteAvatar(): Promise<AvatarResponse> {
 
 // Account
 export async function getUserProfile(): Promise<UserProfile> {
+  // A second tab may have switched memberships before its storage event.
+  const identity = getConsoleReaderIdentity();
+  if (identity !== userProfileIdentity) {
+    if (userProfileCache || userProfileInflight) invalidateUserProfileCache();
+    userProfileIdentity = identity;
+  }
   const now = Date.now();
   if (userProfileCache && userProfileCache.expiresAt > now) {
     return userProfileCache.data;
@@ -4986,18 +5163,25 @@ export async function getUserProfile(): Promise<UserProfile> {
   }
 
   const epoch = userProfileEpoch;
+  const readers = [...profileReaders];
   userProfileInflight = (async () => {
     try {
       const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me');
       if (!response.ok) {
-        throw new Error('Failed to fetch user profile');
+        throw new ApiError('Failed to fetch user profile', response.status);
       }
       const data = (await response.json()) as UserProfile;
-      if (epoch === userProfileEpoch) {
+      if (
+        epoch === userProfileEpoch &&
+        identity === getConsoleReaderIdentity()
+      ) {
         userProfileCache = {
           data,
           expiresAt: Date.now() + USER_PROFILE_CACHE_TTL_MS,
         };
+        for (const reader of readers) {
+          if (profileReaders.has(reader)) reader(data);
+        }
       }
       return data;
     } finally {
@@ -5010,8 +5194,50 @@ export async function getUserProfile(): Promise<UserProfile> {
   return userProfileInflight;
 }
 
-export async function getAccountDetails() {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details');
+// The header resolves before the opening page connects. Hand that page the
+// successful response once. A failed passive read must never suppress an
+// ordinary request or its sign-in challenge.
+export function shareBootAccount(
+  profile: UserProfile,
+  details: AccountOrganization
+): void {
+  if (userProfileCache?.data === profile && profile.account_id === details.id) {
+    userProfileCache.bootAccount = { pathname: location.pathname, details };
+  }
+}
+
+export function clearBootAccount(): void {
+  if (userProfileCache) delete userProfileCache.bootAccount;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(LOCATION_CHANGED, () => {
+    if (userProfileCache?.bootAccount?.pathname !== location.pathname)
+      clearBootAccount();
+  });
+}
+
+function takeBootAccount(): AccountOrganization | undefined {
+  const first = userProfileCache?.bootAccount;
+  clearBootAccount();
+  if (
+    first &&
+    first.pathname === location.pathname &&
+    userProfileCache &&
+    userProfileCache.expiresAt > Date.now() &&
+    userProfileIdentity &&
+    userProfileIdentity === getConsoleReaderIdentity()
+  )
+    return first.details;
+}
+
+export async function getAccountDetails(options?: { passive: boolean }) {
+  const first = !options?.passive && takeBootAccount();
+  if (first) return first;
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/account/details',
+    options
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch account details');
   }
@@ -5585,13 +5811,15 @@ export async function getAIModelsOverview(
 }
 
 export async function getAIModelsFailureCounts(
-  params: GatewayUsageSummaryParams
+  params: GatewayUsageSummaryParams,
+  onFallback?: (overview: AIModelsOverviewResponse) => void
 ): Promise<Record<string, number>> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/ai-models/overview/failure-counts${buildGatewayUsageQuery(params)}`
   );
   if (response.status === 404) {
     const overview = await getAIModelsOverview(params);
+    onFallback?.(overview);
     return Object.fromEntries(
       overview.models.flatMap(({ ai_model_id, failed_requests_since }) =>
         typeof failed_requests_since === 'number'
@@ -5636,7 +5864,10 @@ export async function getAIModelGatewayUsageSummary(
     `${REST_API_PREFIX}/ai-models/${modelId}/summary${buildGatewayUsageQuery(params)}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch AI model usage summary');
+    throw new ApiError(
+      'Failed to fetch AI model usage summary',
+      response.status
+    );
   }
   return response.json();
 }
@@ -5738,7 +5969,10 @@ export async function getAIModelGatewayUsageSearch(
     `${REST_API_PREFIX}/ai-models/${modelId}/interactions${buildGatewayUsageQuery(params)}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch AI model interactions');
+    throw new ApiError(
+      'Failed to fetch AI model interactions',
+      response.status
+    );
   }
   return response.json();
 }
@@ -5842,6 +6076,8 @@ export interface FlowSummary {
 /** List presentation metadata; statistics are opt-in, configurations omitted. */
 export async function getFlowSummaries(
   options: {
+    query?: string;
+    signal?: AbortSignal;
     includeStats?: boolean;
     statsSince?: string;
     skip?: number;
@@ -5849,6 +6085,7 @@ export async function getFlowSummaries(
   } = {}
 ): Promise<FlowSummary[]> {
   const params = new URLSearchParams();
+  if (options.query) params.set('q', options.query);
   if (options.includeStats !== undefined) {
     params.set('include_stats', String(options.includeStats));
   }
@@ -5857,7 +6094,10 @@ export async function getFlowSummaries(
   if (options.limit !== undefined) params.set('limit', String(options.limit));
   const query = params.toString() ? `?${params.toString()}` : '';
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/summary${query}`
+    `${REST_API_PREFIX}/flows/summary${query}`,
+    options.signal
+      ? { signal: options.signal, passive: true }
+      : { profileScoped: !!options.statsSince }
   );
   if (!response.ok)
     throw new ApiError('Failed to fetch flow summaries', response.status);
@@ -5958,10 +6198,16 @@ async function pageFlows<T extends { id?: unknown }>(
  * made Flows > New wait 5.9 s on prod for a list of names (#1662).
  */
 export async function getAllFlowSummaries(
-  options: { pageSize?: number } = {}
+  options: { pageSize?: number; signal?: AbortSignal } = {}
 ): Promise<{ flows: FlowSummary[]; truncated: boolean }> {
   return pageFlows(
-    (skip, limit) => getFlowSummaries({ includeStats: false, skip, limit }),
+    (skip, limit) =>
+      getFlowSummaries({
+        includeStats: false,
+        skip,
+        limit,
+        signal: options.signal,
+      }),
     options.pageSize ?? FLOW_SUMMARY_PAGE_SIZE
   );
 }
@@ -6014,7 +6260,9 @@ export async function rotateFlowWebhookSecret(flowId: string): Promise<{
 }
 
 export async function getFlow(flowId: string): Promise<any> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`);
+  const response = await fetchWithAuth(`${REST_API_PREFIX}/flows/${flowId}`, {
+    profileScoped: true,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch flow');
   }
@@ -6320,6 +6568,7 @@ export async function getFlowExecutions(options?: {
 
 /** One run in a delegation tree, as the server lists it (#634). */
 export interface ExecutionTreeNode {
+  cost_withheld?: boolean;
   id: string;
   flow_id: string;
   flow_name?: string | null;
@@ -6343,7 +6592,7 @@ export interface ExecutionRollup {
   by_status: Record<string, number>;
   completed: number;
   total_tokens: number;
-  total_estimated_cost: number;
+  total_estimated_cost?: number | null;
   total_tool_calls: number;
 }
 
@@ -6374,12 +6623,16 @@ export async function getExecutionTree(
   return response.json();
 }
 
-export async function getFlowExecution(executionId: string): Promise<any> {
+export async function getFlowExecution(
+  executionId: string,
+  signal?: AbortSignal
+): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}`
+    `${REST_API_PREFIX}/flows/executions/${executionId}`,
+    { signal }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch flow execution');
+    throw new ApiError('Failed to fetch flow execution', response.status);
   }
   return response.json();
 }
@@ -6516,7 +6769,10 @@ export async function adoptFlowContinuation(
   );
 }
 
-export async function getFlowExecutionMetrics(executionId: string): Promise<{
+export async function getFlowExecutionMetrics(
+  executionId: string,
+  signal?: AbortSignal
+): Promise<{
   tool_calls: number;
   api_requests: number;
   token_usage: {
@@ -6524,14 +6780,16 @@ export async function getFlowExecutionMetrics(executionId: string): Promise<{
     input_tokens: number;
     output_tokens: number;
   };
-  estimated_cost: number;
-  has_pricing: boolean;
+  estimated_cost: number | null;
+  has_pricing?: boolean;
+  cost_withheld?: boolean;
 }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/metrics`
+    `${REST_API_PREFIX}/flows/executions/${executionId}/metrics`,
+    { signal, passive: true }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch execution metrics');
+    throw new ApiError('Failed to fetch execution metrics', response.status);
   }
   return response.json();
 }
@@ -7412,11 +7670,13 @@ export async function sendCommandToExecution(
 
 export async function recoverNativeReview(
   executionId: string,
+  signal: AbortSignal,
+  isCurrent: () => boolean,
   pausedProjectRevision?: number | null
-): Promise<{ id: string }> {
+): Promise<{ id: string; flow_id: string }> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/recover-native-review${pausedProjectRevision == null ? '' : `?paused_project_revision=${pausedProjectRevision}`}`,
-    { method: 'POST' }
+    { method: 'POST', signal, retryAuth: false, isCurrent }
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
@@ -7425,12 +7685,13 @@ export async function recoverNativeReview(
   return response.json();
 }
 
-export async function retryFlowExecution(executionId: string): Promise<any> {
+export async function retryFlowExecution(
+  executionId: string,
+  isCurrent?: () => boolean
+): Promise<{ id?: string; flow_id?: string }> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/flows/executions/${executionId}/retry`,
-    {
-      method: 'POST',
-    }
+    `${REST_API_PREFIX}/flows/executions/${encodeURIComponent(executionId)}/retry`,
+    { method: 'POST', retryAuth: false, isCurrent }
   );
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
@@ -7922,8 +8183,12 @@ export interface ToolSummary {
 }
 
 /** List metadata and policy state; input definitions stay on the full route. */
-export async function getToolsSummary(): Promise<ToolSummary[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary');
+export async function getToolsSummary(
+  cache?: RequestCache
+): Promise<ToolSummary[]> {
+  const response = await fetchWithAuth(REST_API_PREFIX + '/tools/summary', {
+    cache,
+  });
   if (!response.ok) {
     throw new ApiError('Failed to fetch tool summaries', response.status);
   }
@@ -7968,10 +8233,14 @@ export async function getTools(): Promise<any[]> {
   return response.json();
 }
 
-export async function createToolConfiguration(config: any): Promise<any> {
+export async function createToolConfiguration(
+  config: any,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<any> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/tool-configurations',
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
@@ -8167,11 +8436,13 @@ async function accessRuleError(
 
 export async function createAccessRule(
   configId: string,
-  rule: AccessRuleCreate
+  rule: AccessRuleCreate,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<AccessRule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/tool-configurations/${configId}/access-rules`,
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8187,11 +8458,13 @@ export async function createAccessRule(
 
 export async function updateAccessRule(
   ruleId: string,
-  rule: AccessRuleUpdate
+  rule: AccessRuleUpdate,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<AccessRule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/access-rules/${ruleId}`,
     {
+      retryAuth: request.retryAuth,
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8205,10 +8478,14 @@ export async function updateAccessRule(
   return response.json();
 }
 
-export async function deleteAccessRule(ruleId: string): Promise<void> {
+export async function deleteAccessRule(
+  ruleId: string,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/access-rules/${ruleId}`,
     {
+      retryAuth: request.retryAuth,
       method: 'DELETE',
     }
   );
@@ -8390,11 +8667,13 @@ export async function listModelIORules(): Promise<ModelIORule[]> {
 }
 
 export async function createModelIORule(
-  rule: ModelIORule
+  rule: ModelIORule,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<ModelIORule> {
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/policies/model-io-rules',
     {
+      retryAuth: request.retryAuth,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8411,11 +8690,13 @@ export async function createModelIORule(
 
 export async function updateModelIORule(
   ruleId: string,
-  rule: ModelIORule
+  rule: ModelIORule,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
 ): Promise<ModelIORule> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/policies/model-io-rules/${encodeURIComponent(ruleId)}`,
     {
+      retryAuth: request.retryAuth,
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(rule),
@@ -8451,10 +8732,13 @@ export async function patchModelIORule(
   return response.json();
 }
 
-export async function deleteModelIORule(ruleId: string): Promise<void> {
+export async function deleteModelIORule(
+  ruleId: string,
+  request: Pick<AuthFetchOptions, 'retryAuth'> = {}
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/policies/model-io-rules/${encodeURIComponent(ruleId)}`,
-    { method: 'DELETE' }
+    { retryAuth: request.retryAuth, method: 'DELETE' }
   );
   if (!response.ok) {
     throw new Error('Failed to delete model I/O rule');
@@ -8796,8 +9080,13 @@ export function normalizePolicyRollback(
 }
 
 // Approval Workflows API
-export async function getApprovalWorkflows(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-workflows');
+export async function getApprovalWorkflows(
+  cache?: RequestCache
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/approval-workflows',
+    { cache }
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch approval workflows');
   }
@@ -8874,17 +9163,27 @@ export async function deleteApprovalWorkflow(
 }
 
 // MCP Servers API
-export async function getMCPServers(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers');
+export async function getMCPServers(
+  options?: Pick<AuthFetchOptions, 'cache' | 'signal' | 'passive'>
+): Promise<any[]> {
+  const response = await fetchWithAuth(
+    REST_API_PREFIX + '/mcp-servers',
+    options
+  );
   if (!response.ok) {
     throw new Error('Failed to fetch MCP servers');
   }
   return response.json();
 }
 
-export async function createMCPServer(server: any): Promise<any> {
+export async function createMCPServer(
+  server: any,
+  isCurrent?: () => boolean
+): Promise<any> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/mcp-servers', {
     method: 'POST',
+    retryAuth: false,
+    isCurrent,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(server),
   });
@@ -8899,9 +9198,13 @@ export async function createMCPServer(server: any): Promise<any> {
   return response.json();
 }
 
-export async function getMCPServer(serverId: string): Promise<any> {
+export async function getMCPServer(
+  serverId: string,
+  isCurrent?: () => boolean
+): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${serverId}`
+    `${REST_API_PREFIX}/mcp-servers/${serverId}`,
+    { cache: 'no-store', isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch MCP server');
@@ -8909,18 +9212,30 @@ export async function getMCPServer(serverId: string): Promise<any> {
   return response.json();
 }
 
+/** A reviewed write cannot be retried on the ordinary endpoint. */
+export class ConnectionReviewUnavailable extends Error {}
+
 export async function updateMCPServer(
   serverId: string,
-  server: any
+  server: any,
+  isCurrent?: () => boolean
 ): Promise<any> {
+  const reviewed =
+    'expected_grant_revision' in server ||
+    'expected_connection_review' in server;
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/mcp-servers/${serverId}`,
+    `${REST_API_PREFIX}/mcp-servers/${serverId}${reviewed ? '/reviewed' : ''}`,
     {
       method: 'PUT',
+      retryAuth: false,
+      ...(reviewed ? { redirect: 'error' } : {}),
+      isCurrent,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(server),
     }
   );
+  if (reviewed && [404, 405, 409].includes(response.status))
+    throw new ConnectionReviewUnavailable();
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
@@ -9039,6 +9354,7 @@ export async function listApprovalRequests(params?: {
   runtime_session_id?: string;
   /** Leave out requests the signed-in user already voted on. */
   awaiting_me?: boolean;
+  inbox?: boolean;
   uncollected_human_items?: boolean;
   limit?: number;
   skip?: number;
@@ -9047,6 +9363,7 @@ export async function listApprovalRequests(params?: {
   if (params?.status) queryParams.append('status', params.status);
   if (params?.uncollected_human_items)
     queryParams.append('uncollected_human_items', 'true');
+  if (params?.inbox) queryParams.append('inbox', 'true');
   if (params?.awaiting_me) queryParams.append('awaiting_me', 'true');
   if (params?.execution_id)
     queryParams.append('execution_id', params.execution_id);
@@ -9100,6 +9417,9 @@ export function buildApprovalDecisionBody(
   return body;
 }
 
+// Refresh a waiting total even when the live connection is unavailable.
+export const APPROVAL_DECIDED = 'preloop-approval-decided';
+
 export async function approveRequest(
   requestId: string,
   commentOrOptions?: string | ApprovalDecisionOptions
@@ -9119,6 +9439,7 @@ export async function approveRequest(
       { status: response.status, detail: errorData.detail }
     );
   }
+  window.dispatchEvent(new Event(APPROVAL_DECIDED));
   return response.json();
 }
 
@@ -9141,6 +9462,7 @@ export async function declineRequest(
       { status: response.status, detail: errorData.detail }
     );
   }
+  window.dispatchEvent(new Event(APPROVAL_DECIDED));
   return response.json();
 }
 
@@ -9184,6 +9506,7 @@ export async function decideApprovalsBatch(
       extractErrorMessage(errorData, 'Failed to record the decisions')
     );
   }
+  window.dispatchEvent(new Event(APPROVAL_DECIDED));
   return response.json();
 }
 
@@ -9193,10 +9516,12 @@ export async function decideApprovalsBatch(
 
 export async function getUsers(
   skip = 0,
-  limit = 100
+  limit = 100,
+  isCurrent?: () => boolean
 ): Promise<import('./types').UserListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`
+    `${REST_API_PREFIX}/users?skip=${skip}&limit=${limit}`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new ApiError('Failed to fetch users', response.status);
@@ -9277,10 +9602,12 @@ export async function deactivateUser(userId: string): Promise<void> {
 
 export async function getTeams(
   skip = 0,
-  limit = 100
+  limit = 100,
+  isCurrent?: () => boolean
 ): Promise<import('./types').TeamListResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/teams?skip=${skip}&limit=${limit}`
+    `${REST_API_PREFIX}/teams?skip=${skip}&limit=${limit}`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch teams');
@@ -9446,13 +9773,14 @@ export async function removeTeamRole(
 export async function getInvitations(
   skip = 0,
   limit = 100,
-  status?: 'pending' | 'accepted' | 'expired' | 'cancelled'
+  status?: 'pending' | 'accepted' | 'expired' | 'cancelled',
+  isCurrent?: () => boolean
 ): Promise<import('./types').InvitationListResponse> {
   let url = `${REST_API_PREFIX}/invitations?skip=${skip}&limit=${limit}`;
   if (status) {
     url += `&status_filter=${status}`;
   }
-  const response = await fetchWithAuth(url);
+  const response = await fetchWithAuth(url, { isCurrent });
   if (!response.ok) {
     throw new Error('Failed to fetch invitations');
   }
@@ -9461,11 +9789,12 @@ export async function getInvitations(
 
 export async function createInvitation(
   invitationData: import('./types').InvitationCreate,
-  options: Pick<AuthFetchOptions, 'passive'> = {}
+  options: Pick<AuthFetchOptions, 'passive' | 'isCurrent'> = {}
 ): Promise<import('./types').UserInvitation> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/invitations', {
     method: 'POST',
     passive: options.passive,
+    isCurrent: options.isCurrent,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(invitationData),
   });
@@ -9505,11 +9834,13 @@ export async function createInvitation(
 }
 
 export async function resendInvitation(
-  invitationId: string
+  invitationId: string,
+  isCurrent?: () => boolean
 ): Promise<import('./types').InvitationEmailDelivery> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/invitations/${invitationId}/resend`,
     {
+      isCurrent,
       method: 'POST',
     }
   );
@@ -9524,10 +9855,14 @@ export async function resendInvitation(
   return response.json();
 }
 
-export async function cancelInvitation(invitationId: string): Promise<void> {
+export async function cancelInvitation(
+  invitationId: string,
+  isCurrent?: () => boolean
+): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/invitations/${invitationId}`,
     {
+      isCurrent,
       method: 'DELETE',
     }
   );
@@ -9544,12 +9879,14 @@ export async function cancelInvitation(invitationId: string): Promise<void> {
 // ============================================================================
 
 export async function getRoles(
+  isCurrent?: () => boolean,
   includePermissions = false
 ): Promise<import('./types').RoleListResponse> {
   const response = await fetchWithAuth(
     REST_API_PREFIX +
       '/roles' +
-      (includePermissions ? '?include_permissions=true' : '')
+      (includePermissions ? '?include_permissions=true' : ''),
+    { isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch roles');
@@ -9558,10 +9895,12 @@ export async function getRoles(
 }
 
 export async function getUserRoles(
-  userId: string
+  userId: string,
+  isCurrent?: () => boolean
 ): Promise<import('./types').Role[]> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/users/${userId}/roles`
+    `${REST_API_PREFIX}/users/${userId}/roles`,
+    { isCurrent }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch user roles');
@@ -9571,11 +9910,13 @@ export async function getUserRoles(
 
 export async function assignUserRole(
   userId: string,
-  roleId: string
+  roleId: string,
+  isCurrent?: () => boolean
 ): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/users/${userId}/roles`,
     {
+      isCurrent,
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role_id: roleId }),
@@ -9589,11 +9930,13 @@ export async function assignUserRole(
 
 export async function removeUserRole(
   userId: string,
-  roleId: string
+  roleId: string,
+  isCurrent?: () => boolean
 ): Promise<void> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/users/${userId}/roles/${roleId}`,
     {
+      isCurrent,
       method: 'DELETE',
     }
   );
@@ -9672,8 +10015,14 @@ export interface AccountOrganization {
   updated_at: string;
 }
 
-export async function getAccountOrganization(): Promise<AccountOrganization> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details');
+export async function getAccountOrganization(
+  signal?: AbortSignal
+): Promise<AccountOrganization> {
+  const first = takeBootAccount();
+  if (first) return first;
+  const response = await fetchWithAuth(REST_API_PREFIX + '/account/details', {
+    signal,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch account organization');
   }
@@ -10266,6 +10615,8 @@ export interface PolicyExampleCheck {
 }
 
 export interface PolicyToolMatch {
+  /** Risk if a scoped generated decision is revised to Allow. */
+  allow_warning?: string | null;
   enabled?: boolean;
   shadowed?: boolean;
   conditional?: boolean;
@@ -10331,6 +10682,7 @@ async function generatedPolicyOrThrow(
 }
 
 export async function generatePolicy(options: {
+  retryAuth?: boolean;
   prompt: string;
   includeCurrentConfig?: boolean;
   scopeMcpServerName?: string;
@@ -10338,6 +10690,7 @@ export async function generatePolicy(options: {
   signal?: AbortSignal;
 }): Promise<GeneratedPolicy> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/policies/generate', {
+    retryAuth: options.retryAuth,
     method: 'POST',
     signal: options.signal,
     headers: { 'Content-Type': 'application/json' },
@@ -10424,7 +10777,8 @@ export async function getBudgetPolicies(
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/budget/policies${q ? '?' + q : ''}`
   );
-  if (!response.ok) throw new Error('Failed to fetch budget policies');
+  if (!response.ok)
+    throw new ApiError('Failed to fetch budget policies', response.status);
   return response.json();
 }
 
@@ -11571,11 +11925,15 @@ export async function probeMcpOAuth(url: string): Promise<boolean> {
   return response.ok && (await response.json()).oauth === true;
 }
 
-export async function getMcpServerCatalog(): Promise<CatalogServer[]> {
+export async function getMcpServerCatalog(
+  onCapabilities?: (supportsAgentKeys: boolean) => void
+): Promise<CatalogServer[]> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/mcp-servers/catalog'
+    REST_API_PREFIX + '/mcp-servers/catalog',
+    { cache: 'no-store' }
   );
   if (!response.ok) return [];
+  onCapabilities?.(response.headers.get('X-Preloop-Agent-Key-Header') === '1');
   return response.json();
 }
 
@@ -11707,12 +12065,14 @@ export async function saveSuggestedRules(
   serverId: string,
   rules: DraftRule[],
   expectedRules?: Record<string, { id: string; action: string } | null>,
-  readOnlyPreset?: boolean
+  readOnlyPreset?: boolean,
+  options?: Pick<AuthFetchOptions, 'retryAuth'>
 ): Promise<SavedSuggestedRule[]> {
   const response = await fetchWithAuth(
     `${REST_API_PREFIX}/mcp-servers/${encodeURIComponent(serverId)}/rule-suggestions/save`,
     {
       method: 'POST',
+      retryAuth: !readOnlyPreset && options?.retryAuth !== false,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         rules,

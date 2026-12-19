@@ -1,3 +1,10 @@
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  consoleHref,
+  legacyConsolePath,
+  consolePanel,
+} from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
 import { downloadBlob } from '../../utils/records-format';
 import {
   customDates,
@@ -293,7 +300,11 @@ export class CostView extends AuthedElement {
   @state() private digestSwitching = false;
   private digestAccountId: string | null = null;
   private readonly restoreUrlPeriod = () => {
-    if (!['/console/cost', '/console/cost/spend'].includes(location.pathname))
+    if (
+      !['/console/cost', '/console/cost/spend'].includes(
+        legacyConsolePath(location.pathname)
+      )
+    )
       return;
     this.readUrlPeriod();
     void this.load();
@@ -962,11 +973,28 @@ export class CostView extends AuthedElement {
     ],
   ];
 
+  onAfterEnter(): void {
+    // The router reuses a budget page when only the subject changes.
+    this.requestUpdate();
+  }
+
   connectedCallback() {
     super.connectedCallback();
-    this.requestedPanel = new URLSearchParams(window.location.search).get(
-      'panel'
-    );
+    if (location.pathname === '/console/spend/budgets') {
+      // The editor fetches its own scoped policies. Do not fetch the
+      // account-wide dashboard, unscoped policies or pricing context.
+      void getFeatures().then(
+        ({ features }) => {
+          this.featureFlags = features;
+        },
+        () => {
+          this.featureFlags = {};
+        }
+      );
+      this.loading = false;
+      return;
+    }
+    this.requestedPanel = new URLSearchParams(location.search).get('panel');
     this.readUrlPeriod();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
       // Token refresh also fires this hook. Only invalidate saved totals here.
@@ -2639,7 +2667,7 @@ export class CostView extends AuthedElement {
           OpenAI-compatible endpoints, can't be priced on this deployment.
         </div>
         <div class="unpriced-links">
-          <a href="/console/ai-models">Review models</a>
+          <a href=${consoleHref('/console/ai-models')}>Review models</a>
           <a href=${MODEL_PRICING_DOCS_URL} target="_blank" rel="noopener"
             >How model prices work</a
           >
@@ -3161,7 +3189,7 @@ export class CostView extends AuthedElement {
         row.runtime_session_id
           ? html`<a
               class="imported-session-title"
-              href=${`/console/runtime-sessions/${encodeURIComponent(row.runtime_session_id)}`}
+              href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(row.runtime_session_id)}`)}
               >${title}</a
             >`
           : html`<span class="imported-session-title">${title}</span>`
@@ -4086,7 +4114,7 @@ export class CostView extends AuthedElement {
         cell: (row) =>
           row.runtime_session_id
             ? html`<a
-                href="/console/runtime-sessions?sessionId=${row.runtime_session_id}"
+                href=${consoleHref(`/console/runtime-sessions?sessionId=${row.runtime_session_id}`)}
                 >${this.getSessionTitle(row)}</a
               >`
             : this.getSessionTitle(row),
@@ -4376,6 +4404,13 @@ export class CostView extends AuthedElement {
     return parts.length ? parts.join(', ') : 'no rates set';
   }
 
+  private modelPriceHref(id: string): string {
+    const href = consoleHref('/console/ai-models/' + encodeURIComponent(id));
+    if (!isNewConsole()) return href;
+    const back = location.pathname + location.search + location.hash;
+    return href + '?' + new URLSearchParams({ pricing: 'edit', back });
+  }
+
   private renderOverrideRow(override: ModelPriceOverride) {
     const inForce = this.isOverrideInForce(override);
     const notes = override.notes || '';
@@ -4390,7 +4425,7 @@ export class CostView extends AuthedElement {
             override.ai_model_id
               ? html`<a
                   class="override-model-link"
-                  href=${`/console/ai-models/${override.ai_model_id}`}
+                  href=${this.modelPriceHref(override.ai_model_id)}
                   >${override.model_alias}</a
                 >`
               : html`${override.model_alias}`
@@ -4519,8 +4554,7 @@ export class CostView extends AuthedElement {
                 are repriced.
                 ${
                   removed.ai_model_id
-                    ? html`<a
-                        href=${`/console/ai-models/${removed.ai_model_id}`}
+                    ? html`<a href=${this.modelPriceHref(removed.ai_model_id)}
                         >Reprice on the model page</a
                       >`
                     : nothing
@@ -4973,6 +5007,31 @@ export class CostView extends AuthedElement {
   }
 
   render() {
+    const params = new URLSearchParams(location.search);
+    if (
+      location.pathname === '/console/spend/budgets' ||
+      (isNewConsole() && consolePanel(location.pathname, params) === 'budgets')
+    ) {
+      const type = params.get('subject_type');
+      const id = params.get('subject_id');
+      const scoped =
+        type &&
+        id &&
+        ['managed_agent', 'ai_model', 'team', 'user', 'api_key'].includes(type);
+      return html`<div class="page">
+        <view-header headerText="Budgets"></view-header>
+        ${keyed(
+          scoped ? type + '/' + id : 'all',
+          html`<budget-policy-editor
+            .subjectType=${scoped ? type : undefined}
+            .subjectId=${scoped ? id : undefined}
+            .readOnly=${!this.editPermissions.allows('manage_budgets')}
+            .billingEnabled=${this.billingEnabled}
+            @budget-policies-changed=${this.handleBudgetPoliciesChanged}
+          ></budget-policy-editor>`
+        )}
+      </div>`;
+    }
     // A slower call never blanks a card that already has an answer: the first
     // load gets the spinner, a range change keeps the previous numbers at 60%
     // with aria-busy until the new ones arrive.

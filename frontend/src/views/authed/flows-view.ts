@@ -1,4 +1,21 @@
+import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import { PagedFlows, rangeStartDate, type FlowQuery } from './paged-flows';
+import '../../components/console-route-skeleton';
+import './flow-windowed-list';
+import { renderHeaderColumnPicker, renderListHeaders } from '../../table';
 import {
+  flowListSession,
+  flowsRoute,
+  resolvedFlowListSession,
+  type FlowListSession,
+} from './flows-route';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
+import { matchesConsoleReader } from '../../console-session';
+import { hasPermission } from '../../permissions';
+import { consoleHref } from '../../console-route-aliases';
+import { isNewConsole } from '../../utils/console-preferences';
+import {
+  FLOW_SNAPSHOT_PREFIX,
   getConsoleSnapshotScope,
   readConsoleSnapshot,
   removeConsoleSnapshot,
@@ -8,7 +25,7 @@ import {
 } from '../../utils/console-snapshot';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { tableScrollStyles } from '../../styles/table-scroll';
-import { formatUsd, formatUsdExact } from '../../utils/money';
+import { flowAmount, flowPrice } from './flow-price';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -19,6 +36,9 @@ import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -34,6 +54,10 @@ import { Router } from '../../router';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import {
   ApiError,
+  currentUserProfile,
+  getUserProfile,
+  onUserProfileRead,
+  type UserProfile,
   getFlowSummaries,
   onApiCachesInvalidated,
   type FlowSummary,
@@ -118,7 +142,7 @@ export function modelHealthMarker(flow: Flow) {
 }
 
 /** A flow row from the list endpoints, where id and name are always present. */
-type FlowListItem = Flow & { id: string; name: string };
+export type FlowListItem = Flow & { id: string; name: string };
 
 /** Normalize nullable summary metadata to the existing presentation shape. */
 function flowSummaryRow(summary: FlowSummary): FlowListItem {
@@ -130,12 +154,27 @@ function flowSummaryRow(summary: FlowSummary): FlowListItem {
     trigger_event_source: summary.trigger_event_source ?? undefined,
     trigger_event_types: summary.trigger_event_types ?? undefined,
     ai_model_id: summary.ai_model_id ?? undefined,
-    execution_stats: summary.execution_stats ?? undefined,
   };
 }
 
+function withoutUsage(row: FlowListItem): FlowListItem {
+  const stats = row.execution_stats;
+  return stats
+    ? {
+        ...row,
+        execution_stats: {
+          ...stats,
+          estimated_cost: null,
+          unpriced_requests: null,
+          cost: null,
+          window_unpriced_requests: null,
+          token_usage: null,
+        },
+      }
+    : row;
+}
+
 const FLOW_SNAPSHOT_LIMIT = 30;
-const FLOW_SNAPSHOT_PREFIX = 'flows-summary-v1:';
 
 interface FlowSnapshot {
   rows: FlowListItem[];
@@ -146,7 +185,7 @@ function flowSnapshotKey(range: FlowRange): string {
   return FLOW_SNAPSHOT_PREFIX + range;
 }
 
-/** Keep list fields and numeric usage, omitting running jobs and run subjects. */
+/** Saved rows can predate an account veto. Keep counts and links only. */
 function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
   return flows.slice(0, FLOW_SNAPSHOT_LIMIT).map((flow) => {
     const stats = flow.execution_stats;
@@ -168,8 +207,6 @@ function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
             since: stats.since,
             runs: stats.runs,
             failed: stats.failed,
-            cost: stats.cost,
-            token_usage: stats.token_usage,
             total_execs: stats.total_execs,
             last_run_at: stats.last_run_at,
             last_run: run && {
@@ -179,7 +216,7 @@ function flowSnapshot(flows: FlowListItem[]): FlowListItem[] {
               end_time: run.end_time,
             },
           }
-        : undefined,
+        : stats,
     };
   });
 }
@@ -234,9 +271,6 @@ const VIEW_MODE_KEY = 'preloop.flows.view_mode';
  * sample of a wider period has to say so (DESIGN.md, The Inventory box).
  */
 const EXECUTIONS_SAMPLE_LIMIT = 200;
-
-/** One day, for the ranges whose labels are counted in hours and days. */
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Thin wrapper around `loadViewMode` so flows-view.test.ts can assert the
@@ -294,14 +328,15 @@ export interface FlowListRow {
    * still knows when it was; the cell says so rather than "No run".
    */
   lastRunAt: string | null;
-  runs: number;
-  failed: number;
+  runs: number | null;
+  failed: number | null;
   /**
    * Tokens over the same window as `cost`, or null when the server measured
    * no window or no run fell in it. Null means unknown, not zero.
    */
   tokenUsage: GatewayTokenUsage | null;
-  cost: number;
+  cost: number | null;
+  unpricedRequests?: number | null;
   /** True when runs, failed and cost all come from the server's window. */
   countsFromServer: boolean;
   source: FlowListItem;
@@ -378,13 +413,16 @@ function compareFlowRowsByKey(
         sensitivity: 'base',
       });
     case 'runs':
-      return a.runs - b.runs;
+      return (a.runs ?? -1) - (b.runs ?? -1);
     case 'failed':
-      return a.failed - b.failed;
+      return (a.failed ?? -1) - (b.failed ?? -1);
     case 'tokens':
-      return totalTokensOf(a.tokenUsage) - totalTokensOf(b.tokenUsage);
+      return (
+        (a.tokenUsage ? totalTokensOf(a.tokenUsage) : -1) -
+        (b.tokenUsage ? totalTokensOf(b.tokenUsage) : -1)
+      );
     case 'cost':
-      return a.cost - b.cost;
+      return (a.cost ?? -1) - (b.cost ?? -1);
     case 'last_run':
     default:
       return (
@@ -401,6 +439,8 @@ export function sortFlowListRows(
 ): FlowListRow[] {
   const sign = direction === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {
+    if (key === 'cost' && (a.cost === null) !== (b.cost === null))
+      return a.cost === null ? 1 : -1;
     const result = compareFlowRowsByKey(a, b, key);
     // Same value: fall back to the name so the order never shuffles between
     // renders of the same data.
@@ -448,7 +488,7 @@ export function filterFlowRows(
     }
     if (filters.statuses.length) {
       const matched = filters.statuses.some((status) =>
-        status === 'failing' ? row.failed > 0 : row.status === status
+        status === 'failing' ? (row.failed ?? 0) > 0 : row.status === status
       );
       if (!matched) return false;
     }
@@ -475,6 +515,110 @@ export class FlowsView extends LitElement {
       css`
         :host {
           display: block;
+        }
+
+        .flow-tools {
+          flex: 1 1 36rem;
+          min-width: 0;
+        }
+        .page-actions,
+        .extra-filters,
+        .flow-sort {
+          display: flex;
+          align-items: center;
+          gap: var(--sl-spacing-small);
+          flex-wrap: wrap;
+        }
+        .extra-filters,
+        .flow-sort {
+          margin-top: var(--sl-spacing-small);
+        }
+        .flow-sort {
+          color: var(--console-meta-color);
+          font-size: var(--console-text-meta);
+        }
+        .flow-sort select {
+          font: inherit;
+          color: var(--console-body-color);
+          background: var(--console-button-face);
+          border: 1px solid var(--console-button-border);
+          border-radius: var(--sl-border-radius-medium);
+          height: 32px;
+        }
+        .flow-tools sl-select::part(tags) {
+          min-width: 0;
+        }
+        .flow-tools sl-select::part(tag) {
+          max-width: 100%;
+        }
+        .flow-tools sl-select {
+          width: 9rem;
+          max-width: 100%;
+        }
+        .flow-tools time-range-select {
+          width: 5rem;
+        }
+        .preset-dialog {
+          --width: 58rem;
+        }
+        .flow-detail dl {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          gap: var(--sl-spacing-medium);
+        }
+        .flow-detail dd {
+          margin: 0;
+        }
+        .flow-detail,
+        .preset-dialog {
+          overflow-wrap: anywhere;
+        }
+        .preset-dialog .flow-description {
+          height: auto;
+          overflow: visible;
+        }
+        .preset-dialog .flow-title {
+          white-space: normal;
+        }
+        .preset-dialog .flow-header {
+          flex-wrap: wrap;
+        }
+        @media (max-width: 767px) {
+          .paged::part(toolbar) {
+            position: relative;
+          }
+          .paged::part(count) {
+            position: absolute;
+            bottom: var(--sl-spacing-small);
+            right: 0;
+            min-width: 0;
+          }
+          .page-actions {
+            gap: var(--sl-spacing-x-small);
+          }
+          .page-actions sl-button::part(label) {
+            padding-inline: var(--sl-spacing-small);
+          }
+        }
+        @media (max-width: 767px), (pointer: coarse) {
+          .paged,
+          .preset-dialog,
+          .flow-detail {
+            --sl-input-height-small: 44px;
+          }
+          .flow-sort select {
+            height: 44px;
+          }
+        }
+        @media (max-width: 767px) {
+          .preset-dialog::part(panel),
+          .flow-detail::part(panel) {
+            height: 100dvh;
+            width: 100vw;
+            max-width: none;
+            max-height: none;
+            border-radius: 0;
+          }
         }
 
         /* --- List view --- */
@@ -829,6 +973,14 @@ export class FlowsView extends LitElement {
           gap: var(--sl-spacing-small);
         }
 
+        @media (max-width: 767px), (pointer: coarse) {
+          .header-actions:has(sl-dropdown) sl-button::part(base),
+          .header-actions sl-menu-item::part(base) {
+            min-height: 44px;
+            min-width: 44px;
+          }
+        }
+
         .section-header {
           display: flex;
           justify-content: space-between;
@@ -847,6 +999,7 @@ export class FlowsView extends LitElement {
           font-size: var(--console-text-body);
         }
         .empty-state-wrapper {
+          box-sizing: border-box;
           display: flex;
           justify-content: center;
           width: 100%;
@@ -962,38 +1115,218 @@ export class FlowsView extends LitElement {
   private hasInitializedPresetVisibility = false;
   private narrowViewportSubscription: NarrowViewportSubscription | null = null;
 
-  async connectedCallback() {
+  consoleSession?: FlowListSession;
+  private paged?: PagedFlows;
+
+  private attached = false;
+  private injected = false;
+  private connection = 0;
+  private pageRows: FlowListRow[] = [];
+  private selectionQuery?: FlowQuery;
+  private sortedOffPage = new Set<string>();
+  private searchTimer?: number;
+  private observer?: ResizeObserver;
+  @state() private paneWidth = 0;
+  @state() private filterPanel = false;
+  @state() private phoneCards = false;
+  @state() private detailId?: string;
+  @state() private presetDialog = false;
+
+  async connectedCallback(): Promise<void> {
     super.connectedCallback();
-    this.unsubscribeCacheReset = onApiCachesInvalidated(() => {
-      const generation = ++this.flowsLoadGeneration;
-      ++this.statsLoadGeneration;
-      this.flows = [];
-      this.executions = [];
-      this.activeExecutions = [];
-      this.flowSnapshotTotal = null;
-      this.flowRowsRange = null;
-      this.loadError = null;
+    const connection = ++this.connection;
+    this.injected = !!this.consoleSession;
+    const session = this.consoleSession ?? (await resolvedFlowListSession());
+    if (!session && !currentUserProfile())
+      await getUserProfile().catch(() => null);
+    if (!this.isConnected || connection !== this.connection) return;
+    this.stopProfile = onUserProfileRead((profile) => {
+      if (!this.attached) return;
+      // The shell replaces a scoped cache before notifying the mounted leaf.
+      // Let willUpdate start the replacement once, with its own grants.
+      if (this.consoleSession?.cache.disposed && !this.injected) {
+        this.requestUpdate();
+        return;
+      }
+      const denied = this.denied;
+      this.updateAccess(profile);
+      if (this.denied) {
+        this.stopList();
+        this.resetList();
+      } else if (denied) this.startList(this.consoleSession);
+    });
+    const login = getConsoleReaderIdentity();
+    this.unsubscribeCacheReset = onApiCachesInvalidated((reason) => {
+      this.attached = false;
+      this.isLoading = false;
+      this.canViewCost = false;
+      this.denied = true;
+      this.consoleSession?.cache.invalidate('flows');
+      this.stopList();
+      const renewing =
+        !!login &&
+        login === getConsoleReaderIdentity() &&
+        (reason === 'refresh' || !this.consoleSession);
+      this.resetList(renewing);
+      this.requestUpdate();
+      if (!renewing) return;
       this.isLoading = true;
-      queueMicrotask(() => {
-        if (this.isConnected && generation === this.flowsLoadGeneration)
-          void this.loadData();
+      // The API clears the old profile after notifying its listeners.
+      const current = this.connection;
+      queueMicrotask(async () => {
+        if (!this.isConnected || current !== this.connection) return;
+        const profile = await getUserProfile().catch(() => null);
+        if (!this.isConnected || current !== this.connection) return;
+        this.attached = true;
+        if (profile && matchesConsoleReader(profile)) {
+          this.startList(this.injected ? session : flowListSession());
+        } else {
+          this.isLoading = false;
+        }
       });
     });
+    this.attached = true;
+    this.startList(session);
+  }
+
+  private canViewCost = false;
+  private denied = false;
+  private usageRevision = 0;
+  private stopProfile?: () => void;
+  private unsubscribeCacheReset?: () => void;
+
+  private get availableColumns(): Array<ListColumn<FlowListRow>> {
+    return this.table.columns.filter((column) => column.available?.() ?? true);
+  }
+
+  private removeUsageSort(): void {
+    if (!this.attached || this.canViewCost) return;
+    const sorting = this.table.sorting;
+    const allowed = sorting.filter(
+      ({ id }) => id !== 'cost' && id !== 'tokens'
+    );
+    if (allowed.length !== sorting.length)
+      this.table.setSorting(
+        allowed.length ? allowed : [{ id: 'last_run', desc: true }]
+      );
+  }
+
+  private updateAccess(profile: UserProfile | null): void {
+    const session = this.consoleSession;
+    const verified = !!profile?.account_id && matchesConsoleReader(profile);
+    this.denied =
+      !!session?.cache.disposed ||
+      !hasPermission(session?.permissions, 'view_flows') ||
+      !hasPermission(profile?.permissions, 'view_flows') ||
+      !!profile?.enroll_only ||
+      (!!profile?.id && !verified);
+    const usage =
+      !this.denied &&
+      (profile ? verified : !!session) &&
+      hasPermission(session?.permissions, 'view_cost') &&
+      hasPermission(profile?.permissions, 'view_cost');
+    if (this.canViewCost !== usage) {
+      this.canViewCost = usage;
+      this.usageRevision++;
+      if (!usage) {
+        this.flows = this.flows.map(withoutUsage);
+        session?.cache.invalidate('flows');
+      }
+    }
+    this.removeUsageSort();
+    this.requestUpdate();
+  }
+
+  private get query(): FlowQuery {
+    return {
+      filters: this.filters,
+      range: this.range,
+      sort: this.table.sorting.map(({ id, desc }) => (desc ? '-' : '') + id),
+    };
+  }
+
+  private startList(session?: FlowListSession): void {
+    this.consoleSession = session;
+    this.updateAccess(currentUserProfile());
+    if (this.denied) {
+      this.isLoading = false;
+      return;
+    }
+    for (const column of this.table.columns)
+      column.headerTitle = session?.enabled
+        ? 'Sort all matching flows. Shift-click to add a secondary sort.'
+        : undefined;
     this.currentView = loadInitialFlowsViewMode();
+    window.addEventListener('focus', this.refreshOnReturn);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    if (session?.enabled) {
+      this.isLoading = false;
+      const paged = (this.paged = new PagedFlows(
+        this,
+        session,
+        (busy) => {
+          this.isLoading = busy;
+          this.requestUpdate();
+        },
+        () => this.canViewCost,
+        () => {
+          this.canViewCost = false;
+          this.removeUsageSort();
+        }
+      ));
+      const back = paged.backQuery;
+      if (back) {
+        this.filters = back.filters;
+        this.range = back.range;
+        this.table.setSorting(
+          back.sort.map((key) => ({
+            id: key.replace(/^-/, ''),
+            desc: key.startsWith('-'),
+          }))
+        );
+      }
+      this.removeUsageSort();
+      this.paneWidth = this.clientWidth || innerWidth;
+      this.observer = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width) this.paneWidth = entry.contentRect.width;
+      });
+      this.observer.observe(this);
+      paged.connect(this.query, () => void this.loadInFlight());
+      if (paged.allowed) {
+        void this.loadInFlight();
+        if (paged.can('view_trackers')) void this.loadTrackerNames();
+        void this.ensurePresetsLoaded();
+      }
+      this.requestUpdate();
+      return;
+    }
     this.narrowViewportSubscription = subscribeNarrowViewport((narrow) => {
       this.narrowViewport = narrow;
     });
     this.narrowViewport = this.narrowViewportSubscription.matches;
-    window.addEventListener('focus', this.refreshOnReturn);
-    document.addEventListener('visibilitychange', this.handleVisibilityChange);
-    await this.loadData();
-    this.connectWebSocket();
+    const connection = this.connection;
+    void this.loadData().then(() => {
+      if (this.attached && !this.paged && this.connection === connection)
+        this.connectWebSocket();
+    });
   }
 
-  disconnectedCallback() {
+  disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.attached = false;
+    this.stopProfile?.();
     this.unsubscribeCacheReset?.();
-    this.unsubscribeCacheReset = null;
+    this.stopList();
+    this.resetList();
+    if (!this.injected) this.consoleSession = undefined;
+  }
+
+  private stopList(): void {
+    ++this.connection;
+    clearTimeout(this.searchTimer);
+    this.observer?.disconnect();
+    this.paged?.disconnect();
+    this.paged = undefined;
     ++this.flowsLoadGeneration;
     ++this.statsLoadGeneration;
     if (this.summaryRefreshTimer !== null) {
@@ -1001,6 +1334,7 @@ export class FlowsView extends LitElement {
       this.summaryRefreshTimer = null;
     }
     this.unsubscribe?.();
+    this.unsubscribe = undefined;
     window.removeEventListener('focus', this.refreshOnReturn);
     document.removeEventListener(
       'visibilitychange',
@@ -1008,6 +1342,42 @@ export class FlowsView extends LitElement {
     );
     this.narrowViewportSubscription?.disconnect();
     this.narrowViewportSubscription = null;
+  }
+
+  private resetList(keepQuery = false): void {
+    this.flows = [];
+    this.pageRows = [];
+    this.selectionQuery = undefined;
+    this.sortedOffPage.clear();
+    this.triggeringFlowId = null;
+    this.table.data = [];
+    this.presets = [];
+    this.presetsLoaded = this.presetsLoading = this.presetsFailed = false;
+    this.executions = this.activeExecutions = [];
+    this.trackerNames = {};
+    this.flowSnapshotTotal = this.flowRowsRange = this.loadError = null;
+    this.presetDialog = this.filterPanel = false;
+    this.detailId = undefined;
+    this.expandedDescription = null;
+    this.hasInitializedPresetVisibility = false;
+    if (!keepQuery) {
+      this.filters = { ...EMPTY_FLOW_FILTERS };
+      this.range = 'month';
+    }
+    this.selection.setItems([]);
+  }
+
+  private async loadInFlight(): Promise<void> {
+    const paged = this.paged;
+    if (!paged?.allowed) return;
+    const active = await getFlowExecutions({
+      limit: 20,
+      status: [...IN_FLIGHT_EXECUTION_STATUSES],
+    }).catch(() => undefined);
+    if (paged === this.paged && paged.allowed && active)
+      this.activeExecutions = active.filter((execution: FlowExecution) =>
+        RUNNING_STATUSES.has(execution.status)
+      );
   }
 
   /**
@@ -1039,6 +1409,17 @@ export class FlowsView extends LitElement {
   }
 
   private handleSearchChange(event: CustomEvent<{ value: string }>) {
+    if (this.paged) {
+      clearTimeout(this.searchTimer);
+      const query = event.detail.value;
+      this.searchTimer = window.setTimeout(
+        () => {
+          this.filters = { ...this.filters, query };
+        },
+        query ? 180 : 0
+      );
+      return;
+    }
     this.filters = { ...this.filters, query: event.detail.value };
   }
 
@@ -1060,15 +1441,7 @@ export class FlowsView extends LitElement {
    * label means.
    */
   private rangeStartDate(): string {
-    const now = Date.now();
-    if (this.range === 'day') return new Date(now - DAY_MS).toISOString();
-    if (this.range === 'week') return new Date(now - 7 * DAY_MS).toISOString();
-    if (this.range === 'year') {
-      const date = new Date();
-      date.setFullYear(date.getFullYear() - 1);
-      return date.toISOString();
-    }
-    return new Date(now - 30 * DAY_MS).toISOString();
+    return rangeStartDate(this.range);
   }
 
   private get rangeLabel(): string {
@@ -1085,7 +1458,6 @@ export class FlowsView extends LitElement {
   private flowsLoadGeneration = 0;
   private statsLoadGeneration = 0;
   private flowRowsRange: FlowRange | null = null;
-  private unsubscribeCacheReset: (() => void) | null = null;
 
   private restoreFlowSnapshot(
     scope: Promise<ConsoleSnapshotScope | null>,
@@ -1105,20 +1477,34 @@ export class FlowsView extends LitElement {
         snapshot.total < snapshot.rows.length
       )
         return;
-      this.flows = snapshot.rows;
+      this.flows = flowSnapshot(snapshot.rows);
       this.flowRowsRange = range;
       this.flowSnapshotTotal = snapshot.total;
       this.isLoading = false;
     });
   }
 
+  private async readSummaries(): Promise<FlowListItem[]> {
+    const revision = this.usageRevision;
+    const summaries = await getFlowSummaries({
+      includeStats: true,
+      statsSince: this.rangeStartDate(),
+    });
+    return summaries.map((summary) => {
+      const row = flowSummaryRow(summary);
+      return this.canViewCost && revision === this.usageRevision
+        ? row
+        : withoutUsage(row);
+    });
+  }
+
   private acceptFlowRows(
-    summaries: FlowSummary[],
+    summaries: FlowListItem[],
     scope: Promise<ConsoleSnapshotScope | null>,
     range: FlowRange,
     isCurrent: () => boolean
   ): void {
-    this.flows = summaries.map(flowSummaryRow);
+    this.flows = summaries;
     this.flowRowsRange = range;
     this.flowSnapshotTotal = null;
     this.loadError = null;
@@ -1194,10 +1580,7 @@ export class FlowsView extends LitElement {
       // trip behind the slowest read on the page.
       void this.loadTrackerNames();
       let failure = '';
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-      }).catch((error) => {
+      const flows = await this.readSummaries().catch((error) => {
         if (isCurrent()) refused = this.clearRefusedFlowSnapshot(error, scope);
         console.error('Failed to load flows:', error);
         const reason =
@@ -1270,10 +1653,7 @@ export class FlowsView extends LitElement {
     let refused = false;
     this.restoreFlowSnapshot(scope, range, () => !refused && isCurrent());
     try {
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-      });
+      const flows = await this.readSummaries();
       if (
         generation !== this.statsLoadGeneration ||
         lifecycle !== this.flowsLoadGeneration ||
@@ -1306,15 +1686,17 @@ export class FlowsView extends LitElement {
    * back to the event types.
    */
   private async loadTrackerNames(): Promise<void> {
+    const connection = this.connection;
     try {
       const trackers = await getTrackers();
+      if (connection !== this.connection) return;
       const names: Record<string, string> = {};
       for (const tracker of trackers || []) {
         if (tracker?.id) names[tracker.id] = tracker.name || tracker.id;
       }
       this.trackerNames = names;
     } catch (error) {
-      this.trackerNames = {};
+      if (connection === this.connection) this.trackerNames = {};
     }
   }
 
@@ -1322,17 +1704,20 @@ export class FlowsView extends LitElement {
     if (this.presetsLoaded || this.presetsLoading) {
       return;
     }
+    const connection = this.connection;
     this.presetsLoading = true;
     this.presetsFailed = false;
     try {
       const presets = await getFlowPresetSummaries();
+      if (connection !== this.connection) return;
       this.presets = this.sortPresets(presets);
       this.presetsLoaded = true;
     } catch (error) {
+      if (connection !== this.connection) return;
       this.presetsFailed = true;
       console.error('Failed to load flow presets:', error);
     } finally {
-      this.presetsLoading = false;
+      if (connection === this.connection) this.presetsLoading = false;
     }
   }
 
@@ -1359,7 +1744,10 @@ export class FlowsView extends LitElement {
   }
 
   private async refreshSummaryStats(): Promise<void> {
-    const stats = this.statsLoadGeneration;
+    // The timer can outlive the rows that scheduled it. Once dispatched,
+    // each refresh supersedes older answers, including their snapshot writes.
+    if (!this.countsFromServer) return;
+    const stats = ++this.statsLoadGeneration;
     const lifecycle = this.flowsLoadGeneration;
     const range = this.range;
     const scope = getConsoleSnapshotScope(['view_flows']);
@@ -1368,26 +1756,29 @@ export class FlowsView extends LitElement {
       lifecycle === this.flowsLoadGeneration &&
       range === this.range;
     try {
-      const flows = await getFlowSummaries({
-        includeStats: true,
-        statsSince: this.rangeStartDate(),
-      });
-      if (
-        stats !== this.statsLoadGeneration ||
-        lifecycle !== this.flowsLoadGeneration ||
-        range !== this.range
-      )
-        return;
-      if (Array.isArray(flows))
+      const flows = await this.readSummaries();
+      if (isCurrent() && Array.isArray(flows))
         this.acceptFlowRows(flows, scope, range, isCurrent);
     } catch (error) {
-      if (isCurrent() && this.clearRefusedFlowSnapshot(error, scope))
+      if (!isCurrent()) return;
+      if (this.clearRefusedFlowSnapshot(error, scope)) {
         this.loadError = 'Access to flows is unavailable.';
+      } else if (this.showingFlowSnapshot || this.flowRowsRange !== range) {
+        // Settle the notice if this refresh overtook a saved list or range
+        // change. Leave an already current list and its selection alone.
+        this.loadError = 'Could not refresh the flow statistics.';
+      }
       console.error('Failed to refresh flow stats:', error);
     }
   }
 
   async refreshExecutions() {
+    if (this.paged) {
+      this.paged.invalidate();
+      await this.loadInFlight();
+      return;
+    }
+    const connection = this.connection;
     this.scheduleSummaryRefresh();
     const [executions, activeExecutions] = await Promise.all([
       this.countsFromServer
@@ -1400,6 +1791,7 @@ export class FlowsView extends LitElement {
         status: [...IN_FLIGHT_EXECUTION_STATUSES],
       }).catch(() => this.activeExecutions),
     ]);
+    if (connection !== this.connection) return;
     this.executions = executions;
     this.activeExecutions = (activeExecutions || []).filter(
       (execution: FlowExecution) => RUNNING_STATUSES.has(execution.status)
@@ -1500,7 +1892,11 @@ export class FlowsView extends LitElement {
    * happens to hold.
    */
   private get countsFromServer(): boolean {
-    return this.flows.some((flow) => Boolean(flow.execution_stats?.since));
+    return (
+      this.flows.some((flow) => Boolean(flow.execution_stats?.since)) ||
+      (this.flows.length > 0 &&
+        this.flows.every((flow) => flow.execution_stats === null))
+    );
   }
 
   private get sampleNote(): string {
@@ -1514,14 +1910,16 @@ export class FlowsView extends LitElement {
     const presetNames = this.presetNames;
     const runs = this.runsInRange;
     return this.flows.map((flow) => {
-      const entry = runs.get(flow.id);
+      // Only a legacy omission may fall back to a sample. An explicit null
+      // supersedes even a sample loaded while the reader had wider access.
+      const stats = flow.execution_stats;
+      const entry = stats === null ? undefined : runs.get(flow.id);
       const status = flowStatusOf(flow);
       // Runs, failures and spend for the page range come from one place. The
       // server measures all three over the window the header names; the
       // sample is the fallback for a response that predates `stats_since`,
       // and then there is no spend to state, because the only figure the
       // page has for it was measured over a different window.
-      const stats = flow.execution_stats;
       const countsFromServer = Boolean(stats?.since);
       const rowRuns = countsFromServer
         ? Number(stats?.runs || 0)
@@ -1529,15 +1927,15 @@ export class FlowsView extends LitElement {
       const rowFailed = countsFromServer
         ? Number(stats?.failed || 0)
         : entry?.failed || 0;
-      // Zero runs in the window means zero spend in the window. Printing a
-      // figure next to "No run in the last 30d" is how the list came to
-      // contradict itself.
-      const rowCost =
-        countsFromServer && rowRuns > 0 ? Number(stats?.cost || 0) : 0;
-      // The same rule for tokens: only a measured window can state them.
-      const rowTokens =
-        countsFromServer && rowRuns > 0 ? stats?.token_usage || null : null;
-      const trigger = flowTriggerSummary(flow, this.trackerNames);
+      // Never use a lifetime figure or a sample to fill a missing window.
+      const showUsage = this.canViewCost && countsFromServer && rowRuns > 0;
+      const trigger =
+        this.paged && flow.trigger_event_source === 'manual'
+          ? { label: 'Manual', title: 'This flow runs when someone starts it.' }
+          : flowTriggerSummary(flow, this.trackerNames);
+      const lastRun = entry?.last || serverLastRun(stats);
+      if (lastRun && this.paged)
+        Object.assign(lastRun, this.paged.subject(flow));
       const presetId = flow.source_preset_id
         ? String(flow.source_preset_id)
         : '';
@@ -1555,15 +1953,16 @@ export class FlowsView extends LitElement {
         triggerTitle: trigger.title,
         status,
         statusLabel: FLOW_STATUS_LABELS[status],
-        lastRun: entry?.last || serverLastRun(stats),
+        lastRun,
         lastRunAt:
           entry?.last?.start_time ||
           (countsFromServer ? stats?.last_run_at : null) ||
           null,
-        runs: rowRuns,
-        failed: rowFailed,
-        tokenUsage: rowTokens,
-        cost: rowCost,
+        runs: stats === null ? null : rowRuns,
+        failed: stats === null ? null : rowFailed,
+        tokenUsage: showUsage ? (stats?.token_usage ?? null) : null,
+        cost: showUsage ? flowAmount(stats?.cost) : null,
+        unpricedRequests: showUsage ? stats?.window_unpriced_requests : null,
         countsFromServer,
         source: flow,
       };
@@ -1572,7 +1971,7 @@ export class FlowsView extends LitElement {
 
   /** The rows the filters matched, in the chosen order. */
   get visibleRows(): FlowListRow[] {
-    return this.table.rows;
+    return this.paged ? this.pageRows : this.table.rows;
   }
 
   /**
@@ -1582,6 +1981,49 @@ export class FlowsView extends LitElement {
    * search had already taken off the page for a frame.
    */
   protected willUpdate(): void {
+    // The shell publishes the new session and requests an update on the
+    // existing leaf. Retire both subscriptions and outstanding reads before
+    // painting a different frame or scope.
+    if (this.attached && !this.injected) {
+      const current = flowListSession();
+      if (
+        current &&
+        (this.consoleSession?.enabled !== current.enabled ||
+          this.consoleSession?.cache !== current.cache)
+      ) {
+        this.stopList();
+        this.resetList();
+        this.startList(current);
+      }
+    }
+    if (this.denied) return;
+    this.removeUsageSort();
+    if (this.paged) {
+      if (!this.paged.allowed) {
+        this.resetList();
+        return;
+      }
+      const query = this.query;
+      this.paged.update(query);
+      const pager = this.paged.pager;
+      this.flows = pager.rows;
+      this.pageRows = this.rows;
+      // A server sort can move a checked row beyond the loaded pages.
+      // Keep exactly those checked ids, never an expanding selection.
+      const previous = this.selectionQuery;
+      if (previous?.filters !== query.filters || previous.range !== query.range)
+        this.sortedOffPage.clear();
+      else if (previous.sort.join() !== query.sort.join())
+        this.sortedOffPage = new Set(this.selection.selectedIds);
+      if (pager.ready && !pager.hasMore) this.sortedOffPage.clear();
+      for (const row of this.pageRows) this.sortedOffPage.delete(row.id);
+      const retained = this.selection.selectedItems.filter((row) =>
+        this.sortedOffPage.has(row.id)
+      );
+      this.selectionQuery = query;
+      this.selection.setItems([...this.pageRows, ...retained]);
+      return;
+    }
     // Name order first, so the model's stable sort breaks ties by name and
     // rows never shuffle between renders of the same data.
     this.table.data = sortFlowListRows(
@@ -1599,7 +2041,13 @@ export class FlowsView extends LitElement {
   /** The Type filter's options: the presets these flows came from, plus Custom. */
   private get presetOptions(): Array<{ value: string; label: string }> {
     const seen = new Map<string, string>();
-    for (const row of this.rows) {
+    if (this.paged) {
+      seen.set('custom', 'Custom flow');
+      for (const preset of this.presets) seen.set(preset.id, preset.name);
+      for (const id of this.filters.presets)
+        if (!seen.has(id)) seen.set(id, 'From a preset');
+    }
+    for (const row of this.paged ? this.pageRows : this.rows) {
       if (!seen.has(row.presetValue))
         seen.set(row.presetValue, row.presetLabel);
     }
@@ -1647,14 +2095,29 @@ export class FlowsView extends LitElement {
       onRun: () => void this.triggerRun(row),
       onToggleEnabled: () => void this.toggleFlowEnabled(row),
       onDelete: () => void this.deleteFlowHandler(row),
-    });
+    }).filter((action) => this.permitted(action.id));
+  }
+
+  private permitted(id: string): boolean {
+    if (!this.paged || id === 'open') return true;
+    return this.paged.can(
+      id === 'delete'
+        ? 'delete_flows'
+        : id === 'run-now'
+          ? 'execute_flows'
+          : 'edit_flows'
+    );
   }
 
   private async triggerRun(row: FlowListRow) {
+    if (!this.permitted('run-now') || this.triggeringFlowId === row.id) return;
+    const connection = this.connection;
     this.triggeringFlowId = row.id;
     try {
       const execution = await triggerFlowExecution(row.id);
-      Router.go(`/console/flows/executions/${execution.id}`);
+      if (connection !== this.connection) return;
+      this.paged?.invalidate();
+      Router.go(consoleHref(`/console/flows/executions/${execution.id}`));
     } catch (error) {
       showToast(
         error instanceof Error && error.message
@@ -1663,11 +2126,16 @@ export class FlowsView extends LitElement {
         'danger'
       );
     } finally {
-      this.triggeringFlowId = null;
+      if (connection === this.connection && this.triggeringFlowId === row.id)
+        this.triggeringFlowId = null;
     }
   }
 
   private async toggleFlowEnabled(row: FlowListRow) {
+    if (this.paged) {
+      await this.paged.toggle(row);
+      return;
+    }
     const next = row.status === 'paused';
     try {
       const scope = getConsoleSnapshotScope(['view_flows']);
@@ -1708,6 +2176,15 @@ export class FlowsView extends LitElement {
    * survive the intersection and fall through to pause.
    */
   private get bulkActions(): BulkAction[] {
+    if (this.paged) {
+      const { pager } = this.paged;
+      if (
+        !pager.ready ||
+        pager.pageFailed ||
+        this.selection.selectedItems.some((row) => this.paged!.busy(row.id))
+      )
+        return [];
+    }
     const sets = this.selection.selectedItems.map((row) =>
       actionsFor('flow', flowActionResource(row), {
         onToggleEnabled: () => {},
@@ -1715,7 +2192,10 @@ export class FlowsView extends LitElement {
       })
     );
     return intersectActions(sets)
-      .filter((action) => action.id in FLOW_BULK_ACTION_IDS)
+      .filter(
+        (action) =>
+          action.id in FLOW_BULK_ACTION_IDS && this.permitted(action.id)
+      )
       .map((action) => ({
         id: action.id,
         label: action.label,
@@ -1760,6 +2240,8 @@ export class FlowsView extends LitElement {
   }
 
   private async handleBulkAction(actionId: string): Promise<void> {
+    if (!this.bulkActions.some((action) => action.id === actionId)) return;
+    const connection = this.connection;
     const rows = this.selection.selectedItems;
     if (rows.length === 0) return;
     const items = rows.map((row) => ({ id: row.id, name: row.name }));
@@ -1775,16 +2257,28 @@ export class FlowsView extends LitElement {
         confirmLabel: rows.length === 1 ? 'Delete flow' : 'Delete flows',
         variant: 'danger',
       });
-      if (!confirmed) return;
+      if (
+        !confirmed ||
+        connection !== this.connection ||
+        this.paged?.allowed === false
+      )
+        return;
       const scope = getConsoleSnapshotScope(['view_flows']);
       const result = await this.selection.run(
         'delete',
         items,
-        (item) => deleteFlow(item.id),
+        (item) => {
+          if (connection !== this.connection || !this.permitted('delete'))
+            throw new Error('Access changed.');
+          return deleteFlow(item.id);
+        },
         { verb: 'delete', verbPast: 'deleted', noun: 'flow' }
       );
       const deleted = new Set(result.succeeded.map((item) => item.id));
-      if (deleted.size) this.invalidateFlowSnapshots(scope);
+      if (deleted.size) {
+        this.invalidateFlowSnapshots(scope);
+        this.paged?.invalidate();
+      }
       this.flows = this.flows.filter((flow) => !deleted.has(flow.id));
       return;
     }
@@ -1810,14 +2304,22 @@ export class FlowsView extends LitElement {
       confirmLabel: title,
       variant: 'primary',
     });
-    if (!confirmed) return;
+    if (
+      !confirmed ||
+      connection !== this.connection ||
+      this.paged?.allowed === false
+    )
+      return;
 
     const scope = getConsoleSnapshotScope(['view_flows']);
     const result = await this.selection.run(
       actionId,
       items,
       async (item) => {
+        if (connection !== this.connection || !this.permitted(actionId))
+          throw new Error('Access changed.');
         await updateFlow(item.id, { is_enabled: enable });
+        if (connection !== this.connection) return;
         this.flows = this.flows.map((flow) =>
           flow.id === item.id ? { ...flow, is_enabled: enable } : flow
         );
@@ -1828,10 +2330,15 @@ export class FlowsView extends LitElement {
         noun: 'flow',
       }
     );
-    if (result.succeeded.length) this.invalidateFlowSnapshots(scope);
+    if (result.succeeded.length) {
+      this.invalidateFlowSnapshots(scope);
+      this.paged?.invalidate();
+    }
   }
 
   async deleteFlowHandler(row: FlowListRow) {
+    const connection = this.connection;
+    if (!this.permitted('delete')) return;
     const confirmed = await confirmDialog({
       title: 'Delete flow',
       message: `Delete "${row.name}"?`,
@@ -1840,11 +2347,17 @@ export class FlowsView extends LitElement {
       confirmLabel: 'Delete flow',
       variant: 'danger',
     });
-    if (!confirmed) return;
+    if (
+      !confirmed ||
+      connection !== this.connection ||
+      this.paged?.allowed === false
+    )
+      return;
 
     try {
       const scope = getConsoleSnapshotScope(['view_flows']);
       await deleteFlow(row.id);
+      this.paged?.invalidate();
       this.invalidateFlowSnapshots(scope);
       this.flows = this.flows.filter((flow) => flow.id !== row.id);
       showToast(`${row.name} deleted`, 'success');
@@ -1858,14 +2371,424 @@ export class FlowsView extends LitElement {
     }
   }
 
+  private get phone(): boolean {
+    return this.paneWidth < 620 || innerWidth < 768;
+  }
+
+  private pagedColumns(): Array<ListColumn<FlowListRow>> {
+    const order = [
+      'flow',
+      'status',
+      'last_run',
+      'trigger',
+      'runs',
+      'failed',
+      'tokens',
+      'cost',
+    ];
+    // Keep details reachable when there is no room for all eight columns.
+    const all = this.availableColumns;
+    const ids =
+      this.phone || this.currentView === 'cards'
+        ? order.slice(0, 4)
+        : order
+            .filter(
+              (id) =>
+                all.some((column) => column.id === id) &&
+                this.table.isVisible(id)
+            )
+            .slice(
+              0,
+              this.paneWidth >= 940
+                ? 8
+                : this.paneWidth >= 850
+                  ? 6
+                  : this.paneWidth >= 700
+                    ? 4
+                    : 3
+            );
+    return ids.map((id) => all.find((column) => column.id === id)!);
+  }
+
+  private renderPaged(paged: PagedFlows): unknown {
+    if (!paged.allowed)
+      return html`<p role="alert">
+        Access to flows is unavailable. Ask an admin for access.
+      </p>`;
+    const pager = paged.pager;
+    const empty = pager.ready && !this.pageRows.length;
+    const cards = this.phone ? this.phoneCards : this.currentView === 'cards';
+    const columns = this.pagedColumns();
+    const widths: Record<string, string> = {
+      flow: 'minmax(0, 2fr)',
+      trigger: 'minmax(0, 1fr)',
+      status: '6rem',
+      last_run: 'minmax(0, 1.4fr)',
+    };
+    const grid = [
+      'var(--hit)',
+      ...columns.map((column) => {
+        const size = this.table.widthOfColumn(column.id);
+        return size
+          ? `minmax(0, ${size / 100}fr)`
+          : widths[column.id] || '5.25rem';
+      }),
+      'var(--hit)',
+    ].join(' ');
+    const shape = flowsRoute(this.consoleSession!);
+    const sort = this.query.sort[0];
+    const headers = renderListHeaders(this.table);
+    const headerIds = this.table.headers.map((header) => header.column.id);
+    const detail = this.pageRows.find((row) => row.id === this.detailId);
+    return html`<console-route-skeleton
+        class="paged"
+        .shape=${{ ...shape, columns: undefined, tools: undefined, filters: [] }}
+        .busy=${!pager.ready && !pager.pageFailed}
+        .empty=${empty && !this.hasActiveFilters}
+        .count=${pager.count}
+      >
+        <div class="page-actions" slot="actions">
+          <sl-button
+            size="small"
+            @click=${() => {
+              this.presetDialog = true;
+              void this.ensurePresetsLoaded();
+            }}
+            >Presets</sl-button
+          >
+          ${shape.tools?.map((link) => html`<sl-button size="small" href=${consoleHref(link.href)}>${link.label}</sl-button>`)}
+        </div>
+        <div slot="filters" class="flow-tools">
+          ${this.renderToolbar()}
+          ${
+            this.paneWidth < 920 && this.filterPanel && !this.selection.count
+              ? html`<div class="extra-filters">
+                  ${this.renderFilters()}
+                  ${
+                    this.phone
+                      ? html`<sl-button
+                          size="small"
+                          @click=${() => {
+                            this.phoneCards = !this.phoneCards;
+                          }}
+                          >${cards ? 'List' : 'Cards'}</sl-button
+                        >`
+                      : nothing
+                  }
+                </div>`
+              : nothing
+          }
+          ${
+            this.phone || cards || this.paneWidth < 940
+              ? html` <label class="flow-sort"
+                  >Sort by
+                  <select
+                    .value=${sort}
+                    @change=${(event: Event) => {
+                      const key = (event.target as HTMLSelectElement).value;
+                      this.table.setSorting([
+                        {
+                          id: key.replace(/^-/, ''),
+                          desc: key.startsWith('-'),
+                        },
+                      ]);
+                    }}
+                  >
+                    ${this.availableColumns.map(
+                      (column) =>
+                        html` <option
+                            value=${column.id}
+                            ?selected=${sort === column.id}
+                          >
+                            ${column.pickerLabel || column.header} ↑
+                          </option>
+                          <option
+                            value=${'-' + column.id}
+                            ?selected=${sort === '-' + column.id}
+                          >
+                            ${column.pickerLabel || column.header} ↓
+                          </option>`
+                    )}
+                  </select>
+                </label>`
+              : nothing
+          }
+        </div>
+        ${paged.notice()}
+        ${
+          this.activeExecutions.length
+            ? html`<div class="active-executions">
+                <h2>In flight</h2>
+                <div class="executions-list">
+                  ${this.activeExecutions.slice(0, 5).map((exec) => this.renderExecutionItem(exec))}
+                </div>
+              </div>`
+            : nothing
+        }
+        ${
+          empty
+            ? this.hasActiveFilters
+              ? html`<p>No matching flows.</p>
+                  <sl-button
+                    @click=${() => {
+                      this.filters = { ...EMPTY_FLOW_FILTERS };
+                    }}
+                    >Clear filters</sl-button
+                  >`
+              : html`<h2>No flows yet</h2>
+                  <p>Flows run agents when an event happens.</p>`
+            : pager.ready || !pager.pageFailed
+              ? html` <flow-windowed-list
+                  style=${'--flow-columns:' + grid}
+                  .loading=${!pager.ready}
+                  .phone=${this.phone}
+                  .cards=${cards}
+                  .compact=${this.table.density === 'compact'}
+                  .count=${pager.count}
+                  .rows=${this.pageRows}
+                  .header=${html`
+                    <th class="check" scope="col">
+                      <list-select-checkbox
+                        label="Select loaded flows"
+                        ?checked=${this.selection.allSelected}
+                        ?indeterminate=${this.selection.someSelected}
+                        ?disabled=${this.selection.busy || !this.selection.order.length}
+                        @selection-toggle=${this.selection.handleToggleEvent}
+                      ></list-select-checkbox>
+                    </th>
+                    ${columns.map((column) => headers[headerIds.indexOf(column.id)])}
+                    <th scope="col" class="action">
+                      ${renderHeaderColumnPicker(this.table)}
+                    </th>
+                  `}
+                  .activate=${(row: FlowListRow, event: MouseEvent | KeyboardEvent) => this.handleRowClick(event, row)}
+                  .select=${(id: string, range: boolean) => this.selection.toggle(id, range)}
+                  .selected=${(id: string) => this.selection.isSelected(id)}
+                  .present=${(row: FlowListRow) => this.presentFlow(row, paged, columns, cards)}
+                  .more=${pager.hasMore}
+                  .fetching=${pager.loading}
+                  @load-more=${() => pager.loadMore()}
+                ></flow-windowed-list>`
+              : nothing
+        }
+      </console-route-skeleton>
+      ${
+        this.presetDialog
+          ? html`<sl-dialog
+              class="preset-dialog"
+              label="Presets"
+              open
+              @sl-after-hide=${(event: Event) => {
+                if (event.target === event.currentTarget)
+                  this.presetDialog = false;
+              }}
+            >
+              ${
+                this.presetsFailed
+                  ? html`<p role="alert">Could not load presets.</p>
+                      <sl-button @click=${this.ensurePresetsLoaded}
+                        >Try again</sl-button
+                      >`
+                  : this.presetsLoading
+                    ? html`<p role="status">Loading presets…</p>`
+                    : this.presets.length
+                      ? html`<div class="presets-grid">
+                          ${this.presets.map((preset) => this.renderPresetCard(preset))}
+                        </div>`
+                      : html`<p>No presets available.</p>`
+              }
+              <sl-button
+                slot="footer"
+                @click=${() => this.renderRoot.querySelector<SlDialog>('.preset-dialog')?.hide()}
+                >Close</sl-button
+              >
+            </sl-dialog>`
+          : nothing
+      }
+      ${
+        detail
+          ? html`<sl-dialog
+              class="flow-detail"
+              label=${detail.name}
+              open
+              @sl-after-hide=${() => {
+                this.detailId = undefined;
+              }}
+            >
+              ${detail.description ? html`<p>${detail.description}</p>` : nothing}
+              <p>${detail.presetLabel} · Last ${this.rangeLabel}</p>
+              ${modelHealthMarker(detail.source)}
+              ${this.renderScheduleStat(detail.source)}
+              <dl>
+                ${this.availableColumns.slice(1).map(
+                  (column) =>
+                    html`<dt>${column.pickerLabel || column.header}</dt>
+                      <dd>${this.statCell(detail, column)}</dd>`
+                )}
+              </dl>
+              <sl-button
+                slot="footer"
+                variant="primary"
+                href=${detail.detailUrl}
+                >Open flow</sl-button
+              >
+            </sl-dialog>`
+          : nothing
+      }
+      ${
+        this.expandedDescription
+          ? html`<sl-dialog
+              open
+              label=${this.expandedDescription.title}
+              @sl-after-hide=${() => {
+                this.expandedDescription = null;
+              }}
+            >
+              <p
+                style="white-space:pre-wrap"
+                .textContent=${this.expandedDescription.description}
+              ></p>
+            </sl-dialog>`
+          : nothing
+      }`;
+  }
+
+  private statCell(row: FlowListRow, column: ListColumn<FlowListRow>): unknown {
+    if (!row.countsFromServer && column.numeric) return '—';
+    if (column.id === 'last_run' && !row.lastRun && !row.lastRunAt)
+      return row.source.execution_stats?.total_execs === 0
+        ? 'Never run'
+        : 'Last run unavailable';
+    return column.cell(row);
+  }
+
+  private presentFlow(
+    row: FlowListRow,
+    paged: PagedFlows,
+    columns: Array<ListColumn<FlowListRow>>,
+    cards: boolean
+  ) {
+    const pending = paged.pendingState(row.id);
+    const busy =
+      paged.busy(row.id) ||
+      this.selection.busy ||
+      this.triggeringFlowId === row.id;
+    const actions = this.getRowActions(row);
+    return {
+      id: row.id,
+      name: row.name,
+      href: row.detailUrl,
+      facts: [
+        html`<td class="check">${this.renderSelectCheckbox(row)}</td>`,
+        ...columns.map((column) => {
+          switch (column.id) {
+            case 'flow':
+              return html`<td class="name">
+                <a
+                  href=${row.detailUrl}
+                  title=${row.name}
+                  @pointerenter=${paged.warmRow}
+                  @focus=${paged.warmRow}
+                  >${row.name}</a
+                >
+                <div class="sub">${row.presetLabel}</div>
+                ${modelHealthMarker(row.source)}
+              </td>`;
+            case 'status':
+              return html`<td class="state">
+                ${pending === undefined ? column.cell(row) : html`<sl-badge class="status-chip" pill variant="neutral">${pending ? 'Resuming…' : 'Pausing…'}</sl-badge>`}
+              </td>`;
+            case 'trigger':
+              return html`<td class="trigger" title=${row.triggerTitle}>
+                ${this.phone ? 'Trigger · ' : ''}${row.triggerLabel}
+              </td>`;
+            default:
+              return html`<td
+                class=${column.numeric ? 'numeric' : 'last'}
+                title=${column.cellTitle?.(row) || nothing}
+              >
+                ${this.statCell(row, column)}
+              </td>`;
+          }
+        }),
+        html`<td class="action">
+          <sl-dropdown hoist placement="bottom-end" distance="8">
+            <button
+              type="button"
+              slot="trigger"
+              aria-label=${'Actions for ' + row.name}
+            >
+              •••
+            </button>
+            <sl-menu
+              @sl-select=${(event: CustomEvent) => {
+                const id = event.detail.item.value;
+                if (id === 'details') {
+                  this.detailId = row.id;
+                  return;
+                }
+                const action = actions.find((a) => a.id === id);
+                if (
+                  !action ||
+                  action.disabled ||
+                  (busy && !action.href) ||
+                  !paged.allowed
+                )
+                  return;
+                if (action.href) Router.go(action.href);
+                else action.onClick?.();
+              }}
+            >
+              ${actions.map(
+                (action) =>
+                  html` ${action.id === 'open' ? html`<sl-menu-item value="details"><sl-icon name="info-circle" slot="prefix"></sl-icon>Details</sl-menu-item>` : nothing}
+                    ${action.separated ? html`<sl-divider></sl-divider>` : nothing}
+                    <sl-menu-item
+                      value=${action.id}
+                      ?disabled=${action.disabled || (!action.href && busy)}
+                      title=${action.tooltip || nothing}
+                      aria-description=${action.tooltip || nothing}
+                      class=${action.id === 'delete' ? 'danger-item' : ''}
+                    >
+                      <sl-icon
+                        name=${action.icon || 'arrow-right'}
+                        slot="prefix"
+                      ></sl-icon
+                      >${action.label}</sl-menu-item
+                    >`
+              )}
+            </sl-menu>
+          </sl-dropdown>
+        </td>`,
+        cards
+          ? html`<td class="summary">
+              ${row.description ? this.renderFlowDescription(row.name, row.description) : nothing}
+              <div class="metadata">
+                ${this.phone ? nothing : row.triggerLabel}
+                ${this.renderScheduleStat(row.source)}
+                ${this.availableColumns.filter((c) => c.numeric).map((column) => html`<span>${column.header} ${this.statCell(row, column)}</span>`)}
+                ${row.source.execution_stats?.running_execs ? html`<span>${row.source.execution_stats.running_execs} running</span>` : nothing}
+              </div>
+            </td>`
+          : nothing,
+      ],
+    };
+  }
+
   // --- Rendering ---
 
   render() {
+    if (!this.attached && this.denied && this.isLoading) return nothing;
+    if (this.denied || this.consoleSession?.cache.disposed)
+      return html`<p role="alert">
+        Access to flows is unavailable. Ask an admin for access.
+      </p>`;
+    if (this.paged) return this.renderPaged(this.paged);
     // Every run in flight, queued ones included: a run waiting for a worker
     // is the one an operator most often wants to see and stop, and it used
     // to be fetched and then filtered out of this section.
-    const inFlight = this.activeExecutions.filter((e) =>
-      RUNNING_STATUSES.has(e.status)
+    const inFlight = this.activeExecutions.filter(
+      (e) => RUNNING_STATUSES.has(e.status) && this.historyVisible(e)
     );
 
     return html`
@@ -2014,11 +2937,29 @@ export class FlowsView extends LitElement {
         width="extra-wide"
       >
         <div slot="main-column" class="header-actions">
-          <sl-button href="/console/flows/proposals"
-            >Review proposals</sl-button
+          ${
+            isNewConsole()
+              ? html`<sl-dropdown hoist>
+                  <sl-button slot="trigger" aria-label="More actions">
+                    <sl-icon name="three-dots"></sl-icon>
+                  </sl-button>
+                  <sl-menu>
+                    <sl-menu-item
+                      @click=${() => Router.go('/console/flows/settings')}
+                    >
+                      <sl-icon slot="prefix" name="gear"></sl-icon>
+                      Flow settings
+                    </sl-menu-item>
+                  </sl-menu>
+                </sl-dropdown>`
+              : html`<sl-button href="/console/flows/proposals"
+                  >Review proposals</sl-button
+                >`
+          }
+          <sl-button
+            href=${router.urlForPath(consoleHref('/console/flows/executions'))}
           >
-          <sl-button href=${router.urlForPath('/console/flows/executions')}>
-            View executions
+            ${isNewConsole() ? 'View runs' : 'View executions'}
           </sl-button>
           ${
             this.flows.length > 0
@@ -2043,96 +2984,118 @@ export class FlowsView extends LitElement {
    * the order the agents page established so the two collections feel like one
    * product.
    */
-  private renderToolbar() {
+  private renderFilters() {
     const presetOptions = this.presetOptions;
     return html`
+      <sl-select
+        class="preset-filter"
+        size=${this.paged ? 'small' : 'medium'}
+        label="Flow type"
+        multiple
+        clearable
+        max-options-visible="1"
+        placeholder="All types"
+        .value=${this.filters.presets}
+        @sl-show=${() => void this.ensurePresetsLoaded()}
+        @sl-change=${(event: Event) => {
+          const select = event.target as HTMLElement & {
+            value: string | string[];
+          };
+          this.filters = {
+            ...this.filters,
+            presets: Array.isArray(select.value)
+              ? [...select.value]
+              : [select.value].filter(Boolean),
+          };
+        }}
+      >
+        ${repeat(
+          presetOptions,
+          (option) => option.value,
+          (option) =>
+            html`<sl-option value=${option.value}>${option.label}</sl-option>`
+        )}
+      </sl-select>
+
+      <sl-select
+        class="status-filter"
+        size=${this.paged ? 'small' : 'medium'}
+        label="Flow status"
+        multiple
+        clearable
+        max-options-visible="1"
+        placeholder="Any status"
+        .value=${this.filters.statuses}
+        @sl-change=${(event: Event) => {
+          const select = event.target as HTMLElement & {
+            value: string | string[];
+          };
+          const values = Array.isArray(select.value)
+            ? select.value
+            : [select.value].filter(Boolean);
+          this.filters = {
+            ...this.filters,
+            statuses: values as FlowStatusFilter[],
+          };
+        }}
+      >
+        <sl-option value="enabled">Enabled</sl-option>
+        <sl-option value="paused">Paused</sl-option>
+        <sl-option value="draft">Draft</sl-option>
+        <!-- The count behind this is the page range, like the Failed
+               column, so the option says which window it means. -->
+        <sl-option value="failing"
+          >Failed in the last ${this.rangeLabel}</sl-option
+        >
+      </sl-select>
+
+      <time-range-select
+        size=${this.paged ? 'small' : 'medium'}
+        ariaLabel="Flows time range"
+        .value=${this.range}
+        .options=${[
+          { value: 'day', label: '24h' },
+          { value: 'week', label: '7d' },
+          { value: 'month', label: '30d' },
+          { value: 'year', label: '1y' },
+        ]}
+        @range-change=${(event: CustomEvent) => {
+          this.range = event.detail.value as FlowRange;
+          if (this.paged) return;
+          if (this.isLoading) void this.loadData();
+          else void this.loadRangeStats();
+        }}
+      ></time-range-select>
+    `;
+  }
+
+  private renderToolbar() {
+    return html`
       <list-toolbar
+        ?compact=${!!this.paged}
         .search=${this.filters.query}
         searchPlaceholder="Search flows"
         toggleLabel="Flows view"
         .view=${this.currentView}
-        .views=${['list', 'cards']}
+        .views=${this.paged && this.phone ? [] : ['list', 'cards']}
         ?selecting=${this.selection.count > 0}
         @search-change=${this.handleSearchChange}
         @view-change=${this.handleViewChange}
       >
-        <sl-select
-          class="preset-filter"
-          label="Flow type"
-          multiple
-          clearable
-          max-options-visible="1"
-          placeholder="All types"
-          .value=${this.filters.presets}
-          @sl-show=${() => void this.ensurePresetsLoaded()}
-          @sl-change=${(event: Event) => {
-            const select = event.target as HTMLElement & {
-              value: string | string[];
-            };
-            this.filters = {
-              ...this.filters,
-              presets: Array.isArray(select.value)
-                ? [...select.value]
-                : [select.value].filter(Boolean),
-            };
-          }}
-        >
-          ${repeat(
-            presetOptions,
-            (option) => option.value,
-            (option) =>
-              html`<sl-option value=${option.value}>${option.label}</sl-option>`
-          )}
-        </sl-select>
-
-        <sl-select
-          class="status-filter"
-          label="Flow status"
-          multiple
-          clearable
-          max-options-visible="1"
-          placeholder="Any status"
-          .value=${this.filters.statuses}
-          @sl-change=${(event: Event) => {
-            const select = event.target as HTMLElement & {
-              value: string | string[];
-            };
-            const values = Array.isArray(select.value)
-              ? select.value
-              : [select.value].filter(Boolean);
-            this.filters = {
-              ...this.filters,
-              statuses: values as FlowStatusFilter[],
-            };
-          }}
-        >
-          <sl-option value="enabled">Enabled</sl-option>
-          <sl-option value="paused">Paused</sl-option>
-          <sl-option value="draft">Draft</sl-option>
-          <!-- The count behind this is the page range, like the Failed
-               column, so the option says which window it means. -->
-          <sl-option value="failing"
-            >Failed in the last ${this.rangeLabel}</sl-option
-          >
-        </sl-select>
-
-        <time-range-select
-          size="medium"
-          ariaLabel="Flows time range"
-          .value=${this.range}
-          .options=${[
-            { value: 'day', label: '24h' },
-            { value: 'week', label: '7d' },
-            { value: 'month', label: '30d' },
-            { value: 'year', label: '1y' },
-          ]}
-          @range-change=${(event: CustomEvent) => {
-            this.range = event.detail.value as FlowRange;
-            if (this.isLoading) void this.loadData();
-            else void this.loadRangeStats();
-          }}
-        ></time-range-select>
-        <span slot="count">${this.isLoading ? '' : this.resultsLabel}</span>
+        ${
+          this.paged && this.paneWidth < 920
+            ? html`<sl-button
+                size="small"
+                aria-expanded=${this.filterPanel}
+                @click=${() => {
+                  this.filterPanel = !this.filterPanel;
+                }}
+              >
+                Filters${this.filters.presets.length + this.filters.statuses.length ? ' •' : ''}</sl-button
+              >`
+            : this.renderFilters()
+        }
+        ${this.paged ? nothing : html` <span slot="count">${this.isLoading ? '' : this.resultsLabel}</span>`}
         ${this.renderBulkBar()}
       </list-toolbar>
     `;
@@ -2237,14 +3200,16 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: rangeNote,
         cell: (row) =>
-          row.runs > 0
-            ? html`<a
-                class="row-link"
-                style="display: inline;"
-                href="/console/flows/executions?flow_id=${row.id}"
-                >${row.runs.toLocaleString()}</a
-              >`
-            : html`<span class="muted-cell">0</span>`,
+          row.runs === null
+            ? '—'
+            : row.runs > 0
+              ? html`<a
+                  class="row-link"
+                  style="display: inline;"
+                  href=${consoleHref(`/console/flows/executions?flow_id=${row.id}`)}
+                  >${row.runs.toLocaleString()}</a
+                >`
+              : html`<span class="muted-cell">0</span>`,
       },
       {
         id: 'failed',
@@ -2255,49 +3220,56 @@ export class FlowsView extends LitElement {
         searchText: () => '',
         cellTitle: rangeNote,
         cell: (row) =>
-          row.failed > 0
-            ? row.failed.toLocaleString()
-            : html`<span class="muted-cell">0</span>`,
+          row.failed === null
+            ? '—'
+            : row.failed > 0
+              ? row.failed.toLocaleString()
+              : html`<span class="muted-cell">0</span>`,
       },
       {
         // Tokens before cost, over the same window, and silent for the
         // same reason the cost is.
         id: 'tokens',
+        available: () => this.canViewCost,
         header: 'Tokens',
         numeric: true,
         sort: 'number',
-        value: (row) => totalTokensOf(row.tokenUsage),
+        value: (row) => (row.tokenUsage ? totalTokensOf(row.tokenUsage) : null),
         searchText: () => '',
         cellTitle: () => `Tokens, last ${this.rangeLabel}`,
         cell: (row) =>
-          html`<token-figures
-            total-only
-            .usage=${row.tokenUsage}
-          ></token-figures>`,
+          row.tokenUsage?.total_tokens === 0 &&
+          totalTokensOf(row.tokenUsage) === 0
+            ? html`<span>0</span>`
+            : html`<token-figures
+                total-only
+                .usage=${row.tokenUsage}
+              ></token-figures>`,
       },
       {
         // Only a server that measured this window can state a spend for it.
         // Without stats_since the cost is unknown, and "-" says that;
         // "$0.00" would be a figure the page made up.
         id: 'cost',
+        available: () => this.canViewCost,
         header: '$ est.',
         pickerLabel: 'Estimated cost',
         numeric: true,
         sort: 'number',
-        value: (row) => row.cost,
+        value: (row) => row.cost ?? undefined,
+        sortUndefined: 'last',
         searchText: () => '',
         cellTitle: () => `Estimated spend, last ${this.rangeLabel}`,
         cell: (row) =>
-          row.countsFromServer && row.runs > 0
-            ? html`<span title=${formatUsdExact(row.cost)}
-                >${formatUsd(row.cost)}</span
-              >`
+          row.cost !== null || row.unpricedRequests
+            ? flowPrice(row.cost, row.unpricedRequests, true)
             : html`<span class="muted-cell">-</span>`,
       },
     ];
   }
 
   private renderLastRun(row: FlowListRow) {
+    if (row.runs === null) return 'Last run unavailable';
     const run = row.lastRun;
     if (!run) {
       // The server knows when the flow last ran even when that run is outside
@@ -2321,7 +3293,7 @@ export class FlowsView extends LitElement {
     return html`
       <a
         class="last-run"
-        href=${`/console/flows/executions/${run.id}`}
+        href=${consoleHref(`/console/flows/executions/${run.id}`)}
         style="text-decoration: none; color: inherit;"
       >
         <span class="last-run-line">
@@ -2440,18 +3412,21 @@ export class FlowsView extends LitElement {
           </span>
           ${this.renderScheduleStat(row.source)}
           ${modelHealthMarker(row.source)}
-          <span
-            class="stat-item"
-            title=${`In the last ${this.rangeLabel}${this.sampleNote}`}
-          >
-            <sl-icon name="play-circle"></sl-icon>${row.runs}
-            runs${row.failed > 0 ? `, ${row.failed} failed` : ''}
-          </span>
           ${
-            row.countsFromServer && row.runs > 0
+            row.runs === null
+              ? nothing
+              : html`<span
+                  class="stat-item"
+                  title=${`In the last ${this.rangeLabel}${this.sampleNote}`}
+                >
+                  <sl-icon name="play-circle"></sl-icon>${row.runs}
+                  runs${row.failed ? `, ${row.failed} failed` : ''}
+                </span>`
+          }
+          ${
+            row.cost !== null || row.unpricedRequests
               ? html`<span class="stat-item"
-                  >${html`<span title=${formatUsdExact(row.cost)}>${formatUsd(row.cost)}</span>`}
-                  est.</span
+                  >${flowPrice(row.cost, row.unpricedRequests)}</span
                 >`
               : nothing
           }
@@ -2505,6 +3480,10 @@ export class FlowsView extends LitElement {
    * Last run column prints. Without it a card is a name and two buttons.
    */
   private renderCardLastRun(row: FlowListRow) {
+    if (row.runs === null)
+      return html`<span class="card-last-run muted-cell"
+        >Last run unavailable</span
+      >`;
     const run = row.lastRun;
     if (!run) {
       return html`<span class="card-last-run muted-cell"
@@ -2518,7 +3497,7 @@ export class FlowsView extends LitElement {
     return html`
       <a
         class="card-last-run"
-        href=${`/console/flows/executions/${run.id}`}
+        href=${consoleHref(`/console/flows/executions/${run.id}`)}
         title=${formatLocalDateTime(run.start_time)}
         @click=${(event: Event) => event.stopPropagation()}
       >
@@ -2625,11 +3604,18 @@ export class FlowsView extends LitElement {
             ${preset.name}
           </div>
           <div class="flow-footer-actions">
-            <sl-button size="small" @click=${() => this.clonePreset(preset.id)}>
-              Use preset
-            </sl-button>
             ${
-              preset.account_id
+              !this.paged || this.paged.can('create_flows')
+                ? html`<sl-button
+                    size="small"
+                    @click=${() => this.clonePreset(preset.id)}
+                  >
+                    Use preset
+                  </sl-button>`
+                : nothing
+            }
+            ${
+              preset.account_id && this.permitted('delete')
                 ? html`
                     <sl-button
                       size="small"
@@ -2649,10 +3635,17 @@ export class FlowsView extends LitElement {
     `;
   }
 
+  private historyVisible(exec: FlowExecution): boolean {
+    return (
+      this.flows.find((flow) => flow.id === exec.flow_id)?.execution_stats !==
+      null
+    );
+  }
+
   renderExecutionItem(exec: FlowExecution) {
     const flow = this.flows.find((f) => f.id === exec.flow_id);
     const duration = executionDurationText(exec);
-    const href = `/console/flows/executions/${exec.id}`;
+    const href = consoleHref(`/console/flows/executions/${exec.id}`);
     const name = flow?.name || exec.flow_name || 'Unknown flow';
     // The row stays clickable as a convenience; the name is a real link
     // (keyboard, cmd-click) and the arrow a labelled link to the same run.
@@ -2732,6 +3725,11 @@ export class FlowsView extends LitElement {
    * be seen from this page but only stopped from another one.
    */
   private executionActions(exec: FlowExecution): ResourceAction[] {
+    if (
+      !this.historyVisible(exec) ||
+      (this.paged && !this.paged.can('execute_flows'))
+    )
+      return [];
     return actionsFor('flow-execution', exec, {
       onCancel: () => void this.stopExecution(exec),
     });
@@ -2746,11 +3744,20 @@ export class FlowsView extends LitElement {
    * before it was ever dispatched has no runtime to publish one.
    */
   private async stopExecution(exec: FlowExecution): Promise<void> {
+    if (!this.historyVisible(exec)) return;
+    const connection = this.connection;
     const confirmed = await confirmStopExecution(exec);
-    if (!confirmed) return;
+    if (
+      !confirmed ||
+      connection !== this.connection ||
+      !this.historyVisible(exec) ||
+      (this.paged && !this.paged.can('execute_flows'))
+    )
+      return;
 
     try {
       await sendCommandToExecution(exec.id, 'stop');
+      if (connection !== this.connection) return;
       this.activeExecutions = this.activeExecutions.filter(
         (row) => row.id !== exec.id
       );
@@ -2771,7 +3778,8 @@ export class FlowsView extends LitElement {
   /** Under a cent renders four decimals rather than collapsing to $0.00. */
 
   async clonePreset(presetId: string) {
-    Router.go(`/console/flows/new?preset_id=${presetId}`);
+    if (this.paged && !this.paged.can('create_flows')) return;
+    Router.go(`/console/flows/new?preset_id=${encodeURIComponent(presetId)}`);
   }
 
   /**
@@ -2779,6 +3787,8 @@ export class FlowsView extends LitElement {
    * preset the team saved, and a failure was an unhandled rejection.
    */
   async removePreset(presetId: string, presetName = 'this preset') {
+    if (!this.permitted('delete')) return;
+    const connection = this.connection;
     const confirmed = await confirmDialog({
       title: 'Remove preset',
       message: `Remove "${presetName}"?`,
@@ -2786,9 +3796,16 @@ export class FlowsView extends LitElement {
       confirmLabel: 'Remove preset',
       variant: 'danger',
     });
-    if (!confirmed) return;
+    if (
+      !confirmed ||
+      connection !== this.connection ||
+      !this.permitted('delete')
+    )
+      return;
     try {
       await deleteFlow(presetId);
+      if (connection !== this.connection) return;
+      this.paged?.invalidate();
     } catch (error) {
       showToast(
         error instanceof Error && error.message

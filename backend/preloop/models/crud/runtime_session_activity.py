@@ -25,6 +25,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud import flow_visibility
+from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.schemas.browser_step import BrowserStepIn
 from preloop.utils.redaction import redact_dict
 from ...utils.jsonb_sanitize import sanitize_for_jsonb
@@ -2065,6 +2067,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: str,
         runtime_principal_type: str,
         runtime_principal_id: str,
+        session_ids: Sequence[str] | None = None,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call activity by server for one durable runtime principal."""
@@ -2087,6 +2090,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
+                RuntimeSession.id.in_(session_ids)
+                if session_ids is not None
+                else true(),
                 RuntimeSession.runtime_principal_type == runtime_principal_type,
                 RuntimeSession.runtime_principal_id == runtime_principal_id,
                 self.model.activity_type == "tool_call",
@@ -2116,6 +2124,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: str,
         runtime_principal_type: str,
         runtime_principal_id: str,
+        session_ids: Sequence[str] | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call activity by server/tool for one durable runtime principal."""
@@ -2139,6 +2148,11 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
+                RuntimeSession.id.in_(session_ids)
+                if session_ids is not None
+                else true(),
                 RuntimeSession.runtime_principal_type == runtime_principal_type,
                 RuntimeSession.runtime_principal_id == runtime_principal_id,
                 self.model.activity_type == "tool_call",
@@ -2234,6 +2248,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         limit: int = 500,
+        owner_user_id: UUID | None = None,
     ) -> list[dict[str, Any]]:
         """Aggregate tool-call counts by tool and runtime principal for one account."""
         query = (
@@ -2247,10 +2262,16 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .join(RuntimeSession, self.model.runtime_session_id == RuntimeSession.id)
             .filter(
                 self.model.account_id == account_id,
+                RuntimeSession.account_id == account_id,
+                flow_visibility.ordinary_session_id(RuntimeSession.id, account_id),
                 self.model.activity_type == "tool_call",
                 self.model.tool_name.isnot(None),
             )
         )
+        if owner_user_id is not None:
+            query = query.filter(
+                RuntimeSession.id.in_(_owned_sessions(account_id, owner_user_id))
+            )
         if start_date is not None:
             query = query.filter(self.model.timestamp >= start_date)
         if end_date is not None:

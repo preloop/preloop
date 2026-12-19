@@ -1,3 +1,7 @@
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import type { LitElement } from 'lit';
 import sinon from 'sinon';
@@ -2359,6 +2363,67 @@ describe('CostView', () => {
 
     const writesOfKind = (method: string) =>
       overrideWrites.filter((write) => write.method === method);
+
+    it('keeps the active Spend period and fragment in the model pricing return link', async () => {
+      const previous = location.href;
+      history.replaceState(
+        {},
+        '',
+        '/console/spend?range=last-7&tab=models#panel-pricing'
+      );
+      setNewConsoleForTest(true);
+      try {
+        const element = await loadView();
+        const link = rows(element)[0]!.querySelector('a')!;
+        const url = new URL(link.href);
+        expect(url.pathname).to.equal('/console/models/model-1');
+        expect(url.searchParams.get('pricing')).to.equal('edit');
+        expect(url.searchParams.get('back')).to.equal(
+          '/console/spend?range=last-7&tab=models#panel-pricing'
+        );
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
+
+    it('mounts the existing budget editor for the requested subject', async () => {
+      const previous = location.href;
+      history.replaceState(
+        {},
+        '',
+        '/console/spend/budgets?subject_type=ai_model&subject_id=m%2F1#limits'
+      );
+      setNewConsoleForTest(true);
+      try {
+        const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+        const editor = element.shadowRoot!.querySelector(
+          'budget-policy-editor'
+        )!;
+        expect(editor.subjectType).to.equal('ai_model');
+        expect(editor.subjectId).to.equal('m/1');
+        expect(location.hash).to.equal('#limits');
+        history.replaceState(
+          {},
+          '',
+          '/console/spend/budgets?subject_type=managed_agent&subject_id=a'
+        );
+        element.onAfterEnter();
+        await element.updateComplete;
+        const next = element.shadowRoot!.querySelector('budget-policy-editor')!;
+        expect(next).not.to.equal(editor);
+        expect(next.subjectType).to.equal('managed_agent');
+        expect(next.subjectId).to.equal('a');
+        expect(
+          fetchStub
+            .getCalls()
+            .some((call) => String(call.args[0]).includes('/cost/summary'))
+        ).to.be.false;
+      } finally {
+        resetConsolePreferencesForTest();
+        history.replaceState({}, '', previous);
+      }
+    });
 
     it('renders one row per override with rates, dates and notes', async () => {
       const element = await loadView();

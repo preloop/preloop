@@ -692,7 +692,7 @@
             }
 
             try {
-                const response = await fetch(`/api/v1/invitations/public/${encodeURIComponent(token)}`);
+                const response = await fetch(`/api/v1/invitations/public/${encodeURIComponent(token)}`, { cache: 'no-store' });
 
                 if (!response.ok) {
                     throw new Error('Failed to load invitation');
@@ -747,6 +747,17 @@
             }, 3000);
         }
 
+        async function acceptanceError(response) {
+            const body = await response.json().catch(() => null);
+            const detail = body?.detail;
+            if (response.status === 409 && detail?.code === 'invitation_scope_stale') {
+                return 'Invitation access changed. Please ask for a new invitation.';
+            }
+            const message = typeof detail === 'string' ? detail : detail?.message;
+            return typeof message === 'string' && message.trim() && !message.includes(token)
+                ? message : 'Could not accept this invitation. Reload and try again.';
+        }
+
         const ssoButton = document.getElementById('accept-sso');
         const passwordButton = document.getElementById('accept-button');
 
@@ -773,7 +784,7 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ token }),
                 });
-                if (!accepted.ok) throw new Error('Could not accept this invitation. Reload and try again.');
+                if (!accepted.ok) throw new Error(await acceptanceError(accepted));
                 window.location.assign(url.href);
             } catch (error) {
                 showToast('danger', 'exclamation-octagon', [document.createTextNode(error.message)], 5000);
@@ -820,10 +831,7 @@
                     }),
                 });
 
-                if (!response.ok) {
-                    const errorData = await response.json();
-                    throw new Error(errorData.detail || 'Failed to accept invitation');
-                }
+                if (!response.ok) throw new Error(await acceptanceError(response));
 
                 showSuccess();
             } catch (error) {

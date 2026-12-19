@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -7,12 +8,17 @@ import {
   getUserProfile,
 } from '../api';
 import { hasPermission, type UserPermissions } from '../permissions';
-import type { GatewayUsageByModel, RuntimeSessionSummary } from '../types';
+import type { RuntimeSessionModelUsage, RuntimeSessionSummary } from '../types';
 import {
   sessionPosition,
   runtimeSessionPathRedirect,
 } from '../utils/runtime-session-route';
-import { formatCost } from '../utils/session-observer';
+import { SessionCostAccess } from '../controllers/session-cost-access';
+import {
+  formatCost,
+  sessionCost,
+  sessionCostWithheld,
+} from '../utils/session-observer';
 import '../views/authed/worker-results-view';
 
 const pageSize = 10;
@@ -21,13 +27,20 @@ const pageSize = 10;
 @customElement('run-investigation')
 export class RunInvestigation extends LitElement {
   @property() executionId = '';
+  @property({ type: Boolean }) hideCost = false;
   @property({ attribute: false }) session?: RuntimeSessionSummary;
   @state() private permissions: UserPermissions = [];
   @state() private rows: RuntimeSessionSummary[] = [];
   @state() private loading = false;
   @state() private failed = false;
   @state() private more = false;
-  private spend = new Map<string, GatewayUsageByModel[] | null>();
+  private readonly costs = new SessionCostAccess(this);
+  // A new summary for the same id supersedes both cached and pending splits.
+  private spend = new WeakMap<
+    RuntimeSessionSummary,
+    RuntimeSessionModelUsage[] | null
+  >();
+  private refused = new WeakSet<RuntimeSessionSummary>();
   @state() private originRun?: string;
   private expandedWorkers = new Set<string>();
   private generation = 0;
@@ -108,6 +121,7 @@ export class RunInvestigation extends LitElement {
   `;
 
   protected willUpdate(changed: PropertyValues<this>): void {
+    if (this.hideCost || !this.costs.allowed) this.spend = new WeakMap();
     if (
       changed.has('executionId') ||
       (changed.has('session') &&
@@ -116,7 +130,7 @@ export class RunInvestigation extends LitElement {
       this.rows = [];
       this.originRun = undefined;
       this.expandedWorkers.clear();
-      this.spend = new Map();
+      this.spend = new WeakMap();
       this.permissions = [];
       this.offset = 0;
       const start = Number(
@@ -191,6 +205,7 @@ export class RunInvestigation extends LitElement {
       const matches = page.items;
       this.offset = this.requestedOffset;
       this.rows = matches;
+      this.spend = new WeakMap();
       this.more =
         page.items.length > 0 &&
         (page.has_more ?? this.offset + page.items.length < (page.total ?? 0));
@@ -210,7 +225,10 @@ export class RunInvestigation extends LitElement {
       await this.updateComplete;
       this.restoreLink();
     } catch {
-      if (generation === this.generation) this.failed = true;
+      if (generation === this.generation) {
+        this.failed = true;
+        this.spend = new WeakMap();
+      }
     } finally {
       if (generation === this.generation) this.loading = false;
     }
@@ -266,35 +284,53 @@ export class RunInvestigation extends LitElement {
   }
 
   /** Read the model split only on explicit expansion, scoped to this row. */
-  private async loadSpend(id: string): Promise<void> {
+  private async loadSpend(row: RuntimeSessionSummary): Promise<void> {
+    const { id } = row;
     const spend = this.spend;
     if (
-      spend.has(id) ||
+      this.hideCost ||
+      !this.costs.allowed ||
+      sessionCostWithheld(row) ||
+      this.refused.has(row) ||
+      spend.has(row) ||
       !hasPermission(this.permissions, 'view_cost') ||
       !/^[a-zA-Z0-9_-]+$/.test(id)
     )
       return;
-    spend.set(id, null);
+    spend.set(row, null);
     try {
       const detail = await getAccountRuntimeSessionDetail(id);
       // The row already passed the scoped list query. Spend belongs to the session.
       if (detail.session.id !== id) throw new Error('Session mismatch');
-      spend.set(id, detail.usage_by_model);
+      if (
+        this.spend !== spend ||
+        !this.isConnected ||
+        !(this.session ? this.session === row : this.rows.includes(row))
+      )
+        return;
+      if (sessionCostWithheld(detail.session)) {
+        this.refused.add(row);
+        this.dispatchEvent(
+          new CustomEvent('session-cost-withheld', { detail: id })
+        );
+      } else {
+        spend.set(row, detail.usage_by_model);
+      }
     } catch {
-      spend.delete(id);
+      spend.delete(row);
     }
     if (this.spend === spend) this.requestUpdate();
   }
 
-  private modelSpend(id: string) {
-    const models = this.spend.get(id);
+  private modelSpend(row: RuntimeSessionSummary) {
+    const models = this.spend.get(row);
     if (models === null) return html`<p role="status">Loading model spend…</p>`;
     if (!models)
       return html`<p>
         Model spend unavailable.
         <button
           @click=${() => {
-            void this.loadSpend(id);
+            void this.loadSpend(row);
             this.requestUpdate();
           }}
         >
@@ -303,11 +339,36 @@ export class RunInvestigation extends LitElement {
       </p>`;
     if (!models.length) return html`<p>No model breakdown recorded.</p>`;
     return html`<ul>
-      ${models.map((model) => html`<li>${model.model_alias || model.provider_name || 'Unknown model'} · ${model.request_count} requests · ${Number.isFinite(model.estimated_cost) ? formatCost(model.estimated_cost) + ' est.' : 'Unknown'}${model.unpriced_request_count ? ' (partly unpriced)' : ''}</li>`)}
+      ${models.map((model) => {
+        const cost = sessionCost(model);
+        const label = sessionCostWithheld(model)
+          ? 'Withheld'
+          : cost === null
+            ? 'Unknown'
+            : formatCost(cost) + ' est.';
+        return html`<li>
+          ${model.model_alias || model.provider_name || 'Unknown model'} ·
+          ${model.request_count} requests ·
+          ${label}${model.unpriced_request_count ? ' (partly unpriced)' : ''}
+        </li>`;
+      })}
     </ul>`;
   }
 
   private row(row: RuntimeSessionSummary) {
+    const amount = sessionCost(row);
+    const showSpend =
+      !this.hideCost &&
+      !this.failed &&
+      this.costs.allowed &&
+      hasPermission(this.permissions, 'view_cost');
+    const requests =
+      row.total_requests == null
+        ? nothing
+        : html`<span
+            >${row.total_requests} requests ·
+            ${row.failed_requests ?? 'Unknown'} failed</span
+          >`;
     const params = new URLSearchParams(location.search);
     const position = sessionPosition(
       row.id,
@@ -341,7 +402,7 @@ export class RunInvestigation extends LitElement {
               hasPermission(this.permissions, 'view_flows')
               ? html`<a
                   @click=${this.rememberLink}
-                  href=${'/console/flows/executions/' + encodeURIComponent(run) + '?' + target}
+                  href=${consoleHref('/console/flows/executions/' + encodeURIComponent(run) + '?' + target)}
                   >Run ${run}</a
                 >`
               : html`Session ${row.id}`
@@ -372,33 +433,37 @@ export class RunInvestigation extends LitElement {
             </details>`
           : nothing
       }
-      <a @click=${this.rememberLink} href=${'/console/artifacts?' + target}
+      <a
+        @click=${this.rememberLink}
+        href=${consoleHref('/console/artifacts?' + target)}
         >Artifacts${count ? ' (' + count + ')' : ''}</a
       >
       ${
-        hasPermission(this.permissions, 'view_cost')
-          ? html`<details
-              @toggle=${(event: Event) => {
-                if ((event.currentTarget as HTMLDetailsElement).open) {
-                  void this.loadSpend(row.id);
-                  this.requestUpdate();
-                }
-              }}
-            >
-              <summary>
-                Spend ·
-                ${row.cost_is_known === false || !Number.isFinite(row.estimated_cost) ? 'Unknown' : formatCost(row.estimated_cost) + ' est.'}
-              </summary>
-              Estimated session usage · ${row.total_requests ?? 'Unknown'}
-              requests · ${row.failed_requests ?? 'Unknown'} failed
-              ${this.modelSpend(row.id)}
-              <a
-                @click=${this.rememberLink}
-                href="/console/cost/spend?tab=sessions"
-                >All session spend</a
+        showSpend
+          ? sessionCostWithheld(row) || this.refused.has(row)
+            ? html`${requests}<span>Spend · Withheld</span>`
+            : html`<details
+                @toggle=${(event: Event) => {
+                  if ((event.currentTarget as HTMLDetailsElement).open) {
+                    void this.loadSpend(row);
+                    this.requestUpdate();
+                  }
+                }}
               >
-            </details>`
-          : nothing
+                <summary>
+                  Spend ·
+                  ${amount === null ? 'Unknown' : formatCost(amount) + ' est.'}
+                </summary>
+                Estimated session usage · ${row.total_requests ?? 'Unknown'}
+                requests · ${row.failed_requests ?? 'Unknown'} failed
+                ${this.modelSpend(row)}
+                <a
+                  @click=${this.rememberLink}
+                  href=${consoleHref('/console/cost/spend?tab=sessions')}
+                  >All session spend</a
+                >
+              </details>`
+          : requests
       }
     </article>`;
   }

@@ -26,6 +26,7 @@ import type {
 } from '../utils/session-observer';
 import {
   formatCost,
+  sessionCostWithheld,
   formatNumber,
   suggestSessionOptimizations,
 } from '../utils/session-observer';
@@ -70,6 +71,10 @@ const SEGMENT_LABELS: Record<string, string> = {
 export class SessionOptimizationPanel extends LitElement {
   @property({ type: Object })
   session: ObservedSession | null = null;
+
+  private get hideCost(): boolean {
+    return sessionCostWithheld(this.session?.raw);
+  }
 
   @property({ type: Array })
   events: FlowGatewayEvent[] = [];
@@ -777,6 +782,7 @@ export class SessionOptimizationPanel extends LitElement {
       }`;
     }
     if (action.type === 'set_budget') {
+      if (this.hideCost) return `Set a hard budget for ${subjectName}.`;
       const limit = Number(params.hard_limit_usd || 0);
       const period =
         typeof params.period === 'string' ? params.period : 'daily';
@@ -938,6 +944,11 @@ export class SessionOptimizationPanel extends LitElement {
   }
 
   private renderSuggestion(suggestion: SessionOptimizationSuggestion) {
+    const evidence = this.hideCost
+      ? suggestion.evidence.filter(
+          (line) => !/^(Current spend:|measured extra cost )/.test(line)
+        )
+      : suggestion.evidence;
     const applied = this.isApplied(suggestion);
     const applying = this.applyingSuggestionId === suggestion.id;
     const serverApplyable = this.isServerApplyable(suggestion);
@@ -961,14 +972,12 @@ export class SessionOptimizationPanel extends LitElement {
         </div>
         <div class="savings">
           Expected savings: ${formatNumber(suggestion.expectedSavingsTokens)}
-          tokens · ${formatCost(suggestion.expectedSavingsUsd)}
+          tokens${this.hideCost ? nothing : html` · ${formatCost(suggestion.expectedSavingsUsd)}`}
         </div>
         ${
-          suggestion.evidence.length
+          evidence.length
             ? html`
-                <div class="evidence">
-                  Evidence: ${suggestion.evidence.join(' · ')}
-                </div>
+                <div class="evidence">Evidence: ${evidence.join(' · ')}</div>
               `
             : ''
         }
@@ -1304,19 +1313,22 @@ export class SessionOptimizationPanel extends LitElement {
                         ${formatNumber(
                           Number(outcome.avg_total_tokens_per_request || 0)
                         )}
-                        tokens/request ·
-                        ${formatCost(Number(outcome.avg_cost_per_request || 0))}
-                        /request
+                        tokens/request
+                        ${this.hideCost ? nothing : html` · ${formatCost(typeof outcome.avg_cost_per_request === 'number' ? outcome.avg_cost_per_request : null)}/request`}
                       </div>
                       <div>
                         ${this.formatOutcomeDelta(
                           outcome.tokens_per_request_change_pct,
                           'tokens/request'
                         )}
-                        ${this.formatOutcomeDelta(
-                          outcome.cost_per_request_change_pct,
-                          'cost/request'
-                        )}
+                        ${
+                          this.hideCost
+                            ? nothing
+                            : this.formatOutcomeDelta(
+                                outcome.cost_per_request_change_pct,
+                                'cost/request'
+                              )
+                        }
                       </div>
                     </div>
                   `
@@ -1358,7 +1370,7 @@ export class SessionOptimizationPanel extends LitElement {
         })`
       );
     }
-    if (optimization.estimated_optimization_cost) {
+    if (!this.hideCost && optimization.estimated_optimization_cost) {
       parts.push(
         `generation cost ${formatCost(optimization.estimated_optimization_cost)}`
       );
@@ -1385,6 +1397,10 @@ export class SessionOptimizationPanel extends LitElement {
       ? cacheProfile.idle_expiry_events
       : [];
     if (!events.length) return nothing;
+    if (this.hideCost)
+      return html`<div class="idle-expiry-summary">
+        Cache expiries: ${events.length}
+      </div>`;
     const expiryCost = Number(
       cacheProfile.measured_idle_expiry_extra_cost_usd ?? 0
     );
@@ -1417,7 +1433,8 @@ export class SessionOptimizationPanel extends LitElement {
     const opt = this.optimization;
     const scopeCost = opt?.analyzed_scope_estimated_cost;
     const scopeTokens = opt?.analyzed_scope_total_tokens;
-    const before = Number((scopeCost ?? this.session.estimatedCost ?? 0) || 0);
+    const before =
+      scopeCost === undefined ? this.session.estimatedCost : scopeCost;
     const beforeTokens = Number(
       (scopeTokens ?? this.session.tokenUsage?.total_tokens ?? 0) || 0
     );
@@ -1429,9 +1446,23 @@ export class SessionOptimizationPanel extends LitElement {
       (sum, s) => sum + Number(s.expectedSavingsTokens || 0),
       0
     );
-    const savingsUsd = before > 0 ? Math.min(rawUsd, before) : rawUsd;
     const savingsTokens =
       beforeTokens > 0 ? Math.min(rawTokens, beforeTokens) : rawTokens;
+    if (
+      this.hideCost ||
+      before == null ||
+      !Number.isFinite(before) ||
+      suggestions.some(
+        (suggestion) => !Number.isFinite(suggestion.expectedSavingsUsd)
+      )
+    ) {
+      return savingsTokens > 0
+        ? html`<div class="savings-summary">
+            Potential savings: ${formatNumber(savingsTokens)} tokens
+          </div>`
+        : nothing;
+    }
+    const savingsUsd = before > 0 ? Math.min(rawUsd, before) : rawUsd;
     if (savingsUsd <= 0 && savingsTokens <= 0) return '';
     const after = Math.max(before - savingsUsd, 0);
     // Prefer a cost-based percentage; fall back to a token-based one when the

@@ -2,7 +2,7 @@ import asyncio
 import secrets
 from hmac import compare_digest
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Dict, List, Literal, NoReturn, Optional, cast
 
 from fastapi import (
@@ -23,6 +23,7 @@ from preloop.plugins.account_hooks import AuthorizationContext
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.ci import get_current_actor
+from preloop.api.auth.permissions import has_permission
 from preloop.api.webhook_payload import parse_webhook_payload
 from preloop.api.flow_preconditions import (
     CONDITIONAL_RESPONSES,
@@ -55,6 +56,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.ci_principal import CiAuthorizationContext
 from preloop.models.crud.flow import CRUDFlow, FlowDeleteBlockers
+from preloop.models.crud.flow_list import FlowListQuery
 from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.flow_execution_log import crud_flow_execution_log
 from preloop.models.db.session import get_db_session as get_db
@@ -96,9 +98,17 @@ from preloop.services.ci_execution import (
     public_ci_result,
     trigger_ci_review,
 )
+from preloop.services.execution_event_cost import without_result_cost
 from preloop.services.execution_metrics import (
     project_execution_totals,
     project_resume_lineage,
+)
+from preloop.services.execution_visibility import (
+    can_view_execution_cost,
+    project_group_cost,
+    withhold_execution_cost,
+    without_event_cost,
+    without_metric_cost,
 )
 from preloop.services.gateway_event_history import (
     elide_replayed_history,
@@ -880,7 +890,9 @@ def _page_viewable_flows(
     skip: int,
     limit: int,
     lightweight: bool,
+    catalogue: FlowListQuery | None = None,
     lookup: Literal["ci", "chat"] | None = None,
+    name_query: str = "",
 ) -> list[Any]:
     """Return one page of the flows the caller may view, and set the total.
 
@@ -896,18 +908,25 @@ def _page_viewable_flows(
         limit: Maximum number of flows to return.
         lightweight: Load only the summary columns.
         lookup: Load only selector inputs.
+        catalogue: Optional interactive summary filters and order.
+        name_query: Literal substring of the display name.
 
     Returns:
-        The requested page of visible flows, in creation order.
+        The requested page of visible flows, in creation order by default.
     """
     projection: dict[str, Any] = {"lookup": lookup} if lookup else {}
+    scope: dict[str, Any] = {"catalogue": catalogue} if catalogue else {}
+    if name_query:
+        scope["name_query"] = name_query
     if get_authorizer() is None:
         # Nothing is hidden per row, so page and count in SQL.
         response.headers["X-Total-Count"] = str(
             crud_flow.count_multi(
-                db, account_id=current_user.account_id, include_shared=True
+                db, account_id=current_user.account_id, include_shared=True, **scope
             )
         )
+        if limit == 0:
+            return []
         return list(
             crud_flow.get_multi(
                 db,
@@ -917,8 +936,14 @@ def _page_viewable_flows(
                 include_shared=True,
                 lightweight=lightweight,
                 **projection,
+                **scope,
             )
         )
+    # A per-resource refusal must precede any execution-derived ranking or
+    # filtering. Authorize the lightweight definitions first in that case.
+    deferred = catalogue if catalogue and catalogue.uses_history() else None
+    if deferred:
+        scope.pop("catalogue")
     visible = filter_viewable(
         db,
         current_user,
@@ -931,8 +956,11 @@ def _page_viewable_flows(
             include_shared=True,
             lightweight=lightweight,
             **projection,
+            **scope,
         ),
     )
+    if deferred:
+        visible = deferred.order_visible(db, visible)
     response.headers["X-Total-Count"] = str(len(visible))
     return visible[max(skip, 0) : max(skip, 0) + max(limit, 0)]
 
@@ -1066,26 +1094,125 @@ def read_flow_choices(
     return [_flow_choice(row, purpose, current_user.account_id) for row in rows]
 
 
+def _trigger_labels(db: Session, user: User) -> dict[uuid.UUID, str]:
+    """Match the visible trigger wording, including humanized events and schedules."""
+    names = {}
+    if has_permission(user, "view_trackers", db):
+        names = {
+            str(t.id): str(t.name)
+            for t in crud.crud_tracker.get_for_account(
+                db, account_id=str(user.account_id)
+            )
+        }
+    labels = {}
+    for row in crud_flow.get_multi(
+        db,
+        account_id=str(user.account_id),
+        include_shared=True,
+        lookup="trigger",
+        limit=None,
+    ):
+        source = cast(str | None, row.trigger_event_source)
+        if source == "schedule":
+            schedule = flow_schedule_state(
+                source, cast(dict[str, Any] | None, row.schedule_config), False
+            )
+            label = schedule["description"] if schedule else "Schedule"
+        elif not source or source == "manual":
+            label = "Manual"
+        else:
+            events = ", ".join(
+                event.replace("_", " ").replace("-", " ").strip()
+                for event in cast(list[str] | None, row.trigger_event_types) or []
+                if event.lower() != source.lower()
+            )
+            name = "Webhook" if source == "webhook" else names.get(source)
+            label = " · ".join(filter(None, (name, events))) or "Tracker"
+        labels[row.id] = label
+    return labels
+
+
 @router.get("/flows/summary", response_model=List[FlowSummaryResponse])
 @require_permission("view_flows")
 def read_flow_summaries(
     response: Response,
     db: Session = Depends(get_db),
     skip: int = Query(0, ge=0),
-    limit: int = Query(100, ge=1, le=500),
+    limit: int = Query(100, ge=0, le=500),
     include_stats: bool = False,
     stats_since: Optional[datetime] = None,
+    q: Annotated[str, Query(max_length=200, description="Match flow names")] = "",
     current_user: User = Depends(get_current_active_user),
+    search: str = "",
+    types: Annotated[
+        list[uuid.UUID | Literal["custom"]] | None, Query(alias="type")
+    ] = None,
+    statuses: Annotated[
+        list[Literal["enabled", "paused", "draft", "failing"]] | None,
+        Query(alias="status"),
+    ] = None,
+    sort: Annotated[
+        list[
+            Annotated[
+                str,
+                Field(
+                    pattern=r"^-?(flow|trigger|status|last_run|runs|failed|tokens|cost)$"
+                ),
+            ]
+        ]
+        | None,
+        Query(max_length=8),
+    ] = None,
 ) -> List[FlowSummaryResponse]:
     """List flow metadata, optionally including the stated window's statistics.
 
     Name selectors can omit execution aggregates; lists that show run counts
     request them explicitly. The full ``/flows`` response stays unchanged.
     Visibility is applied before paging and ``X-Total-Count`` carries how many
-    flows the caller can see.
+    matching flows the caller can see. Use limit=0 for the independent count.
+    Repeat sort for secondary keys and prefix a key with - for descending.
     """
+    usage_sort = any(key.removeprefix("-") in {"cost", "tokens"} for key in sort or [])
+    cost_visible = (include_stats or usage_sort) and can_view_execution_cost(
+        db, current_user
+    )
+    if usage_sort and not cost_visible:
+        raise HTTPException(403, "Cost access required")
+    catalogue = None
+    if search.strip() or types or statuses or sort:
+        if stats_since is None:
+            stats_since = datetime.now(UTC) - timedelta(days=30)
+        triggers: dict[uuid.UUID, str] = {}
+        presets: dict[uuid.UUID, str] = {}
+        if search.strip() or any(key.lstrip("-") == "trigger" for key in sort or []):
+            triggers = _trigger_labels(db, current_user)
+        if search.strip():
+            presets = {
+                row.id: str(row.name)
+                for row in crud_flow.get_presets_for_account(
+                    db, account_id=current_user.account_id, summary=True
+                )
+            }
+        catalogue = FlowListQuery(
+            account_id=current_user.account_id,
+            owner_user_id=own_work_user_id(db, current_user),
+            since=stats_since,
+            search=search.strip(),
+            types=[str(value) for value in types or []],
+            statuses=list(statuses or []),
+            sort=sort or [],
+            triggers=triggers,
+            presets=presets,
+        )
     rows = _page_viewable_flows(
-        db, current_user, response, skip=skip, limit=limit, lightweight=True
+        db,
+        current_user,
+        response,
+        skip=skip,
+        limit=limit,
+        lightweight=True,
+        catalogue=catalogue,
+        name_query=q.strip(),
     )
     if include_stats:
         # The list prints the window's spend and tokens, never the lifetime
@@ -1096,7 +1223,9 @@ def read_flow_summaries(
             rows,
             current_user=current_user,
             stats_since=stats_since,
+            cost_visible=cost_visible,
             lifetime_usage=stats_since is None,
+            catalogue=catalogue,
         )
     summaries = []
     for row in rows:
@@ -1112,13 +1241,21 @@ def read_flow_summaries(
     return summaries
 
 
+def _clear_flow_history(flow: Any) -> None:
+    """Remove prior projections, including skip links on a reused detail row."""
+    flow.execution_stats = None
+    flow.recent_commit_trigger_skips = []
+
+
 def _attach_flow_stats(
     db: Session,
     flows: List[Any],
     *,
     current_user: User,
     stats_since: Optional[datetime],
+    cost_visible: bool | None = None,
     lifetime_usage: bool = True,
+    catalogue: FlowListQuery | None = None,
 ) -> None:
     """Project the same owned-flow statistics into both catalogue contracts.
 
@@ -1127,10 +1264,26 @@ def _attach_flow_stats(
         flows: Rows to decorate with ``execution_stats``.
         current_user: The caller; stats cover their account's flows only.
         stats_since: Start of the window the list states, if any.
+        cost_visible: Whether the caller can see spend and token usage.
         lifetime_usage: Also sum the lifetime spend and tokens. When False,
             ``estimated_cost`` is None.
+        catalogue: Reuse the execution scope applied to ordering and filters.
     """
+    owner = catalogue.owner_user_id if catalogue else own_work_user_id(db, current_user)
+    if owner is not None:
+        visible = []
+        for flow in flows:
+            if (
+                flow.account_id == current_user.account_id
+                and flow.created_by_user_id != owner
+            ):
+                _clear_flow_history(flow)
+            else:
+                visible.append(flow)
+        flows = visible
     if flows:
+        if cost_visible is None:
+            cost_visible = can_view_execution_cost(db, current_user)
         # Execution stats cover own flows only: the runs of a flow another
         # account shares here (account hook H3) belong to that account.
         flow_ids = [f.id for f in flows if f.account_id == current_user.account_id]
@@ -1138,7 +1291,7 @@ def _attach_flow_stats(
             db,
             flow_ids,
             start_date=stats_since,
-            include_lifetime_usage=lifetime_usage,
+            include_lifetime_usage=lifetime_usage and cost_visible,
         )
         # The list's Last run cell links the run and prints its outcome;
         # without these it could only say when, from the window counts.
@@ -1149,17 +1302,25 @@ def _attach_flow_stats(
             if stats_since is None:
                 return {}
             last_run_at = getattr(stat, "last_run_at", None) if stat else None
+            cost = getattr(stat, "cost", None) if cost_visible else None
             return {
                 "since": stats_since.isoformat(),
                 "runs": int(getattr(stat, "runs", 0) or 0) if stat else 0,
                 "failed": int(getattr(stat, "failed", 0) or 0) if stat else 0,
-                "cost": float(getattr(stat, "cost", 0.0) or 0.0) if stat else 0.0,
+                "cost": float(cost) if cost is not None else None,
+                "window_unpriced_requests": getattr(
+                    stat, "window_unpriced_requests", None
+                )
+                if cost_visible
+                else None,
                 # Tokens before cost: null when no run fell in the window,
                 # which the list reads as "nothing to state", not as zero.
                 # This shadows the all-time figure below on purpose, so
                 # `token_usage` always covers the same period as the counts
                 # printed next to it.
-                "token_usage": (getattr(stat, "token_usage", None) if stat else None),
+                "token_usage": getattr(stat, "token_usage", None)
+                if cost_visible
+                else None,
                 "last_run_at": last_run_at.isoformat() if last_run_at else None,
                 # Pre-check skips in the window (#2541), not counted in runs.
                 "skipped_count": (
@@ -1178,13 +1339,18 @@ def _attach_flow_stats(
                 "running_execs": int(s.running_execs or 0),
                 "last_seen_at": s.last_seen_at.isoformat() if s.last_seen_at else None,
                 "estimated_cost": (
-                    float(s.estimated_cost or 0.0)
-                    if s.estimated_cost is not None
+                    float(s.estimated_cost)
+                    if cost_visible and lifetime_usage and s.estimated_cost is not None
                     else None
                 ),
+                "unpriced_requests": getattr(s, "unpriced_requests", None)
+                if cost_visible and lifetime_usage
+                else None,
                 # All-time tokens beside the all-time spend. A row that
                 # states money and no volume reads as unmeasured traffic.
-                "token_usage": getattr(s, "token_usage", None),
+                "token_usage": getattr(s, "token_usage", None)
+                if cost_visible
+                else None,
                 **_window_fields(s),
                 "last_run": last_runs.get(str(s.flow_id)),
             }
@@ -1198,7 +1364,8 @@ def _attach_flow_stats(
                     "total_execs": 0,
                     "running_execs": 0,
                     "last_seen_at": None,
-                    "estimated_cost": 0.0,
+                    "estimated_cost": None,
+                    "unpriced_requests": None,
                     "token_usage": None,
                     **_window_fields(),
                     "last_run": None,
@@ -1726,7 +1893,12 @@ def read_flow_executions(
     project_execution_totals(db, executions)
     project_resume_lineage(db, executions, account_id=current_user.account_id)
 
-    return executions
+    if not executions or can_view_execution_cost(db, current_user):
+        return executions
+    rows = [schemas.FlowExecutionListResponse.model_validate(row) for row in executions]
+    for item in rows:
+        withhold_execution_cost(item)
+    return rows
 
 
 def _as_runner_uuid(value: Any) -> Optional[uuid.UUID]:
@@ -1865,14 +2037,12 @@ def read_batch_executions(
 
     by_status: Dict[str, int] = {}
     total_tokens = 0
-    total_cost = 0.0
     total_tool_calls = 0
     completed = 0
     items = []
     for execution in executions:
         by_status[execution.status] = by_status.get(execution.status, 0) + 1
         total_tokens += execution.total_tokens or 0
-        total_cost += float(execution.estimated_cost or 0)
         total_tool_calls += execution.tool_calls_count or 0
         if execution.status in _TERMINAL_EXECUTION_STATUSES:
             completed += 1
@@ -1900,6 +2070,7 @@ def read_batch_executions(
         )
     )
 
+    cost_visible = can_view_execution_cost(db, current_user)
     return schemas.BatchExecutionsResponse(
         batch_id=batch_id,
         flow_id=executions[0].flow_id,
@@ -1908,7 +2079,7 @@ def read_batch_executions(
             by_status=by_status,
             completed=completed,
             total_tokens=total_tokens,
-            total_estimated_cost=round(total_cost, 4),
+            total_estimated_cost=project_group_cost(items, allowed=cost_visible),
             total_tool_calls=total_tool_calls,
         ),
         executions=items,
@@ -2012,34 +2183,36 @@ def read_execution_tree(
 
     by_status: Dict[str, int] = {}
     total_tokens = 0
-    total_cost = 0.0
     total_tool_calls = 0
     completed = 0
     for row in subtree:
         by_status[row.status] = by_status.get(row.status, 0) + 1
         total_tokens += row.total_tokens or 0
-        total_cost += float(row.estimated_cost or 0)
         total_tool_calls += row.tool_calls_count or 0
         if row.status in _TERMINAL_EXECUTION_STATUSES:
             completed += 1
 
+    cost_visible = can_view_execution_cost(db, current_user)
+    parent = _tree_node(
+        execution,
+        label=_label_from_trigger_details(execution.trigger_event_details),
+    )
+    if not cost_visible:
+        withhold_execution_cost(parent)
+    nodes = [
+        _tree_node(row, label=getattr(row, "delegation_label", None)) for row in subtree
+    ]
     return schemas.ExecutionTreeResponse(
         execution_id=execution.id,
         root_execution_id=root_execution_id,
-        execution=_tree_node(
-            execution,
-            label=_label_from_trigger_details(execution.trigger_event_details),
-        ),
-        executions=[
-            _tree_node(row, label=getattr(row, "delegation_label", None))
-            for row in subtree
-        ],
+        execution=parent,
+        executions=nodes,
         rollup=schemas.BatchRollup(
             total=len(subtree),
             by_status=by_status,
             completed=completed,
             total_tokens=total_tokens,
-            total_estimated_cost=round(total_cost, 4),
+            total_estimated_cost=project_group_cost(nodes, allowed=cost_visible),
             total_tool_calls=total_tool_calls,
         ),
         truncated=truncated,
@@ -2180,7 +2353,11 @@ def read_flow_execution(
         db, execution_id=execution.id, account_id=current_user.account_id
     )
 
-    return execution
+    if can_view_execution_cost(db, current_user):
+        return execution
+    item = schemas.FlowExecutionResponse.model_validate(execution)
+    withhold_execution_cost(item)
+    return item
 
 
 #: Marks "not fetched yet" apart from a fetch that failed (None).
@@ -2977,10 +3154,13 @@ def get_flow_execution_result(
     if result_availability(execution) != "available" or not _is_terminal(execution):
         _raise_result_missing(execution)
     counts = _tool_evidence_summary(db, execution)
+    result = execution.result
+    if isinstance(result, dict) and not can_view_execution_cost(db, current_user):
+        result = without_result_cost(result)
     return {
         "execution_id": str(execution.id),
         "status": execution.status,
-        "result": execution.result,
+        "result": result,
         # Digest of the restricted projection of ``result`` (members a CI
         # identity would not see are excluded), the value the publish call
         # compares ``expected_result_sha256`` with.
@@ -3772,16 +3952,17 @@ async def get_flow_execution_logs(
             }
             for row in log_rows
         ]
-        return {"logs": logs, "source": "database", "has_more": has_more}
     elif execution.execution_logs and isinstance(execution.execution_logs, list):
         # Legacy fallback for executions logged before the migration
-        return {
-            "logs": execution.execution_logs,
-            "source": "database",
-            "has_more": False,
-        }
+        logs = execution.execution_logs
+        has_more = False
     else:
         return {"logs": [], "source": "database", "has_more": False}
+    if not can_view_execution_cost(db, current_user):
+        logs = [
+            without_event_cost(row) if isinstance(row, dict) else row for row in logs
+        ]
+    return {"logs": logs, "source": "database", "has_more": has_more}
 
 
 # The row type the gateway writes for each model request of an execution.
@@ -3982,6 +4163,8 @@ def get_flow_execution_gateway_events(
         pagination["total"] = crud_flow_execution_log.count_by_execution_id(
             db, execution_id, log_types=[MODEL_GATEWAY_CALL_LOG_TYPE]
         )
+    if events and not can_view_execution_cost(db, current_user):
+        events = [without_event_cost(event) for event in events]
     return {
         "logs": events,
         "source": "database",
@@ -4011,13 +4194,18 @@ def get_flow_execution_gateway_event(
     if not row:
         raise HTTPException(status_code=404, detail="Gateway event not found")
 
-    return {
+    event = {
         "id": str(row.id),
         "execution_id": str(row.execution_id),
         "timestamp": row.timestamp.isoformat() if row.timestamp else None,
         "type": row.log_type or "log",
         "payload": {**(row.metadata_ or {}), "message": row.message},
     }
+    return (
+        event
+        if can_view_execution_cost(db, current_user)
+        else without_event_cost(event)
+    )
 
 
 @router.get("/flows/executions/{execution_id}/metrics")
@@ -4029,6 +4217,9 @@ def get_flow_execution_metrics(
     current_user: User = Depends(get_current_active_user),
 ) -> Dict[str, Any]:
     """Get execution metrics including tool calls, API usage, and costs.
+
+    Without view_cost the response keeps counters and nonmonetary limits,
+    sets cost_withheld, and omits pricing details and USD limits.
 
     Returns:
         Dictionary with:
@@ -4059,7 +4250,7 @@ def get_flow_execution_metrics(
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
 
-    # Calculate metrics
+    cost_visible = can_view_execution_cost(db, current_user)
     metrics_service = ExecutionMetricsService(db)
     try:
         metrics = metrics_service.get_execution_metrics(
@@ -4083,7 +4274,6 @@ def get_flow_execution_metrics(
             # $0); max_usd compares estimated_cost_usd plus this.
             "api_equivalent_cost_usd": usage.api_equivalent_cost_usd,
         }
-        return metrics
     except Exception as e:
         # Log error but return zero metrics instead of failing
         import logging
@@ -4092,7 +4282,7 @@ def get_flow_execution_metrics(
         logger.error(
             f"Failed to calculate metrics for execution {execution_id}: {type(e).__name__}"
         )
-        return {
+        metrics = {
             "tool_calls": 0,
             "api_requests": 0,
             "token_usage": {"total_tokens": 0, "input_tokens": 0, "output_tokens": 0},
@@ -4112,6 +4302,7 @@ def get_flow_execution_metrics(
                 "api_equivalent_cost_usd": None,
             },
         }
+    return metrics if cost_visible else without_metric_cost(metrics)
 
 
 @router.get(
@@ -4220,19 +4411,19 @@ async def send_execution_command(
             return {"status": "stopped"}
         return {"status": "not_running", "execution_status": outcome.status}
 
-    # Get NATS client for sending commands
-    try:
-        nats_client = await get_nats_client()
-    except Exception as e:
-        logger.error(f"Failed to get NATS client: {type(e).__name__}")
-        nats_client = None
-
     # Verify execution exists and user has access
     execution = crud_flow_execution.get(
         db=db, id=execution_id, account_id=current_user.account_id
     )
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
+
+    # Get NATS client for sending commands
+    try:
+        nats_client = await get_nats_client()
+    except Exception as e:
+        logger.error(f"Failed to get NATS client: {type(e).__name__}")
+        nats_client = None
 
     if command_data.command == "stop":
         # A stop sent with an API token is automation more often than a
@@ -5036,13 +5227,14 @@ async def retry_flow_execution(
 
     # Trigger a new execution with the same trigger event data
     from preloop.models.models.flow_execution import ROUTING_RECORD_KEY
-    from preloop.services.flow_trigger_service import FlowTriggerService
-
     from preloop.models.crud.flow_feedback import RepairRetryConflictError
+    from preloop.services.flow_trigger_service import FlowTriggerService
 
     trigger_data = dict(original.trigger_event_details or {})
     resume = trigger_data.get("_resume")
     repair = isinstance(resume, dict) and bool(resume.get("thread_id"))
+    if not repair and trigger_data.get("type") == "implementation_feedback":
+        raise HTTPException(409, "This repair has no valid continuation thread.")
     if repair and (
         trigger_data.get("type") != "implementation_feedback"
         or original.status not in {"FAILED", "TIMED_OUT"}
@@ -5162,12 +5354,27 @@ def read_flow(
     flow = crud_flow.get(db=db, id=flow_id, account_id=current_user.account_id)
     if not flow or not filter_viewable(db, current_user, VISIBLE_FLOW, [flow]):
         raise HTTPException(status_code=404, detail="Flow not found")
+    owner = own_work_user_id(db, current_user)
+    if owner is not None and flow.created_by_user_id != owner:
+        _clear_flow_history(flow)
+    else:
+        _attach_flow_detail_history(db, flow, current_user)
+    set_flow_etag(response, getattr(flow, "config_revision", None))
+    return _with_config_warnings(db, flow, account_id=current_user.account_id)
+
+
+def _attach_flow_detail_history(db: Session, flow: Any, current_user: User) -> None:
+    """Attach counts and duplicate-commit links for a visible execution history."""
     # The same lifetime counts the list carries. The detail page shows ten
     # recent runs and has to be able to say how many there are in total; a
     # link that reads "View all executions" over 95 of them tells the operator
     # nothing about whether it is worth the click.
-    stats = crud_flow_execution.get_execution_stats_for_flows(db, [flow.id])
+    cost_visible = can_view_execution_cost(db, current_user)
+    stats = crud_flow_execution.get_execution_stats_for_flows(
+        db, [flow.id], include_lifetime_usage=cost_visible
+    )
     stat = stats[0] if stats else None
+    cost = getattr(stat, "estimated_cost", None) if cost_visible else None
     flow.execution_stats = {
         "total_execs": int(getattr(stat, "total_execs", 0) or 0),
         "running_execs": int(getattr(stat, "running_execs", 0) or 0),
@@ -5176,17 +5383,18 @@ def read_flow(
             if stat and getattr(stat, "last_seen_at", None)
             else None
         ),
-        "estimated_cost": float(getattr(stat, "estimated_cost", 0.0) or 0.0),
-        "token_usage": getattr(stat, "token_usage", None),
+        "estimated_cost": float(cost) if cost is not None else None,
+        "unpriced_requests": getattr(stat, "unpriced_requests", None)
+        if cost_visible
+        else None,
+        "token_usage": getattr(stat, "token_usage", None) if cost_visible else None,
     }
     flow.recent_commit_trigger_skips = [
         {**event.event_data, "timestamp": event.timestamp}
         for event in crud.crud_event.recent_flow_commit_skips(
-            db, account_id=current_user.account_id, flow_id=flow_id
+            db, account_id=current_user.account_id, flow_id=flow.id
         )
     ]
-    set_flow_etag(response, getattr(flow, "config_revision", None))
-    return _with_config_warnings(db, flow, account_id=current_user.account_id)
 
 
 @router.post(

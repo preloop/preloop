@@ -55,6 +55,8 @@ export class ToolSetsPanel extends LitElement {
   @property({ type: Boolean, attribute: 'create-only' }) createOnly = false;
   @property({ attribute: false }) tools: CatalogueTool[] = [];
   @property({ attribute: false }) servers: { id: string; name: string }[] = [];
+  @property({ type: Boolean }) setupBlocked = false;
+  private listGeneration = 0;
   @state() private sets: ToolSet[] | null = null;
   @state() private draft: SetInput | null = null;
   @state() private editing = '';
@@ -240,13 +242,36 @@ export class ToolSetsPanel extends LitElement {
     void this.load();
   }
   private async load() {
+    const generation = ++this.listGeneration;
     try {
-      this.sets = await toolSetRequest<ToolSet[]>();
+      const sets = await toolSetRequest<ToolSet[]>();
+      if (generation === this.listGeneration) this.refreshSets(sets);
     } catch (error) {
+      if (generation !== this.listGeneration) return;
       if (error instanceof ToolSetRequestError && error.status === 403) return;
       this.error = (error as Error).message;
     }
   }
+
+  /** Update the saved choices without replacing an unchanged editor draft. */
+  refreshSets(sets: ToolSet[]): void {
+    ++this.listGeneration;
+    this.sets = sets;
+    if (!this.selected) return;
+    const saved = sets.find((set) => set.id === this.selected?.id);
+    if (!saved || saved.slug !== this.selected.slug) {
+      this.forgetSelection();
+    } else if (saved.enabled !== this.selected.enabled) {
+      this.selectToolSet(saved);
+    }
+  }
+
+  private forgetSelection(): void {
+    this.assigning = null;
+    this.selectToolSet(null);
+    this.dispatchEvent(new CustomEvent('tool-set-unavailable'));
+  }
+
   private edit(set?: ToolSet) {
     this.error = '';
     this.editing = set?.id || '';
@@ -280,7 +305,7 @@ export class ToolSetsPanel extends LitElement {
       this.dirty = false;
     }
     this.dispatchEvent(
-      new CustomEvent('tool-set-changed', { detail: toolSet?.slug || '' })
+      new CustomEvent('tool-set-changed', { detail: toolSet })
     );
   }
 
@@ -341,7 +366,7 @@ export class ToolSetsPanel extends LitElement {
       return;
     try {
       await toolSetRequest('/' + set.id, 'DELETE');
-      this.selectToolSet(null);
+      this.forgetSelection();
       this.error = '';
       await this.load();
     } catch (error) {
@@ -885,15 +910,19 @@ export class ToolSetsPanel extends LitElement {
                 Saved · ${this.toolCount(selected)} enabled tools ·
                 ${selected.enabled ? 'Enabled' : 'Disabled'}
               </p>
-              <div class="endpoint">
-                <strong>MCP URL</strong>
-                <code>${url}</code>
-                <sl-copy-button
-                  .value=${url}
-                  copy-label="Copy MCP URL"
-                ></sl-copy-button>
-                ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
-              </div>`
+              ${
+                !selected.enabled || this.setupBlocked
+                  ? nothing
+                  : html`<div class="endpoint">
+                      <strong>MCP URL</strong>
+                      <code>${url}</code>
+                      <sl-copy-button
+                        .value=${url}
+                        copy-label="Copy MCP URL"
+                      ></sl-copy-button>
+                      ${discoveryToggle(this.discovery, (enabled) => (this.discovery = enabled))}
+                    </div>`
+              }`
           : nothing
       }
       ${this.editor()}${this.assignmentDialog()}${this.grantDialog()}`;

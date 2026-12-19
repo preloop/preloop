@@ -1,5 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import './claude-organization-view';
 import type { ClaudeOrganizationView } from './claude-organization-view';
@@ -929,6 +933,36 @@ describe('Claude organization settings', () => {
         .shadowRoot!.querySelector('[data-seat-summary]')!
         .textContent!.replace(/\s+/g, ' ')
     ).to.match(/2 seats routed · last just now/);
+  });
+
+  it('links devices and seats to the member in the new console', async () => {
+    composerFixture();
+    devices = [
+      {
+        id: 'device-1',
+        bootstrap_state: 'none',
+        identity_state: 'verified',
+        member_user_id: 'user-1',
+      },
+    ];
+    seats = [
+      {
+        linked_user_id: 'user-1',
+        identity_state: 'verified',
+        first_seen_at: row.created_at,
+        last_seen_at: row.updated_at,
+      },
+    ];
+    setNewConsoleForTest(true);
+    try {
+      const root = (await view()).shadowRoot!;
+      const table = root.querySelector('claude-org-seats')!.shadowRoot!;
+      const link = 'a[href="/console/people/user-1"]';
+      expect(root.querySelector(`[data-devices] ${link}`)).to.exist;
+      expect(table.querySelector(link)).to.exist;
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('lists seats whose plugin could not install as not checked', async () => {

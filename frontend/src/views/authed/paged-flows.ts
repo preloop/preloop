@@ -1,0 +1,487 @@
+import { html, nothing, type LitElement } from 'lit';
+import { withSafeIcon } from '../../utils/icon-name';
+import type {
+  FlowFilterState,
+  FlowRange,
+  FlowListItem,
+  FlowListRow,
+} from './flows-view';
+import {
+  ApiError,
+  fetchWithAuth,
+  flowWriteErrorMessage,
+  type FlowSummary,
+} from '../../api';
+import { REST_API_PREFIX } from '../../api-path';
+import { consoleRouteLoaders } from '../../components/console-route-loaders';
+import { type ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
+import {
+  type ConsoleWindowedList,
+  type ListAnchor,
+} from '../../components/console-windowed-list';
+import '../../components/console-windowed-list';
+import { warmOnIntent } from '../../console-intent';
+import { ConsoleWrites } from '../../console-optimistic-write';
+import {
+  CONSOLE_PAGE_SIZE,
+  ConsolePager,
+  type CursorSource,
+} from '../../console-paging';
+import { type ConsoleReadCache, readStatus } from '../../console-read-cache';
+import { enterConsolePage } from '../../console-transition';
+import { hasPermission } from '../../permissions';
+import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import { formatRelativeTime } from '../../utils/date';
+
+import type { ExecutionSubjectSource } from '../../utils/execution-subject';
+import { type FlowListSession } from './flows-route';
+
+const flows = REST_API_PREFIX + '/flows';
+const affected = ['flows', 'flows.count', 'flow.summary', 'home'];
+export interface FlowQuery {
+  filters: FlowFilterState;
+  range: FlowRange;
+  sort: string[];
+}
+
+const anchors = new WeakMap<
+  ConsoleReadCache,
+  { anchor: ListAnchor; query: FlowQuery }
+>();
+const initial: FlowQuery = {
+  filters: { query: '', presets: [], statuses: [] },
+  range: 'month',
+  sort: ['-last_run'],
+};
+
+/** Cache only display fields. Never retain configuration, subjects or their URLs. */
+function project(summary: FlowSummary, usage: boolean): FlowListItem {
+  const stats = summary.execution_stats;
+  const last = stats?.last_run;
+  return withSafeIcon({
+    id: summary.id,
+    name: summary.name,
+    is_enabled: summary.is_enabled,
+    description: summary.description ?? undefined,
+    icon: summary.icon ?? undefined,
+    model_health: summary.model_health,
+    ci_only: summary.ci_only,
+    source_preset_id: summary.source_preset_id,
+    trigger_event_source: summary.trigger_event_source ?? undefined,
+    trigger_event_types: summary.trigger_event_types ?? undefined,
+    schedule_state: summary.schedule_state,
+    execution_stats: stats
+      ? {
+          since: stats.since,
+          runs: stats.runs,
+          failed: stats.failed,
+          cost: usage ? stats.cost : null,
+          window_unpriced_requests: usage
+            ? stats.window_unpriced_requests
+            : null,
+          token_usage: usage ? stats.token_usage : null,
+          total_execs: stats.total_execs,
+          running_execs: stats.running_execs,
+          last_run_at: stats.last_run_at,
+          last_run: last && {
+            id: last.id,
+            status: last.status,
+            start_time: last.start_time,
+            end_time: last.end_time,
+          },
+        }
+      : stats,
+  });
+}
+
+export function rangeStartDate(range: FlowRange): string {
+  const date = new Date();
+  if (range === 'year') date.setFullYear(date.getFullYear() - 1);
+  else
+    date.setTime(
+      date.getTime() -
+        (range === 'day' ? 1 : range === 'week' ? 7 : 30) * 86400000
+    );
+  return date.toISOString();
+}
+
+async function read(
+  path: string,
+  signal: AbortSignal,
+  onUsageDenied?: () => void
+): Promise<Response> {
+  const response = await fetchWithAuth(flows + path, { signal, passive: true });
+  if (response.status === 403 && onUsageDenied) {
+    const body = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (body?.detail === 'Cost access required') {
+      // Only this sort was refused. A general 403 still retires the cache.
+      onUsageDenied();
+      throw new Error('Cost access required');
+    }
+  }
+  if (!response.ok)
+    throw new ApiError('Could not load flows.', response.status);
+  return response;
+}
+
+function total(response: Response): number | undefined {
+  const header = response.headers.get('X-Total-Count');
+  return header && /^\d+$/.test(header) ? Number(header) : undefined;
+}
+
+function listQuery({ filters, sort, range }: FlowQuery) {
+  return {
+    resource: 'flows',
+    filters: { ...filters },
+    range,
+    sort: sort.join(','),
+  };
+}
+
+function source(
+  { filters, sort, range }: FlowQuery,
+  usage: boolean,
+  subjects?: WeakMap<FlowListItem, ExecutionSubjectSource>,
+  onUsageDenied?: () => void
+): CursorSource<FlowListItem> {
+  const params = new URLSearchParams();
+  if (filters.query.trim()) params.set('search', filters.query.trim());
+  for (const value of filters.presets) params.append('type', value);
+  for (const value of filters.statuses) params.append('status', value);
+  // One boundary for all pages and their count, renewed together on refresh.
+  let since = rangeStartDate(range);
+  return {
+    async page(cursor, limit, signal) {
+      const skip = Number(cursor);
+      const query = new URLSearchParams(params);
+      query.set('stats_since', since);
+      for (const key of sort) query.append('sort', key);
+      const response = await read(
+        `/summary?skip=${skip}&limit=${limit}&include_stats=true&${query}`,
+        signal,
+        sort.some((key) => /^-?(cost|tokens)$/.test(key))
+          ? onUsageDenied
+          : undefined
+      );
+      const summaries: FlowSummary[] = await response.json();
+      const items = summaries.map((summary) => {
+        const item = project(summary, usage);
+        const run = summary.execution_stats?.last_run;
+        if (subjects && run)
+          subjects.set(item, {
+            trigger_subject: run.trigger_subject,
+            trigger_subject_url: run.trigger_subject_url,
+            trigger_subject_ci: run.trigger_subject_ci,
+            trigger_subject_ci_url: run.trigger_subject_ci_url,
+          });
+        return item;
+      });
+      const end = skip + items.length;
+      return {
+        items,
+        nextCursor:
+          items.length === limit && end < (total(response) ?? Infinity)
+            ? String(end)
+            : null,
+      };
+    },
+    async count(signal) {
+      since = rangeStartDate(range);
+      const [all, filtered] = await Promise.all([
+        read('?limit=0', signal),
+        params.size
+          ? read(
+              '/summary?limit=0&stats_since=' +
+                encodeURIComponent(since) +
+                '&' +
+                params,
+              signal
+            )
+          : undefined,
+      ]);
+      const count = total(all);
+      const matched = filtered ? total(filtered) : count;
+      if (count === undefined || matched === undefined)
+        throw new Error('Count unavailable');
+      return { matched, total: count };
+    },
+  };
+}
+
+/**
+ * Warm the list's module and first page on a navigation link's intent, keyed
+ * exactly as the pager reads it, so the visit starts from the cache.
+ */
+export function warmFlowsList(session: FlowListSession): () => void {
+  return warmOnIntent({
+    cache: session.cache,
+    allowed: () =>
+      session.enabled && hasPermission(session.permissions, 'view_flows'),
+    load: consoleRouteLoaders['flows-view'],
+    query: { ...listQuery(initial), cursor: null },
+    summary: (signal) =>
+      source(initial, hasPermission(session.permissions, 'view_cost')).page(
+        null,
+        CONSOLE_PAGE_SIZE,
+        signal
+      ),
+  });
+}
+
+/** The opt-in list shares the existing flows-view route and leaves its legacy path intact. */
+export class PagedFlows {
+  pager!: ConsolePager<FlowListItem>;
+  /** Subjects and signed links live only for this visit, outside the read cache. */
+  private subjects = new WeakMap<FlowListItem, ExecutionSubjectSource>();
+
+  subject(row: FlowListItem): ExecutionSubjectSource | undefined {
+    return this.subjects.get(row);
+  }
+
+  private query!: FlowQuery;
+  private key = '';
+  private readonly changed: (busy: boolean) => void;
+  private readonly writes: ConsoleWrites;
+  private readonly pending = new Map<string, boolean>();
+  private readonly cache: ConsoleReadCache;
+  private readonly cleanup: Array<() => void> = [];
+  private message = '';
+  private timer?: number;
+  private connected = true;
+
+  constructor(
+    private readonly host: LitElement,
+    private readonly session: FlowListSession,
+    changed: (busy: boolean) => void,
+    private readonly canViewCost: () => boolean,
+    private readonly onUsageDenied: () => void
+  ) {
+    this.cache = session.cache;
+    this.writes = new ConsoleWrites(this.cache);
+    this.changed = changed;
+  }
+
+  get backQuery(): FlowQuery | undefined {
+    return this.session.back ? anchors.get(this.cache)?.query : undefined;
+  }
+
+  update(query: FlowQuery): void {
+    if (!this.allowed || !this.connected) return;
+    const usage = this.can('view_cost') && this.canViewCost();
+    const key = JSON.stringify([listQuery(query), usage]);
+    if (key === this.key) return;
+    this.key = key;
+    this.query = query;
+    const previous = this.pager;
+    this.pager = new ConsolePager(
+      this.cache,
+      listQuery(query),
+      source(query, usage, this.subjects, () => {
+        if (this.connected && this.key === key) {
+          this.cache.invalidate('flows');
+          this.onUsageDenied();
+        }
+      }),
+      () => {
+        if (this.connected)
+          this.changed(
+            !this.pager.ready && !this.pager.pageFailed && this.allowed
+          );
+      }
+    );
+    previous?.disconnect();
+    void this.pager.refresh();
+  }
+
+  invalidate(): void {
+    this.cache.invalidate(...affected);
+    if (this.connected && this.allowed) void this.pager.refresh();
+  }
+
+  can(permission: string): boolean {
+    return this.allowed && hasPermission(this.session.permissions, permission);
+  }
+
+  get allowed(): boolean {
+    return (
+      !this.cache.disposed &&
+      hasPermission(this.session.permissions, 'view_flows')
+    );
+  }
+
+  private get list(): ConsoleWindowedList<FlowListRow> | null {
+    return this.host.renderRoot.querySelector('flow-windowed-list');
+  }
+
+  connect(query: FlowQuery, refreshActive: () => void): void {
+    if (!this.allowed) return;
+    this.update(query);
+    const unsubscribe = unifiedWebSocketManager.subscribe(
+      'flow_executions',
+      () => {
+        if (this.timer !== undefined || !this.allowed) return;
+        this.timer = window.setTimeout(() => {
+          this.timer = undefined;
+          this.invalidate();
+          refreshActive();
+        }, 1000);
+      }
+    );
+    this.cleanup.push(
+      unsubscribe,
+      this.cache.onDispose(() => this.disconnect())
+    );
+    void this.host.updateComplete.then(async () => {
+      if (!this.connected) return;
+      const skeleton = this.host.renderRoot.querySelector<ConsoleRouteSkeleton>(
+        'console-route-skeleton'
+      );
+      if (!skeleton) return;
+      if (!this.session.transitioned)
+        this.cleanup.push(enterConsolePage(skeleton));
+      await skeleton.updateComplete;
+      if (!this.connected) return;
+      const anchor = this.session.back && anchors.get(this.cache)?.anchor;
+      if (anchor && this.list) await this.list.restore(anchor);
+      else skeleton.focusHeading();
+    });
+  }
+
+  disconnect(): void {
+    if (!this.connected) return;
+    this.connected = false;
+    const anchor = this.list?.anchor();
+    if (anchor && this.allowed)
+      anchors.set(this.cache, { anchor, query: this.query });
+    if (this.cache.disposed) anchors.delete(this.cache);
+    this.pending.clear();
+    this.subjects = new WeakMap();
+    this.message = '';
+    clearTimeout(this.timer);
+    for (const release of this.cleanup.splice(0)) release();
+    this.pager?.disconnect();
+    this.host.requestUpdate();
+  }
+
+  /**
+   * Row intent only fetches the detail page's module. There is no per-id
+   * summary endpoint, and an offset read can miss after inserts or deletes,
+   * so a row never warms data.
+   */
+  private rowModule?: Promise<unknown>;
+  warmRow = (): void => {
+    if (this.cache.disposed || !this.connected || !this.allowed) return;
+    this.rowModule ??= consoleRouteLoaders['flow-view']().catch(() => {
+      this.rowModule = undefined;
+    });
+  };
+
+  pendingState(id: string): boolean | undefined {
+    return this.pending.get(id);
+  }
+
+  busy(id: string): boolean {
+    return this.writes.busy(id);
+  }
+
+  async toggle(row: FlowListRow): Promise<void> {
+    if (
+      !this.connected ||
+      !this.allowed ||
+      !hasPermission(this.session.permissions, 'edit_flows')
+    )
+      return;
+    const button = this.list?.shadowRoot?.querySelector<HTMLElement>(
+      `[data-id="${CSS.escape(row.id)}"] .action button`
+    );
+    const next = row.status === 'paused';
+    const path = '/' + encodeURIComponent(row.id);
+    this.message = '';
+    await this.writes.run({
+      key: row.id,
+      invalidate: affected,
+      pending: () => {
+        this.pending.set(row.id, next);
+        this.host.requestUpdate();
+        return () => {
+          this.pending.delete(row.id);
+          this.host.requestUpdate();
+        };
+      },
+      send: async () => {
+        const response = await fetchWithAuth(flows + path, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_enabled: next }),
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok)
+          throw new ApiError(
+            flowWriteErrorMessage(data, 'Could not update this flow.'),
+            response.status
+          );
+        if (typeof data?.is_enabled !== 'boolean')
+          throw new Error('Missing receipt');
+        return data.is_enabled as boolean;
+      },
+      verify: async () => {
+        const response = await fetchWithAuth(flows + path, { passive: true });
+        if (!response.ok)
+          throw new ApiError('Could not check this flow.', response.status);
+        const actual = await response.json();
+        if (typeof actual.is_enabled !== 'boolean')
+          throw new Error('Missing state');
+        return actual.is_enabled as boolean;
+      },
+      commit: (enabled) => {
+        this.pending.delete(row.id);
+        const current = this.pager.rows.find((item) => item.id === row.id);
+        if (current) current.is_enabled = enabled;
+        if (this.connected) void this.pager.refresh();
+      },
+      refused: (error, verified) => {
+        if (verified === next) return;
+        this.message =
+          verified !== undefined ||
+          readStatus(error) === 409 ||
+          readStatus(error) === 412
+            ? 'This flow changed. Check its current state.'
+            : error instanceof ApiError
+              ? error.message
+              : 'Could not confirm the change. Refresh before trying again.';
+      },
+      focus: () => {
+        if (button?.isConnected) button.focus({ preventScroll: true });
+      },
+    });
+    this.host.requestUpdate();
+  }
+
+  notice(): unknown {
+    const pager = this.pager;
+    const failed = pager.pageFailed || pager.countFailed;
+    const age = pager.staleSince;
+    return html`
+      ${
+        failed || this.message
+          ? html`<div slot="notice" role="alert">
+              ${this.message || (pager.pageFailed ? 'Could not load flows.' : 'Could not load the flow count.')}
+              ${age ? 'Showing results saved ' + formatRelativeTime(new Date(age).toISOString()) + '.' : nothing}
+              <sl-button
+                size="small"
+                @click=${async () => {
+                  this.message = '';
+                  await pager.retry();
+                  if (!pager.pageFailed)
+                    for (const row of pager.rows) this.writes.verified(row.id);
+                  this.host.requestUpdate();
+                }}
+                >Retry</sl-button
+              >
+            </div>`
+          : nothing
+      }
+    `;
+  }
+}

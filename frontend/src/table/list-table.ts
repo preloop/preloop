@@ -134,6 +134,8 @@ export interface ListColumn<TRow extends RowData> {
   value?: (row: TRow) => unknown;
   /** How `value` is compared. Defaults to text. */
   sort?: ListSortKind;
+  /** Keep missing values after measured ones in either direction. */
+  sortUndefined?: 'last';
   /** Right-aligned, tabular. Adds the `numeric` class to header and cell. */
   numeric?: boolean;
   /** Extra class on the `<td>`. */
@@ -946,6 +948,7 @@ export class ListTable<TRow extends RowData> implements ReactiveController {
       enableResizing: column.resizable !== false,
       size: column.width,
       minSize: column.minWidth ?? MIN_COLUMN_WIDTH,
+      ...(column.sortUndefined && { sortUndefined: column.sortUndefined }),
       sortDescFirst: column.firstSort !== 'asc',
       enableColumnFilter: Boolean(column.filter),
       enableGlobalFilter: Boolean(column.searchText || column.value),

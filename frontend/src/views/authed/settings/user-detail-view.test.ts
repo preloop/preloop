@@ -85,6 +85,8 @@ const PENDING_EXTENSION = {
 };
 
 interface Options {
+  sessionCost?: number | null;
+  withheld?: boolean;
   empty?: boolean;
   fail?: string[];
   fleet?: boolean;
@@ -219,7 +221,11 @@ function stubFetch(options: Options = {}): sinon.SinonStub {
                       completion_tokens: 300,
                       total_tokens: 1200,
                     },
-                    estimated_cost: 0.0042,
+                    estimated_cost:
+                      options.sessionCost === undefined
+                        ? 0.0042
+                        : options.sessionCost,
+                    cost_withheld: options.withheld,
                   },
                 ],
             total: 1,
@@ -422,6 +428,25 @@ describe('user-detail-view', () => {
       expect(sessionCalls()).to.equal(1);
     });
   });
+
+  for (const [amount, withheld, label] of [
+    [null, false, 'Unknown'],
+    [0, false, '$0.00'],
+    [1.25, true, 'Withheld'],
+  ] as const) {
+    it(`renders ${label} for recent sessions without a stale tooltip`, async () => {
+      fetchStub = stubFetch({ sessionCost: amount, withheld });
+      const el = await mount();
+      await settled(el);
+      const section = card(el, 'sessions')!;
+      expect(section.textContent).to.contain(label);
+      expect(section.querySelector('a')!.href).to.contain(
+        'sessionId=session-1'
+      );
+      if (withheld || amount === null)
+        expect(section.querySelector('[title*="$"]')).not.to.exist;
+    });
+  }
 
   it('renders the person with every section linked', async () => {
     fetchStub = stubFetch();

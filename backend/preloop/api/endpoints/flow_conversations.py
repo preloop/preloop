@@ -231,16 +231,21 @@ def list_conversations(
     rows = crud.list_conversations(
         db, current_user.account_id, flow_id=flow_id, offset=offset
     )
+    parents = crud.page_flows(
+        db, current_user.account_id, {row.flow_id for row in rows}
+    )
+    names = {
+        flow.id: str(flow.name)
+        for flow in filter_viewable(db, current_user, VISIBLE_FLOW, parents)
+    }
     result = []
     for row in rows:
-        try:
-            visible_flow(db, current_user, row.flow_id)
-        except HTTPException:
+        if row.flow_id not in names:
             continue
         reconcile(db, row)
         item = ConversationResponse.model_validate(row)
         item.can_write = row.owner_user_id == current_user.id
-        item.flow_name = visible_flow(db, current_user, row.flow_id).name
+        item.flow_name = names[row.flow_id]
         result.append(item)
     return result
 

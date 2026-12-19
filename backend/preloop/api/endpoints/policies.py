@@ -2010,6 +2010,7 @@ class PolicyToolMatch(BaseModel):
     shadowed: bool = False
     conditional: bool = False
     write_warning: str | None = None
+    allow_warning: str | None = None
 
 
 class PolicyDraft(BaseModel):

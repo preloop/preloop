@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { historyStateForNavigation } from '../../utils/in-app-history';
 import { html, css } from 'lit';
 import type { DigestPeriod } from '../../utils/digest-period';
@@ -61,7 +62,7 @@ export function investigationHref(
     const value = scope[key];
     if (value) params.set(key, value);
   }
-  return '/console/cost/' + view + '?' + params;
+  return consoleHref('/console/cost/' + view + '?' + params);
 }
 
 /** A plan can shorten an otherwise valid interval at the reporting boundary. */

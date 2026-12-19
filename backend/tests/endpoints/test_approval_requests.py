@@ -59,8 +59,11 @@ def mock_approval_request(mock_user):
 
 
 @pytest.fixture
-def mock_db_session():
-    """Create a mock database session."""
+def mock_db_session(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Treat the mocked service's test selection as visible."""
+    monkeypatch.setattr(
+        approval_requests, "_decision_ids", lambda db, user, ids: set(ids)
+    )
     return MagicMock()
 
 
@@ -74,7 +77,7 @@ class TestGetApprovalRequest:
         with patch(
             "preloop.api.endpoints.approval_requests.crud_approval_request"
         ) as mock_crud:
-            mock_crud.get.return_value = mock_approval_request
+            mock_crud.get_visible.return_value = mock_approval_request
             mock_crud.chat_delivery_states.return_value = {
                 mock_approval_request.id: "sent"
             }
@@ -88,10 +91,11 @@ class TestGetApprovalRequest:
             assert result == ApprovalRequestResponse.model_validate(
                 mock_approval_request
             ).model_copy(update={"chat_delivery_status": "sent"})
-            mock_crud.get.assert_called_once_with(
+            mock_crud.get_visible.assert_called_once_with(
                 mock_db_session,
-                id=str(mock_approval_request.id),
+                request_id=mock_approval_request.id,
                 account_id=mock_user.account_id,
+                viewer_id=mock_user.id,
             )
 
     def test_get_approval_request_not_found(self, mock_user, mock_db_session):
@@ -99,7 +103,7 @@ class TestGetApprovalRequest:
         with patch(
             "preloop.api.endpoints.approval_requests.crud_approval_request"
         ) as mock_crud:
-            mock_crud.get.return_value = None
+            mock_crud.get_visible.return_value = None
 
             with pytest.raises(HTTPException) as exc_info:
                 approval_requests.get_approval_request(
@@ -148,6 +152,7 @@ class TestListApprovalRequests:
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
                 account_id=mock_user.account_id,
+                viewer_id=mock_user.id,
                 runtime_session_id=None,
                 execution_id=None,
                 status=None,
@@ -183,6 +188,7 @@ class TestListApprovalRequests:
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
                 account_id=mock_user.account_id,
+                viewer_id=mock_user.id,
                 runtime_session_id=None,
                 execution_id=None,
                 status="pending",
@@ -219,6 +225,7 @@ class TestListApprovalRequests:
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
                 account_id=mock_user.account_id,
+                viewer_id=mock_user.id,
                 runtime_session_id=None,
                 execution_id=execution_id,
                 status=None,
@@ -253,6 +260,7 @@ class TestListApprovalRequests:
             mock_crud.get_multi_by_account.assert_called_once_with(
                 mock_db_session,
                 account_id=mock_user.account_id,
+                viewer_id=mock_user.id,
                 execution_id="execution-example",
                 runtime_session_id=session_id,
                 status="pending",
@@ -778,6 +786,7 @@ class TestDecideRequestsBatch:
         mock_http_request = MagicMock()
         mock_http_request.base_url = "http://localhost"
         session = session or AsyncMock()
+        session.run_sync.return_value = set(ids)
         with patch(
             "preloop.api.endpoints.approval_requests.ApprovalService",
             return_value=service,
@@ -1094,6 +1103,7 @@ class TestDecideRequestsBatchPermission:
         module = self._router_with_rbac(monkeypatch, seen)
         service = AsyncMock()
         service.get_approval_request.return_value = None
+        monkeypatch.setattr(module, "_decision_ids", lambda *_: set())
 
         with patch.object(module, "ApprovalService", return_value=service):
             with self._client(module, mock_user) as client:
@@ -1316,7 +1326,7 @@ class TestGetApprovalRequestHistory:
                 "preloop.api.endpoints.approval_requests.crud_approval_event"
             ) as mock_event_crud,
         ):
-            mock_crud.get.return_value = mock_approval_request
+            mock_crud.get_visible.return_value = mock_approval_request
             mock_event_crud.get_by_request.return_value = events
 
             result = approval_requests.get_approval_request_history(
@@ -1341,7 +1351,7 @@ class TestGetApprovalRequestHistory:
         with patch(
             "preloop.api.endpoints.approval_requests.crud_approval_request"
         ) as mock_crud:
-            mock_crud.get.return_value = None
+            mock_crud.get_visible.return_value = None
 
             with pytest.raises(HTTPException) as exc_info:
                 approval_requests.get_approval_request_history(
@@ -1374,7 +1384,7 @@ class TestGetApprovalRequestHistory:
                 "preloop.api.endpoints.approval_requests.crud_approval_event"
             ) as mock_event_crud,
         ):
-            mock_crud.get.return_value = mock_approval_request
+            mock_crud.get_visible.return_value = mock_approval_request
             mock_event_crud.get_by_request.return_value = events
 
             result = approval_requests.get_approval_request_history(
@@ -1402,7 +1412,7 @@ class TestViewedEventRecording:
                 "preloop.api.endpoints.approval_requests.crud_approval_event"
             ) as mock_event_crud,
         ):
-            mock_crud.get.return_value = mock_approval_request
+            mock_crud.get_visible.return_value = mock_approval_request
             mock_event_crud.has_event.return_value = False
 
             approval_requests.get_approval_request(
@@ -1429,7 +1439,7 @@ class TestViewedEventRecording:
                 "preloop.api.endpoints.approval_requests.crud_approval_event"
             ) as mock_event_crud,
         ):
-            mock_crud.get.return_value = mock_approval_request
+            mock_crud.get_visible.return_value = mock_approval_request
             mock_event_crud.has_event.return_value = True
 
             approval_requests.get_approval_request(
@@ -1452,7 +1462,7 @@ class TestViewedEventRecording:
                 "preloop.api.endpoints.approval_requests.crud_approval_event"
             ) as mock_event_crud,
         ):
-            mock_crud.get.return_value = mock_approval_request
+            mock_crud.get_visible.return_value = mock_approval_request
             mock_crud.chat_delivery_states.return_value = {}
             mock_event_crud.has_event.side_effect = Exception("db down")
 
@@ -1473,6 +1483,7 @@ def test_pending_list_expires_past_deadline_rows(db_engine) -> None:
     try:
         user = MagicMock()
         user.account_id = owner
+        user.id = uuid.uuid4()
         with Session(db_engine) as db:
             response = Response()
             rows = approval_requests.list_approval_requests(

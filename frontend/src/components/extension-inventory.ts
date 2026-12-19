@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -1308,7 +1309,7 @@ export class ExtensionInventory extends LitElement {
         >`
       : html`<a
           class="enforcement-link"
-          href="/console/agents?section=extensions"
+          href=${consoleHref('/console/agents?section=extensions')}
           >Enable in Agents → Extensions → Enforcement</a
         >`;
   }

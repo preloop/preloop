@@ -1,3 +1,5 @@
+import { consoleHref } from '../../../console-route-aliases';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { REST_API_PREFIX } from '../../../api-path';
 import '../../../components/runner-policy-settings';
 import '../../../components/sso-settings';
@@ -90,6 +92,14 @@ export class AccountView extends LitElement {
       this._fetchData();
     }
   };
+
+  onAfterEnter(): void {
+    this.accountTab =
+      new URLSearchParams(window.location.search).get('tab') === 'sso'
+        ? 'sso'
+        : 'general';
+    this.renderRoot.querySelector('sl-tab-group')?.show(this.accountTab);
+  }
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -456,8 +466,8 @@ export class AccountView extends LitElement {
   /** Artifacts page filtered to one kind (#1087). */
   private _artifactsHref(kind?: string): string {
     return kind
-      ? `/console/artifacts?kind=${encodeURIComponent(kind)}`
-      : '/console/artifacts';
+      ? consoleHref(`/console/artifacts?kind=${encodeURIComponent(kind)}`)
+      : consoleHref('/console/artifacts');
   }
 
   /** A usage cell whose label opens the Artifacts page for that kind. */
@@ -594,7 +604,7 @@ export class AccountView extends LitElement {
     return html`<p class="current-plan" data-testid="billing-summary">
       You are on ${displayPlanName} ·
       ${trialExpired ? 'Free' : billingStatusLabel(subscription?.status)}.
-      <a href=${PLAN_PAGE_PATH}>Subscription, usage and seats</a>
+      <a href=${consoleHref(PLAN_PAGE_PATH)}>Subscription, usage and seats</a>
     </p>`;
   }
 
@@ -602,6 +612,10 @@ export class AccountView extends LitElement {
     unsafeCSS(pricingStyles),
     unsafeCSS(consoleStyles),
     css`
+      sl-tab-group[page-tabs]::part(nav) {
+        display: none;
+      }
+
       .status-chip {
         display: inline-flex;
         align-items: center;
@@ -851,13 +865,14 @@ export class AccountView extends LitElement {
     return html`
       <view-header headerText="Account" width="narrow"></view-header>
       <sl-tab-group
+        ?page-tabs=${isNewConsole()}
         @sl-tab-show=${(event: CustomEvent<{ name: string }>) => {
           if (event.target !== event.currentTarget) return;
           this.accountTab = event.detail.name;
           const url = new URL(window.location.href);
           if (this.accountTab === 'sso') url.searchParams.set('tab', 'sso');
           else url.searchParams.delete('tab');
-          window.history.replaceState({}, '', url);
+          window.history.replaceState(window.history.state, '', url);
         }}
       >
         <sl-tab

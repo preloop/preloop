@@ -1,5 +1,24 @@
+import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
+import {
+  consoleSessionReady,
+  currentConsoleSession,
+  matchesConsoleReader,
+} from '../../console-session';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
+import {
+  canReadCost,
+  executionPermissions,
+  visibleExecution,
+  visibleEvent,
+} from './execution-cost';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../utils/console-preferences';
+import { consoleHref } from '../../console-route-aliases';
 import { ExecutionSequence } from '../../utils/execution-sequence';
 import { repeat } from 'lit/directives/repeat.js';
+import { keyed } from 'lit/directives/keyed.js';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { formatUsd } from '../../utils/money';
@@ -21,6 +40,11 @@ import { reducedMotionStyles } from '../../styles/reduced-motion';
 import {
   getFlowExecution,
   getUserProfile,
+  ApiError,
+  currentUserProfile,
+  onApiCachesInvalidated,
+  onUserProfileRead,
+  type UserProfile,
   getFlowExecutionLifecycle,
   getFlow,
   sendCommandToExecution,
@@ -29,7 +53,6 @@ import {
   getFlowExecutionGatewayEvents,
   getFlowExecutionHostSessions,
   getFlowExecutionGatewayEvent,
-  retryFlowExecution,
   recoverNativeReview,
 } from '../../api';
 import type { HostExecSessionsResponse } from '../../api';
@@ -47,11 +70,7 @@ import {
 } from '../../utils/date';
 import { RUNNING_STATUSES, executionDurationText } from '../../utils/execution';
 import { actionsFor } from '../../actions';
-import {
-  canRetryExecution,
-  confirmRetryExecution,
-  isManualRepair,
-} from '../../actions/flow-execution-actions';
+import { canRetryExecution } from '../../actions/flow-execution-actions';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import '../../components/resource-actions.ts';
 import '../../components/operator-note-composer.ts';
@@ -102,7 +121,7 @@ import type { PrecheckDocument } from '../../utils/flow-precheck';
 import '../../components/execution-refinalize';
 import '../../components/run-investigation';
 import '../../components/execution-routing-receipt';
-import { hasPermission } from '../../permissions';
+import { hasPermission, type UserPermissions } from '../../permissions';
 import type { PlatformReviewRecord } from '../../utils/platform-review';
 import { getEvidenceStatus, type EvidenceStatus } from '../../records-api';
 import {
@@ -131,6 +150,18 @@ import {
   BILLING_NOT_RECORDED,
   billingAttribution,
 } from '../../utils/billing-attribution';
+
+interface RunAction {
+  controller: AbortController;
+  current: () => boolean;
+  recoverySent?: boolean;
+  // A submitted recovery can wait for the newest detail or a manual check.
+  afterRefresh?: () => void;
+  checkAccess?: () => void;
+}
+
+type RecoveryOutcome =
+  { child: string } | { refusal: string } | { unknown: true };
 
 interface FlowExecutionUpdate {
   log_id?: string;
@@ -226,7 +257,9 @@ interface FlowExecution {
   total_tokens?: number;
   /** The in/out/cache split behind `total_tokens`, when the server attributes one. */
   token_usage?: GatewayTokenUsage | null;
-  estimated_cost?: number;
+  estimated_cost?: number | null;
+  cost_withheld?: boolean;
+  cost_is_partial?: boolean;
   /**
    * When the usage rows behind `estimated_cost` were last priced or
    * repriced. Absent when the run has no attributed gateway usage.
@@ -259,6 +292,18 @@ interface FlowExecution {
    * while the run is parked on a decision.
    */
   park?: ExecutionPark | null;
+}
+
+/** Lifecycle changes alone leave the last metrics measurement valid. */
+function sameUsage(a: FlowExecution | null, b: FlowExecution): boolean {
+  return (
+    a?.id === b.id &&
+    a.estimated_cost === b.estimated_cost &&
+    a.cost_priced_at === b.cost_priced_at &&
+    a.cost_is_partial === b.cost_is_partial &&
+    a.total_tokens === b.total_tokens &&
+    a.token_usage?.total_tokens === b.token_usage?.total_tokens
+  );
 }
 
 interface FlowExecutionLimits {
@@ -506,6 +551,8 @@ export class FlowExecutionView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
   // Vaadin Router lifecycle callback
   onBeforeEnter(location: any) {
+    if (location.params.executionId !== this.executionId)
+      this.dismissRunAction();
     this.executionId = location.params.executionId;
   }
 
@@ -525,6 +572,12 @@ export class FlowExecutionView extends LitElement {
         justify-content: center;
         padding: 48px;
         gap: 16px;
+      }
+      .recovery-options {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small);
+        margin-top: var(--sl-spacing-small);
       }
       .back-row {
         margin-bottom: var(--sl-spacing-small);
@@ -632,6 +685,11 @@ export class FlowExecutionView extends LitElement {
         min-width: 0;
         gap: 8px;
         flex-wrap: wrap;
+      }
+      @media (max-width: 640px) {
+        .header-actions {
+          flex-basis: 100%;
+        }
       }
       /* The facts about the run live on one hairline row, not in five boxes:
          labels in the meta register, values in body ink. */
@@ -1243,8 +1301,20 @@ export class FlowExecutionView extends LitElement {
   @state()
   private tokenUsage: GatewayTokenUsage | null = null;
 
+  // Some servers withhold only spend and still report token counts.
+  private tokensWithheld = false;
+
   @state()
   private hasPricing = false;
+
+  // A stored zero alone can be a placeholder from an older runner.
+  @state() private measuredZeroTokens?: number;
+
+  private get measuredZero(): boolean {
+    return (
+      this.budgetUsed === 0 && this.measuredZeroTokens === this.totalTokens
+    );
+  }
 
   @state()
   private isAutoScroll = true;
@@ -1255,8 +1325,18 @@ export class FlowExecutionView extends LitElement {
   @state()
   private isLoading = false;
 
-  @state()
-  private isRetrying = false;
+  @state() private pendingAction?: RunAction;
+
+  private dismissRunAction(): void {
+    const action = this.pendingAction;
+    this.pendingAction = undefined;
+    action?.controller.abort();
+  }
+
+  private recheckRunAction(): void {
+    if (this.pendingAction && !this.pendingAction.current())
+      this.dismissRunAction();
+  }
 
   /**
    * Clock used to render the elapsed time of a still-running execution.
@@ -1340,6 +1420,7 @@ export class FlowExecutionView extends LitElement {
   private async recoverRealtime() {
     const executionId = this.executionId;
     const generation = this.executionGeneration;
+    const usage = this.usageRevision;
     if (!executionId) return;
     const current = () =>
       this.isConnected &&
@@ -1363,7 +1444,8 @@ export class FlowExecutionView extends LitElement {
       this.applyLifecycleSnapshot(snapshot.value);
     this.scheduleMetadataRefresh();
     if (gateway.status === 'fulfilled' && Array.isArray(gateway.value?.logs)) {
-      for (const event of gateway.value.logs) this.appendGatewayEvent(event);
+      for (const event of gateway.value.logs)
+        this.appendGatewayEvent(this.projectEvent(event, usage));
     }
     // Calls made during the gap reach the transcript through its own page:
     // the metadata above carries no conversation.
@@ -1376,12 +1458,14 @@ export class FlowExecutionView extends LitElement {
       // live lines that arrived while the recovery request was in flight.
       const key = executionLogIdentity;
       const seen = new Set([...this.logs, ...this.logBuffer].map(key));
-      const recovered = persisted.value.logs.filter((log: any) => {
-        const id = key(log);
-        if (seen.has(id)) return false;
-        seen.add(id);
-        return true;
-      });
+      const recovered = this.visibleLogs(persisted.value.logs, usage).filter(
+        (log) => {
+          const id = key(log);
+          if (seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        }
+      );
       this.logs = [...recovered, ...this.logs].sort((a, b) =>
         (a.timestamp || '').localeCompare(b.timestamp || '')
       );
@@ -1418,7 +1502,27 @@ export class FlowExecutionView extends LitElement {
     this.execution = { ...this.execution, ...values };
   }
 
-  private invalidateExecutionRequests() {
+  private invalidateExecutionRequests(): void {
+    this.dismissRunAction();
+    this.detailRead?.abort();
+    this.initialGatewayRead = undefined;
+    if (
+      this.access?.signal.aborted ||
+      this.execution?.id !== this.executionId
+    ) {
+      this.execution = null;
+      this.flow = null;
+      this.logs = [];
+      this.gatewayEvents = [];
+      this.transcriptEvents = [];
+      this.hostSessions = null;
+      this.tokensWithheld = false;
+      this.tokenUsage = null;
+      this.totalTokens = this.budgetUsed = this.toolCalls = 0;
+      this.hasPricing = false;
+      this.measuredZeroTokens = undefined;
+      this.awaitingUsage = false;
+    }
     this.expandedLogGroups.clear();
     this.expandedGatewayEvents.clear();
     this.expandedToolEntries.clear();
@@ -1458,28 +1562,69 @@ export class FlowExecutionView extends LitElement {
   private async refreshExecutionMetadata() {
     const executionId = this.executionId;
     const generation = this.executionGeneration;
+    const usage = this.usageRevision;
     const revision = this.metadataRevision;
-    if (!executionId || !this.isConnected) return;
+    const signal = this.detailRead?.signal;
+    if (
+      !executionId ||
+      !this.isConnected ||
+      signal?.aborted ||
+      this.access?.signal.aborted
+    )
+      return;
     this.metadataRefreshRunning = true;
     this.metadataRefreshPending = false;
     try {
-      const execution = await getFlowExecution(executionId);
+      const execution = await getFlowExecution(executionId, signal);
       if (
+        signal?.aborted ||
+        usage !== this.usageRevision ||
         !this.isConnected ||
         this.executionId !== executionId ||
         this.executionGeneration !== generation ||
-        this.metadataRevision !== revision
+        execution.id?.toLowerCase() !== executionId.toLowerCase() ||
+        execution.flow_id !== this.execution?.flow_id
       )
         return;
-      this.execution = execution;
+      if (this.metadataRevision !== revision) {
+        // A newer lifecycle event wins on status, never on access.
+        if (execution.cost_withheld) this.withholdUsage();
+        return;
+      }
+      const needsMetrics =
+        this.awaitingUsage ||
+        (execution.estimated_cost === 0 &&
+          !sameUsage(this.execution, execution));
+      this.acceptDetail(execution);
       this.hydrateMetricsFromExecution();
+      if (needsMetrics && this.showCost && signal)
+        void this.loadMetricsForExecution(
+          executionId,
+          () => !signal.aborted && generation === this.executionGeneration,
+          signal
+        );
       this.hydrateToolActivityLogs();
       void this.loadEvidenceStatus(executionId);
     } catch (error) {
+      if (
+        signal?.aborted ||
+        usage !== this.usageRevision ||
+        !this.isConnected ||
+        this.executionId !== executionId ||
+        this.executionGeneration !== generation
+      )
+        return;
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+        this.withdrawAccess();
+        return;
+      }
       // Preserve live event details if the authoritative read fails.
       console.error('Failed to refresh execution metadata:', error);
     } finally {
-      if (this.executionGeneration === generation) {
+      if (
+        this.executionGeneration === generation &&
+        this.usageRevision === usage
+      ) {
         this.metadataRefreshRunning = false;
         if (this.metadataRefreshPending) this.scheduleMetadataRefresh();
       }
@@ -1517,36 +1662,302 @@ export class FlowExecutionView extends LitElement {
   @state() private canViewSessions = false;
   /** Whether the viewer may edit flows, which "Publish again" requires. */
   @state() private canEditFlows = false;
+  @state() private retryAllowed = () => false;
+  private recoveryAllowed = () => false;
 
-  connectedCallback() {
-    super.connectedCallback();
-    void getUserProfile()
-      .then((profile) => {
-        this.canViewSessions =
-          !!profile &&
-          hasPermission(profile.permissions, 'view_runtime_sessions');
-        this.canEditFlows = hasPermission(profile?.permissions, 'edit_flows');
-      })
-      .catch(() => {
-        this.canEditFlows = false;
+  private canViewCost = false;
+  private accessReady?: Promise<void>;
+  private access?: AbortController;
+  private detailRead?: AbortController;
+  private initialGatewayRead?: AbortSignal;
+  private usageRevision = 0;
+  private awaitingUsage = false;
+  private treeRevision = 0;
+
+  private get showCost(): boolean {
+    return (
+      this.canViewCost && !!this.execution && !this.execution.cost_withheld
+    );
+  }
+
+  private projectEvent<T extends FlowExecutionUpdate | FlowGatewayEvent>(
+    event: T,
+    usage = this.usageRevision
+  ): T {
+    if (usage !== this.usageRevision) return visibleEvent(event, false, true);
+    return visibleEvent(event, this.showCost, this.tokensWithheld);
+  }
+
+  private visibleLogs(
+    logs: FlowExecutionUpdate[],
+    usage = this.usageRevision
+  ): FlowExecutionUpdate[] {
+    return this.showCost && usage === this.usageRevision
+      ? logs
+      : logs.map((event) => this.projectEvent(event, usage));
+  }
+
+  private withholdUsage(tokensWithheld = true): void {
+    if (!this.execution) return;
+    this.awaitingUsage = false;
+    this.setExecution(
+      { ...this.execution, cost_withheld: true },
+      tokensWithheld
+    );
+  }
+
+  private onTreeRestriction(
+    event: CustomEvent<{
+      executionId: string;
+      flowId: string;
+      tokensWithheld: boolean;
+    }>
+  ): void {
+    const { executionId, flowId, tokensWithheld } = event.detail;
+    if (
+      !this.awaitingUsage &&
+      this.executionId === executionId &&
+      this.execution?.flow_id === flowId
+    )
+      this.withholdUsage(tokensWithheld);
+  }
+
+  /** Only a detail read started under new permissions can replace a refusal. */
+  private acceptDetail(row: FlowExecution): void {
+    if (this.awaitingUsage) {
+      this.tokensWithheld = false;
+      this.treeRevision = this.usageRevision;
+    }
+    this.setExecution(row);
+    this.awaitingUsage = false;
+  }
+
+  private setExecution(
+    row: FlowExecution,
+    tokensWithheld = !!row.cost_withheld &&
+      !Number.isFinite(row.total_tokens) &&
+      !Number.isFinite(row.token_usage?.total_tokens)
+  ): void {
+    if (!sameUsage(this.execution, row)) this.measuredZeroTokens = undefined;
+    // Test the actual reply before applying the local cost-only projection.
+    // An older reply must not undo a refusal for the current run.
+    this.tokensWithheld ||= tokensWithheld;
+    if (this.tokensWithheld)
+      row = {
+        ...row,
+        total_tokens: undefined,
+        token_usage: null,
+        resume_totals: null,
+      };
+    this.execution = visibleExecution(
+      row,
+      this.canViewCost && (this.awaitingUsage || !this.execution?.cost_withheld)
+    );
+    // A replacement row starts a new set of figures. Keep the existing
+    // precedence of current gateway calls for authorized live runs.
+    if (this.awaitingUsage || !this.showCost || !this.hasGatewayUsageEvents()) {
+      this.tokenUsage = row.token_usage ?? null;
+      this.totalTokens = row.total_tokens ?? this.tokenUsage?.total_tokens ?? 0;
+      this.budgetUsed = this.execution.estimated_cost ?? 0;
+      this.hasPricing = this.budgetUsed > 0;
+    }
+    if (!this.showCost) {
+      this.measuredZeroTokens = undefined;
+      this.logs = this.visibleLogs(this.logs);
+      this.logBuffer = this.visibleLogs(this.logBuffer);
+      this.gatewayEvents = this.gatewayEvents.map((event) =>
+        this.projectEvent(event)
+      );
+      this.transcriptEvents = this.transcriptEvents.map((event) =>
+        this.projectEvent(event)
+      );
+    }
+  }
+
+  private readonly withdrawAccess = (): void => {
+    this.access?.abort();
+    this.canViewCost = this.canViewSessions = this.canEditFlows = false;
+    this.invalidateExecutionRequests();
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.unsubscribeState?.();
+    this.unsubscribeState = undefined;
+    this.wsConnected = this.isLoading = false;
+    this.loadingError = 'Your access changed.';
+  };
+
+  private applyPermissions(permissions: UserPermissions): void {
+    this.retryAllowed = bindRetryAccess(permissions);
+    this.canViewCost = canReadCost(permissions);
+    this.canViewSessions =
+      permissions !== undefined &&
+      hasPermission(permissions, 'view_runtime_sessions');
+    this.canEditFlows =
+      permissions !== undefined && hasPermission(permissions, 'edit_flows');
+  }
+
+  private renewUsage(): void {
+    this.usageRevision++;
+    // Keep the live run, selection and controls. A new read will tell us
+    // whether the server still supplies counts without money.
+    this.withholdUsage();
+    this.awaitingUsage = true;
+    if (!this.execution || this.isLoading) {
+      // Supersede an initial read without ever painting its response.
+      this.detailRead?.abort();
+      this.requestUpdate('executionId', undefined);
+      return;
+    }
+    this.metadataRefreshRunning = false;
+    this.scheduleMetadataRefresh();
+  }
+
+  private async resolveAccess(signal: AbortSignal): Promise<void> {
+    const login = getConsoleReaderIdentity();
+    const session = await consoleSessionReady();
+    if (signal.aborted) return;
+    let permissions = await executionPermissions();
+    if (signal.aborted) return;
+    const initial = currentUserProfile();
+    if (
+      currentConsoleSession()?.cache !== session?.cache ||
+      (!session &&
+        permissions !== undefined &&
+        (!initial?.account_id ||
+          !matchesConsoleReader(initial) ||
+          permissions !== (initial.permissions ?? null))) ||
+      !hasPermission(permissions, 'view_flows')
+    ) {
+      this.withdrawAccess();
+      return;
+    }
+    this.applyPermissions(permissions);
+
+    // Classic can boot without the choice service. Bind to the accepted
+    // profile even when the shell has no cache to dispose.
+    const scope = session?.cache.scope;
+    const member = scope?.effectivePerson ?? initial?.id;
+    const account = scope?.account ?? initial?.account_id;
+    const person = scope?.person ?? initial?.person_id ?? member;
+    const readable = (profile: UserProfile): boolean =>
+      matchesConsoleReader(profile) &&
+      !!account &&
+      profile.id === member &&
+      profile.account_id === account &&
+      (profile.person_id ?? profile.id) === person &&
+      (!Array.isArray(permissions) || profile.permissions != null) &&
+      hasPermission(profile.permissions, 'view_flows');
+    let cache = session?.cache;
+    // Login storage can change before its event, and a profile can narrow
+    // access before the frame publishes its replacement cache.
+    this.recoveryAllowed = () => {
+      const frame = currentConsoleSession();
+      const profile = currentUserProfile();
+      return (
+        !signal.aborted &&
+        !!login &&
+        login === getConsoleReaderIdentity() &&
+        !!member &&
+        !!account &&
+        frame?.cache === cache &&
+        frame?.enabled === session?.enabled &&
+        (!frame ||
+          (hasPermission(frame.permissions, 'view_flows') &&
+            hasPermission(frame.permissions, 'edit_flows'))) &&
+        (!profile ||
+          (readable(profile) &&
+            hasPermission(profile.permissions, 'edit_flows')))
+      );
+    };
+    const reconcile = (profile: UserProfile): void => {
+      if (!readable(profile)) {
+        this.withdrawAccess();
+        return;
+      }
+      const allowed = this.canViewCost;
+      permissions = profile.permissions ?? null;
+      this.applyPermissions(permissions);
+      if (allowed !== this.canViewCost) this.renewUsage();
+    };
+    // A scoped frame reconciles profile reads itself. Wait for the shell to
+    // adopt the new permissions before granting access to that reader.
+    const stopProfile = onUserProfileRead((profile) => {
+      if (!session) reconcile(profile);
+      this.recheckRunAction();
+    });
+    // The shell disposes the old cache just before publishing its successor.
+    // Only follow an access revision verified for the same reader and scope.
+    const replaced = (): void => {
+      this.dismissRunAction();
+      const profile = currentUserProfile();
+      if (!profile?.id || !profile.account_id) {
+        this.withdrawAccess();
+        return;
+      }
+      queueMicrotask(() => {
+        if (signal.aborted) return;
+        const next = currentConsoleSession();
+        if (
+          !next ||
+          next.cache.scope.scope !== scope?.scope ||
+          next.enabled !== session?.enabled ||
+          !matchesConsoleReader(profile) ||
+          JSON.stringify(next.permissions?.slice().sort()) !==
+            JSON.stringify(profile.permissions?.slice().sort())
+        ) {
+          this.withdrawAccess();
+          return;
+        }
+        cache = next.cache;
+        reconcile(profile);
+        if (!signal.aborted) unbind = next.cache.onDispose(replaced);
       });
+    };
+    let unbind = session?.cache.onDispose(replaced);
+    signal.addEventListener(
+      'abort',
+      () => {
+        stopProfile();
+        unbind?.();
+      },
+      { once: true }
+    );
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    const reconnect = !!this.access;
+    this.access = new AbortController();
+    const { signal } = this.access;
+    const login = getConsoleReaderIdentity();
+    const unbindApi = onApiCachesInvalidated((reason) => {
+      if (reason !== 'refresh' || login !== getConsoleReaderIdentity())
+        this.withdrawAccess();
+    });
+    const unbindPreferences = subscribeConsolePreferences((reason) => {
+      if (reason === 'revoked') this.withdrawAccess();
+    });
+    signal.addEventListener(
+      'abort',
+      () => {
+        unbindApi();
+        unbindPreferences();
+      },
+      { once: true }
+    );
+    this.accessReady = this.resolveAccess(signal);
+    if (reconnect && this.executionId)
+      this.requestUpdate('executionId', undefined);
     // A deep link wins over the remembered tab, so a shared "?tab=logs" URL
     // opens on logs for whoever receives it.
     this.activeTab = this.resolveInitialTab();
     this.syncDurationTicker();
   }
 
-  disconnectedCallback() {
+  disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.invalidateExecutionRequests();
-    this.wsConnected = false;
-    // Stop the elapsed-duration ticker
+    this.withdrawAccess();
     this.stopDurationTicker();
-    // Unsubscribe from WebSocket, messages and connection state alike
-    this.unsubscribe?.();
-    this.unsubscribe = undefined;
-    this.unsubscribeState?.();
-    this.unsubscribeState = undefined;
   }
 
   /** Whether the loaded execution has not reached a terminal state yet. */
@@ -1600,6 +2011,10 @@ export class FlowExecutionView extends LitElement {
     return executionDurationText(execution, this.durationNow) || '-';
   }
 
+  protected willUpdate(): void {
+    this.recheckRunAction();
+  }
+
   async updated(changedProperties: Map<string, any>) {
     super.updated(changedProperties);
 
@@ -1619,7 +2034,11 @@ export class FlowExecutionView extends LitElement {
     }
 
     // When executionId property changes, fetch execution data
-    if (changedProperties.has('executionId') && this.executionId) {
+    if (
+      changedProperties.has('executionId') &&
+      this.executionId &&
+      !this.access?.signal.aborted
+    ) {
       this.invalidateExecutionRequests();
       this.unsubscribe?.();
       this.unsubscribe = undefined;
@@ -1667,7 +2086,10 @@ export class FlowExecutionView extends LitElement {
         // Subscribe to flow execution updates for this specific execution
         this.unsubscribe = unifiedWebSocketManager.subscribe(
           'flow_executions',
-          (message: any) => this.handleWebSocketMessage(message),
+          (message: any) => {
+            if (generation === this.executionGeneration)
+              this.handleWebSocketMessage(message);
+          },
           // Filter to only receive messages for this execution
           (message: any) => message.execution_id === this.executionId
         );
@@ -1679,6 +2101,7 @@ export class FlowExecutionView extends LitElement {
         // view for every connect.
         this.unsubscribeState = unifiedWebSocketManager.onStateChange(
           (state) => {
+            if (generation !== this.executionGeneration) return;
             const wasConnected = this.wsConnected;
             this.wsConnected = state === 'connected';
 
@@ -1725,6 +2148,7 @@ export class FlowExecutionView extends LitElement {
 
     const executionId = this.executionId;
     const generation = this.executionGeneration;
+    const usage = this.usageRevision;
     const current = () =>
       this.isConnected &&
       this.executionId === executionId &&
@@ -1760,7 +2184,7 @@ export class FlowExecutionView extends LitElement {
         // pages while still advancing by the number of stored rows read.
         const key = executionLogIdentity;
         const seen = new Set([...this.logs, ...this.logBuffer].map(key));
-        const older = logsResult.logs.filter((log: any) => {
+        const older = this.visibleLogs(logsResult.logs, usage).filter((log) => {
           const id = key(log);
           if (seen.has(id)) return false;
           seen.add(id);
@@ -1800,6 +2224,8 @@ export class FlowExecutionView extends LitElement {
   }
 
   private handleWebSocketMessage(message: any) {
+    if (this.access?.signal.aborted) return;
+
     // Handle connection confirmation
     if (message.type === 'connected') {
       return; // Already handled in onOpen callback
@@ -1839,12 +2265,24 @@ export class FlowExecutionView extends LitElement {
 
     // Handle NATS forwarded messages
     if (message.execution_id === this.executionId) {
+      if (
+        message.type === 'status_update' &&
+        message.payload?.cost_withheld &&
+        (!message.payload.execution_id ||
+          message.payload.execution_id === this.executionId) &&
+        (!message.payload.flow_id ||
+          message.payload.flow_id === this.execution?.flow_id)
+      )
+        this.withholdUsage();
       if (message.type === 'model_gateway_call') {
         this.appendGatewayEvent(message as FlowGatewayEvent);
-        this.appendTranscriptEvent(message as FlowGatewayEvent);
+        this.appendTranscriptEvent(
+          this.projectEvent(message as FlowGatewayEvent)
+        );
         return;
       }
 
+      message = this.projectEvent(message);
       if (message.type === 'tool_call' || message.type === 'mcp_call') {
         this.liveToolActivityEvents = [...this.liveToolActivityEvents, message];
         this.toolCalls++;
@@ -1960,18 +2398,26 @@ export class FlowExecutionView extends LitElement {
       // Handle real-time token usage update
       if (
         message.type === 'token_usage_update' &&
+        !this.tokensWithheld &&
         !this.hasGatewayUsageEvents()
       ) {
-        this.totalTokens = message.payload.total_tokens || 0;
+        if (Number.isFinite(message.payload.total_tokens))
+          this.totalTokens = message.payload.total_tokens;
         if (typeof message.payload.estimated_cost === 'number') {
           this.budgetUsed = message.payload.estimated_cost;
           this.hasPricing = true;
+          this.measuredZeroTokens = undefined;
         }
       }
 
       // Track budget usage
-      if (message.type === 'budget_update' && !this.hasGatewayUsageEvents()) {
-        this.budgetUsed = message.payload.budget_used || 0;
+      if (
+        this.showCost &&
+        message.type === 'budget_update' &&
+        !this.hasGatewayUsageEvents()
+      ) {
+        if (typeof message.payload.budget_used === 'number')
+          this.budgetUsed = message.payload.budget_used;
       }
 
       // For non-buffered messages, scroll immediately
@@ -2194,10 +2640,17 @@ export class FlowExecutionView extends LitElement {
   ) {
     const executionId = this.executionId;
     const generation = this.executionGeneration;
+    const usage = this.usageRevision;
+    const signal = this.detailRead?.signal;
     if (!executionId) return;
+    // Identical pending GETs share a response. The previous read's page
+    // can still supply timeline rows, but cannot price the replacement.
+    const sharedPage = bounded && this.initialGatewayRead?.aborted;
+    if (bounded) this.initialGatewayRead = signal;
     // A response for an execution the page has left must not land on the
     // one it is showing now.
     const current = () =>
+      !signal?.aborted &&
       this.isConnected &&
       this.executionId === executionId &&
       this.executionGeneration === generation;
@@ -2217,12 +2670,14 @@ export class FlowExecutionView extends LitElement {
         modelCallsOnly
       );
       if (!current()) return;
-      this.gatewayEvents = response.logs || [];
+      this.gatewayEvents = (response.logs || []).map((event) =>
+        this.projectEvent(event, usage)
+      );
       this.gatewayEventsSource = response.source;
       this.gatewayEventsLoaded = true;
       this.gatewayEventsBounded = bounded;
       this.gatewayEventsTruncated = !!response.has_more;
-      this.applyGatewayMetricsFromEvents();
+      if (!sharedPage) this.applyGatewayMetricsFromEvents();
     } catch (error) {
       if (!current()) return;
       console.error('Failed to fetch gateway events:', error);
@@ -2231,6 +2686,8 @@ export class FlowExecutionView extends LitElement {
           ? error.message
           : 'Failed to load execution gateway events';
     } finally {
+      if (bounded && this.initialGatewayRead === signal)
+        this.initialGatewayRead = undefined;
       if (current()) this.isLoadingGatewayEvents = false;
     }
   }
@@ -2244,6 +2701,7 @@ export class FlowExecutionView extends LitElement {
   async loadTranscript(older: boolean = false) {
     const executionId = this.executionId;
     const generation = this.executionGeneration;
+    const usage = this.usageRevision;
     if (!executionId) return;
     if (this.transcriptLoading || this.transcriptLoadingMore) return;
     const before = older ? this.transcriptNextCursor : null;
@@ -2285,7 +2743,10 @@ export class FlowExecutionView extends LitElement {
       );
       for (const key of pageKeys) this.transcriptPagedKeys.add(key);
       for (const event of response.logs || [])
-        byKey.set(this.getGatewayEventKey(event), event);
+        byKey.set(
+          this.getGatewayEventKey(event),
+          this.projectEvent(event, usage)
+        );
       this.transcriptEvents = Array.from(byKey.values());
       const pagination = response.pagination;
       this.transcriptTotal =
@@ -2336,7 +2797,9 @@ export class FlowExecutionView extends LitElement {
   }
 
   async handleGatewayEventExpand(eventId: string) {
-    if (!this.executionId || !eventId) return;
+    if (!this.executionId || !eventId || this.access?.signal.aborted) return;
+    const generation = this.executionGeneration;
+    const usage = this.usageRevision;
 
     const event = this.gatewayEvents.find((ev) => ev.id === eventId);
     if (!event || (event as any).fullPayloadLoaded) return;
@@ -2346,7 +2809,13 @@ export class FlowExecutionView extends LitElement {
         this.executionId,
         eventId
       );
-      event.payload = fullEvent.payload;
+      if (
+        this.executionGeneration !== generation ||
+        fullEvent.execution_id !== this.executionId ||
+        fullEvent.id !== eventId
+      )
+        return;
+      event.payload = this.projectEvent(fullEvent, usage).payload;
       (event as any).fullPayloadLoaded = true;
       this.requestUpdate();
     } catch (error) {
@@ -2369,13 +2838,20 @@ export class FlowExecutionView extends LitElement {
    * reads keep going in the background.
    */
   async fetchExecution() {
+    if (!this.executionId || !this.isConnected || this.access?.signal.aborted)
+      return;
+    this.detailRead?.abort();
+    this.detailRead = new AbortController();
+    const { signal } = this.detailRead;
     const executionId = this.executionId;
     const generation = this.executionGeneration;
     const current = () =>
+      !signal.aborted &&
       this.isConnected &&
       this.executionId === executionId &&
       this.executionGeneration === generation;
-    if (!executionId) return;
+    await this.accessReady;
+    if (!current()) return;
 
     this.isLoading = true;
     this.isLoadingGatewayEvents = true;
@@ -2406,24 +2882,33 @@ export class FlowExecutionView extends LitElement {
 
     let execution: FlowExecution;
     try {
-      execution = await getFlowExecution(executionId);
+      execution = await getFlowExecution(executionId, signal);
+      if (execution.id?.toLowerCase() !== executionId.toLowerCase())
+        throw new Error('Unexpected execution.');
     } catch (error) {
       if (!current()) return;
       console.error('Failed to fetch execution:', error);
-      this.loadingError =
+      const message =
         error instanceof Error
           ? error.message
           : 'Failed to load execution details';
+      this.loadingError =
+        this.pendingAction?.recoverySent && this.pendingAction.current()
+          ? 'The recovery request was sent. Check All executions for the result.'
+          : message;
       this.isLoading = false;
       this.isLoadingGatewayEvents = false;
       this.isLoadingLogs = false;
       return;
     }
     if (!current()) return;
-    this.execution = execution;
+    this.measuredZeroTokens = undefined;
+    this.acceptDetail(execution);
     this.hydrateMetricsFromExecution();
     // First paint: everything below fills in its own section.
     this.isLoading = false;
+    // Only the latest accepted detail can resume a submitted recovery.
+    this.pendingAction?.afterRefresh?.();
     void this.loadEvidenceStatus(executionId);
 
     // The timeline is the default tab and merges model calls, so their first
@@ -2433,11 +2918,13 @@ export class FlowExecutionView extends LitElement {
     void this.loadGatewayEvents(true, true);
     if (this.activeTab === 'transcript') void this.loadTranscript();
     void this.loadFlowForExecution(execution, current);
-    void this.loadMetricsForExecution(executionId, current);
+    if (this.showCost)
+      void this.loadMetricsForExecution(executionId, current, signal);
     await this.loadInitialLogs(executionId, current);
   }
 
   private async loadInitialLogs(executionId: string, current: () => boolean) {
+    const usage = this.usageRevision;
     this.logsSkip = 0;
     const logsResult = await getFlowExecutionLogs(executionId, {
       tail: INITIAL_LOGS_TAIL,
@@ -2462,7 +2949,7 @@ export class FlowExecutionView extends LitElement {
 
     if (!current()) return;
     if (logsResult && Array.isArray(logsResult.logs)) {
-      this.logs = logsResult.logs;
+      this.logs = this.visibleLogs(logsResult.logs, usage);
       this.logsSkip = logsResult.logs.length;
       this.hasMoreLogs = !!logsResult.has_more;
     }
@@ -2477,7 +2964,7 @@ export class FlowExecutionView extends LitElement {
     if (!execution.flow_id) return;
     try {
       const flow = await getFlow(execution.flow_id);
-      if (!current()) return;
+      if (!current() || (flow.id && flow.id !== execution.flow_id)) return;
       this.flow = flow;
       if (
         execution.agent_type === 'copilot' ||
@@ -2512,31 +2999,70 @@ export class FlowExecutionView extends LitElement {
 
   private async loadMetricsForExecution(
     executionId: string,
-    current: () => boolean
+    current: () => boolean,
+    signal: AbortSignal
   ) {
+    const usage = this.usageRevision;
+    const detail = this.execution;
+    const active = (): boolean => current() && usage === this.usageRevision;
     try {
-      const metrics = await getFlowExecutionMetrics(executionId);
-      if (!current()) return;
-      this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
-      const settled = this.settledServerCost();
-      this.budgetUsed =
-        settled ?? Math.max(this.budgetUsed, metrics.estimated_cost);
-      this.totalTokens = Math.max(
-        this.totalTokens,
-        metrics.token_usage.total_tokens
-      );
+      const metrics = await getFlowExecutionMetrics(executionId, signal);
+      if (!active() || !this.showCost || !this.execution) return;
+      if (Number.isFinite(metrics.tool_calls))
+        this.toolCalls = Math.max(this.toolCalls, metrics.tool_calls);
+      if (metrics.cost_withheld) {
+        this.setExecution({
+          ...this.execution,
+          cost_withheld: true,
+          total_tokens: metrics.token_usage?.total_tokens,
+          token_usage: metrics.token_usage as GatewayTokenUsage,
+        });
+        return;
+      }
+      if (!sameUsage(detail, this.execution)) return;
+      if (
+        typeof metrics.estimated_cost === 'number' &&
+        Number.isFinite(metrics.estimated_cost)
+      ) {
+        this.budgetUsed =
+          this.settledServerCost() ??
+          Math.max(this.budgetUsed, metrics.estimated_cost);
+        this.measuredZeroTokens =
+          metrics.estimated_cost === 0 &&
+          metrics.has_pricing === true &&
+          !this.execution.cost_is_partial &&
+          !('cost_is_partial' in metrics && metrics.cost_is_partial)
+            ? (metrics.token_usage?.total_tokens ?? this.totalTokens)
+            : undefined;
+        this.hasPricing ||=
+          metrics.has_pricing === true && metrics.estimated_cost > 0;
+      }
+      if (Number.isFinite(metrics.token_usage?.total_tokens))
+        this.totalTokens = Math.max(
+          this.totalTokens,
+          metrics.token_usage.total_tokens
+        );
       this.tokenUsage = this.pickRicherUsage(
         this.tokenUsage,
         metrics.token_usage as GatewayTokenUsage
       );
-      this.hasPricing = this.hasPricing || metrics.has_pricing;
     } catch (error) {
+      if (!active()) return;
+      if (
+        error instanceof ApiError &&
+        [401, 403].includes(error.status) &&
+        this.execution
+      ) {
+        this.withholdUsage();
+        return;
+      }
       // The strip keeps the figures the detail row hydrated.
       console.error('Failed to fetch execution metrics:', error);
     }
   }
 
   private appendGatewayEvent(event: FlowGatewayEvent) {
+    event = this.projectEvent(event);
     const nextEventKey = this.getGatewayEventKey(event);
     const exists = this.gatewayEvents.some(
       (existingEvent) => this.getGatewayEventKey(existingEvent) === nextEventKey
@@ -2717,6 +3243,13 @@ export class FlowExecutionView extends LitElement {
   }
 
   private applyGatewayMetricsFromEvents() {
+    if (
+      this.tokensWithheld ||
+      (this.execution?.cost_withheld &&
+        Number.isFinite(this.execution.total_tokens) &&
+        !this.isExecutionRunning())
+    )
+      return;
     const summary = this.gatewayEvents.reduce(
       (totals, event) => {
         totals.totalTokens += this.getGatewayMetricNumber(
@@ -2799,6 +3332,7 @@ export class FlowExecutionView extends LitElement {
           ? this.execution.mcp_usage_logs.length
           : 0;
     this.toolCalls = executionToolCalls;
+    if (this.tokensWithheld) return;
 
     // Only a complete set of events outranks the row. A truncated set is the
     // newest calls, so the row's totals, which count every call, still apply
@@ -4415,7 +4949,7 @@ ${execution.resolved_input_prompt}</pre>
             this.canViewSessions && session.runtime_session_id
               ? html`<a
                   class="strip-link"
-                  href=${'/console/runtime-sessions?sessionId=' + encodeURIComponent(session.runtime_session_id)}
+                  href=${consoleHref('/console/runtime-sessions?sessionId=' + encodeURIComponent(session.runtime_session_id))}
                   >${shortenIdentifier(id)}</a
                 >`
               : shortenIdentifier(id)
@@ -4464,11 +4998,13 @@ ${execution.resolved_input_prompt}</pre>
             this.currentHostSessions()?.premium_requests
           )}</sl-badge
         >`
-      : this.hasPricing
-        ? formatEstimatedCost(this.budgetUsed)
-        : this.totalTokens > 0
-          ? 'Not priced'
-          : '-';
+      : this.measuredZero
+        ? formatUsd(0)
+        : this.hasPricing
+          ? formatEstimatedCost(this.budgetUsed)
+          : this.totalTokens > 0
+            ? 'Not priced'
+            : '-';
 
     const limits = this.executionLimits;
     const tokenLimit = limits?.max_total_tokens;
@@ -4590,53 +5126,59 @@ ${execution.resolved_input_prompt}</pre>
         </div>
         ${this.renderEffortSentStripItem(execution)}
         ${this.renderUpstreamStripItem(execution)}
-        <div class="strip-item">
-          <span class="strip-label">Tokens</span>
-          <!-- Compact at console scale: "1.4M" is the figure to compare,
-               and the exact count stays in the title. When the run has an
-               attributable split, state input and output separately and say
-               how much of the input the cache served. -->
-          <span
-            class="strip-value"
-            data-testid="strip-tokens"
-            title=${
-              this.hasTokenSplit()
-                ? tokenFiguresTitle(this.tokenUsage)
-                : this.totalTokens > 0
-                  ? `${this.totalTokens.toLocaleString()} tokens`
-                  : 'No token usage recorded for this run'
-            }
-            >${
-              this.hasTokenSplit()
-                ? html`<token-figures
-                    expanded
-                    data-testid="strip-token-figures"
-                    .usage=${this.tokenUsage}
-                  ></token-figures>`
-                : this.totalTokens > 0
-                  ? formatTokenCount(this.totalTokens)
-                  : // The same absence the token figures component prints,
-                    // drawn the same way on the same page.
-                    '-'
-            }${tokenCeiling}</span
-          >
-        </div>
-        <div class="strip-item">
-          <span class="strip-label">$ est.</span>
-          <span
-            class="strip-value"
-            data-testid="strip-cost"
-            title=${
-              'Estimated model cost from usage records. Hosted credit spend can differ because it uses the hosted tariff and includes charged retries.' +
-              (execution.cost_priced_at
-                ? ` Priced at ${parseUTCDate(execution.cost_priced_at).toLocaleString()}`
-                : '')
-            }
-            >${costText}${costCeiling}${this.renderRepricedNote(
-              execution
-            )}</span
-          >
-        </div>
+        ${
+          this.tokensWithheld
+            ? nothing
+            : html`<div class="strip-item">
+                <span class="strip-label">Tokens</span>
+                <!-- Keep the exact count in the title and show the split
+                     only when the run has attributed usage. -->
+                <span
+                  class="strip-value"
+                  data-testid="strip-tokens"
+                  title=${
+                    this.hasTokenSplit()
+                      ? tokenFiguresTitle(this.tokenUsage)
+                      : this.totalTokens > 0
+                        ? `${this.totalTokens.toLocaleString()} tokens`
+                        : 'No token usage recorded for this run'
+                  }
+                  >${
+                    this.hasTokenSplit()
+                      ? html`<token-figures
+                          expanded
+                          data-testid="strip-token-figures"
+                          .usage=${this.tokenUsage}
+                        ></token-figures>`
+                      : this.totalTokens > 0
+                        ? formatTokenCount(this.totalTokens)
+                        : // The same absence the token figures component prints,
+                          // drawn the same way on the same page.
+                          '-'
+                  }${tokenCeiling}</span
+                >
+              </div>`
+        }
+        ${
+          this.showCost
+            ? html`<div class="strip-item">
+                <span class="strip-label">$ est.</span>
+                <span
+                  class="strip-value"
+                  data-testid="strip-cost"
+                  title=${
+                    'Estimated model cost from usage records. Hosted credit spend can differ because it uses the hosted tariff and includes charged retries.' +
+                    (execution.cost_priced_at
+                      ? ` Priced at ${parseUTCDate(execution.cost_priced_at).toLocaleString()}`
+                      : '')
+                  }
+                  >${costText}${costCeiling}${this.renderRepricedNote(
+                    execution
+                  )}</span
+                >
+              </div>`
+            : nothing
+        }
         <div class="strip-item">
           <span class="strip-label">Tools</span>
           <span class="strip-value" data-testid="strip-tools">
@@ -4705,13 +5247,19 @@ ${execution.resolved_input_prompt}</pre>
     const resumeOf = execution.resume_of;
     const totals = execution.resume_totals;
     if (!resumeOf && !totals) return '';
-    const chain =
-      totals != null
-        ? html` · ${formatTokenCount(totals.total_tokens)} ·
-          ${formatEstimatedCost(totals.estimated_cost)}`
-        : '';
+    const chain = totals
+      ? html`${
+          Number.isFinite(totals.total_tokens)
+            ? html` · ${formatTokenCount(totals.total_tokens)}`
+            : nothing
+        }${
+          this.showCost
+            ? html` · ${formatEstimatedCost(totals.estimated_cost)}`
+            : nothing
+        }`
+      : nothing;
     const href = resumeOf
-      ? router.urlForPath(`/console/flows/executions/${resumeOf}`)
+      ? router.urlForPath(consoleHref(`/console/flows/executions/${resumeOf}`))
       : '';
     const body = resumeOf
       ? html`Continuation of original execution
@@ -4771,7 +5319,9 @@ ${execution.resolved_input_prompt}</pre>
                             >`
                           : html`<a
                               href=${router.urlForPath(
-                                `/console/flows/executions/${followUp.id}`
+                                consoleHref(
+                                  `/console/flows/executions/${followUp.id}`
+                                )
                               )}
                               >Continuation ${index + 1}</a
                             >`
@@ -4786,7 +5336,7 @@ ${execution.resolved_input_prompt}</pre>
                   ? html`<p>
                       Showing the first 100 continuations.
                       <a
-                        href=${`/console/flows/executions?flow_id=${encodeURIComponent(execution.flow_id)}`}
+                        href=${consoleHref(`/console/flows/executions?flow_id=${encodeURIComponent(execution.flow_id)}`)}
                         >View all executions for this flow</a
                       >.
                     </p>`
@@ -4875,26 +5425,31 @@ ${execution.resolved_input_prompt}</pre>
    */
   private renderHeaderActions(execution: FlowExecution) {
     const sessionReference = execution.agent_session_reference;
+    const awaitingAccess = !!this.pendingAction?.checkAccess;
     return html`
       <div slot="main-column" class="header-actions">
         <resource-actions
           .actions=${actionsFor('flow-execution', execution, {
             includeViewFlow: true,
+            canExecute: this.retryAllowed(),
+            missingFlow: this.flow?.id !== execution.flow_id,
             readOnlyReview:
               this.flow?.git_clone_config?.publication_mode === 'read_only',
-            busy: this.isRetrying,
+            busy: !!this.pendingAction,
             onCancel: () => void this.stopExecution(),
-            onRetry: () => void this.retryExecution(),
+            onRetry: () => void this.retryExecution(execution),
           }).filter(
-            (action) => action.id !== 'open-session' || this.canViewSessions
+            (action) =>
+              (action.id !== 'open-session' || this.canViewSessions) &&
+              (action.id !== 'retry' || !awaitingAccess)
           )}
         ></resource-actions>
         ${
-          execution.native_review_recoverable && this.canEditFlows
+          this.canRecoverReview(execution) && !awaitingAccess
             ? html`<sl-button
                 size="small"
-                ?loading=${this.isRetrying}
-                @click=${() => void this.recoverAppReview()}
+                ?loading=${!!this.pendingAction}
+                @click=${() => void this.recoverAppReview(execution)}
                 >Recover GitHub App review</sl-button
               >`
             : nothing
@@ -4945,7 +5500,10 @@ ${execution.resolved_input_prompt}</pre>
     // Waiting for router to set executionId
     if (!this.executionId) {
       return html`
-        <view-header headerText="Flow execution" width="wide"></view-header>
+        <view-header
+          headerText=${isNewConsole() ? 'Run' : 'Flow execution'}
+          width="wide"
+        ></view-header>
         <div class="page-loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
           <p>Loading…</p>
@@ -4955,7 +5513,10 @@ ${execution.resolved_input_prompt}</pre>
 
     if (this.isLoading) {
       return html`
-        <view-header headerText="Flow execution" width="wide"></view-header>
+        <view-header
+          headerText=${isNewConsole() ? 'Run' : 'Flow execution'}
+          width="wide"
+        ></view-header>
         <div class="page-loading">
           <sl-spinner style="font-size: 3rem;"></sl-spinner>
           <p>Loading execution details…</p>
@@ -4965,12 +5526,15 @@ ${execution.resolved_input_prompt}</pre>
 
     if (this.loadingError || !this.execution) {
       return html`
-        <view-header headerText="Flow execution" width="wide">
+        <view-header
+          headerText=${isNewConsole() ? 'Run' : 'Flow execution'}
+          width="wide"
+        >
           <div slot="top" class="back-row">
             <sl-button
               variant="text"
               size="small"
-              href="/console/flows/executions"
+              href=${consoleHref('/console/flows/executions')}
             >
               <sl-icon slot="prefix" name="arrow-left"></sl-icon> All executions
             </sl-button>
@@ -4996,14 +5560,14 @@ ${execution.resolved_input_prompt}</pre>
 
     return html`
       <view-header
-        headerText=${this.flow?.name || execution.flow_name || 'Flow execution'}
+        headerText=${this.flow?.name || execution.flow_name || (isNewConsole() ? 'Run' : 'Flow execution')}
         width="wide"
       >
         <div slot="top" class="back-row">
           <sl-button
             variant="text"
             size="small"
-            href="/console/flows/executions"
+            href=${consoleHref('/console/flows/executions')}
           >
             <sl-icon slot="prefix" name="arrow-left"></sl-icon> All executions
           </sl-button>
@@ -5040,6 +5604,30 @@ ${execution.resolved_input_prompt}</pre>
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">
+          ${
+            this.pendingAction?.checkAccess
+              ? html`<sl-alert variant="warning" open>
+                  <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                  <strong>We couldn’t verify your access.</strong><br />
+                  The recovery request was sent. Check access to see the result
+                  without starting another review.
+                  <div class="recovery-options">
+                    <sl-button
+                      size="small"
+                      data-check-recovery
+                      @click=${this.pendingAction.checkAccess}
+                      >Check access</sl-button
+                    >
+                    <sl-button
+                      size="small"
+                      variant="text"
+                      href=${consoleHref('/console/flows/executions')}
+                      >All executions</sl-button
+                    >
+                  </div>
+                </sl-alert>`
+              : nothing
+          }
           ${this.renderSummaryStrip(execution)}
           <!-- Why the run is waiting, failed or stopped comes first: it is
                the first question a reader of this page has. -->
@@ -5096,13 +5684,18 @@ ${execution.resolved_input_prompt}</pre>
           <execution-routing-receipt
             .executionId=${execution.id}
           ></execution-routing-receipt>
-          ${this.canViewSessions ? html`<run-investigation .executionId=${execution.id}></run-investigation>` : nothing}
+          ${this.canViewSessions ? keyed(this.treeRevision, html`<run-investigation .executionId=${execution.id} .hideCost=${!this.showCost}></run-investigation>`) : nothing}
           ${this.renderPublishedPrs(execution)} ${this.renderHostSessions()}
           <!-- What this run delegated, and what that cost. Renders nothing
                for the overwhelming majority of runs, which delegate
                nothing. -->
           <preloop-execution-tree
+            .usageRevision=${this.treeRevision}
+            .measuredZeroTokens=${this.measuredZero ? this.totalTokens : undefined}
+            .hideCost=${!this.showCost}
+            .hideTokens=${this.tokensWithheld}
             execution-id=${execution.id}
+            @execution-cost-withheld=${this.onTreeRestriction}
           ></preloop-execution-tree>
           ${this.renderOperatorNotes(execution)}
           ${
@@ -5307,6 +5900,7 @@ ${log.payload.content}</pre>
   }
 
   formatMetadataMessage(log: FlowExecutionUpdate): string {
+    log = this.projectEvent(log);
     if (typeof log.payload === 'string') {
       return log.payload;
     }
@@ -5329,7 +5923,9 @@ ${log.payload.content}</pre>
             ?.toolName || 'structured MCP call'
         }`;
       case 'budget_update':
-        return `Budget used: ${formatUsd(log.payload.budget_used)}`;
+        return typeof log.payload.budget_used === 'number'
+          ? `Budget used: ${formatUsd(log.payload.budget_used)}`
+          : 'Budget updated';
       default:
         return log.payload.message || JSON.stringify(log.payload);
     }
@@ -5349,11 +5945,18 @@ ${log.payload.content}</pre>
   }
 
   async stopExecution() {
-    if (!this.executionId) return;
+    const executionId = this.executionId;
+    if (!executionId) return;
+    const generation = this.executionGeneration;
+    const current = () =>
+      this.isConnected &&
+      this.executionId === executionId &&
+      this.executionGeneration === generation;
 
     try {
       // Send stop command to backend (which stops the container directly)
-      await sendCommandToExecution(this.executionId, 'stop');
+      await sendCommandToExecution(executionId, 'stop');
+      if (!current()) return;
 
       // Say so at once. The command has already written STOPPED, and a run
       // stopped while it was still queued has no runtime to publish a status
@@ -5366,16 +5969,26 @@ ${log.payload.content}</pre>
       await new Promise((resolve) => setTimeout(resolve, 500));
 
       // Refresh execution details to get updated status
-      this.execution = await getFlowExecution(this.executionId);
+      if (!current()) return;
+      const usage = this.usageRevision;
+      const row = await getFlowExecution(executionId, this.detailRead?.signal);
+      if (
+        !current() ||
+        usage !== this.usageRevision ||
+        row.id?.toLowerCase() !== executionId.toLowerCase()
+      )
+        return;
+      this.acceptDetail(row);
 
       // Fetch final logs from the stopped container
       try {
-        const logsResponse = await getFlowExecutionLogs(this.executionId, {
+        const logsResponse = await getFlowExecutionLogs(executionId, {
           tail: INITIAL_LOGS_TAIL,
           excludeModelCalls: true,
         });
+        if (!current()) return;
         if (logsResponse.logs && Array.isArray(logsResponse.logs)) {
-          this.logs = logsResponse.logs;
+          this.logs = this.visibleLogs(logsResponse.logs, usage);
           this.hasMoreLogs = !!logsResponse.has_more;
         }
       } catch (error) {
@@ -5390,6 +6003,7 @@ ${log.payload.content}</pre>
       // Force UI update
       this.requestUpdate();
     } catch (error) {
+      if (!current()) return;
       console.error('Failed to stop execution:', error);
       const detail =
         error instanceof Error && error.message
@@ -5401,21 +6015,63 @@ ${log.payload.content}</pre>
 
   /** The retry predicate lives with the actions; this is the page's view of it. */
   canRetry(): boolean {
-    if (!this.execution) return false;
+    if (
+      !this.execution ||
+      this.flow?.id !== this.execution.flow_id ||
+      !this.retryAllowed()
+    )
+      return false;
     return canRetryExecution(
       this.execution,
       this.flow?.git_clone_config?.publication_mode === 'read_only'
     );
   }
 
-  private async recoverAppReview() {
-    const executionId = this.executionId;
-    if (!executionId || this.isRetrying || this.execution?.id !== executionId)
+  private canRecoverReview(row: FlowExecution): boolean {
+    return (
+      this.canEditFlows &&
+      row.native_review_recoverable === true &&
+      ['FAILED', 'ERROR', 'TIMEOUT', 'TIMED_OUT'].includes(row.status)
+    );
+  }
+
+  protected openRecoveredRun(id: string): void {
+    window.location.href = consoleHref(
+      `/console/flows/executions/${encodeURIComponent(id)}`
+    );
+  }
+
+  private async recoverAppReview(row: FlowExecution): Promise<void> {
+    if (this.pendingAction || this.execution !== row || !row.id || !row.flow_id)
       return;
-    const revision = this.execution.paused_project_revision;
-    this.isRetrying = true;
+    const { id, flow_id, status } = row;
+    const revision = row.paused_project_revision ?? null;
+    const generation = this.executionGeneration;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // A detail refresh can replace the object without changing the run.
+    // A different visit to the same run must never inherit the question.
+    const current = () =>
+      !signal.aborted &&
+      this.isConnected &&
+      !this.loadingError &&
+      this.executionGeneration === generation &&
+      this.executionId?.toLowerCase() === id.toLowerCase() &&
+      this.execution?.id === id &&
+      this.execution.flow_id === flow_id &&
+      (!this.flow || this.flow.id === flow_id) &&
+      this.execution.status === status &&
+      (this.execution.paused_project_revision ?? null) === revision &&
+      this.canRecoverReview(this.execution) &&
+      this.recoveryAllowed();
+    if (!current()) return;
+    const ready = () =>
+      current() && !this.isLoading && this.hasRecoveryProfile();
+    const action: RunAction = { controller, current };
+    this.pendingAction = action;
     try {
       const confirmed = await confirmDialog({
+        signal,
         title: 'Recover GitHub App review',
         message: 'Start a fresh review of the original pull request candidate?',
         detail:
@@ -5427,55 +6083,135 @@ ${log.payload.content}</pre>
         cancelLabel: 'Cancel',
         variant: 'primary',
       });
-      if (!confirmed) return;
-      const result = await recoverNativeReview(executionId, revision);
-      window.location.href = `/console/flows/executions/${result.id}`;
-    } catch (error) {
-      showToast(
-        error instanceof Error ? error.message : 'Failed to recover the review',
-        'danger'
-      );
+      if (!confirmed || !current()) return;
+      if (!(await this.renewRecoveryAccess()) || !ready()) {
+        if (current())
+          showToast(
+            this.isLoading
+              ? 'The run is refreshing. No request was sent. Try again when it finishes.'
+              : 'We couldn’t verify your access. No request was sent. Try again.',
+            'warning'
+          );
+        return;
+      }
+
+      let outcome: RecoveryOutcome = { unknown: true };
+      action.recoverySent = true;
+      try {
+        const result = await recoverNativeReview(id, signal, ready, revision);
+        if (
+          typeof result?.id === 'string' &&
+          /^[\w-]+$/.test(result.id) &&
+          result.id.toLowerCase() !== id.toLowerCase() &&
+          result.flow_id === flow_id
+        ) {
+          outcome = { child: result.id };
+        }
+      } catch (error) {
+        // A transport or decoding error cannot tell us whether a run exists.
+        if (
+          error instanceof Error &&
+          !(error instanceof TypeError) &&
+          !(error instanceof SyntaxError)
+        )
+          outcome = { refusal: error.message };
+      }
+      await this.finishRecovery(action, outcome);
     } finally {
-      this.isRetrying = false;
+      if (this.pendingAction === action) this.pendingAction = undefined;
     }
   }
 
-  async retryExecution() {
-    if (!this.executionId) return;
+  private hasRecoveryProfile(): boolean {
+    return !!currentConsoleSession() || !!currentUserProfile();
+  }
 
-    const confirmed = await confirmRetryExecution({
-      manualRepair: isManualRepair(this.execution),
-      status: this.execution?.status,
-      flow_name: this.flow?.name ?? this.execution?.flow_name ?? undefined,
-      agent_type: this.flow?.agent_type,
-      model_name: this.flow?.ai_model_name,
-      failure_category: this.execution?.failure_category,
-    });
-    if (!confirmed) return;
-
+  private async renewRecoveryAccess(): Promise<boolean> {
+    if (this.hasRecoveryProfile()) return true;
     try {
-      this.isRetrying = true;
-      const result = await retryFlowExecution(this.executionId);
+      await getUserProfile();
+    } catch {
+      // Only a newer, accepted profile can supersede a failed read.
+      return !!currentUserProfile();
+    }
+    // A superseded response can resolve without updating the cache.
+    return this.hasRecoveryProfile();
+  }
 
-      // Navigate to the new execution
-      // Backend returns { id, status, flow_id }
-      if (result.id) {
-        window.location.href = `/console/flows/executions/${result.id}`;
+  /** Keep the result private until both the reader and the row are current. */
+  private async finishRecovery(
+    owner: RunAction,
+    outcome: RecoveryOutcome
+  ): Promise<void> {
+    if (this.pendingAction !== owner) return;
+    const { controller, current } = owner;
+    // Consume this continuation before any await, including a double click.
+    const checking = { controller, current, recoverySent: true };
+    this.pendingAction = checking;
+    try {
+      if (!current()) return;
+      const failedCheck =
+        !this.isLoading && !(await this.renewRecoveryAccess());
+      if (!current()) return;
+
+      // Either read can start while we wait for the other. Only a fresh
+      // detail can resume automatically. A failed access check needs a click.
+      if (this.isLoading || !this.hasRecoveryProfile()) {
+        const deferred: RunAction = { ...checking };
+        const resume = () => void this.finishRecovery(deferred, outcome);
+        if (this.isLoading && !failedCheck) deferred.afterRefresh = resume;
+        else deferred.checkAccess = resume;
+        this.pendingAction = deferred;
+        return;
       }
-    } catch (error) {
-      console.error('Failed to retry execution:', error);
-      // Show error message
-      const message =
-        error instanceof Error ? error.message : 'Failed to retry execution';
-      this.dispatchEvent(
-        new CustomEvent('show-toast', {
-          bubbles: true,
-          composed: true,
-          detail: { message, variant: 'danger' },
-        })
+
+      if ('child' in outcome) {
+        this.openRecoveredRun(outcome.child);
+      } else {
+        showToast(
+          'refusal' in outcome
+            ? outcome.refusal
+            : 'Could not confirm the recovery result. Check All executions before starting another review.',
+          'danger'
+        );
+      }
+    } finally {
+      if (this.pendingAction === checking) this.pendingAction = undefined;
+    }
+  }
+
+  async retryExecution(execution = this.execution): Promise<void> {
+    if (!execution || !this.access || this.pendingAction) return;
+    const { signal } = this.access;
+    const generation = this.executionGeneration;
+    const flow = this.flow;
+    const allowed = this.retryAllowed;
+    const controller = new AbortController();
+    const current = () =>
+      !signal.aborted &&
+      this.isConnected &&
+      this.executionGeneration === generation &&
+      this.executionId === execution.id &&
+      this.execution === execution &&
+      this.flow === flow &&
+      this.retryAllowed === allowed &&
+      allowed();
+    this.pendingAction = { controller, current };
+    try {
+      await retryDisplayedRun(
+        execution,
+        flow ?? undefined,
+        controller.signal,
+        current,
+        () => flow?.git_clone_config?.publication_mode === 'read_only',
+        (id) => {
+          window.location.href = consoleHref(`/console/flows/executions/${id}`);
+        },
+        (message) => showToast(message, 'danger')
       );
     } finally {
-      this.isRetrying = false;
+      if (this.pendingAction?.controller === controller)
+        this.pendingAction = undefined;
     }
   }
 

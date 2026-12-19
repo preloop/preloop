@@ -1,6 +1,7 @@
 import { guard } from 'lit/directives/guard.js';
 import { join } from 'lit/directives/join.js';
 import { readArgument } from '../../../utils/argument-tokens';
+import { consoleHref } from '../../../console-route-aliases';
 import { html, nothing } from 'lit';
 import { live } from 'lit/directives/live.js';
 import type {
@@ -435,7 +436,7 @@ export function deviceTable(
                 >
               </td>
               <td>
-                ${d.member_user_id ? html`<a href=${`/console/settings/users/${encodeURIComponent(d.member_user_id)}`}>Member</a>` : 'Not a member'}
+                ${d.member_user_id ? html`<a href=${consoleHref(`/console/settings/users/${encodeURIComponent(d.member_user_id)}`)}>Member</a>` : 'Not a member'}
               </td>
               <td>
                 ${d.workstation_fingerprint ? html`<a href=${deviceHref(d.workstation_fingerprint)}>${label}</a>` : label}${d.device_label ? html`<div class="meta">${[d.os, d.arch].filter(Boolean).join(' / ')}</div>` : nothing}

@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -369,7 +370,9 @@ export class SubaccountsView extends LitElement {
           Accounts below this one. They share your resources only where you
           share them, and never see each other. Give people and teams access
           from the Users and Teams pages, or see every grant on
-          <a href="/console/settings/access-grants">Access grants</a>.
+          <a href=${consoleHref('/console/settings/access-grants')}
+            >Access grants</a
+          >.
         </p>
         ${this.renderBody()}
       </sl-card>`;

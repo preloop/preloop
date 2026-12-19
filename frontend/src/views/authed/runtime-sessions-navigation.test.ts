@@ -106,6 +106,32 @@ describe('Session route navigation', () => {
     }, `Session heading did not change to ${title}`);
   }
 
+  it('focuses the selected title when Find reuses a list or opens a linked reader', async () => {
+    for (const fromList of [false, true]) {
+      if (fromList) {
+        await router.render('/console/runtime-sessions', { history: 'push' });
+        await waitUntil(() =>
+          outlet.firstElementChild?.shadowRoot?.querySelector(
+            'preloop-session-observer'
+          )
+        );
+      }
+      const row = sessions[fromList ? 1 : 0];
+      await router.render('/console/runtime-sessions?sessionId=' + row.id, {
+        history: 'push',
+      });
+      const view = outlet.firstElementChild as RuntimeSessionsView;
+      await view.focusSelectedDetail();
+      await expectSession(row.title);
+      const observer = view.shadowRoot!.querySelector(
+        'preloop-session-observer'
+      )!;
+      await waitUntil(
+        () => observer.shadowRoot!.activeElement?.id === 'session-title'
+      );
+    }
+  });
+
   it('follows the Parent link on the reused view and restores Back and Forward', async () => {
     await router.render('/console/runtime-sessions?sessionId=child-session', {
       history: 'push',

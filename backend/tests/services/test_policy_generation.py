@@ -1696,3 +1696,92 @@ def test_approval_requirement_survives_other_nouns_and_waivers(prompt: str) -> N
     from preloop.services.tool_access_intent import intent_problem
 
     assert intent_problem(prompt, "allow", "write")
+
+
+def test_single_tool_keeps_risk_for_a_revised_allow() -> None:
+    """The one-tool editor can change a generated decision after review."""
+    from preloop.services.policy_generation import PromptPlan
+
+    inventory = _inventory({"support": {"delete_view": {}}})
+    inventory.servers["support"].tools["delete_view"].annotations = {
+        "readOnlyHint": True
+    }
+    plan = PromptPlan(
+        model=MagicMock(),
+        prompt="Block this operation",
+        system_prompt="",
+        user_message="",
+        inventory=inventory,
+        current=None,
+        scope_mcp_server_name="support",
+        scope_tool_name="delete_view",
+    )
+    answer = {
+        "changes": [],
+        "yaml": """
+metadata: {name: Example}
+tools:
+  - name: delete_view
+    source: support
+    conditions: [{expression: "true", action: deny}]
+""",
+    }
+    result = PolicyGenerationService(MagicMock(), "example").finish_prompt(plan, answer)
+    match = result["tool_matches"][0]
+    assert match["write_warning"] is None
+    assert "delete" in match["allow_warning"]
+
+
+@pytest.mark.parametrize("destination", ["Review", "Missing"])
+def test_scoped_workflow_stays_on_the_generated_condition(destination: str) -> None:
+    """One explicit destination must never replace or inherit another."""
+    service = PolicyGenerationService(MagicMock(), "example")
+    service._inventory = _inventory({"support": {"delete_view": {}}})
+    current = PolicyDocument.model_validate(
+        {
+            "metadata": {"name": "Example"},
+            "approval_workflows": [
+                {"name": "Original", "timeout_seconds": 300},
+                {"name": "Review", "timeout_seconds": 300},
+            ],
+            "tools": [
+                {
+                    "name": "delete_view",
+                    "source": "support",
+                    "approval_workflow": "Original",
+                }
+            ],
+        }
+    )
+    answer = yaml.safe_dump(
+        {
+            "rules": [
+                {
+                    "tool": "delete_view",
+                    "action": "require_approval",
+                    "expression": "true",
+                    "approval_workflow": destination,
+                }
+            ]
+        }
+    )
+    with (
+        patch.object(service, "_resolve_model", return_value=MagicMock()),
+        patch.object(service, "_current_policy", return_value=current),
+        patch.object(service, "_complete", return_value=answer),
+    ):
+        plan = service.plan_prompt(
+            "Review each operation",
+            scope_mcp_server_name="support",
+            scope_tool_name="delete_view",
+        )
+        if destination == "Missing":
+            with pytest.raises(PolicyGenerationError, match="workflow"):
+                service.run_prompt(plan)
+            return
+        result = service.finish_prompt(plan, service.run_prompt(plan))
+    [tool] = yaml.safe_load(result["yaml"])["tools"]
+    assert tool["approval_workflow"] == "Original"
+    assert tool["conditions"][0]["approval_workflow"] == destination
+    assert result["changes"][0]["rules"][0]["approval_workflow"] == destination
+    assert "delete" in result["tool_matches"][0]["allow_warning"]

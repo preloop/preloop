@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 import re
 
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from nats.aio.client import Client
@@ -2377,6 +2378,20 @@ class FlowExecutionOrchestrator:
                     )
                     return
 
+            from preloop.services.realtime_visibility import can_share_event
+
+            if not await can_share_event(message, message.get("account_id")):
+                # The shared subject also feeds the log persister. When
+                # withholding the live copy, keep that write local instead.
+                if not stored_log_id:
+                    from preloop.services.db_executor import run_db_async
+                    from preloop.services.execution_realtime import log_entry
+
+                    entry = log_entry(str(self.execution_log.id), message)
+                    await run_db_async(
+                        lambda db: crud_flow_execution_log.append_logs(db, [entry])
+                    )
+                return
             await self.nats_client.publish(subject, encoded_message)
             logger.debug(f"Published {message_type} to NATS subject '{subject}'")
         except Exception as e:
@@ -11128,8 +11143,10 @@ class FlowExecutionOrchestrator:
                 self.db, execution_id=self.execution_log.id
             )
         status = getattr(self.execution_log, "status", None) or "STOPPED"
-        self._emit_execution_finished_webhook(
-            status, getattr(self.execution_log, "failure_category", None)
+        await run_in_threadpool(
+            self._emit_execution_finished_webhook,
+            status,
+            getattr(self.execution_log, "failure_category", None),
         )
         await self._publish_update("status_update", {"status": status})
         self._sync_runtime_session(ended_at=datetime.now(timezone.utc))
@@ -11489,8 +11506,10 @@ class FlowExecutionOrchestrator:
                 self.db.refresh(self.execution_log)
             except Exception:
                 logger.debug("Could not refresh the execution after posting")
-            self._emit_execution_finished_webhook(
-                status, getattr(self.execution_log, "failure_category", None)
+            await run_in_threadpool(
+                self._emit_execution_finished_webhook,
+                status,
+                getattr(self.execution_log, "failure_category", None),
             )
             # Flows chained on this flow's result (#1417). Never raises and
             # never touches the status or result that were just stored.

@@ -56,15 +56,18 @@ export function toolSetRequest<T>(): Promise<T>;
 export function toolSetRequest<T = void>(
   path: string,
   method: string,
-  body?: unknown
+  body?: unknown,
+  cache?: RequestCache
 ): Promise<T>;
 export async function toolSetRequest(
   path = '',
   method = 'GET',
-  body?: unknown
+  body?: unknown,
+  cache?: RequestCache
 ): Promise<unknown> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/tool-sets' + path, {
     method,
+    cache,
     headers:
       body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),

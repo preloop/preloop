@@ -9,6 +9,14 @@ because nothing in this feature does.
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from pytest_mock import MockerFixture
+from sqlalchemy.orm import Session
+
+from preloop.api.auth import get_current_active_user
+from preloop.models import crud, models
 from preloop.models.crud import (
     crud_account,
     crud_runtime_session,
@@ -21,11 +29,14 @@ from preloop.models.models.session_search_document import (
     EMBEDDING_DIMENSIONS,
     SOURCE_KIND_TRANSCRIPT_MESSAGE,
 )
+from preloop.plugins import account_hooks
 from preloop.schemas.session_search import DEGRADED_SEMANTIC_NOT_ENABLED
 from preloop.schemas.session_similarity import (
     DEGRADED_SIMILAR_SESSION_NOT_EMBEDDED,
     DEGRADED_SIMILAR_WINDOW_APPLIED,
 )
+from preloop.services import session_similarity
+from preloop.utils import permissions
 
 BASE_AT = datetime(2026, 9, 1, 9, 0, tzinfo=timezone.utc)
 MODEL_IDENTITY = f"{PROVIDER_LOCAL}:test-embed@{EMBEDDING_DIMENSIONS}"
@@ -114,6 +125,46 @@ def _pair(db_session, account_id):
         vector=_axis(3),
     )
     return viewed, other
+
+
+def test_similarity_requires_content_access_even_without_excerpts(
+    app: FastAPI,
+    client: TestClient,
+    db_session: Session,
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    mocker: MockerFixture,
+) -> None:
+    """Compare sessions only while both the grant and account policy allow it."""
+    db, user = db_session, test_viewer_user
+    monkeypatch.setattr(permissions, "_plugin_require_permission", object())
+    app.dependency_overrides[get_current_active_user] = lambda: user
+    viewed, other = _pair(db, user.account_id)
+    url = _url(viewed.id)
+    analyst = crud.crud_role.get_by_name(db, name="analyst")
+    assert analyst
+    compare = mocker.spy(session_similarity, "similar_sessions")
+    assert client.get(url).status_code == 403
+    assert client.get(url, params={"include_match_text": False}).status_code == 403
+    compare.assert_not_called()
+    crud.crud_user_role.assign_role(db, user_id=user.id, role_id=analyst.id)
+    response = client.get(url)
+    assert response.status_code == 200
+    (hit,) = response.json()["results"]
+    assert hit["runtime_session_id"] == str(other.id)
+    assert "worker pool" in hit["matches"][0]["text"]
+    with monkeypatch.context() as veto:
+        veto.setattr(
+            account_hooks,
+            "_authorizer",
+            lambda ctx, action, resource: account_hooks.Decision(
+                "deny" if action == "search_session_content" else "allow"
+            ),
+        )
+        assert client.get(url).status_code == 403
+    assert crud.crud_user_role.remove_role(db, user_id=user.id, role_id=analyst.id)
+    assert client.get(url).status_code == 403
+    compare.assert_called_once()
 
 
 def test_a_similar_session_is_returned_with_the_turn_that_matched(

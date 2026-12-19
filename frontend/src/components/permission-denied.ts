@@ -3,6 +3,7 @@ import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import { humanizePermission } from '../permissions';
+import { isNewConsole } from '../utils/console-preferences';
 
 /**
  * Friendly empty state shown when the current user lacks a required permission.
@@ -101,7 +102,7 @@ export class PermissionDenied extends LitElement {
         }
         <div class="actions">
           <sl-button href="/console" variant="default" size="small">
-            Back to Overview
+            ${isNewConsole() ? 'Go Home' : 'Back to Overview'}
           </sl-button>
         </div>
       </div>

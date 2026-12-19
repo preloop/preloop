@@ -1,0 +1,785 @@
+/** Opt-in production-build benchmark. Run with playwright.console-timing.config.ts. */
+import {
+  expect,
+  test,
+  type Browser,
+  type Page,
+  type Response,
+  type Locator,
+  type TestInfo,
+} from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import { arch, cpus, totalmem } from 'node:os';
+import {
+  assess,
+  readSize,
+  observe,
+  presentation,
+  type Destination,
+  type Mode,
+  type Sample,
+  type Tick,
+} from '../src/console-timing';
+
+process.env.PRELOOP_DISABLE_TELEMETRY = 'true';
+const origin = new URL(process.env.CONSOLE_URL ?? 'http://127.0.0.1:4173');
+if (
+  !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname) ||
+  origin.protocol !== 'http:'
+)
+  throw Error('Local HTTP only');
+const baseURL = origin.origin;
+const repetitions = Number(process.env.CONSOLE_SAMPLES ?? 30);
+if (!Number.isSafeInteger(repetitions) || repetitions < 1)
+  throw Error('Invalid sample count');
+const widths = [390, 820, 1280, 1440];
+type Frame = 'old' | 'new';
+interface Journey extends Destination {
+  name: string;
+  source?: string;
+  link: string;
+  api?: RegExp;
+}
+
+const journeys = (frame: Frame): Journey[] => {
+  const modern = frame === 'new';
+  const sessions = modern ? '/sessions' : '/runtime-sessions';
+  const runs = modern ? '/runs' : '/flows/executions';
+  const approvals = modern ? '/inbox/approvals' : '/approvals';
+  return [
+    {
+      name: 'Home',
+      link: 'a[href="/console"]',
+      leaf: 'dashboard-view',
+      useful:
+        '.attention-chip-link,.gateway-card .header-action-link,.welcome-content a',
+      sections: {
+        attention: '.attention-chip-link',
+        usage: '.slot-usage > *',
+        plan: '.slot-next > *',
+        inventory: '.slot-inventory > *',
+        gateway: '.slot-gateway .header-action-link',
+        activity: '.slot-fleet > *',
+        delivery: '.slot-delivery > *',
+        compliance: '.slot-compliance > *',
+      },
+    },
+    {
+      name: 'Inbox',
+      source: modern ? undefined : '/',
+      // On the scale seed, classic Home replaces the temporary header link
+      // with the populated strip. Measure the stable link from input onward.
+      link: modern
+        ? 'a[href="/console/inbox"]'
+        : '.attention-strip .attention-strip-all',
+      leaf: 'attention-view',
+      useful: '.row-title',
+      list: '.row-title',
+      api: /^approval-requests$/,
+    },
+    {
+      name: 'Approvals',
+      link: 'a[href="/console' + approvals + '"]',
+      leaf: 'approvals-view',
+      useful: '.approval-item .approval-tool',
+      list: '.approval-item',
+      api: /^approval-requests$/,
+    },
+    {
+      name: 'Approval detail',
+      source: approvals,
+      link: '.approval-item .row-details',
+      leaf: 'approval-view',
+      useful: '.fact-strip .fact,.status-badge',
+    },
+    {
+      name: 'Flows',
+      link: 'a[href="/console/flows"]',
+      leaf: 'flows-view',
+      // Legacy list, then the paged list of the new frame.
+      useful:
+        '.flow-identity .row-link,.flow-title a,' +
+        'tr.data[data-id] td.name a',
+      list: '.flow-identity,.flow-card,tr.data[data-id]',
+      api: /^flows(\/summary)?$/,
+    },
+    {
+      name: 'Flow detail',
+      source: '/flows',
+      link:
+        '.flow-identity .row-link,.flow-title a,' +
+        'tr.data[data-id] td.name a',
+      leaf: 'flow-view',
+      useful: '.flow-summary-strip,.detail-grid,.execution-row',
+    },
+    {
+      name: 'Runs',
+      source: modern ? undefined : '/flows',
+      link: 'a[href="/console' + runs + '"]',
+      leaf: 'flow-executions-view',
+      useful: '.row-link',
+      list: '.execution-row,.execution-summary',
+      api: /^(flows\/executions|runs)$/,
+    },
+    {
+      name: 'Run detail',
+      source: runs,
+      link: 'flow-executions-view .row-link',
+      leaf: 'flow-execution-view',
+      useful: '.status-pill .chip,.strip-code',
+    },
+    {
+      name: 'Sessions',
+      link: 'a[href="/console' + sessions + '"]',
+      leaf: 'runtime-sessions-view',
+      useful: '.session-card .title,tr.data[data-id] .title',
+      list: '.session-card,tr.data[data-id]',
+      api: /^(runtime-sessions|sessions\/query)$/,
+    },
+    {
+      name: 'Session detail',
+      // Keep exercising the stable inbound alias in both frames. The list
+      // journey above follows the frame's own link.
+      source: '/runtime-sessions',
+      link: '.session-select,session-table .subject',
+      leaf: 'runtime-sessions-view',
+      useful: '.session-heading .session-id,.session-facts',
+      inline: true,
+    },
+    {
+      name: 'Tools',
+      link: 'a[href="/console/tools"]',
+      leaf: 'tools-view',
+      useful: '.server-link',
+      list: '.server-card',
+      api: /^tools(\/summary)?$/,
+    },
+    {
+      name: 'Server tools',
+      source: '/tools',
+      link: '.server-link',
+      leaf: 'tools-view',
+      useful: '.tool-name',
+      list: 'tool-list-item',
+      inline: true,
+    },
+    {
+      name: 'Tool detail',
+      source: '/tools',
+      link: 'tool-list-item .expand-toggle',
+      leaf: 'tools-view',
+      useful: '.tool-content code',
+      inline: true,
+    },
+    {
+      name: 'Audit',
+      link: 'a[href="/console/audit"]',
+      leaf: 'audit-view',
+      useful: '.timeline-group .primary-label',
+      list: '.timeline-group',
+      api: /^audit-logs(\/grouped)?$/,
+    },
+    {
+      name: 'Audit detail',
+      source: '/audit',
+      link: '.timeline-group .expand-toggle',
+      leaf: 'audit-view',
+      useful: '.event-details .detail-value',
+      inline: true,
+    },
+  ];
+};
+
+async function signIn(browser: Browser, username: string, frame: Frame) {
+  const context = await browser.newContext({ baseURL });
+  try {
+    await localOnly(context);
+    const response = await context.request.post('/api/v1/auth/token/json', {
+      maxRedirects: 0,
+      data: { username, password: 'synthetic-console-scale-password' },
+    });
+    if (!response.ok())
+      throw Error('Seeded login failed: ' + response.status());
+    const auth = await response.json();
+    const page = await context.newPage();
+    await page.addInitScript((pair) => {
+      localStorage.setItem('accessToken', pair.access_token);
+      localStorage.setItem('refreshToken', pair.refresh_token);
+    }, auth);
+    await page.goto('/console/settings/profile');
+    await page.locator('console-shell').waitFor();
+    if ((await page.locator('script[src*="/assets/"]').count()) === 0)
+      throw Error('Use the production build');
+    const trigger = page
+      .getByRole('button', { name: /^(User Menu|Person|Person menu)$/i })
+      .first();
+    await trigger.click();
+    await page.getByText('Sign out', { exact: true }).first().waitFor();
+    const change = page
+      .getByText(frame === 'new' ? 'Try the new console' : 'Switch back', {
+        exact: true,
+      })
+      .first();
+    if (await change.isVisible()) {
+      await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            new URL(r.url()).pathname === '/api/v1/console/me' &&
+            r.request().method() === 'PATCH' &&
+            r.ok()
+        ),
+        change.click(),
+      ]);
+      await page
+        .getByText('Sign out', { exact: true })
+        .first()
+        .waitFor({ state: 'hidden' });
+      // A fresh document has to resolve the saved personal choice too.
+      await page.reload();
+      await trigger.click();
+    }
+    if (frame === 'new')
+      await page.getByText('Switch back', { exact: true }).first().waitFor();
+    else await expect(page.locator('#console-nav')).toBeAttached();
+    // Never serialize the authenticated state to disk or carry list snapshots.
+    return {
+      cookies: [],
+      origins: [
+        {
+          origin: baseURL,
+          localStorage: [
+            { name: 'accessToken', value: auth.access_token },
+            { name: 'refreshToken', value: auth.refresh_token },
+          ],
+        },
+      ],
+    };
+  } finally {
+    await context.close();
+  }
+}
+
+async function localOnly(context: Awaited<ReturnType<Browser['newContext']>>) {
+  context.setDefaultTimeout(8000);
+  await context.route('**/*', (route) =>
+    new URL(route.request().url()).origin === baseURL
+      ? route.continue()
+      : route.abort()
+  );
+  await context.routeWebSocket('**/*', (ws) => {
+    if (new URL(ws.url()).host === origin.host) ws.connectToServer();
+    else void ws.close();
+  });
+}
+
+async function control(
+  page: Page,
+  journey: Journey,
+  frame: Frame
+): Promise<Locator> {
+  let links = page.locator(journey.link);
+  if (!journey.source && frame === 'new') {
+    // The old sidebar can exist briefly while the personal choice loads.
+    // Wait for the scoped tree, including when CSS hides it on phones.
+    const tree = page.locator('console-navigation');
+    const sidebar = tree.locator('.static');
+    await sidebar.locator('[data-entry="home"]').waitFor({ state: 'attached' });
+    const quick = page.locator('console-bottom-bar').locator(journey.link);
+    if (await quick.isVisible()) return quick;
+    const approvals = journey.name === 'Approvals';
+    const group = 'button[aria-label="More Inbox pages"]';
+    let nav = sidebar;
+    const phone = !(await sidebar.isVisible());
+    if (phone || (approvals && !(await sidebar.locator(group).isVisible()))) {
+      // The rail has no group buttons. Its Menu opens the labelled tree.
+      const trigger = phone ? page.locator('console-bottom-bar') : sidebar;
+      await trigger.getByRole('button', { name: 'Menu', exact: true }).click();
+      nav = tree.locator('[data-console-panel]');
+      await nav.waitFor();
+    }
+    if (approvals) {
+      const expand = nav.locator(group);
+      if ((await expand.getAttribute('aria-expanded')) !== 'true')
+        await expand.click();
+    }
+    links = nav.locator('nav').locator(journey.link);
+  } else if (!journey.source) {
+    const nav = page.locator('#console-nav');
+    await nav.waitFor({ state: 'attached' });
+    if ((await nav.getAttribute('inert')) !== null)
+      await page.getByRole('button', { name: 'Show navigation' }).click();
+    links = nav.locator('.nav-list').locator(journey.link);
+  }
+  await links.first().waitFor({ state: 'attached' });
+  const summary = links
+    .first()
+    .locator('xpath=ancestor::details[not(@open)]/summary');
+  if (await summary.count()) await summary.click();
+  const link = links.filter({ visible: true }).first();
+  await link.scrollIntoViewIfNeeded();
+  return link;
+}
+
+async function prime(
+  page: Page,
+  journey: Journey,
+  frame: Frame
+): Promise<void> {
+  const link = await control(page, journey, frame);
+  await link.tap();
+  await page.locator(journey.leaf).locator(journey.useful).first().waitFor();
+  if (journey.name === 'Audit detail' || journey.name === 'Tool detail')
+    await link.tap();
+  else await page.goBack();
+  await page
+    .locator(journey.leaf)
+    .locator(journey.useful)
+    .first()
+    .waitFor({ state: 'hidden' });
+}
+
+async function exercise(page: Page, journey: Journey) {
+  const leaf = page.locator(journey.leaf);
+  const rows = leaf.locator(journey.list!);
+  await rows.last().scrollIntoViewIfNeeded();
+  const next = leaf
+    .locator('table-pagination .next,button,sl-button')
+    .filter({ hasText: /^(Next|Load more)/i })
+    .or(leaf.locator('table-pagination .next'))
+    .filter({ visible: true })
+    .first();
+  if ((await next.isVisible()) && (await next.isEnabled())) {
+    await next.click();
+    await page.waitForTimeout(300);
+  }
+  const sort = leaf
+    .locator('th .sort-button,th.sortable,button[aria-label^="Sort"]')
+    .filter({ visible: true })
+    .first();
+  if (await sort.isVisible()) await sort.click();
+  await page.mouse.wheel(0, 600);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => (window.consoleObservation.returning = true));
+  await page.goBack();
+  await page.waitForTimeout(300);
+}
+
+/** Only successful reads of the measured list contribute paging metadata. */
+function listRead(api: RegExp, response: Response): string | undefined {
+  if (!response.ok()) return;
+  const url = new URL(response.url());
+  if (!url.pathname.startsWith('/api/v1/')) return;
+  const resource = url.pathname.slice('/api/v1/'.length).replace(/\/$/, '');
+  const request = response.request();
+  if (
+    request.method() === 'POST' &&
+    resource === 'sessions/query' &&
+    api.test(resource)
+  ) {
+    // Keep only count intent and page size, never the query or filters.
+    const { limit, count_only } = request.postDataJSON();
+    return count_only === true ? 'count' : String(limit);
+  }
+  if (request.method() !== 'GET') return;
+  if (
+    /\/counts?$/.test(resource) &&
+    api.test(resource.replace(/\/counts?$/, ''))
+  )
+    return 'count';
+  if (!api.test(resource)) return;
+  const size = readSize(resource, url, response.headers()['x-total-count']);
+  // A zero-row response with a missing total is neither a page nor a count.
+  if (/^flows(\/summary)?$/.test(resource) && size === '0') return;
+  return size;
+}
+
+// A native document navigation destroys the observer along with the shell.
+// Report that failed visit and keep measuring the rest of the group.
+function finishObservation() {
+  if (!window.consoleObservation) return null;
+  window.finishConsoleObservation();
+  return window.consoleObservation;
+}
+
+async function measure(
+  page: Page,
+  frame: Frame,
+  journey: Journey,
+  mode: Mode,
+  ticks: Tick[]
+): Promise<Sample | { issues: string[] }> {
+  await page.goto('/console' + (journey.source ?? '/settings/profile'));
+  await page.locator('console-shell').waitFor();
+  await page
+    .locator(frame === 'new' ? 'console-navigation' : '#console-nav')
+    .waitFor({ state: 'attached' });
+  if (journey.name === 'Tool detail')
+    await page.locator('.server-link').first().tap();
+  const reads: { at: number; size: string }[] = [];
+  const started = Date.now();
+  page.on('response', (response) => {
+    const at = response.request().timing().startTime;
+    if (at < started) return;
+    if (!journey.api) return;
+    const size = listRead(journey.api, response);
+    if (size !== undefined) reads.push({ at, size });
+  });
+  if (mode !== 'cold') await prime(page, journey, frame);
+  const link = await control(page, journey, frame);
+  if (mode === 'pointer') await link.hover();
+  if (mode === 'focus') await link.focus();
+  if (mode !== 'cold') await page.waitForTimeout(250);
+  const client = await page.context().newCDPSession(page);
+  client.on('Tracing.dataCollected', ({ value }) => {
+    for (const { name, ts, pid, ph, id2 } of value) {
+      if (
+        /^console-(input|paint|feedback|content|plan|attention|usage|inventory|gateway|activity|delivery|compliance)$/.test(
+          name
+        ) ||
+        name === 'AnimationFrame::Render' ||
+        name === 'AnimationFrame::Presentation'
+      )
+        ticks.push({
+          name,
+          ts: Number(ts),
+          pid: Number(pid),
+          ph,
+          id: (id2 as unknown as { local?: string })?.local,
+        });
+    }
+  });
+  await client.send('Tracing.start', {
+    categories:
+      'blink.user_timing,devtools.timeline,disabled-by-default-devtools.timeline.frame',
+  });
+  try {
+    const { api, ...destination } = journey;
+    await page.evaluate(observe, {
+      target: await link.elementHandle(),
+      destination,
+      keyboard: mode === 'focus',
+    });
+    if (mode === 'cold') await link.tap();
+    else if (mode === 'pointer') await link.click();
+    else await page.keyboard.press('Enter');
+    await page
+      .waitForFunction(
+        () => !window.consoleObservation || window.consoleObservation.ready,
+        null,
+        {
+          timeout: 5000,
+        }
+      )
+      .catch(() => {});
+    await page.waitForTimeout(300);
+    const issues: string[] = [];
+    if (api) {
+      const sizes = reads.sort((a, b) => a.at - b.at).map((read) => read.size);
+      if (sizes.find((x) => x !== 'count') !== '50')
+        issues.push('first request did not ask for 50 rows');
+      if (!sizes.includes('count')) issues.push('missing independent count');
+    }
+    if (
+      journey.list &&
+      (await page.evaluate(() => window.consoleObservation?.ready))
+    )
+      await exercise(page, journey);
+    const state = await page.evaluate(finishObservation);
+    const done = new Promise<void>((resolve) =>
+      client.once('Tracing.tracingComplete', () => resolve())
+    );
+    await client.send('Tracing.end');
+    await done;
+    if (!state) {
+      return {
+        issues: [...issues, 'remounted shell', 'missing first visible fact'],
+      };
+    }
+    const time = (name: string) =>
+      presentation(ticks, 'console-' + name, state.delay);
+    const sections: Record<string, number> = {};
+    for (const name of Object.keys(journey.sections ?? {})) {
+      const shown = time(name);
+      if (shown !== undefined) sections[name] = shown;
+      else if (ticks.some((t) => t.name === 'console-' + name))
+        issues.push('missing presentation for ' + name);
+    }
+    return {
+      paint: time('paint'),
+      content: time('content'),
+      feedback: time('feedback'),
+      sections,
+      issues: issues.concat(state.issues),
+      longest: state.longest,
+      shift: state.shift,
+      rows: state.rows,
+    };
+  } finally {
+    await client.detach();
+  }
+}
+
+test('classic Inbox uses the populated strip after Home replaces its temporary link', async ({
+  page,
+}) => {
+  const inbox = journeys('old').find((journey) => journey.name === 'Inbox')!;
+  await page.setContent(
+    '<a class="attention-strip-all" href="/console/attention">Attention</a>'
+  );
+  await expect(page.locator(inbox.link)).toHaveCount(0);
+  await page.setContent(
+    '<div class="attention-strip"><a class="attention-strip-all" href="/console/attention">View all</a></div>'
+  );
+  await expect(await control(page, inbox, 'old')).toHaveText('View all');
+});
+
+test('a document replacement fails the shell and useful content checks', async ({
+  page,
+}) => {
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: '<console-shell><a href="/detail">Open</a></console-shell>',
+    })
+  );
+  await page.goto(baseURL);
+  await page.evaluate(observe, {
+    target: await page.locator('a').elementHandle(),
+    destination: { leaf: 'detail-view', useful: '.row' },
+    keyboard: false,
+  });
+  await page.locator('a').click();
+  await page.waitForURL('**/detail');
+  expect(await page.evaluate(finishObservation)).toBeNull();
+});
+
+test('probe separates row reads from independent counts for the same list', async ({
+  page,
+}) => {
+  const flows = journeys('new').find((j) => j.name === 'Flows')!;
+  const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+  const flowReads: string[] = [];
+  const sessionReads: string[] = [];
+  await page.route(baseURL + '/**', (route) =>
+    route.fulfill({
+      json: {},
+      headers: route.request().url().includes('/summary')
+        ? { 'X-Total-Count': '500' }
+        : {},
+    })
+  );
+  await page.goto(baseURL);
+  page.on('response', (response) => {
+    const flow = listRead(flows.api!, response);
+    const session = listRead(sessions.api!, response);
+    if (flow) flowReads.push(flow);
+    if (session) sessionReads.push(session);
+  });
+  await page.evaluate(async () => {
+    // Invalid total, wrong first page and an unrelated count must stay visible
+    // as failures even if later requests use the right size.
+    await fetch('/api/v1/flows?limit=0');
+    await fetch('/api/v1/flows/summary?limit=1');
+    await fetch('/api/v1/flows/summary?limit=50');
+    await fetch('/api/v1/tools/count');
+    await fetch('/api/v1/flows/summary?search=example&limit=0');
+    for (const data of [{ limit: 50 }, { count_only: true }]) {
+      await fetch('/api/v1/sessions/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+    }
+  });
+  expect(flowReads).toEqual(['1', '50', 'count']);
+  expect(sessionReads).toEqual(['50', 'count']);
+});
+
+test('probe sees drawer dismissal and outlet paint before the Flows import resolves', async ({
+  browser,
+}) => {
+  const storageState = await signIn(browser, 'northwind-scale', 'new');
+  const context = await browser.newContext({
+    baseURL,
+    storageState,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  try {
+    await localOnly(context);
+    const page = await context.newPage();
+    await page.route('**/assets/flows-view-*.js', async (route) => {
+      await gate;
+      await route.fallback();
+    });
+    await page.goto('/console/settings/profile');
+    const flow = journeys('new').find((j) => j.name === 'Flows')!;
+    const link = await control(page, flow, 'new');
+    const { api, ...destination } = flow;
+    await page.evaluate(observe, {
+      target: await link.elementHandle(),
+      destination,
+      keyboard: false,
+    });
+    const reads: string[] = [];
+    page.on('response', (response) => {
+      const size = listRead(api!, response);
+      if (size !== undefined) reads.push(size);
+    });
+    await link.tap();
+    await expect(
+      page.locator('console-shell > console-route-skeleton')
+    ).toBeVisible();
+    await page.waitForFunction(
+      () => performance.getEntriesByName('console-paint').length
+    );
+    expect(
+      await page.evaluate(
+        () => performance.getEntriesByName('console-feedback').length
+      )
+    ).toBe(1);
+    expect(await page.evaluate(() => window.consoleObservation.ready)).toBe(
+      false
+    );
+    release();
+    await page.waitForFunction(() => window.consoleObservation.ready);
+    await expect.poll(() => reads).toContain('count');
+    expect(reads.find((size) => size !== 'count')).toBe('50');
+    await page.evaluate(() => window.finishConsoleObservation());
+    await page.goBack();
+    const sessions = journeys('new').find((j) => j.name === 'Sessions')!;
+    const next = await control(page, sessions, 'new');
+    await expect(next).toHaveAttribute('href', '/console/sessions');
+    await next.tap();
+    await expect(
+      page.locator(sessions.leaf).locator(sessions.useful).first()
+    ).toBeVisible();
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+for (const frame of ['old', 'new'] as const)
+  test.describe(frame, () => {
+    test('empty scope', async ({ browser }) => {
+      const empty = await signIn(browser, 'northwind-empty', frame);
+      const context = await browser.newContext({
+        baseURL,
+        storageState: empty,
+      });
+      try {
+        await localOnly(context);
+        const page = await context.newPage();
+        await page.goto('/console/flows');
+        await expect(
+          page.getByText('No flows yet', { exact: true })
+        ).toBeVisible();
+        await expect(page.getByText(/Northwind flow/)).toHaveCount(0);
+      } finally {
+        await context.close();
+      }
+    });
+    test('navigation', async ({ browser }, info: TestInfo) => {
+      // A group missing its target must not restart the worker and sign in
+      // again for every route. Report all failures after the last group.
+      const failures: string[] = [];
+      const match = new RegExp(process.env.CONSOLE_GROUP ?? '.');
+      let state = await signIn(browser, 'northwind-scale', frame);
+      let signedIn = Date.now();
+      let groups = 0;
+      for (const width of widths)
+        for (const journey of journeys(frame))
+          for (const mode of ['cold', 'pointer', 'focus'] as const) {
+            const group = `${width} ${journey.name} ${mode}`;
+            if (!match.test(group)) continue;
+            groups++;
+            await test.step(group, async () => {
+              const prefix = group.replaceAll(' ', '-');
+              if (Date.now() - signedIn > 10 * 60_000) {
+                state = await signIn(browser, 'northwind-scale', frame);
+                signedIn = Date.now();
+              }
+              const samples: Sample[] = [];
+              const lost: { index: number; issues: string[] }[] = [];
+              const traces: Tick[][] = [];
+              const metadata = {
+                frame,
+                width,
+                route: journey.name,
+                mode,
+                seed: process.env.CONSOLE_SEED ?? '3238',
+                revision: execFileSync('git', ['rev-parse', 'HEAD'], {
+                  encoding: 'utf8',
+                }).trim(),
+                hardware: [arch(), cpus()[0].model, cpus().length, totalmem()],
+                browser: browser.version(),
+              };
+              for (let i = 0; i < repetitions; i++) {
+                const context = await browser.newContext({
+                  baseURL,
+                  storageState: state,
+                  viewport: { width, height: width === 390 ? 844 : 900 },
+                  hasTouch: true,
+                  reducedMotion: mode === 'focus' ? 'reduce' : 'no-preference',
+                });
+                const ticks: Tick[] = [];
+                traces.push(ticks);
+                try {
+                  await localOnly(context);
+                  const sample = await measure(
+                    await context.newPage(),
+                    frame,
+                    journey,
+                    mode,
+                    ticks
+                  );
+                  if ('sections' in sample) samples.push(sample);
+                  else lost.push({ index: i, issues: sample.issues });
+                } catch (error) {
+                  console.log(
+                    'Missing sample',
+                    i,
+                    error instanceof Error
+                      ? error.message.split(':')[0].slice(0, 50)
+                      : 'unknown'
+                  );
+                  break;
+                } finally {
+                  await context.close();
+                }
+              }
+              const result = assess(samples, repetitions, mode);
+              for (const { issues } of lost)
+                for (const issue of issues)
+                  if (!result.issues.includes(issue)) result.issues.push(issue);
+              const report = { ...metadata, ...result, samples, lost };
+              await writeFile(
+                info.outputPath(prefix + '-timings.json'),
+                JSON.stringify(report)
+              );
+              if (result.issues.length)
+                await writeFile(
+                  info.outputPath(prefix + '-frames.json'),
+                  JSON.stringify(traces)
+                );
+              console.log(
+                JSON.stringify({
+                  ...metadata,
+                  ...result,
+                  measured: samples.length,
+                })
+              );
+              if (result.issues.length)
+                failures.push(group + ' — ' + result.issues.join(', '));
+            });
+          }
+      expect(groups, 'no matching groups').toBeGreaterThan(0);
+      expect(failures).toEqual([]);
+    });
+  });

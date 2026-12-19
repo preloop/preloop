@@ -44,7 +44,11 @@ describe('UserManagementView', () => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.includes('/auth/users/me')) {
           return new Response(
-            JSON.stringify({ permissions: opts.permissions ?? null }),
+            JSON.stringify({
+              id: 'member',
+              account_id: 'account',
+              permissions: opts.permissions ?? null,
+            }),
             {
               status: 200,
               headers: { 'Content-Type': 'application/json' },
@@ -156,6 +160,56 @@ describe('UserManagementView', () => {
     resetConfirmDialogForTests();
     document.querySelectorAll('sl-alert').forEach((alert) => alert.remove());
   });
+
+  it('does not request users or roles when a Roles link is denied', async () => {
+    fetchStub = createFetchStub({ advancedRoles: true, permissions: [] });
+    const el = await fixture<UserManagementView>(
+      html`<user-management-view
+        .location=${{ pathname: '/console/people/roles' }}
+      ></user-management-view>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.loading p'));
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => /\/api\/v1\/(users|roles)\b/.test(String(call.args[0])))
+    ).to.be.false;
+  });
+
+  for (const rbac of [true, false]) {
+    it(`opens the existing role disclosure only when available (rbac=${rbac})`, async () => {
+      fetchStub = createFetchStub({
+        advancedRoles: rbac,
+        permissions: ['view_users'],
+        users: Array.from({ length: 30 }, (_, i) => ({
+          ...sampleUser,
+          id: 'member-' + i,
+        })),
+      });
+      const el = await fixture<UserManagementView>(
+        html`<user-management-view
+          .location=${{ pathname: '/console/people/roles' }}
+        ></user-management-view>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('.users-table'));
+      expect(
+        !!el.shadowRoot!.querySelector('details.people-options[open]')
+      ).to.equal(rbac);
+      if (rbac) {
+        const summary = el.shadowRoot!.querySelector(
+          '.people-options summary'
+        )!;
+        await waitUntil(
+          () => summary.getBoundingClientRect().bottom <= innerHeight
+        );
+      }
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).endsWith('/roles'))
+      ).to.equal(rbac);
+    });
+  }
 
   it('leads with users and shows grant guidance below the inventory for managers', async () => {
     fetchStub = createFetchStub({
@@ -584,7 +638,10 @@ describe('UserManagementView', () => {
   });
 
   it('disables member sign-out when manage_users is denied', async () => {
-    fetchStub = createFetchStub({ users: [sampleUser], permissions: [] });
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      permissions: ['view_users'],
+    });
     const element = await mountWithUser();
     const action = element.shadowRoot!.querySelector(
       '[data-action="revoke-sessions"]'
@@ -745,6 +802,42 @@ describe('UserManagementView', () => {
     expect(box.checked).to.equal(true);
   });
 
+  it('refuses changed permissions under the same custom role ID', async () => {
+    fetchStub = createFetchStub({
+      users: [sampleUser],
+      advancedRoles: true,
+      customRole: true,
+    });
+    const element = await mountWithUser();
+    await element.openRoleModal(
+      sampleUser as Parameters<typeof element.openRoleModal>[0]
+    );
+    await element.updateComplete;
+    fetchStub.withArgs('/api/v1/roles').callsFake(async () =>
+      json({
+        roles: [
+          {
+            id: 'custom',
+            name: 'Tool reader',
+            is_system_role: false,
+            permissions: ['manage_tools'],
+          },
+        ],
+      })
+    );
+    const box = element.shadowRoot!.querySelector<HTMLInputElement>(
+      'sl-dialog[label="Manage roles"] sl-checkbox'
+    )!;
+    box.checked = true;
+    box.dispatchEvent(new Event('sl-change'));
+    await waitUntil(() =>
+      element.shadowRoot!.textContent!.includes('Role changed')
+    );
+    expect(box.checked).to.be.false;
+    expect(fetchStub.getCalls().some((c) => c.args[1]?.method === 'POST')).to.be
+      .false;
+  });
+
   it('assigns the selected account role by ID', async () => {
     fetchStub = createFetchStub({
       users: [sampleUser],
@@ -758,6 +851,13 @@ describe('UserManagementView', () => {
           'sl-dialog[label="Manage roles"] sl-checkbox'
         )
     );
+    let saved = false;
+    fetchStub
+      .withArgs('/api/v1/users/user-1/roles')
+      .callsFake(async (_, init) => {
+        if (init?.method === 'POST') saved = true;
+        return json(saved ? [{ id: 'custom' }] : []);
+      });
     await element.openRoleModal(
       sampleUser as Parameters<typeof element.openRoleModal>[0]
     );
@@ -773,6 +873,7 @@ describe('UserManagementView', () => {
     const req = fetchStub.getCalls().find((c) => c.args[1]?.method === 'POST')!;
     expect(req.args[0]).to.contain('/users/user-1/roles');
     expect(JSON.parse(req.args[1].body)).to.deep.equal({ role_id: 'custom' });
+    await waitUntil(() => !box.disabled && box.checked);
   });
 
   it('lists roles by their display names in the roles dialog', async () => {

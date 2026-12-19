@@ -308,7 +308,13 @@ def test_usage_overview_matches_recorded_usage_and_skips_inventory_metadata(
     )
     db_session.commit()
 
-    fields = ("ai_model_id", "total_requests", "token_usage", "estimated_cost")
+    fields = (
+        "ai_model_id",
+        "total_requests",
+        "token_usage",
+        "estimated_cost",
+        "cost_withheld",
+    )
     full_rows = _overview(client, 2)
 
     def unexpected_query(*args: object, **kwargs: object) -> None:

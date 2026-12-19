@@ -2,10 +2,9 @@
 
 import inspect
 import os
-from datetime import datetime, timezone, timedelta
-from types import SimpleNamespace
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -14,62 +13,81 @@ from sqlalchemy.exc import InvalidRequestError
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import flows
-from preloop.models import models
-from preloop.models.crud import crud_flow_execution, crud_flow_execution_log
+from preloop.models import models, schemas
+from preloop.models.crud import crud_flow, crud_flow_execution, crud_flow_execution_log
+
+
+SavedExecution = tuple[UUID, models.User, bytes]
 
 
 @pytest.fixture
-def saved_execution(db_session: Session) -> tuple:
-    account = models.Account(organization_name="Example")
-    db_session.add(account)
-    db_session.flush()
-    flow = models.Flow(
-        account_id=account.id,
-        name="Example",
-        prompt_template="Test",
-        agent_type="claude_code",
-        agent_config={},
+def saved_execution(db_session: Session, test_user: models.User) -> SavedExecution:
+    """Keep the active owner and discard cached rows before measuring reads."""
+    assert test_user.is_active
+    flow = crud_flow.create(
+        db_session,
+        account_id=test_user.account_id,
+        flow_in=schemas.FlowCreate(
+            name="Example",
+            trigger_event_source=None,
+            prompt_template="Test",
+            agent_type="claude_code",
+            agent_config={},
+        ),
+        commit=False,
     )
-    db_session.add(flow)
-    db_session.flush()
-    execution = models.FlowExecution(
-        flow_id=flow.id,
-        status="SUCCEEDED",
-        result={"review": "synthetic result"},
-        batch_id=uuid4(),
-        workspace_snapshot=os.urandom(1024 * 1024),
+    execution = crud_flow_execution.create(
+        db_session,
+        schemas.FlowExecutionCreate.model_validate(
+            {
+                "flow_id": flow.id,
+                "status": "SUCCEEDED",
+                "result": {"review": "synthetic result"},
+                "batch_id": uuid4(),
+                "estimated_cost": 0.42,
+            }
+        ),
     )
-    db_session.add(execution)
-    db_session.flush()
+    archive = os.urandom(1024 * 1024)
+    crud_flow_execution.update(db_session, execution, {"workspace_snapshot": archive})
     for index in range(3):
-        db_session.add(
-            models.FlowExecutionLog(
-                execution_id=execution.id,
-                log_type="agent_log_line",
-                message=f"line-{index}",
-                timestamp=datetime(2026, 1, 1, tzinfo=timezone.utc)
+        crud_flow_execution_log.create(
+            db_session,
+            obj_in={
+                "execution_id": execution.id,
+                "log_type": "agent_log_line",
+                "message": f"line-{index}",
+                "timestamp": datetime(2026, 1, 1, tzinfo=UTC)
                 + timedelta(seconds=index),
-            )
+            },
+            commit=False,
         )
-    db_session.flush()
-    result = (execution.id, account.id, bytes(execution.workspace_snapshot))
     db_session.expunge_all()
-    return result
+    assert isinstance(execution.id, UUID)
+    return execution.id, test_user, archive
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("running", [False, True])
 async def test_logs_do_not_load_workspace(
-    db_session: Session, saved_execution: tuple, running: bool
+    db_session: Session, saved_execution: SavedExecution, running: bool
 ) -> None:
-    execution_id, account_id, _ = saved_execution
+    execution_id, owner, _ = saved_execution
     if running:
-        execution = crud_flow_execution.get(db_session, execution_id)
-        execution.status = "RUNNING"
-        execution.agent_session_reference = f"runner:{uuid4()}:{execution_id}"
-        db_session.flush()
+        execution = crud_flow_execution.get(
+            db_session, execution_id, account_id=str(owner.account_id)
+        )
+        assert execution is not None
+        crud_flow_execution.update(
+            db_session,
+            execution,
+            {
+                "status": "RUNNING",
+                "agent_session_reference": f"runner:{uuid4()}:{execution_id}",
+            },
+        )
         db_session.expunge_all()
-    statements = []
+    statements: list[str] = []
 
     def capture(
         _conn: Any,
@@ -87,7 +105,7 @@ async def test_logs_do_not_load_workspace(
         result = await inspect.unwrap(flows.get_flow_execution_logs)(
             db=db_session,
             execution_id=execution_id,
-            current_user=SimpleNamespace(account_id=account_id),
+            current_user=owner,
             tail=2,
         )
     finally:
@@ -99,12 +117,13 @@ async def test_logs_do_not_load_workspace(
 
 
 def test_scoped_read_refuses_lazy_archive_and_preserves_download(
-    db_session: Session, saved_execution: tuple
+    db_session: Session, saved_execution: SavedExecution
 ) -> None:
-    execution_id, account_id, archive = saved_execution
+    execution_id, owner, archive = saved_execution
     execution = crud_flow_execution.get_without_workspace(
-        db_session, id=execution_id, account_id=account_id
+        db_session, id=execution_id, account_id=owner.account_id
     )
+    assert execution is not None
     assert "workspace_snapshot" not in execution.__dict__
     with pytest.raises(InvalidRequestError):
         _ = execution.workspace_snapshot
@@ -116,28 +135,29 @@ def test_scoped_read_refuses_lazy_archive_and_preserves_download(
     )
     assert (
         crud_flow_execution.get_without_workspace(
-            db_session, id=uuid4(), account_id=account_id
+            db_session, id=uuid4(), account_id=owner.account_id
         )
         is None
     )
     response = inspect.unwrap(flows.get_flow_execution_workspace)(
         db=db_session,
         execution_id=execution_id,
-        current_user=SimpleNamespace(account_id=account_id),
+        current_user=owner,
     )
     assert response.body == archive
 
 
 @pytest.mark.asyncio
 async def test_logs_hide_other_accounts(
-    db_session: Session, saved_execution: tuple
+    db_session: Session, saved_execution: SavedExecution, test_viewer_user: models.User
 ) -> None:
-    execution_id, _, _ = saved_execution
+    execution_id, owner, _ = saved_execution
+    assert test_viewer_user.account_id != owner.account_id
     with pytest.raises(HTTPException) as error:
         await inspect.unwrap(flows.get_flow_execution_logs)(
             db=db_session,
             execution_id=execution_id,
-            current_user=SimpleNamespace(account_id=uuid4()),
+            current_user=test_viewer_user,
             tail=2,
         )
     assert error.value.status_code == 404
@@ -161,14 +181,16 @@ async def test_logs_hide_other_accounts(
     ],
 )
 def test_subresources_do_not_reload_workspace(
-    db_session: Session, saved_execution: tuple, name: str
+    db_session: Session, saved_execution: SavedExecution, name: str
 ) -> None:
-    execution_id, account_id, _ = saved_execution
+    execution_id, owner, _ = saved_execution
     arguments: dict[str, Any] = {"execution_id": execution_id}
     if name == "read_batch_executions":
-        arguments = {
-            "batch_id": crud_flow_execution.get(db_session, execution_id).batch_id
-        }
+        execution = crud_flow_execution.get_without_workspace(
+            db_session, execution_id, account_id=owner.account_id
+        )
+        assert execution is not None
+        arguments = {"batch_id": execution.batch_id}
         db_session.expunge_all()
     if name == "get_flow_execution_gateway_event":
         arguments["event_id"] = crud_flow_execution_log.get_by_execution_id(
@@ -176,7 +198,7 @@ def test_subresources_do_not_reload_workspace(
         )[0].id
     if name == "get_execution_tool_evidence":
         arguments.update(skip=0, limit=10)
-    statements = []
+    statements: list[str] = []
 
     def capture(
         _conn: Any,
@@ -194,7 +216,7 @@ def test_subresources_do_not_reload_workspace(
         try:
             response = inspect.unwrap(getattr(flows, name))(
                 db=db_session,
-                current_user=SimpleNamespace(account_id=account_id),
+                current_user=owner,
                 **arguments,
             )
             if name == "read_flow_execution":
@@ -202,6 +224,7 @@ def test_subresources_do_not_reload_workspace(
                     response
                 )
                 assert serialized.id == execution_id
+                assert serialized.estimated_cost == 0.42
                 assert serialized.result == {"review": "synthetic result"}
             if name == "get_flow_execution_gateway_event":
                 assert response["payload"]["message"] == "line-0"
@@ -223,14 +246,18 @@ def test_subresources_do_not_reload_workspace(
 )
 def test_detail_tree_and_batch_response_parity(
     db_session: Session,
-    saved_execution: tuple,
+    saved_execution: SavedExecution,
     name: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Scoped reads serialize exactly like the original full-row queries."""
-    execution_id, account_id, archive = saved_execution
-    execution = crud_flow_execution.get(db_session, execution_id)
+    execution_id, owner, archive = saved_execution
+    execution = crud_flow_execution.get(
+        db_session, execution_id, account_id=str(owner.account_id)
+    )
+    assert execution is not None
     batch_id = execution.batch_id
+    assert isinstance(batch_id, UUID)
     arguments = (
         {"batch_id": batch_id}
         if name == "read_batch_executions"
@@ -242,12 +269,14 @@ def test_detail_tree_and_batch_response_parity(
     def serialize() -> dict[str, Any]:
         result = endpoint(
             db=db_session,
-            current_user=SimpleNamespace(account_id=account_id),
+            current_user=owner,
             **arguments,
         )
         if name == "read_flow_execution":
             result = flows.schemas.FlowExecutionResponse.model_validate(result)
-        return result.model_dump(mode="json")
+        body = result.model_dump(mode="json")
+        assert isinstance(body, dict)
+        return body
 
     def legacy_batch(*args: Any, **kwargs: Any) -> Any:
         kwargs.pop("without_workspace", None)
@@ -265,7 +294,7 @@ def test_detail_tree_and_batch_response_parity(
     if name == "read_batch_executions":
         # The new option does not change the default helper contract.
         assert (
-            full_batch(db_session, batch_id=batch_id, account_id=account_id)[
+            full_batch(db_session, batch_id=batch_id, account_id=str(owner.account_id))[
                 0
             ].workspace_snapshot
             == archive

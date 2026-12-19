@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_api_usage
+from preloop.models.crud.report_visibility import ordinary_usage
 from preloop.models.crud.api_usage import (
     cache_split_columns,
     cache_split_from_row,
@@ -96,7 +97,9 @@ def usage_snapshot(
             func.coalesce(func.sum(usage.estimated_cost), 0).label("estimated_cost"),
         ).select_from(usage)
         if kind == "flows":
-            query = query.outerjoin(
+            query = query.filter(
+                usage.flow_id.is_not(None), ordinary_usage(account_id)
+            ).outerjoin(
                 models.Flow,
                 and_(
                     models.Flow.id == usage.flow_id,

@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../api';
@@ -145,7 +146,7 @@ export class ApprovalReadiness extends LitElement {
         <strong
           >${this.requestId ? 'Waiting in' : 'Requests that need review go to'}</strong
         >
-        ${data.external ? 'the external approval service' : html`<a href="/console/approvals">Approvals</a>`}
+        ${data.external ? 'the external approval service' : html`<a href=${consoleHref('/console/approvals')}>Approvals</a>`}
         ${data.workflow_name ? html` via ${data.workflow_name}.` : '.'}
       </p>
       ${data.ai_fallback && !this.requestId ? html`<p>AI approval is enabled. When uncertain: ${data.ai_fallback === 'escalate' ? 'send for human review' : data.ai_fallback}.</p>` : nothing}
@@ -165,7 +166,7 @@ export class ApprovalReadiness extends LitElement {
                 </p>`
       }
       ${this.requestId ? html`<p>Deadline: ${this.expiresAt ? formatLocalDateTime(this.expiresAt) : 'Not provided by the server'}. The request's stored expiry controls this wait.</p>` : data.timeout_seconds ? html`<p>Default approval window: ${data.timeout_seconds} seconds. A specific rule or client deadline can change the wait; each request shows its actual expiry.</p>` : nothing}
-      ${data.issues?.length ? html`<p><a href=${`/console/tools?tab=mcp&edit_workflow=${encodeURIComponent(data.workflow_id || 'new')}`}>Configure approval workflow</a> · <a href="/console/settings/notification-preferences">My notifications</a> · <a href="/console/settings/users">Manage members</a></p>` : nothing}
+      ${data.issues?.length ? html`<p><a href=${consoleHref(`/console/tools?tab=mcp&edit_workflow=${encodeURIComponent(data.workflow_id || 'new')}`)}>Configure approval workflow</a> · <a href=${consoleHref('/console/settings/notification-preferences')}>My notifications</a> · <a href=${consoleHref('/console/settings/users')}>Manage members</a></p>` : nothing}
       <p>
         Configured destinations do not confirm delivery or that someone is
         online.

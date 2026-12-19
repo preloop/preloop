@@ -2,10 +2,13 @@ import { row, detail } from './test-delivery-report';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 
 import './delivery-report-view';
 import './delivery-reports-view';
 import { ACTIONS_UNAVAILABLE, anchorId } from './delivery-report-view';
+import { visibleDeliveryReport } from './execution-cost';
 import type { DeliveryReportView } from './delivery-report-view';
 import type { DeliveryReportsView } from './delivery-reports-view';
 import type {
@@ -24,6 +27,14 @@ function json(data: unknown, status = 200) {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function stubReader(fetchStub: sinon.SinonStub): void {
+  fetchStub
+    .withArgs('/api/v1/auth/users/me')
+    .callsFake(async () =>
+      json({ id: 'member', account_id: 'account', permissions: null })
+    );
 }
 
 describe('delivery report presentation rules', () => {
@@ -60,6 +71,147 @@ describe('delivery report presentation rules', () => {
   });
 });
 
+describe('delivery report spend', () => {
+  afterEach(async () => {
+    sinon.restore();
+    setConsoleSession(null);
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  it('removes generated and nested prices only from the refused copy', () => {
+    const stored = detail();
+    const report = {
+      ...stored.report,
+      delta: { previous_report: { spend_usd: 2.5, shipped: 3 } },
+      report_markdown: 'This run spent $4.12',
+    };
+    const denied = visibleDeliveryReport({
+      ...stored,
+      report,
+      cost_withheld: true,
+    });
+    expect(denied.cost_usd).to.equal(null);
+    expect(denied.report.spend).to.deep.equal({ total_tokens: 120000 });
+    expect(denied.report.delta?.previous_report).to.deep.equal({ shipped: 3 });
+    expect(denied.report).not.to.have.property('report_markdown');
+    expect(report.spend?.cost_usd).to.equal(4.12);
+    expect(report.delta.previous_report.spend_usd).to.equal(2.5);
+    expect(report.report_markdown).to.contain('$4.12');
+  });
+
+  for (const width of [390, 1280]) {
+    for (const [scenario, flag, amount, label] of [
+      ['masked', true, null, 'Withheld'],
+      ['refused with stale amounts', true, 4.12, 'Withheld'],
+      ['permitted price', false, 4.12, '$4.12 est.'],
+      ['permitted zero', false, 0, '$0.00 est.'],
+      ['permitted unknown', false, null, 'Unknown'],
+      ['legacy zero', undefined, 0, '$0.00 est.'],
+      ['legacy unknown', undefined, null, 'Unavailable'],
+      ['legacy restricted profile', undefined, 4.12, 'Withheld'],
+    ] as const) {
+      it(`shows ${scenario} consistently at ${width}px`, async () => {
+        await setViewport({ width, height: 844 });
+        localStorage.setItem('accessToken', 'inert');
+        localStorage.removeItem('preloop.delivery_reports.view_mode');
+        setConsoleSession({
+          enabled: false,
+          permissions:
+            scenario === 'legacy restricted profile'
+              ? ['view_flows']
+              : ['view_flows', 'view_cost'],
+          cache: new ConsoleReadCache({
+            account: 'account',
+            person: 'member',
+            effectivePerson: 'member',
+            scope: 'reports',
+            accessRevision: 'test',
+          }),
+        });
+        const price = { cost_withheld: flag, cost_usd: amount };
+        const payload = detail(price);
+        const report = payload.report;
+        report.spend = {
+          cost_usd: amount,
+          limit_usd: 7,
+          total_tokens: 15,
+          skipped_for_budget: ['example/app#2'],
+        };
+        report.shipped![0].cost_usd = 1.25;
+        sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+          expect(init?.method ?? 'GET').to.equal('GET');
+          const path = new URL(String(input), location.origin).pathname;
+          if (path.endsWith('/auth/users/me'))
+            return json({
+              id: 'member',
+              account_id: 'account',
+              permissions: ['view_flows', 'view_cost'],
+            });
+          if (path.endsWith('/delivery-reports'))
+            return json({ items: [row('run-1', price)], total: 1 });
+          if (path.endsWith('/delivery-reports/run-1')) return json(payload);
+          return json({});
+        });
+        const list = (
+          await fixture(html`<delivery-reports-view></delivery-reports-view>`)
+        ).shadowRoot!;
+        const page = (
+          await fixture(
+            html`<delivery-report-view reportId="run-1"></delivery-report-view>`
+          )
+        ).shadowRoot!;
+        await waitUntil(
+          () =>
+            list.querySelector('[data-testid="report-row"]') &&
+            page.querySelector('#spend')
+        );
+        const cells = [
+          list.querySelector(
+            width === 390 ? '.cards .facts' : 'tbody td:nth-last-child(2)'
+          )!,
+          page.querySelector('.summary-strip .strip-item:last-child')!,
+          page.querySelector('#spend tr:first-child .num')!,
+        ];
+        for (const cell of cells) {
+          expect(cell.textContent).to.contain(label);
+          if (label === 'Withheld') {
+            expect(cell.querySelector('[title="Spend is restricted"]')).to
+              .exist;
+          }
+        }
+        if (width === 390) {
+          expect(cells[0].textContent).to.contain('Spend');
+          for (const cell of cells)
+            expect(cell.scrollWidth).to.be.at.most(cell.clientWidth + 1);
+        }
+        if (label === 'Withheld' || label === 'Unavailable') {
+          for (const root of [list, page]) {
+            const titles = Array.from(
+              root.querySelectorAll<HTMLElement>('[title]'),
+              (el) => el.title
+            );
+            expect([root.textContent, ...titles].join(' ')).not.to.match(
+              /\$\d|ceiling|unknown|unpriced|could not price/i
+            );
+          }
+        } else {
+          expect(page.textContent).to.contain('Ceiling $7.00');
+          expect(page.querySelector('#shipped')!.textContent).to.contain(
+            '$1.25 est.'
+          );
+        }
+        expect(page.querySelector('#spend')!.textContent).to.contain('15');
+        expect(page.textContent).to.contain(
+          'Skipped for budget: example/app#2'
+        );
+        expect(page.querySelector('#spend a')?.getAttribute('href')).to.equal(
+          '/console/flows/executions/run-1'
+        );
+      });
+    }
+  }
+});
+
 describe('delivery-report-view', () => {
   let fetchStub: sinon.SinonStub;
   let payload: DeliveryReportDetail;
@@ -73,6 +225,7 @@ describe('delivery-report-view', () => {
         return json(payload);
       return json({});
     });
+    stubReader(fetchStub);
   });
 
   afterEach(() => {
@@ -91,6 +244,7 @@ describe('delivery-report-view', () => {
   }
 
   it('replaces failed collection results with the reason and execution', async () => {
+    payload.cost_withheld = true;
     payload.report = { status: 'error', reason: 'Collection timed out.' };
     const el = await fixture(
       html`<delivery-report-view reportId="run-1"></delivery-report-view>`
@@ -99,6 +253,7 @@ describe('delivery-report-view', () => {
     await waitUntil(() => root.querySelector('.notice'));
     expect(root.textContent).to.contain('Unavailable');
     expect(root.textContent).to.contain('Collection timed out.');
+    expect(root.textContent).not.to.contain('Withheld');
     expect(root.textContent).not.to.contain('SUCCEEDED');
     expect(root.querySelector('.notice a')?.getAttribute('href')).to.equal(
       '/console/flows/executions/run-1'
@@ -118,6 +273,7 @@ describe('delivery-report-view', () => {
   });
 
   it('preserves zero counts after successful collection', async () => {
+    payload.cost_usd = null;
     payload.report = { status: 'success', summary: { shipped: 0, closed: 0 } };
     const root = (await mount()).shadowRoot!;
     expect(root.querySelector('.strip-value')?.textContent).to.equal('0');
@@ -589,6 +745,7 @@ describe('delivery-reports-view', () => {
       }
       return json({});
     });
+    stubReader(fetchStub);
   });
 
   afterEach(() => {
@@ -608,6 +765,22 @@ describe('delivery-reports-view', () => {
     return el;
   }
 
+  it('keeps an empty collection free of spend labels', async () => {
+    fetchStub.resolves(json({ items: [], total: 0 }));
+    const el = await fixture(
+      html`<delivery-reports-view></delivery-reports-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() =>
+      root.textContent?.includes('No delivery reports yet')
+    );
+    expect(root.querySelector('.cards, table')).to.equal(null);
+    expect(root.textContent).not.to.match(/withheld|unknown|spend/i);
+    expect(root.querySelector('.empty a')?.getAttribute('href')).to.equal(
+      '/console/flows/new'
+    );
+  });
+
   for (const mode of ['list', 'cards']) {
     it(`separates unavailable metrics from genuine zeros in ${mode}`, async () => {
       localStorage.setItem('preloop.delivery_reports.view_mode', mode);
@@ -618,7 +791,7 @@ describe('delivery-reports-view', () => {
         cost_usd: 0,
       };
       const items = [
-        row('failed', { ...zeros, status: 'FAILED' }),
+        row('failed', { ...zeros, status: 'FAILED', cost_withheld: true }),
         row('error', { ...zeros, report_status: 'error' }),
         row('success', zeros),
         row('timeout', { ...zeros, status: 'TIMEOUT' }),
@@ -631,7 +804,9 @@ describe('delivery-reports-view', () => {
       const rows = root.querySelectorAll('[data-testid="report-row"]');
       for (const [index, id] of ['failed', 'error'].entries()) {
         expect(rows[index].textContent).to.contain('Unavailable');
-        expect(rows[index].textContent).not.to.match(/0 shipped|\$0|SUCCEEDED/);
+        expect(rows[index].textContent).not.to.match(
+          /0 shipped|\$0|SUCCEEDED|Withheld/
+        );
         expect(rows[index].querySelector('td.num')).to.equal(null);
         expect(
           rows[index].querySelector('.failure a')?.getAttribute('href')
@@ -708,7 +883,7 @@ describe('delivery-reports-view', () => {
     ).to.equal('1 of 25 on this page · 30 reports');
   });
 
-  it('links each row to its report and shows unknown spend as a dash', async () => {
+  it('links each row to its report', async () => {
     const el = await mount();
     const link = el.shadowRoot!.querySelector<HTMLAnchorElement>(
       '[data-testid="report-row"] a'

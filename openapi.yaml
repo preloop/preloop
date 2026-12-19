@@ -6792,7 +6792,8 @@ paths:
       tags:
       - Account
       summary: List Account Managed Agents
-      description: List enrolled external agents for the current account.
+      description: List enrolled agents. With name_only, rank exact display names
+        first.
       operationId: list_account_managed_agents_api_v1_agents_get
       security:
       - bearerAuth: []
@@ -6806,6 +6807,13 @@ paths:
             minLength: 1
           - type: 'null'
           title: Query
+      - name: name_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Name Only
       - name: agent_kind
         in: query
         required: false
@@ -7684,6 +7692,51 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agents/{agent_id}/credentials/{credential_id}/first-use:
+    get:
+      tags:
+      - Account
+      summary: Get Managed Agent Credential First Use
+      description: Check the issuing member's custom setup without returning traffic
+        details.
+      operationId: get_managed_agent_credential_first_use_api_v1_agents__agent_id__credentials__credential_id__first_use_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Agent Id
+      - name: credential_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Credential Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ManagedAgentCredentialFirstUse'
+        '403':
+          description: Credential setup unavailable
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/agents/{agent_id}/credentials/{credential_id}:
     delete:
       tags:
@@ -8211,7 +8264,7 @@ paths:
       tags:
       - Account
       summary: List Account Runtime Sessions
-      description: List runtime sessions for the current account.
+      description: List sessions. Without cost access, cost sorting uses last activity.
       operationId: list_account_runtime_sessions_api_v1_runtime_sessions_get
       security:
       - bearerAuth: []
@@ -8438,12 +8491,22 @@ paths:
       tags:
       - Account
       summary: Search Account Runtime Session Identity
-      description: Search session identity without placing the query in access-log
+      description: 'Search session identity without placing the query in access-log
         URLs.
+
+
+        With name_only, match titles alone and return exact titles first.'
       operationId: search_account_runtime_session_identity_api_v1_runtime_sessions_post
       security:
       - bearerAuth: []
       parameters:
+      - name: name_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Name Only
       - name: session_source_type
         in: query
         required: false
@@ -8777,7 +8840,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountGatewayUsageSearchResponse'
+                $ref: '#/components/schemas/RuntimeSessionInteractions'
         '422':
           description: Validation Error
           content:
@@ -11028,12 +11091,18 @@ paths:
       summary: List Mcp Server Catalog
       description: "List well-known remote MCP servers that can be added in one click.\n\
         \nArgs:\n    current_user: The signed-in user.\n    db: Database session for\
-        \ the permission check.\n\nReturns:\n    Catalog entries with URL, transport,\
+        \ the permission check.\n    response: Advertises support for dedicated key\
+        \ headers before creation.\n\nReturns:\n    Catalog entries with URL, transport,\
         \ auth type, suggested prefix and\n    starter rules."
       operationId: list_mcp_server_catalog_api_v1_mcp_servers_catalog_get
       responses:
         '200':
           description: Successful Response
+          headers:
+            X-Preloop-Agent-Key-Header:
+              description: Set to 1 when the server accepts dedicated key headers.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -11365,6 +11434,51 @@ paths:
                 additionalProperties:
                   type: string
                 title: Response Delete Mcp Server Api V1 Mcp Servers  Server Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/reviewed:
+    put:
+      tags:
+      - MCP Servers
+      summary: Update Reviewed Mcp Server
+      description: Save only against the reviewed configuration and affected callers.
+      operationId: update_reviewed_mcp_server_api_v1_mcp_servers__server_id__reviewed_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedMCPServerUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MCPServerResponse'
+        '409':
+          description: Stale settings, missing review or update conflict.
         '422':
           description: Validation Error
           content:
@@ -12035,6 +12149,12 @@ paths:
       responses:
         '204':
           description: Successful Response
+          headers:
+            X-Assignment-Id:
+              description: Fresh binding identifier when assigning a caller.
+              schema:
+                type: string
+                format: uuid
         '422':
           description: Validation Error
           content:
@@ -12131,6 +12251,70 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed:
+    put:
+      tags:
+      - Upstream connections
+      summary: Set Reviewed Assignment
+      description: Replace or remove only the reviewed assignment, or return 409 on
+        change.
+      operationId: set_reviewed_assignment_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - key
+          type: string
+          title: Kind
+      - name: principal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Principal Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedAssignmentInput'
+      responses:
+        '204':
+          description: Successful Response
+          headers:
+            X-Assignment-Id:
+              description: Fresh binding identifier when assigning a caller.
+              schema:
+                type: string
+                format: uuid
+        '409':
+          description: Assignment or server revision changed.
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/upstream-connections/{server_id}/authorize-token:
     post:
       tags:
@@ -12200,6 +12384,67 @@ paths:
                   type: string
                 title: Response Authorize Shared Api V1 Upstream Connections  Server
                   Id  Shared Authorize Token Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/upstream-connections/{server_id}/assignments/{kind}/{principal_id}/reviewed/authorize-token:
+    post:
+      tags:
+      - Upstream connections
+      summary: Authorize Reviewed Service
+      description: Start dedicated OAuth without replacing the reviewed assignment.
+      operationId: authorize_reviewed_service_api_v1_upstream_connections__server_id__assignments__kind___principal_id__reviewed_authorize_token_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - key
+          type: string
+          title: Kind
+      - name: principal_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Principal Id
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedServiceStart'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceAuthorization'
+        '409':
+          description: Assignment or server revision changed.
         '422':
           description: Validation Error
           content:
@@ -13542,9 +13787,9 @@ paths:
       description: 'Counts by status, human approval inputs and mean response time.
 
 
-        Computed over every request of the account, so the page no longer has
+        Computed over the requests visible to this viewer in the account,
 
-        to load the whole history to count it.'
+        before paging.'
       operationId: get_approval_request_stats_api_v1_approval_requests_stats_get
       responses:
         '200':
@@ -13705,15 +13950,17 @@ paths:
         \nThe body stays a plain list for existing clients; the number of rows the\n\
         filter matches is in the ``X-Total-Count`` header, so a pager can say\n\"\
         51-100 of 40,000\" without loading them.\n\nArgs:\n    response: Carries the\
-        \ ``X-Total-Count`` header.\n    status: Filter by status (pending, approved,\
-        \ declined, etc.)\n    execution_id: Filter by execution ID\n    runtime_session_id:\
+        \ ``X-Total-Count`` header.\n    status: A request status or \"decided\" for\
+        \ final outcomes and the\n        caller's votes on requests still pending\
+        \ for other approvers.\n    execution_id: Filter by execution ID\n    runtime_session_id:\
         \ Filter by a validated runtime session ID\n        (agent conversation)\n\
         \    tool_name: Filter by tool name\n    q: Text search\n    uncollected_human_items:\
-        \ Only answered human items awaiting later delivery.\n    awaiting_me: Leave\
-        \ out requests the caller already voted on\n    limit: Maximum number of results\n\
-        \    skip: Number of results to skip\n    current_user: Current authenticated\
-        \ user\n\nReturns:\n    List of approval requests\n\nRaises:\n    HTTPException:\
-        \ 422 when ``runtime_session_id`` is not a UUID. The\n        filter is typed\
+        \ Only answered human items awaiting later delivery.\n    inbox: Limit the\
+        \ pending preview to the current recipient.\n    awaiting_me: Leave out requests\
+        \ the caller already voted on\n    limit: Maximum number of results\n    skip:\
+        \ Number of results to skip\n    current_user: Current authenticated user\n\
+        \nReturns:\n    List of approval requests\n\nRaises:\n    HTTPException: 422\
+        \ when ``runtime_session_id`` is not a UUID. The\n        filter is typed\
         \ rather than string-matched so a typo returns an\n        explicit validation\
         \ error instead of an empty list that reads as\n        \"this session needs\
         \ nothing\"."
@@ -13784,6 +14031,15 @@ paths:
           default: false
           title: Uncollected Human Items
         description: Only answered human items awaiting later delivery
+      - name: inbox
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Only waiting requests routed to this member
+          default: false
+          title: Inbox
+        description: Only waiting requests routed to this member
       - name: awaiting_me
         in: query
         required: false
@@ -17809,6 +18065,110 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/me:
+    get:
+      tags:
+      - Console
+      summary: Read Preferences
+      description: Read the operator's frame without creating preference rows.
+      operationId: read_preferences_api_v1_console_me_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsolePreferences'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    patch:
+      tags:
+      - Console
+      summary: Update Preferences
+      description: Save sparse presentation changes, rejecting delegated and stale
+        writes.
+      operationId: update_preferences_api_v1_console_me_patch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsolePreferenceUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsolePreferences'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/navigation:
+    get:
+      tags:
+      - Console
+      summary: Read Navigation
+      description: Return one scoped navigation mask without mutating presentation.
+      operationId: read_navigation_api_v1_console_navigation_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleNavigation'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/inbox/count:
+    get:
+      tags:
+      - Console
+      summary: Read Waiting Count
+      description: Count the pending Inbox preview independently of its first page.
+      operationId: read_waiting_count_api_v1_console_inbox_count_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WaitingCount'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/guide/me:
     get:
       tags:
@@ -21514,7 +21874,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AccountGatewayUsageSearchResponse'
+                $ref: '#/components/schemas/AIModelGatewayUsageSearchResponse'
         '422':
           description: Validation Error
           content:
@@ -25881,7 +26241,9 @@ paths:
 
         Visibility is applied before paging and ``X-Total-Count`` carries how many
 
-        flows the caller can see.'
+        matching flows the caller can see. Use limit=0 for the independent count.
+
+        Repeat sort for secondary keys and prefix a key with - for descending.'
       operationId: read_flow_summaries_api_v1_flows_summary_get
       security:
       - bearerAuth: []
@@ -25900,7 +26262,7 @@ paths:
         schema:
           type: integer
           maximum: 500
-          minimum: 1
+          minimum: 0
           default: 100
           title: Limit
       - name: include_stats
@@ -25919,6 +26281,64 @@ paths:
             format: date-time
           - type: 'null'
           title: Stats Since
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          description: Match flow names
+          default: ''
+          title: Q
+        description: Match flow names
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Search
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              anyOf:
+              - type: string
+                format: uuid
+              - const: custom
+                type: string
+          - type: 'null'
+          title: Type
+      - name: status
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - enabled
+              - paused
+              - draft
+              - failing
+              type: string
+          - type: 'null'
+          title: Status
+      - name: sort
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              pattern: ^-?(flow|trigger|status|last_run|runs|failed|tokens|cost)$
+            maxItems: 8
+          - type: 'null'
+          title: Sort
       responses:
         '200':
           description: Successful Response
@@ -27788,18 +28208,20 @@ paths:
       - Flows
       summary: Get Flow Execution Metrics
       description: "Get execution metrics including tool calls, API usage, and costs.\n\
-        \nReturns:\n    Dictionary with:\n    - tool_calls: Number of MCP tool calls\
-        \ made\n    - api_requests: Number of API requests made during execution\n\
-        \    - token_usage: Token usage statistics\n    - estimated_cost: Estimated\
-        \ cost in USD, or null when no usage could\n      be priced (never a placeholder\
-        \ 0.0, which would misreport real\n      spend as free)\n    - has_pricing:\
-        \ Whether any request could be priced\n    - cost_is_partial: Whether estimated_cost\
-        \ excludes unpriced requests\n    - unpriced_requests: Requests that could\
-        \ not be priced\n    - unpriced_tokens: Token volume behind the unpriced requests\n\
-        \    - limits: Effective per-execution ceilings (only keys that are set),\n\
-        \      defaults included\n    - limit_sources: Where each ceiling came from\
-        \ (``flow``,\n      ``environment`` or ``default``)\n    - limit_status: Current\
-        \ usage against those ceilings\n      (``total_tokens``, ``estimated_cost_usd``,\
+        \nWithout view_cost the response keeps counters and nonmonetary limits,\n\
+        sets cost_withheld, and omits pricing details and USD limits.\n\nReturns:\n\
+        \    Dictionary with:\n    - tool_calls: Number of MCP tool calls made\n \
+        \   - api_requests: Number of API requests made during execution\n    - token_usage:\
+        \ Token usage statistics\n    - estimated_cost: Estimated cost in USD, or\
+        \ null when no usage could\n      be priced (never a placeholder 0.0, which\
+        \ would misreport real\n      spend as free)\n    - has_pricing: Whether any\
+        \ request could be priced\n    - cost_is_partial: Whether estimated_cost excludes\
+        \ unpriced requests\n    - unpriced_requests: Requests that could not be priced\n\
+        \    - unpriced_tokens: Token volume behind the unpriced requests\n    - limits:\
+        \ Effective per-execution ceilings (only keys that are set),\n      defaults\
+        \ included\n    - limit_sources: Where each ceiling came from (``flow``,\n\
+        \      ``environment`` or ``default``)\n    - limit_status: Current usage\
+        \ against those ceilings\n      (``total_tokens``, ``estimated_cost_usd``,\
         \ ``turns``, and\n      ``api_equivalent_cost_usd`` for subscription-covered\
         \ requests)"
       operationId: get_flow_execution_metrics_api_v1_flows_executions__execution_id__metrics_get
@@ -37746,6 +38168,57 @@ components:
       - name
       title: AIModelFlowLink
       description: A flow whose saved model selection names this model.
+    AIModelGatewayUsageSearchResponse:
+      properties:
+        period_start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period Start
+        period_end:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period End
+        query:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Query
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Matching interactions; null when include_total=false.
+          default: 0
+        has_more:
+          type: boolean
+          title: Has More
+          description: Whether a later page has more rows.
+          default: false
+        limit:
+          type: integer
+          title: Limit
+          default: 20
+        offset:
+          type: integer
+          title: Offset
+          default: 0
+        items:
+          items:
+            $ref: '#/components/schemas/AIModelInteraction'
+          type: array
+          title: Items
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      title: AIModelGatewayUsageSearchResponse
+      description: Model interactions, including the decision on an empty page.
     AIModelGatewayUsageSummaryResponse:
       properties:
         ai_model_id:
@@ -37813,17 +38286,26 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          default: 0
         requests_by_day:
           items:
-            $ref: '#/components/schemas/GatewayUsageByDay'
+            $ref: '#/components/schemas/AIModelUsageDay'
           type: array
           title: Requests By Day
         usage_by_session:
           items:
-            $ref: '#/components/schemas/GatewayUsageBySession'
+            $ref: '#/components/schemas/AIModelUsageSession'
           type: array
           title: Usage By Session
       type: object
@@ -37879,6 +38361,169 @@ components:
       - detail
       title: AIModelInUseResponse
       description: 'The 409 body as sent: FastAPI wraps the refusal in ``detail``.'
+    AIModelInteraction:
+      properties:
+        api_usage_id:
+          type: string
+          title: Api Usage Id
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        status_code:
+          type: integer
+          title: Status Code
+        outcome:
+          type: string
+          title: Outcome
+        error_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Class
+        endpoint:
+          type: string
+          title: Endpoint
+        method:
+          type: string
+          title: Method
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        flow_execution_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Execution Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Session Id
+        session_source_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Type
+        session_source_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Id
+        session_reference:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Reference
+        runtime_principal_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Type
+        runtime_principal_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Id
+        runtime_principal_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Name
+        auth_subject_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Subject Type
+        api_key_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Id
+        api_key_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Name
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        cache_detail_source:
+          anyOf:
+          - type: string
+            enum:
+            - upstream
+            - absent
+          - type: 'null'
+          title: Cache Detail Source
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+        ws_mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ws Mode
+        ws_override_source:
+          anyOf:
+          - type: string
+            enum:
+            - model
+            - account
+            - global
+          - type: 'null'
+          title: Ws Override Source
+        excerpt:
+          type: string
+          title: Excerpt
+        meta_data:
+          additionalProperties: true
+          type: object
+          title: Meta Data
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      required:
+      - api_usage_id
+      - timestamp
+      - status_code
+      - outcome
+      - endpoint
+      - method
+      - token_usage
+      - excerpt
+      title: AIModelInteraction
+      description: A model interaction with independently projected spend.
     AIModelOverviewItem:
       properties:
         ai_model_id:
@@ -37918,9 +38563,14 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         unpriced_request_count:
           type: integer
           title: Unpriced Request Count
@@ -38580,6 +39230,49 @@ components:
       type: object
       title: AIModelUpdate
       description: Schema for updating an existing AIModel entry. All fields are optional.
+    AIModelUsageDay:
+      properties:
+        date:
+          type: string
+          title: Date
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        input_tokens:
+          type: integer
+          title: Input Tokens
+          default: 0
+        output_tokens:
+          type: integer
+          title: Output Tokens
+          default: 0
+        cache_read_tokens:
+          type: integer
+          title: Cache Read Tokens
+          default: 0
+        cache_write_tokens:
+          type: integer
+          title: Cache Write Tokens
+          default: 0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      required:
+      - date
+      title: AIModelUsageDay
+      description: Daily model traffic, even when spend is unavailable.
     AIModelUsageOverviewItem:
       properties:
         ai_model_id:
@@ -38591,8 +39284,14 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       required:
       - ai_model_id
@@ -38601,6 +39300,130 @@ components:
       - estimated_cost
       title: AIModelUsageOverviewItem
       description: Recorded gateway usage for one visible model.
+    AIModelUsageSession:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Session Id
+        session_source_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Type
+        session_source_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Id
+        title:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Title
+        session_summary:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Summary
+        session_summary_updated_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Session Summary Updated At
+        runtime_principal_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Type
+        runtime_principal_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Id
+        runtime_principal_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Name
+        agent_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Id
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
+        flow_execution_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Execution Id
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        session_reference:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Reference
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+        claude_seat_email:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Claude Seat Email
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      required:
+      - token_usage
+      title: AIModelUsageSession
+      description: A session slice of the model usage summary.
     AIModelUsedByResponse:
       properties:
         agents:
@@ -38652,6 +39475,10 @@ components:
           type: string
           format: date-time
           title: Period End
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         models:
           items:
             $ref: '#/components/schemas/AIModelOverviewItem'
@@ -38664,7 +39491,7 @@ components:
           title: Prior Period Estimated Cost
           description: Estimated cost of the same models over the window of equal
             length that ends where this one starts. Only set when the request asked
-            for it with include_prior_period.
+            for it with include_prior_period and complete spend is visible.
       type: object
       required:
       - period_start
@@ -38688,6 +39515,10 @@ components:
           type: string
           format: date-time
           title: Period End
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
         models:
           items:
             $ref: '#/components/schemas/AIModelUsageOverviewItem'
@@ -39436,7 +40267,7 @@ components:
           default: false
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/RuntimeSessionUsageByModel'
           type: array
           title: Usage By Model
       type: object
@@ -43939,6 +44770,18 @@ components:
           - member
           - service
           title: Mode
+        expected_assignment_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Assignment Id
+        expected_grant_revision:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Grant Revision
         user_id:
           anyOf:
           - type: string
@@ -45031,6 +45874,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -45341,9 +46189,10 @@ components:
           title: Total Tokens
           default: 0
         total_estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Total Estimated Cost
-          default: 0.0
         total_tool_calls:
           type: integer
           title: Total Tool Calls
@@ -50130,6 +50979,152 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleNavigation:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        permission_revision:
+          type: string
+          title: Permission Revision
+        children:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          type: object
+          title: Children
+        exists:
+          additionalProperties:
+            type: boolean
+          type: object
+          title: Exists
+        sections:
+          items:
+            type: string
+          type: array
+          title: Sections
+      type: object
+      required:
+      - scope
+      - permission_revision
+      - children
+      - exists
+      - sections
+      title: ConsoleNavigation
+      description: Children in display order. Missing entries are unavailable.
+    ConsolePreferenceUpdate:
+      properties:
+        revision:
+          type: string
+          maxLength: 64
+          minLength: 64
+          title: Revision
+        new_console:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: New Console
+        revealed:
+          items:
+            type: string
+            enum:
+            - agents
+            - people
+            - devices
+            - tools
+            - models
+            - rules
+            - flows
+            - runs
+            - sessions
+            - spend
+            - reports
+          type: array
+          maxItems: 11
+          title: Revealed
+        show_everything:
+          type: boolean
+          title: Show Everything
+          default: false
+        sections:
+          additionalProperties:
+            type: boolean
+          propertyNames:
+            enum:
+            - usage
+            - activity
+            - delivery
+            - compliance
+            - gateway
+            - inventory
+          type: object
+          title: Sections
+        home_tab:
+          anyOf:
+          - type: string
+            enum:
+            - briefing
+            - map
+          - type: 'null'
+          title: Home Tab
+      additionalProperties: false
+      type: object
+      required:
+      - revision
+      title: ConsolePreferenceUpdate
+      description: Omitted keys stay untouched, even when another tab has updated
+        them.
+    ConsolePreferences:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        revision:
+          type: string
+          title: Revision
+        impersonating:
+          type: boolean
+          title: Impersonating
+        new_console:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: New Console
+        revealed:
+          items:
+            type: string
+          type: array
+          title: Revealed
+        show_everything:
+          type: boolean
+          title: Show Everything
+        sections:
+          additionalProperties:
+            type: boolean
+          type: object
+          title: Sections
+        home_tab:
+          anyOf:
+          - type: string
+            enum:
+            - briefing
+            - map
+          - type: 'null'
+          title: Home Tab
+      type: object
+      required:
+      - scope
+      - revision
+      - impersonating
+      - new_console
+      - revealed
+      - show_everything
+      - sections
+      - home_tab
+      title: ConsolePreferences
+      description: Nullable choice preserves the difference between unset and explicit
+        old.
     ContentFile:
       properties:
         path:
@@ -52269,7 +53264,12 @@ components:
           - type: number
           - type: 'null'
           title: Cost Usd
-          description: Gateway spend; null when the gateway could not price it.
+          description: Gateway spend in USD. Null when withheld or unknown.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         report:
           additionalProperties: true
           type: object
@@ -52680,7 +53680,12 @@ components:
           - type: number
           - type: 'null'
           title: Cost Usd
-          description: Gateway spend; null when the gateway could not price it.
+          description: Gateway spend in USD. Null when withheld or unknown.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
       type: object
       required:
       - id
@@ -54905,6 +55910,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -58328,6 +59338,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -58629,6 +59644,11 @@ components:
           description: Tokens this execution's gateway traffic consumed, split by
             direction and cache participation. Null when the run has no attributable
             gateway usage, which is not the same as zero.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: Spend is restricted for this reader, regardless of pricing.
+          default: false
         cost_priced_at:
           anyOf:
           - type: string
@@ -65684,6 +66704,12 @@ components:
           type: string
           format: date-time
           title: Updated At
+        grant_revision:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Grant Revision
         owner_user_id:
           anyOf:
           - type: string
@@ -65808,6 +66834,18 @@ components:
             exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
             Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
             null or an empty string to clear.
+        expected_grant_revision:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Grant Revision
+        expected_connection_review:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Expected Connection Review
       type: object
       title: MCPServerUpdate
       description: Schema for updating an MCP server.
@@ -65914,6 +66952,45 @@ components:
       - token
       title: ManagedAgentCredentialCreateResponse
       description: One-time response payload for a newly created agent credential.
+    ManagedAgentCredentialFirstUse:
+      properties:
+        agent_id:
+          type: string
+          format: uuid
+          title: Agent Id
+        owner_user_id:
+          type: string
+          format: uuid
+          title: Owner User Id
+        credential_id:
+          type: string
+          format: uuid
+          title: Credential Id
+        api_key_id:
+          type: string
+          format: uuid
+          title: Api Key Id
+        last_issued_at:
+          type: string
+          format: date-time
+          title: Last Issued At
+        model_succeeded:
+          type: boolean
+          title: Model Succeeded
+        mcp_succeeded:
+          type: boolean
+          title: Mcp Succeeded
+      type: object
+      required:
+      - agent_id
+      - owner_user_id
+      - credential_id
+      - api_key_id
+      - last_issued_at
+      - model_succeeded
+      - mcp_succeeded
+      title: ManagedAgentCredentialFirstUse
+      description: Completed calls since issuance, scoped to one current setup credential.
     ManagedAgentCredentialSummary:
       properties:
         id:
@@ -66024,7 +67101,7 @@ components:
           - type: 'null'
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/ManagedAgentUsageByModel'
           type: array
           title: Usage By Model
         activity_by_server:
@@ -66042,6 +67119,12 @@ components:
             $ref: '#/components/schemas/RuntimeSessionSummary'
           type: array
           title: Sessions
+        sessions_withheld:
+          type: boolean
+          title: Sessions Withheld
+          description: Session and activity access denied. Clear previously loaded
+            pages.
+          default: false
         session_total:
           anyOf:
           - type: integer
@@ -66061,7 +67144,7 @@ components:
       required:
       - agent
       title: ManagedAgentDetailResponse
-      description: One managed agent plus its recent runtime session history.
+      description: Restricted sections have empty arrays and null totals.
     ManagedAgentDeviceSummary:
       properties:
         device_key:
@@ -66909,9 +67992,23 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+          description: Priced subtotal. Null when withheld, unread or unknown.
+        cost_unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Cost Unpriced Requests
+          description: Unpriced requests with tokens. Null for unchecked or withheld
+            coverage.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: The reader may not see this agent's spend or subscription estimates.
+          default: false
         subscription_usage:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'
@@ -67212,9 +68309,18 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+          description: Priced subtotal. Null when no price could be established.
+        unpriced_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Unpriced Requests
+          description: Requests with tokens omitted from the price. Null when coverage
+            is unchecked.
         latest_model_alias:
           anyOf:
           - type: string
@@ -67241,6 +68347,63 @@ components:
       title: ManagedAgentUsageAggregate
       description: Historical usage aggregate across all sessions for one managed
         agent.
+    ManagedAgentUsageByModel:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+          description: Priced subtotal. Null when no request supplied a price.
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          description: Requests that consumed tokens and carried no price at all,
+            so their cost is missing from every total.
+          default: 0
+        zero_priced_request_count:
+          type: integer
+          title: Zero Priced Request Count
+          description: Requests that consumed tokens and recorded zero cost, excluding
+            subscription-covered requests and client cancellations (HTTP 499).
+          default: 0
+        failed_request_count:
+          type: integer
+          title: Failed Request Count
+          description: Requests the gateway answered with a 4xx or 5xx status.
+          default: 0
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+      type: object
+      required:
+      - token_usage
+      title: ManagedAgentUsageByModel
+      description: One agent's model usage with a nullable priced subtotal.
     Marketplace:
       properties:
         name:
@@ -67710,6 +68873,16 @@ components:
           anyOf:
           - $ref: '#/components/schemas/ModelIORule'
           - type: 'null'
+        expected_rule:
+          anyOf:
+          - $ref: '#/components/schemas/ModelIORule'
+          - type: 'null'
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
       additionalProperties: false
       type: object
       required:
@@ -71092,6 +72265,11 @@ components:
           - type: string
           - type: 'null'
           title: Write Warning
+        allow_warning:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Allow Warning
       type: object
       required:
       - server
@@ -74520,6 +75698,218 @@ components:
       - effective_requests
       title: ReviewTimings
       description: Recorded durations in seconds; absent observations remain null.
+    ReviewedAssignmentInput:
+      properties:
+        mode:
+          type: string
+          enum:
+          - unassigned
+          - owner
+          - member
+          - service
+          title: Mode
+        expected_assignment_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Expected Assignment Id
+          description: Send null only for a caller with no assignment.
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+        user_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: User Id
+        token:
+          anyOf:
+          - type: string
+            format: password
+            writeOnly: true
+          - type: 'null'
+          title: Token
+      additionalProperties: false
+      type: object
+      required:
+      - mode
+      - expected_assignment_id
+      - expected_grant_revision
+      title: ReviewedAssignmentInput
+      description: Match both the server revision and the caller's previous assignment.
+    ReviewedMCPServerUpdate:
+      properties:
+        agent_key_header:
+          type: string
+          maxLength: 128
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9_-]*$
+          title: Agent Key Header
+          description: Dedicated keys on OAuth servers use Bearer for Authorization
+            or the raw key for a custom header.
+          default: Authorization
+        connection_mode:
+          type: string
+          enum:
+          - shared
+          - per_member
+          title: Connection Mode
+          default: shared
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+          description: User-defined name for this MCP server
+        url:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Url
+          description: URL of the external MCP server
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+          description: 'Transport protocol (default: http-streaming)'
+          default: http-streaming
+        auth_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Type
+          description: 'Authentication type: ''none'', ''bearer'', ''api_key'', ''oauth'''
+          default: none
+        auth_config:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Auth Config
+          description: 'JSON configuration for authentication. Secret values are write-only:
+            responses return them as ''***REDACTED***''. Sending that marker (or {"redacted":
+            true}) keeps the stored value.'
+        status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Status
+          description: 'Server status: ''active'', ''error'', ''disabled'''
+          default: active
+        tool_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Prefix
+          description: Optional explicit prefix. When set, this server's tools are
+            exposed as '<prefix>_<tool>' for listing, routing, policy and configuration.
+            Lowercase [a-z0-9_], at most 32 characters. Never set automatically. Send
+            null or an empty string to clear.
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+        expected_connection_review:
+          anyOf:
+          - type: string
+            pattern: ^[0-9a-f]{64}$
+          - type: 'null'
+          title: Expected Connection Review
+          description: Digest from mode-change, required to switch modes or reset
+            individual grants.
+      additionalProperties: false
+      type: object
+      required:
+      - expected_grant_revision
+      title: ReviewedMCPServerUpdate
+      description: Match the server revision and review any reset of individual access.
+    ReviewedRule:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        priority:
+          type: integer
+          title: Priority
+        action:
+          type: string
+          title: Action
+        condition_expression:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Condition Expression
+        condition_type:
+          type: string
+          title: Condition Type
+        is_enabled:
+          type: boolean
+          title: Is Enabled
+        approval_workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval Workflow Id
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+      additionalProperties: false
+      type: object
+      required:
+      - id
+      - priority
+      - action
+      - condition_expression
+      - condition_type
+      - is_enabled
+      title: ReviewedRule
+      description: The rule or insertion anchor seen in the editor's tool inventory.
+    ReviewedServiceStart:
+      properties:
+        expected_assignment_id:
+          type: string
+          format: uuid
+          title: Expected Assignment Id
+        expected_grant_revision:
+          type: string
+          format: uuid
+          title: Expected Grant Revision
+      additionalProperties: false
+      type: object
+      required:
+      - expected_assignment_id
+      - expected_grant_revision
+      title: ReviewedServiceStart
+      description: Start sign-in for the specific OAuth assignment just reviewed.
+    ReviewedTarget:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Server Id
+        config_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Config Id
+        rule:
+          anyOf:
+          - $ref: '#/components/schemas/ReviewedRule'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      title: ReviewedTarget
+      description: Identity behind one name-based policy operation.
     ReviewerAttempt:
       properties:
         id:
@@ -76331,6 +77721,10 @@ components:
             $ref: '#/components/schemas/RuntimeSessionActivityItem'
           type: array
           title: Items
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       title: RuntimeSessionActivityListResponse
       description: List of activity items for a runtime session.
@@ -76707,6 +78101,165 @@ components:
       - linked
       title: RuntimeSessionDesktopLinkOut
       description: Stored link and whether it matches an endpoint in the account now.
+    RuntimeSessionInteraction:
+      properties:
+        api_usage_id:
+          type: string
+          title: Api Usage Id
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        timestamp:
+          type: string
+          format: date-time
+          title: Timestamp
+        status_code:
+          type: integer
+          title: Status Code
+        outcome:
+          type: string
+          title: Outcome
+        error_class:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error Class
+        endpoint:
+          type: string
+          title: Endpoint
+        method:
+          type: string
+          title: Method
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        flow_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Id
+        flow_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Name
+        flow_execution_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Flow Execution Id
+        runtime_session_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Session Id
+        session_source_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Type
+        session_source_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Source Id
+        session_reference:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Session Reference
+        runtime_principal_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Type
+        runtime_principal_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Id
+        runtime_principal_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runtime Principal Name
+        auth_subject_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Auth Subject Type
+        api_key_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Id
+        api_key_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Api Key Name
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        cache_detail_source:
+          anyOf:
+          - type: string
+            enum:
+            - upstream
+            - absent
+          - type: 'null'
+          title: Cache Detail Source
+        transport:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Transport
+        ws_mode:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ws Mode
+        ws_override_source:
+          anyOf:
+          - type: string
+            enum:
+            - model
+            - account
+            - global
+          - type: 'null'
+          title: Ws Override Source
+        excerpt:
+          type: string
+          title: Excerpt
+        meta_data:
+          additionalProperties: true
+          type: object
+          title: Meta Data
+      type: object
+      required:
+      - api_usage_id
+      - timestamp
+      - status_code
+      - outcome
+      - endpoint
+      - method
+      - token_usage
+      - excerpt
+      title: RuntimeSessionInteraction
+      description: Session interaction with a nullable price.
     RuntimeSessionInteractionSummary:
       properties:
         event_id:
@@ -76752,6 +78305,58 @@ components:
       - summary
       title: RuntimeSessionInteractionSummary
       description: Generated or locally derived summary for one gateway interaction.
+    RuntimeSessionInteractions:
+      properties:
+        period_start:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period Start
+        period_end:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Period End
+        query:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Query
+        total:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Total
+          description: Matching interactions; null when include_total=false.
+          default: 0
+        has_more:
+          type: boolean
+          title: Has More
+          description: Whether a later page has more rows.
+          default: false
+        limit:
+          type: integer
+          title: Limit
+          default: 20
+        offset:
+          type: integer
+          title: Offset
+          default: 0
+        items:
+          items:
+            $ref: '#/components/schemas/RuntimeSessionInteraction'
+          type: array
+          title: Items
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
+      type: object
+      title: RuntimeSessionInteractions
+      description: Session interactions, retaining permitted content without cost
+        access.
     RuntimeSessionOptimizationActionListResponse:
       properties:
         items:
@@ -77296,9 +78901,10 @@ components:
           title: Total Tokens
           default: 0
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
         api_equivalent_cost:
           anyOf:
           - type: number
@@ -77369,8 +78975,12 @@ components:
           $ref: '#/components/schemas/RuntimeSessionCacheSummary'
         subscription_usage:
           anyOf:
-          - $ref: '#/components/schemas/SubscriptionUsageSummary'
+          - $ref: '#/components/schemas/RuntimeSessionSubscriptionUsage'
           - type: 'null'
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       required:
       - cache_summary
@@ -77413,6 +79023,62 @@ components:
       - created
       title: RuntimeSessionResolveOut
       description: The runtime session a client session key maps to.
+    RuntimeSessionSubscriptionUsage:
+      properties:
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        prompt_tokens:
+          type: integer
+          title: Prompt Tokens
+          default: 0
+        completion_tokens:
+          type: integer
+          title: Completion Tokens
+          default: 0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        api_equivalent_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Api Equivalent Cost
+          description: 'Estimate: sum of the API-equivalent cost over covered rows.
+            Not a billed amount.'
+        api_equivalent_cost_is_estimate:
+          type: boolean
+          const: true
+          title: Api Equivalent Cost Is Estimate
+          default: true
+        covered_requests:
+          type: integer
+          title: Covered Requests
+          description: Subscription requests that carry an API-equivalent estimate.
+          default: 0
+        coverage:
+          anyOf:
+          - type: number
+            maximum: 1.0
+            minimum: 0.0
+          - type: 'null'
+          title: Coverage
+          description: Fraction of subscription requests with an API-equivalent estimate;
+            null when there are none.
+        billed:
+          type: 'null'
+          title: Billed
+          description: 'Billed subscription dollars: not tracked, always null.'
+        billed_available:
+          type: boolean
+          const: false
+          title: Billed Available
+          default: false
+      type: object
+      title: RuntimeSessionSubscriptionUsage
+      description: Session subscription counters and the estimate when available.
     RuntimeSessionSummary:
       properties:
         id:
@@ -77610,9 +79276,16 @@ components:
         token_usage:
           $ref: '#/components/schemas/GatewayTokenUsage'
         estimated_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Cost
-          default: 0.0
+          description: Null for unavailable or withheld spend. Zero is a known amount.
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          description: The reader may not see spend or potential savings in USD.
+          default: false
         last_request_at:
           anyOf:
           - type: string
@@ -77766,9 +79439,14 @@ components:
           - type: 'null'
           title: Fast Model Name
         estimated_summary_cost:
-          type: number
+          anyOf:
+          - type: number
+          - type: 'null'
           title: Estimated Summary Cost
-          default: 0.0
+        cost_withheld:
+          type: boolean
+          title: Cost Withheld
+          default: false
       type: object
       required:
       - title
@@ -77901,6 +79579,62 @@ components:
       - action
       title: RuntimeSessionUpdateRequest
       description: Operator-driven updates for one runtime session.
+    RuntimeSessionUsageByModel:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Estimated Cost
+          description: Priced subtotal, null when unavailable or withheld.
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          default: 0
+        zero_priced_request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Zero Priced Request Count
+          description: Token-bearing zero-priced requests excluding subscriptions
+            and client cancellations (HTTP 499), null when cost is withheld.
+        failed_request_count:
+          type: integer
+          title: Failed Request Count
+          default: 0
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+      type: object
+      required:
+      - request_count
+      - token_usage
+      title: RuntimeSessionUsageByModel
+      description: Model workload for one session, including only permitted price
+        facts.
     RuntimeTurnUpdate:
       properties:
         turn:
@@ -78493,6 +80227,16 @@ components:
       - default_types
       title: SensitiveDataTypesResponse
       description: Built-in, registered and account-defined types.
+    ServiceAuthorization:
+      properties:
+        authorize_token:
+          type: string
+          title: Authorize Token
+      type: object
+      required:
+      - authorize_token
+      title: ServiceAuthorization
+      description: Short-lived ticket for the reviewed service sign-in.
     SessionArtifactSettingsResponse:
       properties:
         audio_storage_enabled:
@@ -83484,6 +85228,20 @@ components:
           maxItems: 100
           minItems: 1
           title: Operations
+        expected_targets:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ReviewedTarget'
+            type: array
+            maxItems: 100
+          - type: 'null'
+          title: Expected Targets
+        workflow_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Workflow Id
       additionalProperties: false
       type: object
       required:
@@ -85428,6 +87186,27 @@ components:
       - challenge_token
       title: VerifyRequest
       description: Exchange a short-lived sign-in challenge and one proof.
+    WaitingCount:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        count:
+          type: integer
+          title: Count
+        next_expiry:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Next Expiry
+      type: object
+      required:
+      - scope
+      - count
+      - next_expiry
+      title: WaitingCount
+      description: Pending decisions in the effective member's Inbox.
     WebhookCatalogue:
       properties:
         version:

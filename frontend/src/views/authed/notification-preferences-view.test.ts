@@ -4,6 +4,10 @@ import './notification-preferences-view';
 import { NotificationPreferencesView } from './notification-preferences-view';
 import { invalidateApiCaches } from '../../api';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 
 const tick = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
@@ -63,6 +67,33 @@ describe('NotificationPreferencesView', () => {
       expect(
         !!el.shadowRoot!.querySelector('a[href="/console/settings/chat"]')
       ).to.equal(enabled);
+    });
+  }
+
+  for (const enabled of [true, false]) {
+    it(`keeps the Chat connections shortcut in the new frame (${enabled})`, async () => {
+      setNewConsoleForTest(true);
+      try {
+        fetchStub = sinon
+          .stub(window, 'fetch')
+          .callsFake(async (input) =>
+            Response.json(
+              String(input).endsWith('/features')
+                ? { features: { chat_connections: enabled } }
+                : PREFS
+            )
+          );
+        const el = await fixture<NotificationPreferencesView>(
+          html`<notification-preferences-view></notification-preferences-view>`
+        );
+        await waitUntil(() => !!el.shadowRoot!.querySelector('view-header'));
+        await el.updateComplete;
+        const link = el.shadowRoot!.querySelector('a.chat-shortcut');
+        expect(!!link).to.equal(enabled);
+        if (link) expect(link.textContent!.trim()).to.equal('Chat connections');
+      } finally {
+        resetConsolePreferencesForTest();
+      }
     });
   }
 

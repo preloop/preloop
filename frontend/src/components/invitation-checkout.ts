@@ -1,7 +1,13 @@
-import { getUserProfile, startCheckout } from '../api';
+import {
+  getUserProfile,
+  hasPermission,
+  onApiCachesInvalidated,
+  startCheckout,
+  type UserProfile,
+} from '../api';
 
 const STORAGE_KEY = 'invitationCheckout';
-const RETURN_TO = '/console/settings/users?invite=resume';
+export type InvitePage = 'users' | 'invitations';
 
 interface Draft {
   emails: string;
@@ -9,47 +15,160 @@ interface Draft {
   teamIds: string[];
 }
 
-/** Keep addresses out of checkout URLs and discard the draft on a refusal. */
-export async function startTeamTrial(draft: Draft): Promise<string | null> {
-  const { id, account_id } = await getUserProfile();
-  sessionStorage.setItem(
-    STORAGE_KEY,
-    JSON.stringify({ ...draft, id, account_id, created: Date.now() })
+function returnPath(page: InvitePage): string {
+  return '/console/settings/' + page + '?invite=resume';
+}
+
+function returning(page: InvitePage): boolean {
+  return location.pathname + location.search === returnPath(page);
+}
+
+/** A revoked return must not become usable again on a later grant. */
+export function discardInviteDraft(page: InvitePage): void {
+  if (!returning(page)) return;
+  sessionStorage.removeItem(STORAGE_KEY);
+  history.replaceState(history.state, '', location.pathname + location.hash);
+}
+
+// A token subject alone does not distinguish memberships of the same person.
+export function sameMembership(
+  profile: UserProfile,
+  owner: UserProfile
+): boolean {
+  return (
+    !!profile?.id &&
+    !!profile.account_id &&
+    !profile.enroll_only &&
+    profile.id === owner.id &&
+    profile.account_id === owner.account_id &&
+    (profile.person_id ?? profile.id) === (owner.person_id ?? owner.id)
   );
+}
+
+export function canInvite(
+  profile: UserProfile,
+  owner: UserProfile = profile,
+  page?: InvitePage
+): boolean {
+  return (
+    sameMembership(profile, owner) &&
+    hasPermission(profile.permissions, 'invite_users') &&
+    (page !== 'users' || hasPermission(profile.permissions, 'view_users'))
+  );
+}
+
+/** Keep addresses out of checkout URLs and discard the draft on a refusal. */
+export async function startTeamTrial(
+  draft: Draft,
+  owner: UserProfile,
+  current: () => boolean,
+  source?: InvitePage
+): Promise<string | null> {
+  const profile = await getUserProfile();
+  if (!current()) return null;
+  if (
+    !canInvite(profile, owner, source) ||
+    (draft.teamIds.length && !hasPermission(profile.permissions, 'view_teams'))
+  )
+    return 'Invitation access changed. Reopen Invitations to continue.';
+  const { id, account_id, person_id, permissions } = profile;
+  const page = hasPermission(permissions, 'view_users')
+    ? 'users'
+    : 'invitations';
+  const raw = JSON.stringify({
+    ...draft,
+    id,
+    account_id,
+    person_id,
+    created: Date.now(),
+  });
+  sessionStorage.setItem(STORAGE_KEY, raw);
   let redirected = false;
   try {
-    const outcome = await startCheckout('team', 'month', RETURN_TO);
+    const outcome = await startCheckout(
+      'team',
+      'month',
+      returnPath(page),
+      () => current() && sessionStorage.getItem(STORAGE_KEY) === raw
+    );
     redirected = outcome?.action === 'redirect';
     return redirected ? null : (outcome?.message ?? null);
   } finally {
-    if (!redirected) sessionStorage.removeItem(STORAGE_KEY);
+    if (!redirected && sessionStorage.getItem(STORAGE_KEY) === raw)
+      sessionStorage.removeItem(STORAGE_KEY);
   }
 }
 
+function ids(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((id) => typeof id === 'string' && id.trim().length > 0)
+  );
+}
+
 /** Resume once in the same tab, account and membership. Never send on return. */
-export async function takeInviteDraft(): Promise<Draft | null> {
-  if (location.pathname + location.search !== RETURN_TO) return null;
+export async function takeInviteDraft(
+  page: InvitePage = 'users',
+  current: () => boolean = () => true,
+  verified?: (profile: UserProfile) => void
+): Promise<Draft | null> {
+  if (!returning(page)) return null;
   const raw = sessionStorage.getItem(STORAGE_KEY);
   if (!raw) return null;
   // Keep the draft and return URL retryable if the profile is unavailable.
-  const { id, account_id } = await getUserProfile();
+  // A pre-renewal read may still resolve with the old profile. Only the
+  // latest read can consume this exact return, including its expiry check.
+  let renewed = false;
+  const unsubscribe = onApiCachesInvalidated((reason) => {
+    renewed = reason === 'refresh';
+  });
+  let profile: UserProfile;
+  try {
+    do {
+      renewed = false;
+      profile = await getUserProfile();
+    } while (
+      renewed &&
+      current() &&
+      returning(page) &&
+      sessionStorage.getItem(STORAGE_KEY) === raw
+    );
+  } finally {
+    unsubscribe();
+  }
   if (
-    !id ||
-    !account_id ||
-    location.pathname + location.search !== RETURN_TO ||
+    !profile?.id ||
+    !profile.account_id ||
+    !current() ||
+    !returning(page) ||
     sessionStorage.getItem(STORAGE_KEY) !== raw
   )
     return null;
-  const draft = JSON.parse(raw);
-  const invalid =
-    draft.id !== id ||
-    draft.account_id !== account_id ||
-    !(Date.now() - draft.created < 60 * 60 * 1000) ||
+  discardInviteDraft(page);
+  let draft: Draft & {
+    id: string;
+    account_id: string;
+    person_id?: string;
+    created: number;
+  };
+  try {
+    draft = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (
+    !canInvite(profile, profile, page) ||
+    draft?.id !== profile.id ||
+    draft.account_id !== profile.account_id ||
+    (draft.person_id ?? draft.id) !== (profile.person_id ?? profile.id) ||
+    typeof draft.created !== 'number' ||
+    draft.created > Date.now() ||
+    Date.now() - draft.created >= 60 * 60 * 1000 ||
     typeof draft.emails !== 'string' ||
-    !Array.isArray(draft.roleIds) ||
-    !Array.isArray(draft.teamIds);
-  // Discard expired or foreign drafts without ever displaying them.
-  sessionStorage.removeItem(STORAGE_KEY);
-  history.replaceState(history.state, '', location.pathname);
-  return invalid ? null : draft;
+    !ids(draft.roleIds) ||
+    !ids(draft.teamIds)
+  )
+    return null;
+  verified?.(profile);
+  return draft;
 }

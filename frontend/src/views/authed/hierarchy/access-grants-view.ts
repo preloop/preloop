@@ -1,3 +1,4 @@
+import type { ConsoleShell } from '../console-shell';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import { tableScrollStyles } from '../../../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
@@ -95,29 +96,80 @@ export class AccessGrantsView extends LitElement {
   @state() private target: 'all' | 'selected' = 'all';
   @state() private selected = new Set<string>();
 
-  connectedCallback() {
+  private shell: ConsoleShell | null = null;
+  private active = false;
+  private generation = 0;
+
+  connectedCallback(): void {
     super.connectedCallback();
-    void this.load();
+    this.shell = this.closest<ConsoleShell>('console-shell');
+    this.shell?.addEventListener('console-page-changed', this.syncAccess);
+    this.syncAccess();
   }
 
-  private async load() {
+  disconnectedCallback(): void {
+    this.shell?.removeEventListener('console-page-changed', this.syncAccess);
+    this.shell = null;
+    this.clearAccess();
+    super.disconnectedCallback();
+  }
+
+  private syncAccess = (): void => {
+    const allowed = this.shell?.canReadAccessGrants ?? true;
+    if (this.active === allowed) return;
+    if (!allowed) {
+      this.clearAccess();
+      return;
+    }
+    this.active = true;
+    void this.load(++this.generation);
+  };
+
+  private clearAccess(): void {
+    this.active = false;
+    this.generation++;
     this.loading = true;
+    this.off = false;
+    this.accountId = this.error = this.subjectKey = '';
+    this.grants = [];
+    this.subaccounts = [];
+    this.subjects = [];
+    this.selected = new Set();
+    this.level = 'read';
+    this.target = 'all';
+  }
+
+  private current(generation: number): boolean {
+    return (
+      this.active &&
+      generation === this.generation &&
+      (this.shell?.canReadAccessGrants ?? true)
+    );
+  }
+
+  private async load(generation: number): Promise<void> {
     try {
-      this.accountId = await currentAccountId();
+      const accountId = await currentAccountId();
+      if (!this.current(generation)) return;
+      this.accountId = accountId;
       const [grants, subaccounts] = await Promise.all([
-        listAccessGrants(this.accountId),
-        listSubaccounts(this.accountId),
+        listAccessGrants(accountId),
+        listSubaccounts(accountId),
       ]);
+      if (!this.current(generation)) return;
+      const subjects = await this.loadSubjects();
+      if (!this.current(generation)) return;
       this.grants = grants;
       this.subaccounts = subaccounts;
-      this.subjects = await this.loadSubjects();
+      this.subjects = subjects;
     } catch (error) {
+      if (!this.current(generation)) return;
       if (isCapabilityOff(error)) this.off = true;
       else
         this.error =
           error instanceof Error ? error.message : 'Could not load grants';
     } finally {
-      this.loading = false;
+      if (this.current(generation)) this.loading = false;
     }
   }
 
@@ -162,6 +214,8 @@ export class AccessGrantsView extends LitElement {
 
   private submit = async (event: Event) => {
     event.preventDefault();
+    const generation = this.generation;
+    if (!this.current(generation)) return;
     this.error = '';
     const [type, id] = this.subjectKey.split(':');
     if (!type || !id) {
@@ -182,11 +236,14 @@ export class AccessGrantsView extends LitElement {
           ? { subaccount_ids: [...this.selected] }
           : {}),
       });
-      this.grants = await listAccessGrants(this.accountId);
+      if (!this.current(generation)) return;
+      const grants = await listAccessGrants(this.accountId);
+      if (!this.current(generation)) return;
+      this.grants = grants;
       this.subjectKey = '';
       this.selected = new Set();
     } catch (error) {
-      this.fail(error);
+      if (this.current(generation)) this.fail(error);
     }
   };
 
@@ -195,8 +252,11 @@ export class AccessGrantsView extends LitElement {
       this.off = true;
     } else if (isNotFound(error)) {
       this.error = 'That grant is not in this account.';
+      const generation = this.generation;
       void listAccessGrants(this.accountId)
-        .then((grants) => (this.grants = grants))
+        .then((grants) => {
+          if (this.current(generation)) this.grants = grants;
+        })
         .catch(() => undefined);
     } else {
       this.error = error instanceof Error ? error.message : 'Request failed';
@@ -204,6 +264,8 @@ export class AccessGrantsView extends LitElement {
   }
 
   private async revoke(grant: AccessGrant) {
+    const generation = this.generation;
+    if (!this.current(generation)) return;
     const level = (LEVELS[grant.level] ?? grant.level).toLowerCase();
     const ok = await confirmDialog({
       title: 'Revoke access?',
@@ -212,12 +274,15 @@ export class AccessGrantsView extends LitElement {
       confirmLabel: 'Revoke',
       variant: 'danger',
     });
-    if (!ok) return;
+    if (!ok || !this.current(generation)) return;
     try {
       await deleteAccessGrant(this.accountId, grant.id);
-      this.grants = await listAccessGrants(this.accountId);
+      if (!this.current(generation)) return;
+      const grants = await listAccessGrants(this.accountId);
+      if (!this.current(generation)) return;
+      this.grants = grants;
     } catch (error) {
-      this.fail(error);
+      if (this.current(generation)) this.fail(error);
     }
   }
 
@@ -229,6 +294,7 @@ export class AccessGrantsView extends LitElement {
   }
 
   render() {
+    if (!this.active && this.shell) return nothing;
     if (this.off) {
       // A bookmarked link on a server without the extension: say so rather
       // than leave a blank page, and raise no error toast.

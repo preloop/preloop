@@ -24,11 +24,27 @@ function newCheck(): VerificationCommand {
   };
 }
 
+/** A conditional write returns the next revision of this account's flow. */
+export function matchesVerificationUpdate(flow: Flow, saved: Flow): boolean {
+  return (
+    !!flow.id &&
+    saved?.id === flow.id &&
+    saved.account_id === flow.account_id &&
+    typeof flow.revision === 'number' &&
+    Number.isInteger(flow.revision) &&
+    flow.revision > 0 &&
+    saved.revision === flow.revision + 1 &&
+    saved.git_clone_config?.verification?.profile?.version === 'v1'
+  );
+}
+
 /** Inspect and edit the checks in a saved flow's publication policy. */
 @customElement('flow-verification-profile')
 export class FlowVerificationProfile extends LitElement {
   @property({ attribute: false }) flow: Flow = {};
-  @property({ type: Boolean }) editable = false;
+  /** Undefined pauses an open editor until the same reader is verified. */
+  @property({ type: Boolean }) editable: boolean | undefined = false;
+  @property({ attribute: false }) checkAccess?: () => boolean | undefined;
 
   @state() private draft?: VerificationProfile;
   @state() private saving = false;
@@ -122,8 +138,10 @@ export class FlowVerificationProfile extends LitElement {
   willUpdate(changed: Map<string, unknown>): void {
     const previous = changed.get('flow') as Flow | undefined;
     if (
-      (previous?.id !== this.flow.id && changed.has('flow')) ||
-      !this.canEdit
+      (changed.has('flow') &&
+        (previous?.id !== this.flow.id ||
+          previous?.account_id !== this.flow.account_id)) ||
+      (this.editable !== undefined && !this.canEdit)
     ) {
       this.draft = undefined;
       this.saved = false;
@@ -134,12 +152,17 @@ export class FlowVerificationProfile extends LitElement {
 
   private edit(): void {
     const profile = this.flow.git_clone_config?.verification?.profile;
-    if (!this.canEdit || !profile || this.saving) return;
+    if (!this.canEdit || !profile || this.saving || !this.currentAccess())
+      return;
     this.revision = this.flow.revision;
     this.draft = structuredClone(profile);
     this.saved = false;
     this.error = '';
     this.conflict = false;
+  }
+
+  private currentAccess(): boolean {
+    return this.isConnected && (!this.checkAccess || !!this.checkAccess());
   }
 
   private get unchanged(): boolean {
@@ -160,7 +183,8 @@ export class FlowVerificationProfile extends LitElement {
       this.saving ||
       this.conflict ||
       this.unchanged ||
-      this.flow.revision !== this.revision
+      this.flow.revision !== this.revision ||
+      !this.currentAccess()
     )
       return;
     this.error = profileError(profile);
@@ -179,8 +203,17 @@ export class FlowVerificationProfile extends LitElement {
         },
         { revision: this.revision }
       );
-      if (this.draft !== profile || this.flow.id !== id || this.conflict)
+      if (
+        this.draft !== profile ||
+        this.flow.id !== id ||
+        this.conflict ||
+        !this.currentAccess()
+      )
         return;
+      if (!matchesVerificationUpdate(this.flow, updated)) {
+        this.conflict = true;
+        return;
+      }
       this.draft = undefined;
       this.saved = true;
       this.dispatchEvent(
@@ -383,7 +416,7 @@ export class FlowVerificationProfile extends LitElement {
         <p>${profile.description}</p>
         ${this.groups(profile, false)}
       </details>
-      ${this.canEdit ? this.editor(draft, policy.mode === 'off') : nothing}
+      ${this.canEdit || (draft && this.editable === undefined) ? this.editor(draft, policy.mode === 'off') : nothing}
     `;
   }
 
@@ -429,7 +462,7 @@ export class FlowVerificationProfile extends LitElement {
         <sl-button
           variant="primary"
           ?loading=${this.saving}
-          ?disabled=${this.conflict || this.saving || this.unchanged}
+          ?disabled=${!this.canEdit || this.conflict || this.saving || this.unchanged}
           @click=${this.save}
           >Save commands</sl-button
         >

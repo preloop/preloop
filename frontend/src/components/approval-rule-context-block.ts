@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import type { ApprovalRuleContext } from '../types';
@@ -240,7 +241,7 @@ export class ApprovalRuleContextBlock extends LitElement {
         }
         ${
           context.source === 'model_io_rule'
-            ? html`<a class="rule-link" href="/console/policies"
+            ? html`<a class="rule-link" href=${consoleHref('/console/policies')}
                 >Review this rule in Policies</a
               >`
             : context.tool_configuration_id

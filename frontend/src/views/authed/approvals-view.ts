@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleHref } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
@@ -13,7 +14,8 @@ import { replaceListFilters } from '../../utils/list-filter-url';
 import { html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
-import { Router } from '../../router';
+import { LOCATION_CHANGED, Router } from '../../router';
+import { isNewConsole } from '../../utils/console-preferences';
 import {
   AuthedElement,
   fetchWithAuth,
@@ -632,7 +634,8 @@ export class ApprovalsView extends AuthedElement {
   async connectedCallback() {
     super.connectedCallback();
     this.readFilterLocation();
-    window.addEventListener('popstate', this.onFilterPopState);
+    window.addEventListener('popstate', this.onFilterNavigation);
+    window.addEventListener(LOCATION_CHANGED, this.onFilterNavigation);
     this.addEventListener('keydown', this.onKeyDown);
     void this.loadFlowGrants();
     this.connectWebSocket();
@@ -702,7 +705,8 @@ export class ApprovalsView extends AuthedElement {
     if (this.causeRefreshTimer !== null)
       window.clearTimeout(this.causeRefreshTimer);
     this.causeRefreshTimer = null;
-    window.removeEventListener('popstate', this.onFilterPopState);
+    window.removeEventListener('popstate', this.onFilterNavigation);
+    window.removeEventListener(LOCATION_CHANGED, this.onFilterNavigation);
     if (this.filterSearchTimer !== null)
       window.clearTimeout(this.filterSearchTimer);
     this.removeEventListener('keydown', this.onKeyDown);
@@ -849,7 +853,7 @@ export class ApprovalsView extends AuthedElement {
 
     if (key === 'Enter') {
       event.preventDefault();
-      Router.go(`/console/approval/${focused.id}`);
+      Router.go(consoleHref(`/console/approval/${focused.id}`));
       return;
     }
     if (key === 'a' || key === 'A') {
@@ -1343,7 +1347,11 @@ export class ApprovalsView extends AuthedElement {
     let filtered = [...this.approvalRequests];
 
     // Status filter
-    if (this.statusFilter !== 'all') {
+    if (this.statusFilter === 'decided') {
+      filtered = filtered.filter(
+        (r) => isResolvedStatus(r.status) || !!r.my_decision
+      );
+    } else if (this.statusFilter !== 'all') {
       filtered = filtered.filter(
         (r) =>
           r.status === this.statusFilter &&
@@ -1425,6 +1433,7 @@ export class ApprovalsView extends AuthedElement {
   static readonly STATUS_VALUES = new Set([
     'all',
     'pending',
+    'decided',
     'approved',
     'declined',
     'expired',
@@ -1460,8 +1469,17 @@ export class ApprovalsView extends AuthedElement {
     this.toolFilter = params.get('tool') ?? 'all';
     this.searchQuery = params.get('q') ?? '';
   }
-  private onFilterPopState = (): void => {
+  private onFilterNavigation = (): void => {
+    // A query-only navigation reuses this view. Back may also announce
+    // the same filters a second time when the router finishes.
+    const { statusFilter, toolFilter, searchQuery } = this;
     this.readFilterLocation();
+    if (
+      statusFilter === this.statusFilter &&
+      toolFilter === this.toolFilter &&
+      searchQuery === this.searchQuery
+    )
+      return;
     this.applyFilters();
     this.reloadFromFirstPage();
   };
@@ -1839,14 +1857,14 @@ export class ApprovalsView extends AuthedElement {
                  tab it names instead of on whichever one was open last.
                  The destination lives on the item so it can be read. -->
             <sl-menu-item
-              data-href="/console/tools?tab=mcp"
+              data-href=${consoleHref('/console/tools?tab=mcp')}
               @click=${this.openConfigLink}
             >
               <sl-icon slot="prefix" name="tools"></sl-icon>
               MCP tool access rules
             </sl-menu-item>
             <sl-menu-item
-              data-href="/console/tools?tab=native"
+              data-href=${consoleHref('/console/tools?tab=native')}
               @click=${this.openConfigLink}
             >
               <sl-icon slot="prefix" name="shield-lock"></sl-icon>
@@ -1883,7 +1901,8 @@ export class ApprovalsView extends AuthedElement {
                     A native tool approval had no mobile or chat destination.
                     Email alone may leave an agent waiting. Review pending
                     requests here, configure
-                    <a href="/console/settings/notification-preferences"
+                    <a
+                      href=${consoleHref('/console/settings/notification-preferences')}
                       >notifications</a
                     >, or run <code>preloop agents pause</code> on the agent's
                     machine to temporarily turn off the local gate.
@@ -1902,6 +1921,11 @@ export class ApprovalsView extends AuthedElement {
             >
               <sl-option value="all">All statuses</sl-option>
               <sl-option value="pending">Pending</sl-option>
+              ${
+                isNewConsole() || this.statusFilter === 'decided'
+                  ? html`<sl-option value="decided">Decided</sl-option>`
+                  : nothing
+              }
               <sl-option value="approved">Approved</sl-option>
               <sl-option value="declined">Denied</sl-option>
               <sl-option value="expired">Timed out</sl-option>
@@ -2050,7 +2074,9 @@ export class ApprovalsView extends AuthedElement {
       )}
       ${failures.length === 1 && failures[0].count === 1 ? 'This request is' : 'These requests are'}
       waiting for a decision.
-      <a href="/console/settings/chat">Review chat connections</a>
+      <a href=${consoleHref('/console/settings/chat')}
+        >Review chat connections</a
+      >
     </sl-alert>`;
   }
 

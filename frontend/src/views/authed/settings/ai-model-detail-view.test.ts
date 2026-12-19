@@ -1,3 +1,7 @@
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../../utils/console-preferences';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { Router } from '../../../router';
@@ -33,10 +37,16 @@ describe('AIModelDetailView', () => {
   let sessionsGate: Promise<void> | null = null;
   let summaryGate: Promise<void> | null = null;
   let sessionsFail = false;
+  let permissions: string[] | null;
+  let summaryWithheld: boolean | undefined;
+  let hitWithheld: boolean | undefined;
   let ownerFlowBody: any;
   let ownerFlowWrites: any[];
 
   beforeEach(() => {
+    permissions = null;
+    summaryWithheld = undefined;
+    hitWithheld = undefined;
     ownerFlowBody = {
       applicable: false,
       enabled: false,
@@ -248,6 +258,7 @@ describe('AIModelDetailView', () => {
                 total_tokens: 8500,
               },
               estimated_cost: 1.42,
+              cost_withheld: summaryWithheld,
               requests_by_day: [
                 {
                   date: '2026-03-08',
@@ -351,6 +362,7 @@ describe('AIModelDetailView', () => {
                   runtime_principal_id: 'execution-1',
                   runtime_principal_name: 'Triage Assistant',
                   estimated_cost: 0.12,
+                  cost_withheld: hitWithheld,
                   token_usage: {
                     prompt_tokens: 300,
                     completion_tokens: 95,
@@ -430,8 +442,9 @@ describe('AIModelDetailView', () => {
         if (url.includes('/api/v1/auth/users/me')) {
           return new Response(
             JSON.stringify({
-              email: 'test@preloop.ai',
-              username: 'test',
+              id: 'member',
+              account_id: 'account',
+              permissions,
             }),
             {
               status: 200,
@@ -494,6 +507,74 @@ describe('AIModelDetailView', () => {
     connectStub.restore();
     subscribeStub.restore();
     localStorage.clear();
+  });
+
+  it('keeps interaction text and counters when an old reply lacks a cost decision', async () => {
+    permissions = ['view_ai_models'];
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    await waitUntil(() => !!el['interactions']);
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.interaction-excerpt')?.textContent).to.contain(
+      'Summarize'
+    );
+    expect(root.querySelector('.interaction-row')?.textContent).to.contain(
+      '395 tokens'
+    );
+    expect(root.querySelectorAll('[title="Spend withheld"]').length).to.equal(
+      4
+    );
+    for (const value of ['$1.42', '$0.51', '$0.12']) {
+      expect(root.innerHTML).not.to.contain(value);
+    }
+  });
+
+  it('applies a model refusal to a legacy session page already on screen', async () => {
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    const metrics = (): string =>
+      el
+        .shadowRoot!.querySelector('preloop-session-observer')
+        ?.shadowRoot?.querySelector('session-list-panel')
+        ?.shadowRoot?.querySelector('.metric-row')?.textContent ?? '';
+    await waitUntil(() => !!el['interactions'] && metrics().includes('$0.48'));
+    hitWithheld = true;
+    await el['loadInteractions']();
+    await waitUntil(() => metrics().includes('Withheld'));
+    expect(metrics()).to.include('6 requests');
+    expect(metrics()).not.to.include('$');
+    hitWithheld = false;
+    summaryWithheld = true;
+    await el['loadData']({ preserveLoadingState: true });
+    await waitUntil(() => !el['interactionsLoading']);
+    expect(metrics()).to.include('Withheld');
+    expect(metrics()).not.to.include('$');
+  });
+
+  it('applies either model veto across already loaded daily and search amounts', async () => {
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    await waitUntil(() => !!el['interactions']);
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain('$1.42');
+    hitWithheld = true;
+    await el['loadInteractions']();
+    await el.updateComplete;
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$1.42');
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$0.51');
+    hitWithheld = false;
+    summaryWithheld = true;
+    await el['loadData']({ preserveLoadingState: true });
+    await waitUntil(() => !el['interactionsLoading']);
+    await el.updateComplete;
+    expect(el.shadowRoot!.innerHTML).not.to.contain('$0.12');
+    expect(
+      el.shadowRoot!.querySelectorAll('[title="Spend withheld"]').length
+    ).to.equal(4);
   });
 
   it('shows executor eligibility and the opt-in remediation in Details', async () => {
@@ -931,6 +1012,43 @@ describe('AIModelDetailView', () => {
       usage!.compareDocumentPosition(settings!) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).to.not.equal(0);
+  });
+
+  it('keeps request facts in model sessions when the server withholds cost', async () => {
+    fetchStub
+      .withArgs(sinon.match(/ai-models\/model-1\/runtime-sessions/))
+      .callsFake(
+        async () =>
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: 'session-one',
+                  title: 'Review',
+                  total_requests: 3,
+                  token_usage: {
+                    prompt_tokens: 80,
+                    completion_tokens: 20,
+                    total_tokens: 100,
+                  },
+                  estimated_cost: 1.25,
+                  cost_withheld: true,
+                },
+              ],
+            })
+          )
+      );
+    const el = await fixture<AIModelDetailView>(
+      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
+    );
+    const metrics = (): string =>
+      el
+        .shadowRoot!.querySelector('preloop-session-observer')
+        ?.shadowRoot?.querySelector('session-list-panel')
+        ?.shadowRoot?.querySelector('.metric-row')?.textContent ?? '';
+    await waitUntil(() => metrics().includes('3 requests'));
+    expect(metrics()).to.contain('Withheld');
+    expect(metrics()).not.to.contain('$');
   });
 
   it('renders model observability summary, sessions, and interactions', async () => {
@@ -1514,6 +1632,51 @@ describe('AIModelDetailView', () => {
       'Preloop Cloud and Enterprise'
     );
   });
+
+  for (const enabled of [false, true]) {
+    for (const missing of [false, true]) {
+      it(`returns to Spend from a ${missing ? 'missing' : 'valid'} price link with the new frame ${enabled ? 'on' : 'off'}`, async () => {
+        featureFlags = { model_price_overrides: true };
+        const previous = location.href;
+        const id = missing ? 'missing' : 'model-1';
+        const back =
+          (enabled ? '/console/spend' : '/console/cost/spend') +
+          '?range=last-7#prices';
+        const target =
+          (enabled ? '/console/models/' : '/console/ai-models/') + id;
+        history.replaceState(
+          {},
+          '',
+          target + '?' + new URLSearchParams({ pricing: 'edit', back })
+        );
+        setNewConsoleForTest(enabled);
+        try {
+          if (missing)
+            fetchStub
+              .withArgs(sinon.match(/ai-models\/missing/))
+              .callsFake(async () => new Response('{}', { status: 404 }));
+          const element = await fixture<AIModelDetailView>(
+            html`<ai-model-detail-view .modelId=${id}></ai-model-detail-view>`
+          );
+          await waitUntil(() =>
+            missing ? Boolean(element['error']) : element['pricingEditOpen']
+          );
+          expect(
+            element
+              .shadowRoot!.querySelector(
+                'sl-button[slot], view-header sl-button'
+              )
+              ?.getAttribute('href')
+          ).to.equal(back);
+          expect(element['pricingEditOpen']).to.equal(!missing);
+          expect(overrideWrites).to.be.empty;
+        } finally {
+          resetConsolePreferencesForTest();
+          history.replaceState({}, '', previous);
+        }
+      });
+    }
+  }
 
   it('opens the price editor when the attention link asks for it', async () => {
     featureFlags = { model_price_overrides: true };

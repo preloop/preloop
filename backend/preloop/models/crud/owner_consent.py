@@ -4,12 +4,15 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.account_halt import crud_account_halt
+
+# Created by the first console revision, before any new controller can write.
+_CONSOLE_TABLE = "console_preference"
 
 
 def _execution_in_account(account_id: UUID, execution_id: UUID) -> Any:
@@ -356,6 +359,29 @@ def poll_runner_execution(
     status = row.status
     db.commit()
     return status
+
+
+def visible_approval(viewer_id: UUID | None) -> ColumnElement[bool]:
+    """Scope approval reads to ordinary requests and this member's consents.
+
+    A binding is private even if the tool was renamed or its account is
+    inconsistent. Only the matching membership in the same account may see it.
+    The console upgrade also reserves the bare name. Check its first migration
+    in the query itself so a running reader sees the change without a restart.
+    """
+    row, consent = models.ApprovalRequest, models.OwnerConsent
+    bound = select(consent.id).where(consent.approval_request_id == row.id)
+    reserved = and_(
+        row.tool_name == "owner_consent",
+        func.to_regclass(_CONSOLE_TABLE).is_not(None),
+    )
+    ordinary = and_(~reserved, ~bound.exists())
+    if viewer_id is None:
+        return ordinary
+    owned = bound.where(
+        consent.owner_user_id == viewer_id, consent.account_id == row.account_id
+    ).exists()
+    return or_(ordinary, owned)
 
 
 def belongs_to_owner(

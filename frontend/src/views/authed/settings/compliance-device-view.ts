@@ -1,3 +1,4 @@
+import { consoleHref } from '../../../console-route-aliases';
 import { claimedBadge } from '../../../utils/claimed-identity';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import type { TemplateResult } from 'lit';
@@ -419,7 +420,7 @@ export class ComplianceDeviceView extends LitElement {
           : html`<p class="card-empty">No person linked.</p>`
       }
       <p class="meta">
-        <a href="/console/runtime-sessions">Agent sessions</a>
+        <a href=${consoleHref('/console/runtime-sessions')}>Agent sessions</a>
       </p>
     </sl-card>`;
   }

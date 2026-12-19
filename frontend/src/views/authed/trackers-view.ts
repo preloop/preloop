@@ -175,11 +175,22 @@ export class TrackersView extends LitElement {
     const error = params.get('github_error');
     const errorDescription = params.get('error_description');
 
+    if (error || installationId) {
+      const url = new URL(window.location.href);
+      for (const field of [
+        'github_installation_id',
+        'target_login',
+        'state',
+        'github_error',
+        'error_description',
+      ])
+        url.searchParams.delete(field);
+      window.history.replaceState(window.history.state, '', url);
+    }
     if (error) {
       this.githubError = errorDescription || error;
       // Clear stored state and URL params
       sessionStorage.removeItem('github_oauth_state');
-      window.history.replaceState({}, '', window.location.pathname);
       return;
     }
 
@@ -191,7 +202,6 @@ export class TrackersView extends LitElement {
       if (!storedState || storedState !== returnedState) {
         this.githubError =
           'OAuth state mismatch. This may be a CSRF attack or the session expired. Please try again.';
-        window.history.replaceState({}, '', window.location.pathname);
         return;
       }
 
@@ -199,8 +209,6 @@ export class TrackersView extends LitElement {
       this.githubTargetLogin = targetLogin;
       // Auto-open the add tracker modal
       this.isAddingTracker = true;
-      // Clear URL params
-      window.history.replaceState({}, '', window.location.pathname);
     }
   }
 

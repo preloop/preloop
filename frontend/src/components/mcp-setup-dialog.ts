@@ -1,3 +1,4 @@
+import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -10,6 +11,7 @@ import './upstream-connections';
 import type { MCPServer } from './mcp-server-card';
 import './preloop-deploy-wizard';
 import { discoveryToggle, mcpEndpoint } from './mcp-discovery';
+import type { ToolSet } from '../services/tool-sets';
 import { createApiKey } from '../api';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import { cliInstallCommand } from '../utils/cli-install';
@@ -115,6 +117,7 @@ export class MCPSetupDialog extends LitElement {
   ];
   @property({ attribute: false }) servers: MCPServer[] = [];
   @property({ attribute: false }) assignedSets: string[] = [];
+  @property({ attribute: false }) selectedSet: ToolSet | null = null;
   @property() setSlug = '';
   @property({ type: Boolean }) open = false;
   @state() private client: McpSetupClientId = 'claude-code';
@@ -125,6 +128,11 @@ export class MCPSetupDialog extends LitElement {
   @state() private pending = false;
   @state() private error = '';
   private generation = 0;
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.open = false;
+  }
 
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has('open') && !this.open) {
@@ -196,7 +204,8 @@ export class MCPSetupDialog extends LitElement {
               initial-path="custom"
               initial-usage="mcp"
               .discovery=${this.discovery}
-              .initialSetSlug=${this.setSlug}
+              .initialSet=${this.selectedSet}
+              .initialSetSlug=${this.selectedSet?.slug ?? (this.assignedSets.length ? '' : this.setSlug)}
               @deploy-cancel=${() => (this.custom = false)}
               @deploy-wizard-done=${() => this.dispatchEvent(new CustomEvent('close'))}
             ></preloop-deploy-wizard>`
@@ -206,6 +215,7 @@ export class MCPSetupDialog extends LitElement {
   }
 
   private renderClientSetup() {
+    if (!this.open) return nothing;
     const personal = this.servers.filter(
       (server) => server.connection_mode === 'per_member'
     );
@@ -329,7 +339,7 @@ export class MCPSetupDialog extends LitElement {
       </section>
       <p>
         <a
-          href="/console/tools?tab=clients"
+          href=${consoleHref('/console/tools?tab=clients')}
           @click=${(event: MouseEvent) => {
             if (
               !event.metaKey &&

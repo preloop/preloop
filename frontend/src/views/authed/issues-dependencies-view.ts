@@ -684,7 +684,7 @@ export class IssuesDependenciesView extends LitElement {
       params.set('selectedIssue', this._expandedRowKey);
     }
     params.set('page', this._currentPage.toString());
-    const newUrl = `${window.location.pathname}?${params.toString()}`;
+    const newUrl = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
     window.history.pushState({}, '', newUrl);
   }
 

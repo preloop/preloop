@@ -261,7 +261,7 @@ export class FlowPlatformReviewCard extends LitElement {
     });
   }
 
-  /** Stored posting ids that are no longer one of the flow's projects. */
+  /** Stored posting ids outside the current trigger list, even if checked out. */
   private get staleProjectIds(): string[] {
     const listed = this.storedBlock().project_ids;
     if (
@@ -542,18 +542,49 @@ export class FlowPlatformReviewCard extends LitElement {
     </p>`;
   }
 
+  private renderStaleProjects(selected: boolean) {
+    const stale = this.staleProjectIds;
+    if (!stale.length) return nothing;
+    const repositories = this.flow?.git_clone_config?.repositories;
+    const checkout = new Set(
+      Array.isArray(repositories)
+        ? repositories.map((repo) => repo?.project_id)
+        : []
+    );
+    const paused = stale.filter((id) => checkout.has(id));
+    const removed = stale.filter((id) => !checkout.has(id));
+    return html`<sl-alert variant="warning" open data-stale-projects>
+      <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+      ${
+        removed.length
+          ? html`<div>
+              Not on this flow’s trigger list or in checkout. Saving removes
+              ${removed.join(', ')} from the posting list.
+            </div>`
+          : nothing
+      }
+      ${
+        paused.length
+          ? html`<div>
+              ${paused.join(', ')} ${paused.length === 1 ? 'remains' : 'remain'}
+              in checkout but outside automatic triggers.
+              ${
+                selected
+                  ? 'Saving this selection removes the listed IDs from posting and prevents one-off review recovery for those projects.'
+                  : 'Saving keeps automatic triggers unchanged.'
+              }
+            </div>`
+          : nothing
+      }
+    </sl-alert>`;
+  }
+
   /** Every repository of the flow, or only the ticked ones. */
   private renderPostingProjectsEditor() {
     const projects = this.admittedProjects;
-    const stale = this.staleProjectIds;
-    const staleNote = stale.length
-      ? html`<sl-alert variant="warning" open data-stale-projects>
-          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
-          ${`Not on this flow any more, so not selected and removed from the list on the next save: ${stale.join(', ')}.`}
-        </sl-alert>`
-      : nothing;
     const listed = this.draft.project_ids;
     const selected = Array.isArray(listed);
+    const staleNote = this.renderStaleProjects(selected);
     // One project needs no choice, unless a list is stored to undo.
     if (
       !this.draft.enabled ||

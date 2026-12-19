@@ -5,9 +5,39 @@ import { enforcedPolicy, startConsoleServer } from './csp-server';
 test('reviewing a folded upload under enforced CSP with reduced motion', async ({
   page,
 }) => {
+  const injection = '<img src=x onerror=alert(1)>';
+  const file =
+    'export const title = "' +
+    injection +
+    '";\n' +
+    '// embedded file\n'.repeat(600);
+  const code = (
+    'const file = new Blob([' +
+    JSON.stringify(file) +
+    ']);\nfetch("/status");'
+  ).padEnd(12000);
+  const request = {
+    id: 'review',
+    status: 'pending',
+    tool_name: 'execute',
+    summary: 'Allow upload?',
+    requested_at: new Date().toISOString(),
+    agent_reasoning: 'Publish ' + injection,
+    tool_args: { code },
+  };
   const site = await startConsoleServer({
     dist: fileURLToPath(new URL('../../dist-csp-sweep', import.meta.url)),
     policy: enforcedPolicy(),
+    api: (path) => {
+      if (path.endsWith('/auth/users/me'))
+        return { id: 'user', account_id: 'account', permissions: null };
+      if (path.endsWith('/console/me'))
+        return { scope: 'review', revision: '1', new_console: false };
+      if (path.endsWith('/approval-requests/review')) return request;
+      if (path.endsWith('/approval-requests')) return [request];
+      if (path.endsWith('/history')) return [];
+      return {};
+    },
   });
   try {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -17,38 +47,6 @@ test('reviewing a folded upload under enforced CSP with reduced motion', async (
         'securitypolicyviolation',
         () => (document.body.dataset.blocked = 'true')
       );
-    });
-    const injection = '<img src=x onerror=alert(1)>';
-    const file =
-      'export const title = "' +
-      injection +
-      '";\n' +
-      '// embedded file\n'.repeat(600);
-    const code = (
-      'const file = new Blob([' +
-      JSON.stringify(file) +
-      ']);\nfetch("/status");'
-    ).padEnd(12000);
-    const request = {
-      id: 'review',
-      status: 'pending',
-      tool_name: 'execute',
-      summary: 'Allow upload?',
-      requested_at: new Date().toISOString(),
-      agent_reasoning: 'Publish ' + injection,
-      tool_args: { code },
-    };
-    await page.route(site.origin + '/api/**', (route) => {
-      const path = new URL(route.request().url()).pathname;
-      return route.fulfill({
-        json: path.endsWith('/approval-requests/review')
-          ? request
-          : path.endsWith('/approval-requests')
-            ? [request]
-            : path.endsWith('/history')
-              ? []
-              : {},
-      });
     });
     await page.goto(site.origin + '/console/approval/review');
     await expect(

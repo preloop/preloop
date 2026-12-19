@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.loop_safety import run_db_off_loop
+from preloop.api.permission_dependencies import permission_checked
 from preloop.models.crud import crud_mcp_server, upstream_connections
 from preloop.models.db.session import get_db_session
 from preloop.models import models
@@ -56,9 +57,13 @@ from preloop.models.schemas.mcp_server import (
     MCPServerCreate,
     MCPServerResponse,
     MCPServerUpdate,
+    ReviewedMCPServerUpdate,
     merge_auth_config,
 )
-from preloop.models.crud.mcp_server import MCPServerAuthConfigError
+from preloop.models.crud.mcp_server import (
+    ConnectionReviewRequiredError,
+    MCPServerAuthConfigError,
+)
 from preloop.models.crud.mcp_tool_references import MCPReferenceConflictError
 from preloop.models.schemas.mcp_tool import MCPToolResponse
 from preloop.services.mcp_catalog import (
@@ -96,6 +101,7 @@ from preloop.utils.audit import log_config_change
 from preloop.utils.mcp_oauth_privacy import install_mcp_oauth_privacy
 from preloop.services.member_scope import ensure_rules_preserved
 from preloop.utils.permissions import (
+    _rbac_checks_enabled,
     ensure_permission_in_oss,
     require_permission,
     user_holds_permission,
@@ -413,9 +419,23 @@ async def probe_auth(probe: AuthProbe) -> dict[str, bool]:
     return {"oauth": True}
 
 
-@router.get("/mcp-servers/catalog", response_model=List[CatalogServerRead])
+@router.get(
+    "/mcp-servers/catalog",
+    response_model=List[CatalogServerRead],
+    responses={
+        200: {
+            "headers": {
+                "X-Preloop-Agent-Key-Header": {
+                    "description": "Set to 1 when the server accepts dedicated key headers.",
+                    "schema": {"type": "string"},
+                }
+            }
+        }
+    },
+)
 @require_permission("view_mcp_servers")
 def list_mcp_server_catalog(
+    response: Response,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> List[CatalogServerRead]:
@@ -424,11 +444,13 @@ def list_mcp_server_catalog(
     Args:
         current_user: The signed-in user.
         db: Database session for the permission check.
+        response: Advertises support for dedicated key headers before creation.
 
     Returns:
         Catalog entries with URL, transport, auth type, suggested prefix and
         starter rules.
     """
+    response.headers["X-Preloop-Agent-Key-Header"] = "1"
     return [_catalog_read(entry) for entry in load_catalog().servers]
 
 
@@ -705,6 +727,55 @@ def suggest_mcp_server_rules(
     return result
 
 
+def _check_read_preset(
+    db: Session, server: MCPServer, expected: dict[str, ExpectedRule | None]
+) -> None:
+    """Verify the reviewed inventory before the batch checks individual rules.
+
+    Args:
+        db: Session holding the server lock shared with discovery.
+        server: Account-owned discovery server.
+        expected: Every enabled tool and the blanket rule reviewed for it.
+
+    Raises:
+        ValueError: Discovery, enablement or a protected rule prevents Apply.
+    """
+    from preloop.models.crud import crud_mcp_tool, crud_tool_configuration
+
+    if server.status != "active" or (
+        server.auth_type == "oauth"
+        and crud_upstream_mcp_oauth.state(db, server) != "connected"
+    ):
+        raise ValueError("Check the server connection before applying the preset.")
+
+    configs = crud_tool_configuration.lock_server_rule_configs(
+        db, account_id=server.account_id, server_id=server.id
+    )
+    disabled = {row.tool_name for row in configs if not row.is_enabled}
+    discovered = {
+        exposed_tool_name(server.tool_prefix, tool.name): tool
+        for tool in crud_mcp_tool.get_by_server(db, server.id)
+        if not tool.shadowed
+    }
+    if discovered.keys() - disabled != expected.keys():
+        raise ValueError("The enabled tools changed. Review the preset again.")
+    if not any(
+        isinstance(discovered[name].annotations, dict)
+        and isinstance(discovered[name].annotations.get("readOnlyHint"), bool)
+        for name in expected
+    ):
+        raise ValueError(
+            "The server's read-only hints changed. Review the preset again."
+        )
+    if any(rule and rule.action == "deny" for rule in expected.values()) or any(
+        row.tool_name in expected
+        and expected[row.tool_name] is None
+        and row.approval_workflow_id
+        for row in configs
+    ):
+        raise ValueError("Review conflicting rules before applying this preset.")
+
+
 @router.post(
     "/mcp-servers/{server_id}/rule-suggestions/save",
     response_model=SaveSuggestedRulesResponse,
@@ -735,10 +806,15 @@ def save_mcp_server_suggested_rules(
     ensure_permission_in_oss(db, current_user, "manage_tools")
     ensure_permission_in_oss(db, current_user, "manage_policies")
     account_id = str(current_user.account_id)
-    server = crud_mcp_server.get(db, id=server_id, account_id=account_id)
+    reviewed = request.expected_rules if request.read_only_preset else None
+    server = crud_mcp_server.get(
+        db, id=server_id, account_id=account_id, for_update=reviewed is not None
+    )
     if not server:
         raise HTTPException(status_code=404, detail="MCP server not found")
     try:
+        if reviewed is not None:
+            _check_read_preset(db, server, reviewed)
         results = save_rules(
             db,
             account_id=account_id,
@@ -987,9 +1063,63 @@ def _unregister_proxied_tools(
         logger.warning("Could not unregister proxied MCP tools")
 
 
+@router.put(
+    "/mcp-servers/{server_id}/reviewed",
+    response_model=MCPServerResponse,
+    responses={
+        409: {"description": "Stale settings, missing review or update conflict."}
+    },
+)
+@permission_checked
+def update_reviewed_mcp_server(
+    server_id: UUID,
+    server_update: ReviewedMCPServerUpdate,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> MCPServerResponse:
+    """Save only against the reviewed configuration and affected callers."""
+    # Keep the stricter body intact and enter the same decorated operation.
+    updated: MCPServerResponse = update_mcp_server(
+        server_id=server_id,
+        server_update=server_update,
+        current_user=current_user,
+        db=db,
+    )
+    return updated
+
+
+def _lock_server_for_edit(
+    db: Session, current_user: User, server_id: UUID
+) -> MCPServer:
+    """Recheck membership and edit authority against the current locked owner."""
+    permission = "edit_mcp_servers"
+    ensure_permission_in_oss(db, current_user, permission, server_id=server_id)
+    server = crud_mcp_server.get(
+        db, id=server_id, account_id=str(current_user.account_id), for_update=True
+    )
+    if server is None:
+        raise HTTPException(404, "MCP server not found or access denied")
+    try:
+        upstream_connections.member(db, server, current_user.id)
+    except upstream_connections.ConnectionUnavailableError:
+        raise HTTPException(403, "Member unavailable.") from None
+
+    # The initial permission check can precede a concurrent reassignment.
+    owned = server.owner_user_id == current_user.id
+    if not _rbac_checks_enabled():
+        ensure_permission_in_oss(
+            db, current_user, permission, server_id=server_id if owned else None
+        )
+    elif not user_holds_permission(db, current_user, permission) and not (
+        owned and user_holds_permission(db, current_user, "manage_own_mcp_servers")
+    ):
+        raise HTTPException(403, "Server edit permission required")
+    return server
+
+
 @router.put("/mcp-servers/{server_id}", response_model=MCPServerResponse)
 @require_permission("edit_mcp_servers")
-async def update_mcp_server(
+def update_mcp_server(
     server_id: UUID,
     server_update: MCPServerUpdate,
     current_user: User = Depends(get_current_active_user),
@@ -1009,16 +1139,13 @@ async def update_mcp_server(
     Raises:
         HTTPException: If server not found or update fails
     """
-    await run_db_off_loop(
-        lambda: ensure_permission_in_oss(
-            db, current_user, "edit_mcp_servers", server_id=server_id
-        )
-    )
-    server = crud_mcp_server.get(
-        db, id=server_id, account_id=str(current_user.account_id), for_update=True
-    )
+    reviewed = isinstance(server_update, ReviewedMCPServerUpdate)
+    if reviewed:
+        from .upstream_connections import interactive
 
-    if not server:
+        interactive(current_user)
+    server = _lock_server_for_edit(db, current_user, server_id)
+    if reviewed and not filter_viewable(db, current_user, VISIBLE_MCP_SERVER, [server]):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="MCP server not found or access denied",
@@ -1030,9 +1157,28 @@ async def update_mcp_server(
     ):
         from .upstream_connections import require_admin
 
-        await run_db_off_loop(lambda: require_admin(db, current_user))
+        require_admin(db, current_user)
     # Update fields
     update_data = server_update.model_dump(exclude_unset=True)
+    revision = update_data.pop("expected_grant_revision", None)
+    # Older forms echo the header even on a rename. Without a revision,
+    # a changed echo is ambiguous. Keep targeted header-only edits available.
+    ambiguous_header = (
+        revision is None
+        and update_data.get("connection_mode") == "per_member"
+        and update_data.get("auth_type") == "oauth"
+        and "agent_key_header" in update_data
+        and update_data["agent_key_header"] != server.agent_key_header
+    )
+    if ambiguous_header or (revision is not None and revision != server.grant_revision):
+        raise HTTPException(409, "Server settings changed. Review them again.")
+    review = update_data.pop("expected_connection_review", None)
+    if review is not None:
+        from .upstream_connections import preview_mode_change
+
+        current = preview_mode_change(server_id, current_user, db)
+        if current["review"] != review:
+            raise HTTPException(409, "Affected callers changed. Review them again.")
     try:
         old_snapshot = {
             "id": str(server.id),
@@ -1046,8 +1192,13 @@ async def update_mcp_server(
         ]
 
         try:
-            server = crud_mcp_server.update(db, db_obj=server, obj_in=update_data)
-        except MCPReferenceConflictError as conflict:
+            server = crud_mcp_server.update(
+                db,
+                db_obj=server,
+                obj_in=update_data,
+                allow_connection_reset=not reviewed or review is not None,
+            )
+        except (ConnectionReviewRequiredError, MCPReferenceConflictError) as conflict:
             db.rollback()
             raise HTTPException(status_code=409, detail=str(conflict)) from None
         except MCPServerAuthConfigError as invalid:
@@ -1058,7 +1209,9 @@ async def update_mcp_server(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=str(invalid),
             ) from None
-        await _evict_mcp_client(server_id)
+        # Both PUTs keep the session on one worker. The client pool and tool
+        # registry belong to the request loop and need only detached values.
+        from_thread.run(_evict_mcp_client, server_id)
 
         log_config_change(
             db,
@@ -1079,8 +1232,11 @@ async def update_mcp_server(
         # owns: recompute shadowing and drop wrappers for retired names.
         recompute_and_audit(db, str(current_user.account_id), current_user)
         if old_snapshot["tool_prefix"] != server.tool_prefix:
-            _unregister_proxied_tools(
-                str(current_user.account_id), server_id, old_exposed
+            from_thread.run_sync(
+                _unregister_proxied_tools,
+                str(current_user.account_id),
+                server_id,
+                old_exposed,
             )
 
         logger.info(
@@ -1389,6 +1545,9 @@ def mint_authorize_token(
     server_id: str,
     permission: str,
     connection_id: UUID | None = None,
+    assignment_id: UUID | None = None,
+    *,
+    grant_revision: UUID | None = None,
 ) -> dict[str, str]:
     """Bind the browser exchange to the authorized credential scope."""
     from datetime import timedelta
@@ -1405,6 +1564,8 @@ def mint_authorize_token(
             "server_id": server_id,
             "permission": permission,
             **({"connection_id": str(connection_id)} if connection_id else {}),
+            **({"assignment_id": str(assignment_id)} if assignment_id else {}),
+            **({"grant_revision": str(grant_revision)} if grant_revision else {}),
         },
         expires_delta=timedelta(seconds=MCP_OAUTH_AUTHORIZE_TTL_SECONDS),
         auth_generation=user_auth_generation(current_user),
@@ -1486,7 +1647,13 @@ async def mcp_server_oauth_authorize(
         payload.get("purpose") != MCP_OAUTH_AUTHORIZE_PURPOSE
         or payload.get("server_id") != server_id
         or payload.get("permission")
-        not in {"member", "edit_mcp_servers", "service", "switch_shared"}
+        not in {
+            "member",
+            "edit_mcp_servers",
+            "service",
+            "reviewed_service",
+            "switch_shared",
+        }
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1524,6 +1691,14 @@ async def mcp_server_oauth_authorize(
     require_active_identity(db, current_user)
     authorize_authentication(db, current_user, claims=payload, purpose="exchange")
     purpose = payload.get("permission")
+    # Older authorize handlers reject this permission before starting OAuth.
+    # Their service path checks the connection but loses the assignment ID.
+    grant_revision = None
+    if purpose == "reviewed_service":
+        grant_revision = payload.get("grant_revision")
+        if not grant_revision:
+            raise HTTPException(401, "Server revision missing. Start sign-in again.")
+        purpose = "service"
     member_sign_in = purpose in {"member", "service"}
     if purpose in {"service", "switch_shared"}:
         from .upstream_connections import require_admin
@@ -1531,7 +1706,15 @@ async def mcp_server_oauth_authorize(
         await run_db_off_loop(lambda: require_admin(db, current_user))
         if server.connection_mode != "per_member":
             raise HTTPException(404, "Member connection unavailable")
-    service_id = UUID(payload["connection_id"]) if purpose == "service" else None
+    service_id = None
+    if purpose == "service":
+        # An older ticket can name a row reused by a different assignment.
+        if not payload.get("assignment_id"):
+            raise HTTPException(401, "Service assignment missing. Start sign-in again.")
+        try:
+            service_id = UUID(str(payload.get("connection_id")))
+        except ValueError:
+            raise HTTPException(401, "Service connection unavailable.") from None
     if member_sign_in:
         if server.connection_mode != "per_member" or not filter_viewable(
             db, current_user, VISIBLE_MCP_SERVER, [server]
@@ -1564,6 +1747,8 @@ async def mcp_server_oauth_authorize(
                     current_user.account_id,
                     current_user.id,
                     service_id,
+                    assignment_id=payload.get("assignment_id"),
+                    expected_grant_revision=grant_revision,
                 )
             )
         else:
@@ -1606,6 +1791,7 @@ async def mcp_server_oauth_authorize(
             switch_shared=purpose == "switch_shared",
             server_url=metadata.get("server_url"),
             fallback_metadata=fallback_metadata,
+            auth_generation=payload.get("gen", 0),
         )
     except (OAuthError, OAuthContextError) as error:
         if isinstance(error, OAuthRedirectRejectedError):
@@ -1646,6 +1832,7 @@ async def _start_authorization(
     switch_shared: bool,
     server_url: str | None,
     fallback_metadata: dict[str, Any] | None = None,
+    auth_generation: int | None = None,
 ) -> RedirectResponse:
     """Bind each trip to consent to its own state, browser cookie and S256 verifier."""
     state = secrets.token_urlsafe(32)
@@ -1664,6 +1851,7 @@ async def _start_authorization(
             switch_shared=switch_shared,
             server_url=server_url,
             fallback_metadata=fallback_metadata,
+            auth_generation=auth_generation,
         )
     )
     response = RedirectResponse(destination, status_code=302)
@@ -1714,6 +1902,12 @@ async def mcp_server_oauth_callback(
 ) -> Response:
     """Consume a durable browser-bound transaction before any token exchange."""
     try:
+        # A second error must not turn a denial into a client rejection.
+        if any(
+            len(request.query_params.getlist(key)) > 1
+            for key in ("state", "code", "iss", "error")
+        ):
+            raise OAuthContextError("Ambiguous OAuth response.")
         snapshot = await run_db_off_loop(
             lambda: crud_upstream_mcp_oauth.consume(
                 db,
@@ -1754,21 +1948,27 @@ return to Tools and start sign-in again.</p>
                 snapshot.config, OAuthHTTP(), code=code, verifier=snapshot.verifier
             )
         except OAuthClientRejectedError:
-            if not snapshot.fallback:
+            if not snapshot.fallback_metadata or snapshot.initiator_id is None:
                 raise
+            if code is not None:
+                await run_db_off_loop(
+                    lambda: crud_upstream_mcp_oauth.check_registration_retry(
+                        db, snapshot
+                    )
+                )
             stage = "registration"
             registration = dict(snapshot.config)
             del registration["client_id"]
             registered = await configure_client(
                 registration,
-                snapshot.fallback.metadata,
-                _oauth_callback_uri(),
+                snapshot.fallback_metadata,
+                snapshot.config["redirect_uri"],
                 OAuthHTTP(),
             )
             retry = await _start_authorization(
                 db,
                 snapshot,
-                snapshot.fallback.user_id,
+                snapshot.initiator_id,
                 registered,
                 switch_shared=snapshot.switch_shared,
                 server_url=snapshot.url,
@@ -1804,7 +2004,8 @@ return to Tools and start sign-in again.</p>
     back_label = "Back to Tools"
     if snapshot.agent_id:
         location = (
-            f"/console/agents/{snapshot.agent_id}?tab=tools&assign={snapshot.server_id}"
+            f"/console/agents/{snapshot.agent_id}"
+            f"?tab=credentials&assign={snapshot.server_id}"
         )
         back_label = "Back to agent"
     elif snapshot.api_key_id:
@@ -1812,10 +2013,6 @@ return to Tools and start sign-in again.</p>
         back_label = "Back to API key"
     elif snapshot.connection_id is not None:
         location = f"/console/tools?connect={snapshot.server_id}&result={'connected' if success else 'failed'}"
-    if snapshot.agent_id:
-        location = f"/console/agents/{snapshot.agent_id}?tab=credentials&assign={snapshot.server_id}"
-    elif snapshot.api_key_id:
-        location = f"/console/settings/api-keys/{snapshot.api_key_id}?assign={snapshot.server_id}"
     response: Response
     if error is not None:
         # Provider text belongs only to the browser that proved the binding.

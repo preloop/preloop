@@ -288,12 +288,6 @@ export class IssuesComplianceView extends LitElement {
     super.disconnectedCallback();
     this._isViewActive = false;
     window.removeEventListener('popstate', this.handlePopState);
-
-    // Check if we are still on the issues path before cleaning up.
-    // This prevents a race condition where the URL of the *next* page is cleaned.
-    if (window.location.pathname.includes('/issues')) {
-      window.history.replaceState({}, '', window.location.pathname);
-    }
   }
 
   private handlePopState = () => {
@@ -350,7 +344,7 @@ export class IssuesComplianceView extends LitElement {
     }
     params.set('page', this._currentPage.toString());
 
-    const newUrl = `${window.location.pathname}?${params.toString()}`;
+    const newUrl = `${window.location.pathname}?${params.toString()}${window.location.hash}`;
     window.history.pushState({}, '', newUrl);
   }
 

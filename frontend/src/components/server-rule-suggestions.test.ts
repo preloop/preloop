@@ -118,6 +118,37 @@ describe('ServerRuleSuggestions', () => {
 
   const text = (el: Element) => (el.textContent || '').replace(/\s+/g, ' ');
 
+  it('keeps conditional suggestions on the named server as selections change', async () => {
+    answers = [
+      {
+        ...SUGGESTIONS,
+        server_label: 'Catalog',
+        rules: [
+          { ...REFUND, ticked: true },
+          {
+            ...REFUND,
+            id: 'fallback',
+            action: 'deny',
+            expression: 'true',
+            sentence: 'Block other refunds.',
+            ticked: true,
+          },
+        ],
+      },
+    ];
+    const el = await mount();
+    const root = el.shadowRoot!;
+    const preview = () => text(root.querySelector('.tool-matches')!);
+    expect(preview()).to.include('billing /');
+    expect(preview()).to.include('Require approval / Block (conditional)');
+    const box = root.querySelector<HTMLInputElement>('[data-rule-id=refund]')!;
+    box.checked = false;
+    box.dispatchEvent(new CustomEvent('sl-change'));
+    await el.updateComplete;
+    expect(preview()).to.include('Block').and.not.include('conditional');
+    expect(text(root.querySelector('pre')!)).not.to.include('args.amount');
+  });
+
   it('updates the allow warning with the selected tools', async () => {
     answers = [
       {
@@ -322,6 +353,53 @@ describe('ServerRuleSuggestions', () => {
       requests.filter((r) => r.url.endsWith('/rule-suggestions')).at(-1)?.body
         .start_tool
     ).to.equal('update_record');
+  });
+
+  it('discards a late revision before paging or replacing another server’s draft', async () => {
+    const el = await mount();
+    const root = el.shadowRoot!;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const second = {
+      ...SUGGESTIONS,
+      server_id: 'srv-2',
+      rules: [{ ...REFUND, id: 'current' }],
+    };
+    const calls: string[] = [];
+    fetchStub.callsFake(async (url: string) => {
+      if (!url.endsWith('/rule-suggestions')) return new Response(null);
+      calls.push(url);
+      if (url.includes('/srv-2/')) return Response.json(second);
+      await pending;
+      return Response.json({ ...REVISED, next_tool: 'next' });
+    });
+    const area = root.querySelector('sl-textarea')!;
+    area.value = 'Review large refunds';
+    area.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    const revision = (el as any)._revise();
+    await waitUntil(() => calls.length === 1);
+    el.serverId = second.server_id;
+    await waitUntil(() => root.querySelector('[data-rule-id=current]'));
+    release();
+    await revision;
+    await el.updateComplete;
+    expect(calls).to.have.length(2);
+    expect(root.querySelector('[data-rule-id=current]')).to.exist;
+    expect(root.querySelector('sl-button[loading]')).not.to.exist;
+  });
+
+  it('does not save a reviewed selection under another account', async () => {
+    answers = [REVISED];
+    const el = await mount();
+    localStorage.setItem('accessToken', 'other-session');
+    el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid=suggestions-save]'
+    )!.click();
+    await el.updateComplete;
+    expect(requests.some((r) => r.url.endsWith('/save'))).to.be.false;
   });
 
   it('keeps the draft and says so when a revision fails', async () => {

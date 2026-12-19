@@ -1,3 +1,4 @@
+import { consoleHref } from '../../console-route-aliases';
 import '../../components/session-resume-info';
 import {
   conversationActivityLine,
@@ -303,8 +304,8 @@ export class AgentTalkView extends LitElement {
           }</span
         >
         <span>${thread.turns} / ${thread.max_turns} turns</span>
-        <a href="/console/approvals">Approvals</a>
-        ${thread.execution_id ? html`<a href=${`/console/flows/executions/${thread.execution_id}`}>Execution</a>` : nothing}
+        <a href=${consoleHref('/console/approvals')}>Approvals</a>
+        ${thread.execution_id ? html`<a href=${consoleHref(`/console/flows/executions/${thread.execution_id}`)}>Execution</a>` : nothing}
         <sl-button
           size="small"
           ?disabled=${!thread.can_write || finished}

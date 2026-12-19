@@ -1,3 +1,4 @@
+import { isNewConsole } from './console-preferences';
 /**
  * `/console/runtime-sessions/<id>` is the URL people guess and paste. The
  * sessions page reads the selection from `?sessionId=`, so the path form
@@ -10,7 +11,7 @@ export function runtimeSessionPathRedirect(
 ): string {
   const params = new URLSearchParams(search);
   params.set('sessionId', sessionId);
-  return `/console/runtime-sessions?${params.toString()}${hash}`;
+  return `/console/${isNewConsole() ? 'sessions' : 'runtime-sessions'}?${params.toString()}${hash}`;
 }
 
 /** Only portable filters and positions travel with a session. Never copy search text. */
