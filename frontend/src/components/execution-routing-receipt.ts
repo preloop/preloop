@@ -13,10 +13,12 @@ interface RequestRoute {
   provider: string | null;
   upstream_provider: string | null;
   upstream_request_id: string | null;
+  gateway_request_id?: string | null;
   status_code: number;
   is_retry: boolean | null;
   gateway_attempt: number | null;
   upstream_retries: number | null;
+  transport_attempts?: number | null;
   endpoint_host: string | null;
   managed: boolean | null;
   credential_reference: string | null;
@@ -37,6 +39,15 @@ interface Receipt {
 
 const pageSize = 20;
 const unknown = 'Not recorded';
+
+function recordedCount(value: unknown, minimum = 0): number | string {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= minimum &&
+    value < 1_000_000_000
+    ? value
+    : unknown;
+}
 
 /** Load historical routing facts on demand without requesting a transcript. */
 @customElement('execution-routing-receipt')
@@ -86,6 +97,18 @@ export class ExecutionRoutingReceipt extends LitElement {
       grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
       gap: 0.5rem;
       margin: 0.5rem 0 0;
+    }
+    .attempts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem 1rem;
+    }
+    .attempts div {
+      display: flex;
+      gap: 0.35rem;
+    }
+    .attempts dd {
+      font-weight: 600;
     }
     dt,
     p {
@@ -159,7 +182,18 @@ export class ExecutionRoutingReceipt extends LitElement {
         : request.purpose.replace(/_/g, ' ');
     const toggle = (flag: unknown) =>
       flag === true ? 'On' : flag === false ? 'Off' : unknown;
-    const fields = [
+    const gatewayId = request.gateway_request_id;
+    const attempts: [string, number | string][] = [
+      ['Gateway attempt', recordedCount(request.gateway_attempt, 1)],
+      ['Upstream retries', recordedCount(request.upstream_retries)],
+    ];
+    if (request.strict === true) {
+      attempts.push([
+        'Transport attempts',
+        recordedCount(request.transport_attempts),
+      ]);
+    }
+    const fields: [string, unknown][] = [
       ['Requested model', request.requested_model],
       ['Model alias', request.model_alias],
       ['Model sent', request.model],
@@ -175,6 +209,12 @@ export class ExecutionRoutingReceipt extends LitElement {
       ],
       ['Credential reference', request.credential_reference],
       ['Reported provider', request.upstream_provider],
+      [
+        'Gateway request ID',
+        typeof gatewayId === 'string' && /^[0-9a-f]{32}$/.test(gatewayId)
+          ? gatewayId
+          : unknown,
+      ],
       ['Upstream request ID', request.upstream_request_id],
       ['Strict review privacy', toggle(request.strict)],
       [
@@ -191,21 +231,17 @@ export class ExecutionRoutingReceipt extends LitElement {
     if (Array.isArray(policy?.only) && policy.only.length) {
       fields.push(['Allowed providers', policy.only.join(', ')]);
     }
+    const fact = ([name, value]: [string, unknown]) =>
+      html`<div>
+        <dt>${name}</dt>
+        <dd>${value ?? unknown}</dd>
+      </div>`;
     return html`<li>
       <strong>#${this.skip + index + 1} · ${label}</strong>
       · ${formatLocalDateTime(request.timestamp)} · HTTP ${request.status_code}
       ${request.is_retry ? ' · Client retry' : ''}
-      ${request.gateway_attempt ? ` · Attempt ${request.gateway_attempt}` : ''}
-      · Upstream retries ${request.upstream_retries ?? unknown}
-      <dl>
-        ${fields.map(
-          ([name, value]) =>
-            html`<div>
-              <dt>${name}</dt>
-              <dd>${value ?? unknown}</dd>
-            </div>`
-        )}
-      </dl>
+      <dl class="attempts">${attempts.map(fact)}</dl>
+      <dl>${fields.map(fact)}</dl>
       ${
         policy && Object.keys(policy).length
           ? html`<details>
@@ -248,6 +284,11 @@ export class ExecutionRoutingReceipt extends LitElement {
                   ${page.client_retries} client retries ·
                   ${page.upstream_retries} recorded upstream retries. Retries
                   and provider changes alone cannot confirm a fallback.
+                  ${
+                    page.requests.some((request) => request.strict === true)
+                      ? 'Transport attempts count dispatches. A dispatch does not confirm provider receipt.'
+                      : nothing
+                  }
                 </p>
                 <ol>
                   ${page.requests.map((request, index) => this.row(request, index))}
