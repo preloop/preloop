@@ -3038,32 +3038,56 @@ class FlowExecutionOrchestrator:
             self.db.rollback()
             return None, None
 
-    def _execution_reached_terminal_state(self) -> bool:
-        """Read this execution's committed status back from the database.
+    def _execution_reached_terminal_state(self, *, for_attempt: bool = False) -> bool:
+        """Check committed state after refreshing the original execution.
 
-        The in-memory row can be stale (another worker may have finished the
-        execution), so the status is re-read rather than trusted.
+        Args:
+            for_attempt: Also recognize a released park owned by this attempt
+                if a continuation already claimed it.
+
+        Returns:
+            Whether the original execution finished or parked for this scope.
         """
         if self.execution_log is None:
             return False
+        execution_id = None
         try:
-            row = crud_flow_execution.get(self.db, id=self.execution_log.id)
-            if row is not None:
-                # Another worker may have finished this execution; without an
-                # explicit refresh the identity map hands back this session's
-                # own, possibly stale, copy of the row.
-                self.db.refresh(row)
+            execution_id = self.execution_log.id
+            row = crud_flow_execution.get(self.db, id=execution_id)
+            if row is None:
+                return False
+            # The identity map may still contain the pre-claim status.
+            self.db.refresh(row)
+            status = str(row.status).upper()
+            if status in TERMINAL_EXECUTION_STATUSES or status in PARKED_STATUSES:
+                return True
+            if not for_attempt or status != crud_flow_execution.RESUMING_STATUS:
+                return False
+
+            # Both claims leave the release stamp on the original execution.
+            # The continuation gets a separate execution and may not be linked yet.
+            attempt_id = self._runtime_attempt_id
+            return (
+                isinstance(execution_id, uuid.UUID)
+                and row.id == execution_id
+                and isinstance(attempt_id, uuid.UUID)
+                and row.runtime_attempt_id == attempt_id
+                and isinstance(row.parked_at, datetime)
+                and isinstance(row.park_request_id, uuid.UUID)
+                # A null kind identifies a human park predating the column.
+                and (
+                    row.park_kind is None
+                    or row.park_kind in crud_flow_execution.PARKED_STATUS_BY_KIND
+                )
+                and row.resume_execution_id != execution_id
+            )
         except Exception as exc:
             logger.warning(
                 "Could not read execution status for %s: %s",
-                self.execution_log.id,
+                execution_id,
                 type(exc).__name__,
             )
             return False
-        if row is None:
-            return False
-        status = str(row.status).upper()
-        return status in TERMINAL_EXECUTION_STATUSES or status in PARKED_STATUSES
 
     def _revoke_execution_runtime_tokens(self) -> int:
         """Retire the credentials of the runtime attempt this monitor owns."""
@@ -3105,12 +3129,9 @@ class FlowExecutionOrchestrator:
         if not self.temporary_api_key_id and self.execution_log is None:
             return
 
-        if not self._execution_reached_terminal_state():
-            logger.info(
-                "Leaving runtime token active for execution %s: not terminal "
-                "(handed off to another worker)",
-                self.execution_log.id if self.execution_log else "unknown",
-            )
+        if not self._execution_reached_terminal_state(for_attempt=True):
+            # A failed refresh can leave even the execution ID expired.
+            logger.info("No confirmed terminal state or release for this attempt")
             return
 
         self._revoke_execution_runtime_tokens()
@@ -11361,36 +11382,50 @@ class FlowExecutionOrchestrator:
             total_tokens=self.total_tokens,
             estimated_cost=self.estimated_cost,
         )
+        # The runtime commit and any rollback can expire the ORM row.
+        execution_id = str(self.execution_log.id)
         # The container is gone; the runtime token must not stay live for
         # however many days the approval takes.
         self._sync_runtime_session(ended_at=datetime.now(timezone.utc))
+
+        def rollback() -> bool:
+            """Keep a failed park transaction out of the terminal error path."""
+            try:
+                self.db.rollback()
+            except Exception:
+                logger.error("Park transaction rollback failed for %s", execution_id)
+                return False
+            return True
+
         try:
-            crud_flow_execution.confirm_park(
+            confirmed = crud_flow_execution.confirm_park(
                 self.db,
-                execution_id=str(self.execution_log.id),
+                execution_id=execution_id,
                 compute_seconds=int(park.get("compute_seconds") or 0),
                 kind=park_kind,
             )
         except Exception:
-            logger.error(
-                "Could not confirm the park of execution %s; the sweep will retry",
-                self.execution_log.id,
-            )
-        if self.execution_log is not None:
-            try:
-                self.db.refresh(self.execution_log)
-            except Exception:
-                logger.debug(
-                    "Could not refresh execution %s after park confirm",
-                    getattr(self.execution_log, "id", "unknown"),
+            logger.error("Could not confirm park for execution %s", execution_id)
+            if not rollback():
+                return
+        else:
+            # A continuation can claim the row before refresh. Report only
+            # what this conditional write confirmed.
+            if confirmed is True:
+                logger.info("Confirmed park for execution %s", execution_id)
+            else:
+                logger.warning(
+                    "No park confirmation from this write for execution %s",
+                    execution_id,
                 )
-        logger.info(
-            "Flow execution %s parked on %s %s (%ss of agent time spent so far)",
-            self.execution_log.id,
-            park_kind,
-            park.get("approval_request_id"),
-            park.get("compute_seconds"),
-        )
+
+        try:
+            self.db.refresh(self.execution_log)
+        except Exception:
+            logger.debug(
+                "Could not refresh execution %s after park attempt", execution_id
+            )
+            rollback()
 
     async def _write_pull_request_back_to_jira(
         self, result: Optional[Dict[str, Any]] = None
