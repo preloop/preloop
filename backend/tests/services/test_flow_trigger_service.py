@@ -1,9 +1,11 @@
 """Tests for flow trigger service."""
 
 import uuid
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import yaml
 from sqlalchemy.orm import Session
 
 from preloop.services.flow_trigger_service import FlowTriggerService
@@ -2221,16 +2223,27 @@ async def test_container_trigger_is_refused_before_execution_creation(
     create.assert_not_called()
 
 
-@pytest.mark.parametrize("already_reviewed", [True, False])
+@pytest.mark.parametrize(
+    ("already_reviewed", "customized"), [(True, False), (False, False), (True, True)]
+)
 async def test_github_unchanged_successful_head_is_not_reviewed_again(
     flow_trigger_service: FlowTriggerService,
     sample_flow: MagicMock,
     already_reviewed: bool,
+    customized: bool,
 ) -> None:
-    """A metadata-only PR update must not repeat a successful head review."""
+    """Only stock reviewers skip metadata edits on a successfully reviewed head."""
+    from preloop.services.review_publication import managed_github_reviewer
+
+    preset = (
+        Path(__file__).resolve().parents[2] / "presets/002-pull-request-reviewer.yaml"
+    )
     sample_flow.git_clone_config = {"review_publication": {"required": True}}
-    sample_flow.prompt_template = "<!-- preloop-review:flow-id:pr-reviewer -->"
-    sample_flow.prompt_customized = False
+    sample_flow.source_preset_id = uuid.uuid4()
+    sample_flow.prompt_template = yaml.safe_load(preset.read_text())["prompt_template"]
+    sample_flow.prompt_customized = customized
+    if customized:
+        sample_flow.prompt_template += "\nVerify the PR description against the diff."
     event = {
         "source": "github",
         "type": "pull_request_updated",
@@ -2273,7 +2286,13 @@ async def test_github_unchanged_successful_head_is_not_reviewed_again(
         executions.get_reviewed_github_head.return_value = (
             MagicMock(status="SUCCEEDED") if already_reviewed else None
         )
+        assert managed_github_reviewer(sample_flow, event)
         await flow_trigger_service.process_event(event)
+        if customized:
+            executions.get_reviewed_github_head.assert_not_called()
+            launch.assert_called_once()
+            record.assert_not_called()
+            return
         executions.get_reviewed_github_head.assert_called_once_with(
             flow_trigger_service.db,
             flow_id=sample_flow.id,

@@ -423,6 +423,8 @@ def test_receipt_repository_keeps_numeric_id_without_resolved_path():
 @pytest.mark.parametrize(
     "body",
     [
+        "Preliminary review placeholder — full review follows.",
+        "Review in progress — detailed summary follows.",
         "Starting review",
         "Review in progress…",
         "Review started.",

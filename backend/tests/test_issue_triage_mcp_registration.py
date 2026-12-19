@@ -670,6 +670,8 @@ async def test_github_reviewer_ignores_placeholder_writes(
     comment_tool = await mcp_server.get_tool("add_comment")
     with pytest.raises(ToolError, match="get_pull_request"):
         await comment_tool.fn(target="7", comment="Starting review")
+    with pytest.raises(ToolError, match="get_pull_request"):
+        await tool.fn(pull_request="7", title="Existing PR title")
     for _ in range(3):
         with pytest.raises(ToolError, match="get_pull_request"):
             await tool.fn(pull_request="7", title="", description="null")

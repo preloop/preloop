@@ -45,8 +45,10 @@ flow from the preset) to use it.
 
 ## GitHub review triggers and progress
 
-With the standard reviewer prompt and required review publication, Preloop
-adds 👀 when it posts the pending status and removes the reaction it created
+With required review publication, Preloop manages review progress for the
+standard reviewer and saved copies that retain both stock reaction steps.
+You can add repository review criteria without losing this behavior.
+Preloop adds 👀 when it posts the pending status and removes the reaction it created
 when the run ends. Missing reaction permissions do not prevent review.
 The model starts by reading the PR. Its PR update tool accepts review fields
 and a changed description. A progress notice cannot satisfy the review gate.
@@ -55,8 +57,9 @@ After a successful run with a GitHub review receipt, editing only the title
 or description does not start another review of the same PR head and base
 branch on that flow. Select **Run again** if the new description changes
 what you want reviewed. New commits, base branch changes and ready-for-review
-events still follow the configured triggers. Custom prompts retain their
-existing trigger and reaction behavior.
+events still follow the configured triggers. Custom prompts keep their
+existing trigger behavior. Editing the reaction steps themselves leaves
+the agent responsible for reactions.
 
 ## Issue coverage
 

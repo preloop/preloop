@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GitHub reviewers with custom review criteria keep Preloop-managed reactions
+  and the limited PR update fields when the preset reaction steps are intact.
+  Standalone review placeholders no longer count as reviews or repair requests.
+
 - The GitHub Pull Request Reviewer skips title and description edits after a
   successful review of the same head. Preloop handles the 👀 reaction and
   keeps placeholder writes out of the reviewer’s PR updates.
