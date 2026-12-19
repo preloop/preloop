@@ -1,5 +1,12 @@
-import { expect, fixture, html, nextFrame, oneEvent } from '@open-wc/testing';
-import { setViewport } from '@web/test-runner-commands';
+import {
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  oneEvent,
+  waitUntil,
+} from '@open-wc/testing';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -7,16 +14,22 @@ import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import './grouped-runs';
 
 describe('Grouped Runs member table', () => {
-  it('keeps the scroll position and focused button as virtual rows move', async () => {
-    const viewport = { width: innerWidth, height: innerHeight };
-    const cache = new ConsoleReadCache({
+  const memberCount = 50;
+  let viewport: { width: number; height: number };
+  let cache: ConsoleReadCache;
+  let outlet: HTMLElement;
+  let root: ShadowRoot;
+
+  beforeEach(async () => {
+    viewport = { width: innerWidth, height: innerHeight };
+    cache = new ConsoleReadCache({
       person: 'reader',
       effectivePerson: 'reader',
       account: 'one',
       scope: 'account',
       accessRevision: '1',
     });
-    const rows = Array.from({ length: 50 }, (_, i) => ({
+    const rows = Array.from({ length: memberCount }, (_, i) => ({
       id: 'run-' + i,
       flow_id: 'flow',
       flow_name: 'Review',
@@ -56,45 +69,90 @@ describe('Grouped Runs member table', () => {
       permissions: ['view_flows'],
       transitioned: true,
     };
-    try {
-      await setViewport({ width: 1280, height: 560 });
-      await loadShoelaceTokens();
-      const outlet = await fixture<HTMLElement>(html`
-        <main style="height: 525px; overflow: auto">
-          <console-runs-page .session=${session}></console-runs-page>
-        </main>
-      `);
-      const root = outlet.querySelector('console-runs-page')!.shadowRoot!;
-      await nextFrame();
-      root.querySelector<HTMLButtonElement>('button.toggle')!.click();
-      await nextFrame();
-      const first = root.querySelector<HTMLButtonElement>('.detail-toggle')!;
-      first.focus();
-      first.click();
-      await nextFrame();
-      expect(root.querySelector('.run-details')).to.exist;
+    await setViewport({ width: 1280, height: 560 });
+    await loadShoelaceTokens();
+    outlet = await fixture<HTMLElement>(html`
+      <main style="height: 525px; overflow: auto">
+        <console-runs-page .session=${session}></console-runs-page>
+      </main>
+    `);
+    root = outlet.querySelector('console-runs-page')!.shadowRoot!;
+    await nextFrame();
+    root.querySelector<HTMLButtonElement>('button.toggle')!.click();
+    await nextFrame();
+  });
 
-      const scroll = async (position: number) => {
-        const scrolled = oneEvent(outlet, 'scroll');
-        outlet.scrollTop = position;
-        await scrolled;
-        await nextFrame();
-      };
-      await scroll(2000);
-      expect(outlet.scrollTop).to.equal(2000);
-      expect(root.activeElement).to.equal(first);
-      const mounted =
-        root.querySelectorAll<HTMLButtonElement>('.detail-toggle');
-      expect(mounted.length).to.be.lessThan(rows.length);
-      const middle = mounted[Math.floor(mounted.length / 2)]!;
-      middle.focus({ preventScroll: true });
-      await scroll(0);
-      expect(root.activeElement).to.equal(middle);
-      expect(outlet.scrollTop).to.equal(0);
-    } finally {
-      sinon.restore();
-      cache.dispose();
-      await setViewport(viewport);
-    }
+  afterEach(async () => {
+    sinon.restore();
+    cache.dispose();
+    await setViewport(viewport);
+  });
+
+  it('keeps the scroll position and focused button as virtual rows move', async () => {
+    const first = root.querySelector<HTMLButtonElement>('.detail-toggle')!;
+    first.focus();
+    first.click();
+    await nextFrame();
+    expect(root.querySelector('.run-details')).to.exist;
+
+    const scroll = async (position: number) => {
+      const scrolled = oneEvent(outlet, 'scroll');
+      outlet.scrollTop = position;
+      await scrolled;
+      await nextFrame();
+    };
+    await scroll(2000);
+    expect(outlet.scrollTop).to.equal(2000);
+    expect(root.activeElement).to.equal(first);
+    const mounted = root.querySelectorAll<HTMLButtonElement>('.detail-toggle');
+    expect(mounted.length).to.be.lessThan(memberCount);
+    const middle = mounted[Math.floor(mounted.length / 2)]!;
+    middle.focus({ preventScroll: true });
+    await scroll(0);
+    expect(root.activeElement).to.equal(middle);
+    expect(outlet.scrollTop).to.equal(0);
+  });
+
+  const member = (selector: string): HTMLElement | null =>
+    root.querySelector<HTMLElement>(`[data-window="run-1"] ${selector}`);
+
+  async function resize(width: number, selector: string): Promise<void> {
+    await setViewport({ width, height: 560 });
+    await waitUntil(() => member(selector));
+    await nextFrame();
+  }
+
+  it('keeps focus on the same disclosure when switching between table and cards', async () => {
+    member('.detail-toggle')!.focus({ preventScroll: true });
+    await resize(820, 'summary');
+    await waitUntil(() => root.activeElement);
+    expect(root.activeElement).to.equal(member('summary'));
+    expect(member('details')!.hasAttribute('open')).to.be.false;
+    expect(outlet.scrollTop).to.equal(0);
+    await sendKeys({ press: 'Tab' });
+    expect(root.activeElement).to.equal(member('a.case'));
+    await sendKeys({ press: 'Shift+Tab' });
+    expect(root.activeElement).to.equal(member('summary'));
+
+    await resize(1280, '.detail-toggle');
+    await waitUntil(() => root.activeElement);
+    expect(root.activeElement).to.equal(member('.detail-toggle'));
+    expect(root.activeElement!.getAttribute('aria-expanded')).to.equal('false');
+    await sendKeys({ press: 'Shift+Tab' });
+    expect(root.activeElement).to.equal(member('a.case'));
+  });
+
+  it('leaves focus alone when the reader moves on before a layout change', async () => {
+    const button = member('.detail-toggle')!;
+    button.focus();
+    button.blur();
+    await resize(820, 'summary');
+    expect(root.activeElement).to.be.null;
+
+    member('summary')!.focus();
+    const search = root.querySelector<HTMLInputElement>('.search input')!;
+    search.focus();
+    await resize(1280, '.detail-toggle');
+    expect(root.activeElement).to.equal(search);
   });
 });
