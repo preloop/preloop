@@ -18,6 +18,7 @@ from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.api.deps import get_budget_enforcer
 from preloop.services.gateway_streaming import GatewayStreamingResponse
 from preloop.services import private_review
+from preloop.services.model_gateway_errors import ModelGatewayAPIError
 from preloop.services.openai_gateway import (
     OpenAIGatewayService,
     runtime_session_response_headers,
@@ -209,9 +210,6 @@ def private_review_response(
     budget_enforcer: Any = Depends(get_budget_enforcer),
 ) -> Any:
     """Require the reviewed route on every call, including retries."""
-    pin = private_review.validate_request(
-        request.headers.getlist("X-Preloop-Review-Pin"), payload
-    )
     return _serve_response(
         request,
         payload,
@@ -219,7 +217,7 @@ def private_review_response(
         auth_context,
         budget_enforcer,
         request.headers.get("X-Preloop-Session-Id"),
-        pin,
+        request.headers.getlist("X-Preloop-Review-Pin"),
     )
 
 
@@ -253,7 +251,7 @@ def _serve_response(
     auth_context: ModelGatewayAuthContext,
     budget_enforcer: Any,
     x_preloop_session_id: Optional[str],
-    pin: str | None,
+    pins: list[str] | None,
 ) -> Any:
     """Apply identical identity, policy and budget handling on both routes."""
     service = OpenAIGatewayService(
@@ -275,13 +273,22 @@ def _serve_response(
             )
         ),
     )
-    if pin is not None:
-        service.private_review_pin = pin
-    if payload.get("stream"):
-        return _streaming_with_gateway_warnings(
-            service.stream_response(payload), service
-        )
-    return _with_gateway_warnings(service.create_response(payload), service)
+    try:
+        if pins is not None:
+            service.private_review_pin = private_review.validate_request(pins, payload)
+        if payload.get("stream"):
+            return _streaming_with_gateway_warnings(
+                service.stream_response(payload), service
+            )
+        return _with_gateway_warnings(service.create_response(payload), service)
+    except ModelGatewayAPIError as exc:
+        if pins is not None and exc.code == "private_review_denied":
+            request_id = service.record_private_review_refusal()
+            exc.extra_response_headers = {  # type: ignore[attr-defined]
+                "Cache-Control": "no-store",
+                "X-Preloop-Gateway-Request-Id": request_id,
+            }
+        raise
 
 
 @router.post("/embeddings")

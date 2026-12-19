@@ -118,7 +118,9 @@ def test_identity_and_alias_are_exact(
     ],
 )
 def test_private_endpoint_fails_closed(
-    pins: list[str], payload: dict[str, Any]
+    pins: list[str],
+    payload: dict[str, Any],
+    bound: tuple[OpenAIGatewayService, SimpleNamespace],
 ) -> None:
     request = Request(
         {
@@ -126,12 +128,29 @@ def test_private_endpoint_fails_closed(
             "headers": [(b"x-preloop-review-pin", v.encode()) for v in pins],
         }
     )
+    service, _ = bound
     with (
-        patch.object(api, "OpenAIGatewayService") as service,
-        pytest.raises(ModelGatewayAPIError),
+        patch.object(api, "OpenAIGatewayService", return_value=service),
+        patch(
+            "preloop.services.openai_gateway.crud_api_usage.log_gateway_request"
+        ) as log,
+        patch.object(private_review, "dispatch") as dispatch,
+        pytest.raises(ModelGatewayAPIError) as caught,
     ):
-        api.private_review_response(request, payload)
-    service.assert_not_called()
+        api.private_review_response(
+            request, {**payload, "input": "hidden"}, auth_context=service.auth_context
+        )
+    dispatch.assert_not_called()
+    log.assert_called_once()
+    assert log.call_args.kwargs["status_code"] == 403
+    assert "hidden" not in repr(log.call_args.kwargs)
+    assert log.call_args.kwargs["meta_data"] == {
+        "gateway_request_id": caught.value.response_headers()[
+            "X-Preloop-Gateway-Request-Id"
+        ],
+        "route_snapshot": {"private_review": True},
+        "transport_attempts": 0,
+    }
     if pins:
         with pytest.raises(ModelGatewayAPIError):
             api.create_response(request, payload)
@@ -278,3 +297,61 @@ def test_private_transport_rejects_redirects() -> None:
     ):
         private_review.dispatch(req)
     transport.assert_called_once()
+
+
+def test_managed_actor_binding(
+    bound: tuple[OpenAIGatewayService, SimpleNamespace],
+) -> None:
+    from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
+    from dataclasses import replace
+
+    service, model = bound
+    auth = service.auth_context
+    auth.api_key.user_id = None
+    auth.api_key.name = "synthetic"
+    agent = ManagedAgentPrincipal(
+        account_id=model.account_id,
+        principal_id=uuid4(),
+        created_by_user_id=None,
+        username="synthetic",
+        _auth_api_key=auth.api_key,
+    )
+    service.auth_context = auth = replace(auth, user=agent)
+    facts = service.private_review_preflight(ALIAS)
+    assert private_review.describe(auth.snapshot(), model, facts["pin"]) == facts
+    auth = replace(auth, user=replace(agent, principal_id=uuid4()))
+    with pytest.raises(ModelGatewayAPIError):
+        private_review.describe(auth.snapshot(), model, facts["pin"])
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_stale_route_receipt(
+    bound: tuple[OpenAIGatewayService, SimpleNamespace], stream: bool
+) -> None:
+    service, model = bound
+    model.credentials_version += 1
+    request = Request(
+        {
+            "type": "http",
+            "headers": [
+                (b"x-preloop-review-pin", str(service.private_review_pin).encode())
+            ],
+        }
+    )
+    with (
+        patch.object(api, "OpenAIGatewayService", return_value=service),
+        patch(
+            "preloop.services.openai_gateway.crud_api_usage.log_gateway_request"
+        ) as log,
+        patch.object(private_review, "dispatch") as dispatch,
+        pytest.raises(ModelGatewayAPIError),
+    ):
+        api.private_review_response(
+            request,
+            {"model": ALIAS, "stream": stream, "input": "hidden"},
+            auth_context=service.auth_context,
+        )
+    dispatch.assert_not_called()
+    log.assert_called_once()
+    assert log.call_args.kwargs["meta_data"]["transport_attempts"] == 0
+    assert "hidden" not in repr(log.call_args.kwargs)

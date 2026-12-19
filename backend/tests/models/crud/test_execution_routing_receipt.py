@@ -280,3 +280,30 @@ def test_gateway_export_correlates_private_review(
     assert request["credential_reference"] == "cred-" + "a" * 20
     assert request["gateway_request_id"] == "b" * 32
     assert json.loads(request["upstream_parameters"])["store"] is False
+
+
+def test_private_refusal_usage(db_session: Session, test_user: models.User) -> None:
+    """An authenticated refusal has a receipt without an inferred destination."""
+    from datetime import timedelta
+
+    from preloop.services.model_gateway_auth import ModelGatewayAuthContext
+    from preloop.services.openai_gateway import OpenAIGatewayService
+
+    start = datetime.now(UTC) - timedelta(minutes=1)
+    service = OpenAIGatewayService(
+        db_session, ModelGatewayAuthContext(token="fixture", user=test_user)
+    )
+    request_id = service.record_private_review_refusal()
+    (row,) = crud_api_usage.export_gateway_rows(
+        db_session,
+        account_id=test_user.account_id,
+        start=start,
+        end=datetime.now(UTC) + timedelta(seconds=1),
+        limit=10,
+    )
+    assert row["gateway_request_id"] == request_id
+    assert row["status_code"] == 403
+    assert row["private_review"] is True
+    assert row["transport_attempts"] == 0
+    assert row["credential_reference"] is None
+    assert row["upstream_parameters"] is None

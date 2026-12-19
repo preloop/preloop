@@ -45,6 +45,7 @@ def describe(
 ) -> dict[str, Any]:
     """Bind the authorized actor and route. The pin confers no permissions."""
     context = getattr(auth.api_key, "context_data", None) or {}
+    principal = getattr(auth.user, "principal_id", None)
     alias = effective_gateway_alias(model)
     if (
         auth.trusted_upstream
@@ -52,7 +53,7 @@ def describe(
         or auth.auth_method is not None
         or not isinstance(context, dict)
         or {"flow_execution_id", "zdr_route", "flow_id"}.intersection(context)
-        or not auth.user.id
+        or not (auth.user.id or principal)
         or not auth.account_id
         or model.account_id != auth.account_id
         or not model.id
@@ -83,6 +84,7 @@ def describe(
     identity = [
         auth.account_id,
         auth.user.id,
+        principal,
         auth.api_key_id,
         getattr(auth.oauth_access_token, "id", None),
         model.id,

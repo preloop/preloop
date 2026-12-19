@@ -10,7 +10,10 @@ flow or certify zero data retention.
 With the **same Preloop credential** the reviewer will use, run
 `preloop models private-review-preflight openai/your-alias`. Alternatively,
 send an authenticated `GET /openai/v1/private-review?model=openai%2Fyour-alias`.
-This reads configuration without running inference.
+This reads configuration without running inference. User and durable
+managed-agent credentials are supported when authorized for the model.
+The pin binds the acting user or managed agent and the credential. Flow
+execution credentials are excluded.
 
 Check the exact alias, upstream model, provider, endpoint and non-secret
 credential reference against your approved configuration. Check that
@@ -45,6 +48,12 @@ Each gateway request ID groups one client request. Its `transport_attempts`
 counts upstream HTTP dispatch attempts, including retries after an OAuth
 refresh. An attempt can fail before reaching the provider. The count excludes
 OAuth token exchanges and calls made outside this endpoint.
+
+Authenticated private Responses refusals for invalid pins, unsupported
+tools and changed bindings return a gateway request ID. Look for HTTP 403
+and zero attempts for a refusal before dispatch. The rejected input, pin and
+unverified route are omitted. Preflight, authentication failures and malformed
+HTTP requests are outside this usage export.
 
 Preloop suppresses gateway content previews, interaction indexing and
 automatic session summaries for these requests. Usage metadata, audit records

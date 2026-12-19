@@ -4821,6 +4821,33 @@ class OpenAIGatewayService:
             )
         return self._authorized_model_ids_cache
 
+    @gateway_database_scope
+    def record_private_review_refusal(self) -> str:
+        """Record authenticated denials that precede normal usage accounting."""
+        request_id = self._gateway_request_id or uuid.uuid4().hex
+        if self.last_usage_id is not None:
+            return request_id
+        auth = self.auth_context
+        principal = getattr(auth.user, "principal_id", None)
+        crud_api_usage.log_gateway_request(
+            self.db,
+            endpoint="/openai/v1/private-review/responses",
+            method="POST",
+            status_code=403,
+            duration=0,
+            account_id=str(auth.account_id),
+            user_id=str(auth.user.id) if auth.user.id else None,
+            managed_agent_id=str(principal) if principal else None,
+            api_key_id=str(auth.api_key_id) if auth.api_key_id else None,
+            error_class="private_review_denied",
+            meta_data={
+                "gateway_request_id": request_id,
+                "route_snapshot": {"private_review": True},
+                "transport_attempts": self._private_dispatches,
+            },
+        )
+        return request_id
+
     def _private_review_model(self, alias: str | None) -> models.AIModel:
         """Resolve only an exact authorized alias without implicit registration."""
         if not alias:
