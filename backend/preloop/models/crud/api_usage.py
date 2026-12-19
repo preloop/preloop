@@ -2028,7 +2028,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ),
                 func.max(ApiUsage.timestamp).label("last_rate_limited_at"),
             )
-            .filter(*base_filters, ordinary_usage(account_id))
+            # Start the history walk only at sessions with matching provider
+            # 429s. Their ancestors and conflicting links still span all time.
+            .filter(*base_filters, _cost_visibility(account_id, base_filters, None))
             .group_by(ApiUsage.runtime_session_id)
             .order_by(func.count(ApiUsage.id).desc())
             .limit(breakdown_limit)

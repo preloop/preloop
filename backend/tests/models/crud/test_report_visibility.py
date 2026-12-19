@@ -617,6 +617,21 @@ def test_cost_visibility_candidates_follow_filters(
     (group,) = usage.get_cost_attribution(db, **window, exclude_retries=False)
     assert group["key"] != "other" and group["request_count"] == 2
 
+    # The rate-limit report also excludes successful calls from its history
+    # candidates, even inside the same time and principal selection.
+    _usage(
+        db,
+        account_id,
+        1,
+        runtime_session_id=old.id,
+        runtime_principal_id="selected",
+        status_code=200,
+    )
+    limits = usage.get_rate_limit_summary(db, **window)
+    (limited,) = limits["by_session"]
+    assert limited["runtime_session_id"] == str(selected)
+    assert limited["rate_limited_requests"] == 2
+
 
 @pytest.mark.parametrize("evidence", ["receipt", "history_alias"])
 def test_cost_visibility_keeps_older_ancestor_evidence(
@@ -670,6 +685,11 @@ def test_cost_visibility_keeps_older_ancestor_evidence(
             f"flow:{history['visible'].flow_id}" if visible else "other"
         )
         assert group["estimated_cost"] == 1.25
+        limits = usage.get_rate_limit_summary(db, **window)
+        assert limits["totals"]["rate_limited_requests"] == 1
+        assert [row["runtime_session_id"] for row in limits["by_session"]] == (
+            [str(child.id)] if visible else []
+        )
 
     check(True)
     if evidence == "receipt":
