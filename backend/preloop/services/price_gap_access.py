@@ -26,6 +26,17 @@ class ModelAccess:
     editable: Reader
 
 
+def price_overrides_available(db: Session, user: models.User) -> bool:
+    """Return whether the deployment and this account support price overrides."""
+    from preloop.plugins.base import get_plugin_manager
+    from preloop.services.configuration_gating import configuration_capabilities
+
+    features = get_plugin_manager().get_enabled_features()["features"]
+    return features.get("model_price_overrides") is True and bool(
+        configuration_capabilities(db, str(user.account_id)).get("custom_model_prices")
+    )
+
+
 def _can(db: Session, user: models.User, action: str) -> bool:
     from preloop.api.auth.permissions import get_user_permissions
     from preloop.plugins.account_hooks import AuthorizationContext, authorize
