@@ -1,4 +1,6 @@
 import { expect } from '@open-wc/testing';
+import { render } from 'lit';
+import { AddModel } from './add-model';
 import { AddAIModelModal } from './add-ai-model-modal';
 
 describe('Bedrock selections during form sync', () => {
@@ -53,5 +55,198 @@ describe('Bedrock selections during form sync', () => {
     expect(modal['_gatewayAlias']).to.equal('bedrock/custom');
     expect(modal['_additionalModelIds']).to.equal(selection);
     expect(selection).to.deep.equal(['extra-a', 'extra-b']);
+  });
+});
+
+describe('Additional model choices', () => {
+  function draft(guided = false, provider = 'bedrock'): AddAIModelModal {
+    const modal = guided ? new AddModel() : new AddAIModelModal();
+    modal.attachShadow({ mode: 'open' });
+    modal['_currentModel'] = {
+      provider_name: provider,
+      model_identifier: 'a',
+    };
+    modal['_modelSuggestions'] = ['a', 'b', 'c'];
+    modal['_additionalModelIds'] = ['b'];
+    return modal;
+  }
+
+  function draw(modal: AddAIModelModal): ShadowRoot {
+    const root = modal.shadowRoot!;
+    render(modal['modelFields'](), root, { host: modal });
+    return root;
+  }
+
+  function change(value: string | string[]): Event {
+    return { target: { value } } as unknown as Event;
+  }
+
+  for (const guided of [false, true]) {
+    describe(guided ? 'Guided' : 'Classic', () => {
+      it('disarms extras on Other even if the manual ID matches a choice', () => {
+        for (const id of [' b ', 'custom']) {
+          const modal = draft(guided);
+          modal['_handleModelNameChange'](change('other'));
+          modal['_handleCustomModelInput'](change(id));
+          const root = draw(modal);
+          expect(root.querySelector('[multiple]')).to.equal(null);
+          expect(root.textContent).to.contain('Removed from Also add');
+          modal['_syncFormFromDom']();
+          expect(modal['_reviewModels']().extras).to.deep.equal([]);
+          modal['_handleModelNameChange'](change('a'));
+          expect(modal['_additionalModelIds']).to.deep.equal([]);
+        }
+      });
+
+      it('keeps visible choices across unchanged sync and refresh', () => {
+        for (const provider of ['bedrock', 'custom']) {
+          const modal = draft(guided, provider);
+          const selection = modal['_additionalModelIds'];
+          modal['_setModelSuggestions'](['c', 'a', 'b']);
+          draw(modal);
+          modal['_syncFormFromDom']();
+          const plan = modal['_reviewModels']();
+          expect(plan.extras).to.deep.equal(['b']);
+          expect(plan.selection).to.equal(selection);
+          expect(modal['_ownsSelection'](plan)).to.equal(true);
+        }
+      });
+
+      it('drops vanished extras and keeps a vanished primary editable', () => {
+        const modal = draft(guided, 'custom');
+        modal['_additionalModelIds'] = ['b', 'c'];
+        modal['_setModelSuggestions'](['a', 'c']);
+        expect(modal['_additionalModelIds']).to.deep.equal(['c']);
+        modal['_setModelSuggestions'](['b', 'c']);
+        expect(modal['_additionalModelIds']).to.deep.equal([]);
+        const manual = draw(modal).querySelector<HTMLInputElement>(
+          '[data-field="model_identifier"]'
+        );
+        expect(manual?.value).to.equal('a');
+      });
+
+      it('disarms an empty or failed listing and never restores old IDs', () => {
+        const modal = draft(guided);
+        modal['_setModelSuggestions']([]);
+        expect(modal['_additionalModelIds']).to.deep.equal([]);
+        modal['_setModelSuggestions'](['a', 'b']);
+        expect(modal['_additionalModelIds']).to.deep.equal([]);
+      });
+
+      it('reconciles a missed primary change and a cleared choice', () => {
+        const modal = draft(guided);
+        modal['_additionalModelIds'] = ['b', 'c'];
+        const picker = draw(modal).querySelector<HTMLSelectElement>(
+          'sl-select:not([multiple])'
+        )!;
+        picker.value = 'b';
+        modal['_syncFormFromDom']();
+        expect(modal['_currentModel'].model_identifier).to.equal('b');
+        expect(modal['_additionalModelIds']).to.deep.equal(['c']);
+        picker.value = '';
+        modal['_syncFormFromDom']();
+        expect(modal['_additionalModelIds']).to.deep.equal([]);
+      });
+
+      it('does not rearm a stale picker after a manual or provider change', () => {
+        for (const field of ['model_identifier', 'provider_name']) {
+          const modal = draft(guided);
+          const root = draw(modal);
+          const input = document.createElement('input');
+          input.dataset.field = field;
+          input.value = field === 'model_identifier' ? 'c' : 'custom';
+          root.append(input);
+          modal['_syncFormFromDom']();
+          expect(modal['_reviewModels']().extras).to.deep.equal([]);
+        }
+      });
+
+      it('uses the visible extras and excludes a trimmed primary and duplicates', () => {
+        const modal = draft(guided);
+        modal['_currentModel'].model_identifier = ' a ';
+        modal['_additionalModelIds'] = ['c', 'a', 'b', 'c', 'gone', ' a '];
+        const control = draw(modal).querySelector('[multiple]')!;
+        expect(modal['_reviewModels']().extras).to.deep.equal(['c', 'b']);
+        Object.assign(control, { value: ['b'] });
+        modal['_syncFormFromDom']();
+        expect(modal['_reviewModels']().extras).to.deep.equal(['b']);
+        control.remove();
+        expect(modal['_reviewModels']().extras).to.deep.equal([]);
+      });
+
+      it('rejects a replaced selection and never substitutes an edited batch', () => {
+        const modal = draft(guided);
+        draw(modal);
+        const plan = modal['_reviewModels']();
+        modal['_currentModel'].model_identifier = 'c';
+        expect(modal['_ownsSelection'](plan)).to.equal(false);
+        modal['_currentModel'].model_identifier = 'a';
+        modal['_additionalModelIds'][0] = 'c';
+        expect(plan.extras).to.deep.equal(['b']);
+        expect(modal['_ownsSelection'](plan)).to.equal(false);
+        modal['_additionalModelIds'] = ['b'];
+        expect(modal['_ownsSelection'](plan)).to.equal(false);
+      });
+    });
+  }
+
+  it('disarms a missed manual change or a missed endpoint change', () => {
+    for (const field of ['model_identifier', 'api_endpoint']) {
+      const modal = draft(false, 'custom');
+      const input = document.createElement('input');
+      input.dataset.field = field;
+      input.value = field === 'model_identifier' ? 'b' : 'https://example.com';
+      modal.shadowRoot!.append(input);
+      modal['_syncFormFromDom']();
+      expect(modal['_additionalModelIds']).to.deep.equal([]);
+    }
+  });
+
+  it('shows only the reviewed extras after Back and a new choice', () => {
+    const modal = draft(true) as AddModel;
+    const review = (): string => {
+      modal['step'] = 1;
+      draw(modal);
+      modal['_syncFormFromDom']();
+      modal['_reviewedModels'] = modal['_reviewModels']();
+      modal['step'] = 2;
+      render(modal['body'](), modal.shadowRoot!, { host: modal });
+      return modal.shadowRoot!.textContent || '';
+    };
+    expect(review()).to.contain('Also sharing this sign-in · b');
+    const original = modal['_reviewedModels']!;
+    modal['_handleModelNameChange'](change('b'));
+    modal['_handleAdditionalModelsChange'](change(['c', 'b', 'c']));
+    expect(modal['_ownsSelection'](original)).to.equal(false);
+    expect(review()).to.contain('Also sharing this sign-in · c');
+    expect(modal['_reviewedModels']!.extras).to.deep.equal(['c']);
+    modal['_handleModelNameChange'](change('other'));
+    modal['_handleCustomModelInput'](change('c'));
+    expect(review()).not.to.contain('Also sharing');
+  });
+
+  it('names unattempted extras when the sign-in cannot be reused', () => {
+    const modal = draft();
+    const warning = modal['_additionalModelsWarning'](
+      ['a'],
+      ['b', 'c'],
+      'skipped'
+    );
+    expect(warning).to.contain('Added a.');
+    expect(warning).to.contain('Did not attempt b, c');
+    expect(modal['_formError']).to.equal(warning);
+  });
+
+  it('distinguishes confirmed successes from uncertain results', () => {
+    const modal = draft(true);
+    const warning = modal['_additionalModelsWarning'](
+      ['a', 'b'],
+      ['c'],
+      'unconfirmed'
+    );
+    expect(warning).to.equal(
+      'Added a, b. Could not confirm c. Check Models before adding again.'
+    );
+    expect(modal['_formError']).to.equal(warning);
   });
 });
