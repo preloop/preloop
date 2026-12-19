@@ -101,6 +101,7 @@ export class AddModel extends AddAIModelModal {
   }
   private discard(): void {
     this._invalidateModelDiscovery();
+    this._reviewedModels = undefined;
     this._currentModel = {};
     this.connectionId = undefined;
     this._resetBedrockFields();
@@ -295,6 +296,7 @@ export class AddModel extends AddAIModelModal {
       }
       model.name = model.name?.trim() || model.model_identifier;
       this._invalidateModelDiscovery();
+      this._reviewedModels = this._reviewModels();
       void this.preview();
     } else if (this.step === 2) {
       await this._handleFormSubmit(event);
@@ -388,7 +390,7 @@ export class AddModel extends AddAIModelModal {
             ${this.routing ? 'Eligible callers can request this alias through the gateway.' : 'Gateway routing stays off.'}
             The account default stays unchanged.
           </p>
-          ${this._additionalModelIds.length ? html`<p>Also sharing this sign-in · ${this._additionalModelIds.join(', ')}</p>` : nothing}
+          ${this._reviewedModels?.extras.length ? html`<p>Also sharing this sign-in · ${this._reviewedModels.extras.join(', ')}</p>` : nothing}
           ${modelAccess(this._effectiveGatewayAlias, this.routing)}
           <p class="muted">
             Adding a model sends no prompt. A later live check may cost money.
@@ -448,6 +450,7 @@ export class AddModel extends AddAIModelModal {
               @click=${() => {
                 if (!this.step) this._handleClose();
                 else {
+                  this._reviewedModels = undefined;
                   this.step--;
                   if (
                     this.step === 0 &&
