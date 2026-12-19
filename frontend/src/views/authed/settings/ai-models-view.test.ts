@@ -1346,7 +1346,7 @@ describe('AIModelsView attention dismissals', () => {
       onCatalogue(element);
     }
     await waitUntil(
-      () => !element['isLoading'] && !element['refreshing'],
+      () => !element['isLoading'] && !element['refreshInFlight'],
       'Model catalogue, usage and dismissals did not finish loading'
     );
     await element.updateComplete;

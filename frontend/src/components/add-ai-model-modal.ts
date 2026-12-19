@@ -562,6 +562,13 @@ export class AddAIModelModal extends LitElement {
     return candidate;
   }
 
+  protected get _effectiveGatewayAlias(): string {
+    return (
+      this._gatewayAlias?.trim() ||
+      this._suggestGatewayAlias(this._currentModel.model_identifier || '')
+    );
+  }
+
   private _renderGatewayAlias() {
     const { provider_name, model_identifier } = this._currentModel;
     if (
@@ -700,7 +707,7 @@ export class AddAIModelModal extends LitElement {
         provider_adapter: 'preloop',
         model_alias: modelIdOverride
           ? this._suggestGatewayAlias(modelId, taken)
-          : this._gatewayAlias?.trim() || this._suggestGatewayAlias(modelId),
+          : this._effectiveGatewayAlias,
       },
     };
   }
@@ -718,8 +725,12 @@ export class AddAIModelModal extends LitElement {
       const field = input.getAttribute('data-field');
       const val = (input as any).value as string;
       if (field === 'name') this._currentModel.name = val || undefined;
-      else if (field === 'model_alias') this._gatewayAlias = val;
-      else if (field === 'api_endpoint' && val)
+      else if (field === 'model_alias') {
+        // Review also syncs the form. Keep an untouched suggestion linked to
+        // the model ID if the person goes Back and chooses another model.
+        if (val !== (this._gatewayAlias ?? (input as SlInput).placeholder))
+          this._gatewayAlias = val;
+      } else if (field === 'api_endpoint' && val)
         this._currentModel.api_endpoint = val;
       else if (field === 'api_key' && val) this._currentModel.api_key = val;
       else if (field === 'bedrock_api_key') {
@@ -1305,8 +1316,10 @@ export class AddAIModelModal extends LitElement {
     } catch (error) {
       if (this.guided || this.modelOnly) {
         this._formError =
-          error instanceof Error && /alias|already exists/i.test(error.message)
-            ? 'This alias is already in use. Choose a different model ID.'
+          error instanceof Error && /alias.*already/i.test(error.message)
+            ? this.guided
+              ? 'This gateway alias is already in use. Go back and choose a different alias.'
+              : 'This gateway alias is already in use. Choose a different alias.'
             : 'Could not save this model. Check the provider and sign-in.';
         return;
       }
@@ -1954,7 +1967,7 @@ export class AddAIModelModal extends LitElement {
                 `
               )}
             `
-          : this.guided ||
+          : (this.guided && !this._isAzure) ||
               this._modelsFetchError ||
               this._isBedrock ||
               this._isOtherModel
@@ -2004,9 +2017,7 @@ export class AddAIModelModal extends LitElement {
         ${
           this.modelOnly && this._currentModel.model_kind === 'llm'
             ? modelAccess(
-                String(this._currentModel.provider_name).toLowerCase() +
-                  '/' +
-                  this._currentModel.model_identifier,
+                this._effectiveGatewayAlias,
                 this._preloopGatewayEnabled
               )
             : ''

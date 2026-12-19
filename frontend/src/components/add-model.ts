@@ -8,6 +8,8 @@ import {
   getFeatures,
 } from '../api';
 import { currentConsoleSession } from '../console-session';
+import { CONSOLE_PAGE_SIZE, type CursorSource } from '../console-paging';
+import { readStatus } from '../console-read-cache';
 import { hasPermission } from '../permissions';
 import type { AIModel, AIModelPricingResponse } from '../types';
 import {
@@ -19,6 +21,16 @@ import {
 import { modelAccess } from './model-access';
 import { modelStyles } from '../styles/model-console';
 import consoleStyles from '../styles/console-styles.css?inline';
+
+type RouteRow = Pick<ModelRow, 'ownership' | 'alias'>;
+
+export function accountAliases(rows: readonly RouteRow[]): Set<string> {
+  const aliases = new Set<string>();
+  for (const row of rows) {
+    if (row.ownership === 'Account' && row.alias) aliases.add(row.alias);
+  }
+  return aliases;
+}
 
 function flowReturn(id: string): string | null {
   const request = new URLSearchParams(location.search);
@@ -37,7 +49,13 @@ function flowReturn(id: string): string | null {
 @customElement('add-model')
 export class AddModel extends AddAIModelModal {
   @property({ attribute: false }) startingConnection?: ModelRow;
+  @property({ attribute: false }) aliasSource?: Pick<
+    CursorSource<RouteRow>,
+    'page'
+  >;
   protected guided = true;
+  @state() private checkingAliases = false;
+  @state() private aliasesUnavailable = false;
   @state() private step = 0;
   @state() private connections: ModelRow[] = [];
   @state() private more: string | null = null;
@@ -58,6 +76,7 @@ export class AddModel extends AddAIModelModal {
   connectedCallback(): void {
     super.connectedCallback();
     this.addEventListener('model-created', this.createdModel);
+    if (this.aliasSource) void this.loadAliases();
     if (this.startingConnection) {
       const row = this.startingConnection;
       this.connectionId = row.id;
@@ -99,6 +118,39 @@ export class AddModel extends AddAIModelModal {
       this.loading = false;
     }
   }
+  /** Complete one snapshot per dialog, independent of the reusable connections. */
+  private async loadAliases(): Promise<void> {
+    if (!this.aliasSource || !this.allowed) return;
+    const { signal } = this.lifetime;
+    this.checkingAliases = true;
+    try {
+      const aliases = new Set<string>();
+      const seen = new Set<string | null>();
+      let cursor: string | null = null;
+      do {
+        if (seen.has(cursor)) throw new Error('Repeated page cursor');
+        seen.add(cursor);
+        const page = await this.aliasSource.page(
+          cursor,
+          CONSOLE_PAGE_SIZE,
+          signal
+        );
+        if (signal.aborted || !this.allowed) return;
+        for (const alias of accountAliases(page.items)) aliases.add(alias);
+        cursor = page.nextCursor;
+      } while (cursor);
+      this.takenGatewayAliases = aliases;
+    } catch (error) {
+      if (signal.aborted || !this.allowed) return;
+      if ([401, 403].includes(readStatus(error) ?? 0)) {
+        this.session?.cache.dispose();
+        return;
+      }
+      this.aliasesUnavailable = true;
+    } finally {
+      this.checkingAliases = false;
+    }
+  }
   private choose(event: Event): void {
     const id = (event.target as HTMLSelectElement).value;
     this._populateForm();
@@ -114,13 +166,6 @@ export class AddModel extends AddAIModelModal {
   private get routing(): boolean {
     return (
       this._currentModel.model_kind === 'llm' && this._preloopGatewayEnabled
-    );
-  }
-  private get alias(): string {
-    return (
-      (this._currentModel.provider_name || '').toLowerCase() +
-      '/' +
-      (this._currentModel.model_identifier || '')
     );
   }
   private get allowed(): boolean {
@@ -227,6 +272,7 @@ export class AddModel extends AddAIModelModal {
         return;
       }
     } else if (this.step === 1) {
+      if (this.routing && this.checkingAliases) return;
       model.model_identifier = model.model_identifier?.trim();
       if (
         !model.model_identifier ||
@@ -237,6 +283,14 @@ export class AddModel extends AddAIModelModal {
       }
       if (this.routing && !this._canEnablePreloopGateway) {
         this._formError = 'Add a credential or turn off gateway routing.';
+        return;
+      }
+      if (
+        this.routing &&
+        this.takenGatewayAliases.has(this._effectiveGatewayAlias)
+      ) {
+        this._formError =
+          'This gateway alias is already in use. Choose a different alias.';
         return;
       }
       model.name = model.name?.trim() || model.model_identifier;
@@ -319,11 +373,15 @@ export class AddModel extends AddAIModelModal {
       case 1:
         return html`${this.connectionId ? html`<p>${this._currentModel.provider_name} · Fetch models to query this connection. No prompt is sent.</p>` : nothing}
           <div class="form-grid">${this.nameField()}${this.modelFields()}</div>
+          ${this.routing && this.checkingAliases ? html`<p role="status">Checking gateway aliases…</p>` : nothing}
+          ${this.routing && this.aliasesUnavailable ? html`<p role="status">Could not check all gateway aliases. Choose a unique alias.</p>` : nothing}
           <p class="muted">
             Leave Name blank to use the model ID. Check the price on Review.
           </p>`;
       case 2:
-        return html`<strong>${model.name}</strong> · ${this.alias}
+        return html`<strong>${model.name}</strong> · ${model.provider_name}
+          <p>Model ID · ${model.model_identifier}</p>
+          ${this.routing ? html`<p>Gateway alias · ${this._effectiveGatewayAlias}</p>` : nothing}
           <p>${this.rate}</p>
           <p>
             ${this.connectionId ? 'Uses the selected connection.' : 'Uses the sign-in configured for this model.'}
@@ -331,7 +389,7 @@ export class AddModel extends AddAIModelModal {
             The account default stays unchanged.
           </p>
           ${this._additionalModelIds.length ? html`<p>Also sharing this sign-in · ${this._additionalModelIds.join(', ')}</p>` : nothing}
-          ${modelAccess(this.alias, this.routing)}
+          ${modelAccess(this._effectiveGatewayAlias, this.routing)}
           <p class="muted">
             Adding a model sends no prompt. A later live check may cost money.
           </p>`;
@@ -411,7 +469,7 @@ export class AddModel extends AddAIModelModal {
         size="small"
         slot="footer"
         variant="primary"
-        ?disabled=${this._isSubmitting || (this.loading && this.step === 2) || this._isFetchingModels}
+        ?disabled=${this._isSubmitting || (this.loading && this.step === 2) || this._isFetchingModels || (this.step === 1 && this.routing && this.checkingAliases)}
         @click=${this.advance}
         >${['Next', 'Review', 'Add model', 'Done'][this.step]}</sl-button
       >
