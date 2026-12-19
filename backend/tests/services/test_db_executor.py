@@ -1,8 +1,11 @@
 """Tests for shared thread-pool DB session helpers."""
 
 import asyncio
+from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
+from preloop.models import models
 from preloop.services import db_executor
 from preloop.services.db_executor import (
     detach_user,
@@ -10,8 +13,11 @@ from preloop.services.db_executor import (
     run_db_sync,
     submit_off_loop,
 )
+from preloop.services.execution_event_cost import ExecutionRecipient
+from sqlalchemy import event
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import text
+from sqlalchemy.orm import Session, make_transient_to_detached
 
 
 class TestDetachUser:
@@ -39,6 +45,44 @@ class TestDetachUser:
         assert detached.email == "test@example.com"
         assert detached.username == "testuser"
         assert detached.is_active is True
+
+    def test_recipient_metadata_survives_cleanup(self) -> None:
+        """Rollback must preserve the attached metadata used for projection."""
+        after_rollback = Mock()
+
+        def lookup(db: Session) -> tuple[models.User, ExecutionRecipient]:
+            """Attach clean, disabled objects without writing any rows."""
+            user = models.User(
+                id=uuid4(),
+                account_id=uuid4(),
+                person_id=uuid4(),
+                username="disabled",
+                email="disabled@example.com",
+                is_active=False,
+            )
+            metadata = models.ApiKey(
+                id=uuid4(),
+                account_id=user.account_id,
+                user_id=user.id,
+                is_active=False,
+                key_hash=None,
+                context_data={"credential_kind": "disabled"},
+            )
+            for row in (user, metadata):
+                make_transient_to_detached(row)
+            user = db.merge(user, load=False)
+            metadata = db.merge(metadata, load=False)
+            user._auth_api_key = metadata  # type: ignore[attr-defined]
+            assert db.in_transaction()
+            expected = ExecutionRecipient.from_user(user)
+            assert detach_user(db, user) is user
+            event.listen(db, "after_rollback", after_rollback)
+            return user, expected
+
+        user, expected = run_db_sync(lookup)
+        after_rollback.assert_called_once()
+        assert sa_inspect(user).detached
+        assert ExecutionRecipient.from_user(user) == expected
 
 
 class TestSubmitOffLoop:

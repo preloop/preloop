@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional, TypeVar
 
 from preloop.models.db.session import _safe_close_db_session, get_db_session
-from preloop.models.models import User
+from preloop.models import models
 from sqlalchemy.orm import Session
 
 _db_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="preloop_db_")
@@ -16,11 +16,21 @@ T = TypeVar("T")
 logger = logging.getLogger(__name__)
 
 
-def detach_user(db: Session, user: Optional[User]) -> Optional[User]:
-    """Load scalar attributes and detach a user from the SQLAlchemy session."""
+def detach_user(db: Session, user: Optional[models.User]) -> Optional[models.User]:
+    """Detach the user and its loaded recipient metadata before rollback.
+
+    Call only at the end of a read, with both objects clean and all writes
+    committed. Expunging them removes them from subsequent flushes.
+    """
     if user is None:
         return None
     _ = user.id, user.account_id, user.username, user.email, user.is_active
+    # _auth_api_key is a plain attribute. Expunging the user alone leaves
+    # this metadata subject to expiration on rollback.
+    key = getattr(user, "_auth_api_key", None)
+    if isinstance(key, models.ApiKey) and key in db:
+        _ = key.id, key.key_hash, key.context_data
+        db.expunge(key)
     db.expunge(user)
     return user
 
