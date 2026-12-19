@@ -190,14 +190,19 @@ const DISCLOSURE_INTERRUPTS = [
   'touchmove',
 ];
 
-/** Only move a clipped control, leaving room for its outline and offset. */
-function disclosureScrollDelta(target: Element, outlet: HTMLElement): number {
+/** Allow for the incoming control's 2px focus outline and 2px offset. */
+export function disclosureScrollDelta(
+  target: Element,
+  outlet: HTMLElement,
+  margin = 4
+): number {
   const rect = target.getBoundingClientRect();
   const top = outlet.getBoundingClientRect().top + outlet.clientTop;
   const bottom = top + outlet.clientHeight;
-  const ring = 4;
-  if (rect.top < top) return Math.floor(rect.top - top) - ring;
-  if (rect.bottom > bottom) return Math.ceil(rect.bottom - bottom) + ring;
+  const start = rect.top - margin;
+  const end = rect.bottom + margin;
+  if (start < top) return Math.floor(start - top);
+  if (end > bottom) return Math.ceil(end - bottom);
   return 0;
 }
 
@@ -530,10 +535,11 @@ export class ConsoleRunsPage extends LitElement {
 
   private rememberDisclosureVisibility(): void {
     const target = this.shadowRoot?.activeElement;
+    // The outgoing button only needs to fit inside the outlet itself.
     this.disclosureVisible = !!(
       this.scroller &&
       target?.matches(DISCLOSURE_SELECTOR) &&
-      disclosureScrollDelta(target, this.scroller) === 0
+      disclosureScrollDelta(target, this.scroller, 0) === 0
     );
   }
 
