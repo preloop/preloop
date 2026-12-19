@@ -15,6 +15,7 @@ from preloop.api.endpoints import approval_requests as routes
 from preloop.models import crud, models
 from preloop.models.crud import owner_consent
 from preloop.models.db.session import SyncApprovalSession
+from preloop.utils.permissions import members_have_full_access, user_holds_permission
 
 QUEUE = "/api/v1/approval-requests"
 
@@ -169,6 +170,41 @@ def test_inconsistent_binding_never_grants_access(
     assert client.get(f"{QUEUE}/stats").json()["total"] == 0
 
 
+def _assert_approval_permissions_required(client: TestClient, path: str) -> None:
+    """Check the account gates before testing private consent visibility."""
+    for url, permission in (
+        (path, "view_approvals"),
+        (f"{path}/history", "view_approvals"),
+        (f"{path}/original-args", "decide_approvals"),
+        (QUEUE, "view_approvals"),
+        (f"{QUEUE}/stats", "view_approvals"),
+    ):
+        response = client.get(url)
+        assert response.status_code == 403
+        assert response.json()["detail"] == (
+            f"Insufficient permissions. Required: {permission}"
+        )
+
+
+def _approval_reader_role(db: Session, actor: models.User) -> models.Role:
+    """Give one reader the two general permissions in their own account."""
+    permissions = []
+    for name in ("view_approvals", "decide_approvals"):
+        permission = crud.crud_permission.get_by_name(db, name=name)
+        assert permission is not None and permission.is_active
+        permissions.append(models.RolePermission(permission_id=permission.id))
+    return crud.crud_role.create(
+        db,
+        obj_in={
+            "account_id": actor.account_id,
+            "name": "Approval reader",
+            "role_permissions": permissions,
+            "user_roles": [models.UserRole(user_id=actor.id)],
+        },
+        commit=False,
+    )
+
+
 @pytest.mark.parametrize("renamed", [False, True])
 def test_private_details(
     client: TestClient,
@@ -199,11 +235,19 @@ def test_private_details(
                     id=uuid4(), context_data={"managed_agent_id": str(uuid4())}
                 )
             _act_as(app, actor)
+            reader_role = None
+            if actor in (test_viewer_user, peer) and not members_have_full_access():
+                _assert_approval_permissions_required(client, path)
+                reader_role = _approval_reader_role(db_session, actor)
             for suffix in ("", "/history", "/readiness", "/original-args"):
                 assert client.get(path + suffix).status_code == 404
             assert client.get(QUEUE).json() == []
             stats = client.get(f"{QUEUE}/stats").json()
             assert stats["total"] == 0 and not stats["has_native_delivery_warning"]
+            if reader_role is not None:
+                crud.crud_role.delete(db_session, id=reader_role.id)
+                assert not user_holds_permission(db_session, actor, "view_approvals")
+                assert not user_holds_permission(db_session, actor, "decide_approvals")
         viewed.assert_not_called()
         peer.__dict__.pop("_auth_api_key")
         assert client.get(path).status_code == 200
