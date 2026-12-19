@@ -287,6 +287,7 @@ export class AddAIModelModal extends LitElement {
   @state() protected _currentModel: Partial<AIModel> = {};
   @state() protected _formError: string | null = null;
   @state() protected _isSubmitting = false;
+  private _saveRevision = 0;
   @state() private _modelSuggestions: string[] = [];
   @state() private _isOtherModel = false;
   @state() protected _isFetchingModels = false;
@@ -825,6 +826,7 @@ export class AddAIModelModal extends LitElement {
   // ── provider / model fetching ────────────────────────
 
   private async _handleProviderChange(e: Event) {
+    if (this._isSubmitting) return;
     this._invalidateModelDiscovery();
     const provider = (e.target as SlSelect).value as string;
     if (!this._isEditing) this._gatewayAlias = null;
@@ -901,6 +903,7 @@ export class AddAIModelModal extends LitElement {
   }
 
   private _handleServiceKindChange(e: Event) {
+    if (this._isSubmitting) return;
     this._invalidateModelDiscovery();
     const modelKind = (e.target as SlSelect).value as ServiceKind;
     if (!this._isEditing) this._gatewayAlias = null;
@@ -953,6 +956,7 @@ export class AddAIModelModal extends LitElement {
   }
 
   private async _fetchModelsForCurrentProvider() {
+    if (this._isSubmitting) return;
     this._invalidateModelDiscovery();
     if (!this._currentModel.provider_name) {
       this._setModelSuggestions([]);
@@ -1370,8 +1374,20 @@ export class AddAIModelModal extends LitElement {
 
   // ── submit ───────────────────────────────────────────
 
+  /** Keep the visible listing stable through the primary and all extras. */
+  private _beginSave(): () => void {
+    const revision = ++this._saveRevision;
+    this._isSubmitting = true;
+    this._invalidateModelDiscovery();
+    return () => {
+      // An earlier dialog can finish after a reopened one starts saving.
+      if (revision === this._saveRevision) this._isSubmitting = false;
+    };
+  }
+
   protected async _handleFormSubmit(e: Event) {
     e.preventDefault();
+    if (this._isSubmitting) return;
     this._formError = null;
     this._saveAttempted = true;
 
@@ -1411,7 +1427,7 @@ export class AddAIModelModal extends LitElement {
       return;
     }
 
-    this._isSubmitting = true;
+    const finishSave = this._beginSave();
 
     try {
       // Build the payload from form-managed fields only. Spreading the whole
@@ -1485,7 +1501,7 @@ export class AddAIModelModal extends LitElement {
           : 'Failed to save model. Please try again.';
       console.error('Failed to save model:', error);
     } finally {
-      this._isSubmitting = false;
+      finishSave();
     }
   }
 
