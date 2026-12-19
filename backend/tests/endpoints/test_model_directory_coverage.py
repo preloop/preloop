@@ -1,5 +1,6 @@
 """Price coverage in the Models directory is independent of price alerts."""
 
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, NamedTuple
@@ -8,8 +9,9 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import Select, column, event, values
+from sqlalchemy import Select, column, event, false, literal, select, union_all, values
 from sqlalchemy.orm import ORMExecuteState, Session
+from sqlalchemy.sql.selectable import CTE
 
 from preloop.api.endpoints import ai_models
 from preloop.models import crud, models
@@ -33,6 +35,45 @@ ZERO = Receipt(0, 10)
 MISSING = Receipt(None, 0)
 
 
+def _reader_grants(user: models.User) -> tuple[CTE, ...]:
+    """Supply one account-local reader to the real role and scope checks."""
+
+    def relation(model: type[models.Base], *rows: Mapping[str, object]) -> CTE:
+        """Keep empty team relations typed for the membership joins."""
+        columns = model.__table__.columns
+        selects = [
+            select(*(literal(row.get(c.name), c.type).label(c.name) for c in columns))
+            for row in rows or ({},)
+        ]
+        data = union_all(*selects) if rows else selects[0].where(false())
+        return data.cte(model.__tablename__)
+
+    role = uuid4()
+    grants = {
+        uuid4(): name for name in ("view_ai_models", "view_cost", "view_others_work")
+    }
+    return (
+        relation(
+            models.Role,
+            dict(
+                id=role, account_id=user.account_id, name="reader", is_system_role=False
+            ),
+        ),
+        relation(models.UserRole, dict(user_id=user.id, role_id=role)),
+        relation(
+            models.Permission,
+            *(dict(id=key, name=name, is_active=True) for key, name in grants.items()),
+        ),
+        relation(
+            models.RolePermission,
+            *(dict(id=uuid4(), role_id=role, permission_id=key) for key in grants),
+        ),
+        relation(models.Team),
+        relation(models.TeamRole),
+        relation(models.TeamMembership),
+    )
+
+
 async def _directory(
     db_session: Session,
     current: list[Receipt],
@@ -41,8 +82,9 @@ async def _directory(
     sort: str = "name",
 ) -> tuple[DirectoryPage, DirectoryCount]:
     """Run both directory reads against transient account and receipt metadata."""
-    account = models.Account(id=uuid4())
+    account = models.Account(id=uuid4(), members_view_others_work=False)
     user = models.User(id=uuid4(), account_id=account.id, is_active=True)
+    grants = _reader_grants(user)
     model = models.AIModel(
         id=uuid4(),
         name="Batch",
@@ -95,7 +137,7 @@ async def _directory(
     def supply_receipts(state: ORMExecuteState) -> None:
         """Shadow only this session's reads, leaving the underlying tables alone."""
         if isinstance(state.statement, Select):
-            state.statement = state.statement.add_cte(usage)
+            state.statement = state.statement.add_cte(usage, *grants)
 
     with (
         patch.object(crud.crud_account, "get", return_value=account),
@@ -176,12 +218,15 @@ async def test_directory_cost_coverage(
 @pytest.mark.asyncio
 async def test_directory_cost_denied(db_session: Session) -> None:
     """A cost veto still prevents ordering and the prior read even with full prices."""
+    vetoes = 0
 
     def veto(
         ctx: account_hooks.AuthorizationContext, action: str, resource: Any
     ) -> account_hooks.Decision:
         """Refuse only the account-wide spend read."""
+        nonlocal vetoes
         if action == "view_cost":
+            vetoes += 1
             return account_hooks.Decision("deny")
         return account_hooks.ALLOW
 
@@ -197,8 +242,11 @@ async def test_directory_cost_denied(db_session: Session) -> None:
         assert row.cost_withheld and page.cost_withheld and count.cost_withheld
         assert row.cost is count.cost is count.prior_cost is None
         assert (count.requests, count.tokens) == (1, 80)
+        assert vetoes == 2
         with pytest.raises(HTTPException) as exc:
             await _directory(db_session, [PAID], [PAID], sort="-cost")
         assert exc.value.status_code == 403
+        assert exc.value.detail == "Cost is unavailable"
+        assert vetoes == 3
         assert read.call_count == 2
         assert read.call_args_list[0].kwargs == read.call_args_list[1].kwargs
