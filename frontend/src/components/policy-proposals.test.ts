@@ -1,6 +1,8 @@
-import { html, fixture, expect, waitUntil } from '@open-wc/testing';
+import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../api';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { deriveAttentionItems } from '../utils/attention';
 import {
   publishAttentionSummary,
@@ -8,6 +10,8 @@ import {
   withLiveApprovalCount,
 } from '../utils/attention-summary';
 import { answerConfirmDialog } from '../utils/test-confirm-dialog';
+import { ConfirmDialog, resetConfirmDialogForTests } from './confirm-dialog';
+import type { PolicyProposals } from './policy-proposals';
 import './policy-proposals';
 
 describe('Policy proposals', () => {
@@ -39,12 +43,267 @@ describe('Policy proposals', () => {
     },
   };
 
+  describe('review deadlines', () => {
+    const start = Date.UTC(2030, 0, 1);
+    const expires = (ms: number): string => new Date(start + ms).toISOString();
+    const first = { ...proposal, expires_at: expires(15000) };
+    const later = { ...proposal, id: 'later', expires_at: expires(30000) };
+    let clock: sinon.SinonFakeTimers;
+    let cache: ConsoleReadCache;
+
+    // Let the response body settle without advancing the review clock.
+    async function finishRead(el: PolicyProposals): Promise<void> {
+      while (el.isConnected && el['loading']) await nextFrame();
+      await el.updateComplete;
+    }
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        now: start,
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
+      cache = new ConsoleReadCache({
+        person: 'member',
+        effectivePerson: 'member',
+        account: 'account',
+        scope: 'account',
+        accessRevision: '1',
+      });
+    });
+
+    afterEach(() => {
+      setConsoleSession(null);
+      cache.dispose();
+      clock.restore();
+    });
+
+    for (const enabled of [false, true]) {
+      for (const linked of [true, false]) {
+        it(`retires both choices in ${enabled ? 'New' : 'Classic'} ${linked ? 'detail' : 'queue'}`, async () => {
+          setConsoleSession({
+            enabled,
+            cache,
+            permissions: ['manage_policies'],
+          });
+          const read = sinon
+            .stub(window, 'fetch')
+            .resolves(Response.json([first]));
+          const el = await fixture<PolicyProposals>(
+            html`<policy-proposals
+              .cache=${enabled ? cache : undefined}
+              .focusId=${linked ? first.id : null}
+            ></policy-proposals>`
+          );
+          await finishRead(el);
+          const details = el.shadowRoot!.querySelector('details')!;
+          expect(details.open).to.equal(linked);
+          expect(
+            details.querySelector('[title]')?.getAttribute('title')
+          ).to.equal(first.expires_at);
+          expect(
+            details.querySelectorAll('sl-button:not([disabled])')
+          ).to.have.length(2);
+          await clock.tickAsync(25000);
+          expect(details.querySelector('sl-button')).to.be.null;
+          expect(details.querySelector('summary')!.textContent).to.match(
+            /expired/i
+          );
+          expect(details.open).to.equal(linked);
+          expect(details.textContent).to.contain('$.defaults');
+          expect(read.calledOnce).to.be.true;
+          expect(read.firstCall.args[1]?.method ?? 'GET').to.equal('GET');
+        });
+      }
+    }
+
+    it('schedules successive deadlines and moves only displaced focus', async () => {
+      sinon.stub(window, 'fetch').resolves(Response.json([later, first]));
+      const el = await fixture<PolicyProposals>(
+        html`<policy-proposals expanded></policy-proposals>`
+      );
+      await finishRead(el);
+      await clock.tickAsync(14999);
+      const [last, next] = el.shadowRoot!.querySelectorAll('details');
+      const button = next.querySelector<HTMLElement>('sl-button')!;
+      button.focus();
+      expect(el.shadowRoot!.activeElement).to.equal(button);
+      await clock.tickAsync(1);
+      expect(next.querySelector('sl-button')).to.be.null;
+      expect(el.shadowRoot!.activeElement).to.equal(
+        next.querySelector('summary')
+      );
+      expect(last.querySelectorAll('sl-button:not([disabled])')).to.have.length(
+        2
+      );
+      await clock.tickAsync(15000);
+      expect(last.querySelector('sl-button')).to.be.null;
+      expect(el.shadowRoot!.activeElement).to.equal(
+        next.querySelector('summary')
+      );
+    });
+
+    it('checks a supplied row on first paint and preserves server history', async () => {
+      clock.setSystemTime(start + 15000);
+      const el = await fixture<PolicyProposals>(
+        html`<policy-proposals .proposal=${first}></policy-proposals>`
+      );
+      expect(el.shadowRoot!.querySelector('sl-button')).to.be.null;
+      expect(el.shadowRoot!.textContent).to.match(/expired/i);
+      el.proposal = { ...first, status: 'applied' };
+      await el.updateComplete;
+      expect(el.shadowRoot!.textContent).to.contain('applied');
+      expect(el.shadowRoot!.textContent).not.to.match(/expired/i);
+    });
+
+    it('keeps an in-flight result distinct from local expiry', async () => {
+      const el = await fixture<PolicyProposals>(
+        html`<policy-proposals expanded .proposal=${first}></policy-proposals>`
+      );
+      // Project the waiting and completed states without sending a decision.
+      el['busy'] = first;
+      await clock.tickAsync(15000);
+      expect(el.shadowRoot!.querySelector('sl-button')).to.be.null;
+      expect(el.shadowRoot!.textContent).to.contain('Recording decision');
+      expect(el.shadowRoot!.textContent).not.to.match(/expired/i);
+      el['finalStatus'] = 'Conflict';
+      el['busy'] = undefined;
+      await el.updateComplete;
+      expect(el.shadowRoot!.textContent).to.contain('Conflict');
+      expect(el.shadowRoot!.textContent).not.to.match(/expired/i);
+    });
+
+    it('clears an aging cached review on refusal and stays empty on return', async () => {
+      setConsoleSession({
+        enabled: true,
+        cache,
+        permissions: ['manage_policies'],
+      });
+      const read = sinon.stub(window, 'fetch');
+      read.onFirstCall().resolves(Response.json([first]));
+      let release!: (response: Response) => void;
+      read
+        .onSecondCall()
+        .returns(new Promise((resolve) => (release = resolve)));
+      const review = (): Promise<PolicyProposals> =>
+        fixture<PolicyProposals>(
+          html`<policy-proposals
+            .cache=${cache}
+            .focusId=${first.id}
+          ></policy-proposals>`
+        );
+      const original = await review();
+      await finishRead(original);
+      original.remove();
+      const el = await review();
+      const root = el.shadowRoot!;
+      expect(root.querySelectorAll('sl-button[disabled]')).to.have.length(2);
+      await clock.tickAsync(15000);
+      expect(root.querySelector('sl-button')).to.be.null;
+      release(Response.json({}, { status: 403 }));
+      await finishRead(el);
+      window.dispatchEvent(new Event('pageshow'));
+      await el.updateComplete;
+      expect(root.querySelector('details')).to.be.null;
+      expect(root.textContent).to.contain('cannot review');
+      expect(read.calledTwice).to.be.true;
+    });
+
+    it('catches up on resume without a timer tick and stops on disposal', async () => {
+      setConsoleSession({
+        enabled: true,
+        cache,
+        permissions: ['manage_policies'],
+      });
+      const el = await fixture<PolicyProposals>(
+        html`<policy-proposals .proposal=${first}></policy-proposals>`
+      );
+      clock.setSystemTime(start + 25000);
+      document.dispatchEvent(new Event('visibilitychange'));
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('sl-button')).to.be.null;
+      el.proposal = later;
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelectorAll('sl-button')).to.have.length(2);
+      cache.dispose();
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('details')).to.be.null;
+      const update = sinon.spy(el, 'requestUpdate');
+      window.dispatchEvent(new Event('focus'));
+      await clock.tickAsync(30000);
+      expect(update.called).to.be.false;
+    });
+
+    it('withholds the review on a changed grant before showing expiry', async () => {
+      setConsoleSession({
+        enabled: true,
+        cache,
+        permissions: ['manage_policies'],
+      });
+      const el = await fixture<PolicyProposals>(
+        html`<policy-proposals .proposal=${first}></policy-proposals>`
+      );
+      setConsoleSession({ enabled: true, cache, permissions: [] });
+      await clock.tickAsync(15000);
+      expect(el.shadowRoot!.querySelector('details')).to.be.null;
+    });
+
+    it('refuses a stale trigger before asking and rechecks on dialog return', async () => {
+      const ask = sinon
+        .stub(ConfirmDialog.prototype, 'ask')
+        .callsFake(async () => {
+          clock.setSystemTime(start + 30000);
+          return false;
+        });
+      const el = await fixture<PolicyProposals>(
+        html`<policy-proposals expanded .proposal=${first}></policy-proposals>`
+      );
+      clock.setSystemTime(start + 15000);
+      el.shadowRoot!.querySelector<HTMLElement>(
+        'sl-button[variant=primary]'
+      )!.click();
+      await el.updateComplete;
+      expect(ask.called).to.be.false;
+      expect(el.shadowRoot!.querySelector('sl-button')).to.be.null;
+      el.proposal = later;
+      await el.updateComplete;
+      el.shadowRoot!.querySelector<HTMLElement>(
+        'sl-button[variant=danger]'
+      )!.click();
+      await clock.tickAsync(0);
+      expect(ask.calledOnce).to.be.true;
+      expect(el.shadowRoot!.querySelector('sl-button')).to.be.null;
+    });
+
+    it('retires an unanswered question and restores focus to its summary', async () => {
+      const ask = sinon
+        .stub(ConfirmDialog.prototype, 'ask')
+        .callsFake(
+          ({ signal }) =>
+            new Promise<boolean>((resolve) =>
+              signal?.addEventListener('abort', () => resolve(false))
+            )
+        );
+      const el = await fixture<PolicyProposals>(
+        html`<policy-proposals expanded .proposal=${first}></policy-proposals>`
+      );
+      const button = el.shadowRoot!.querySelector<HTMLElement>('sl-button')!;
+      button.focus();
+      button.click();
+      expect(ask.firstCall.args[0].returnFocusOnCancel).to.equal(button);
+      await clock.tickAsync(15000);
+      expect(ask.firstCall.args[0].signal?.aborted).to.be.true;
+      expect(el.shadowRoot!.activeElement).to.equal(
+        el.shadowRoot!.querySelector('summary')
+      );
+    });
+  });
+
   for (const supplied of [false, true]) {
     it(`refuses a changed login during confirmation (supplied: ${supplied})`, async () => {
       const request = sinon
         .stub(window, 'fetch')
         .callsFake(async () => Response.json([proposal]));
-      const el = await fixture(
+      const el = await fixture<PolicyProposals>(
         html`<policy-proposals
           .proposal=${supplied ? proposal : undefined}
         ></policy-proposals>`
@@ -118,22 +377,24 @@ describe('Policy proposals', () => {
     });
   }
 
-  it('does not send a decision after leaving the review during confirmation', async () => {
+  it('closes the unanswered question when leaving a standalone review', async () => {
     const request = sinon
       .stub(window, 'fetch')
       .callsFake(async () => Response.json([proposal]));
-    const el = await fixture(html`<policy-proposals></policy-proposals>`);
+    const el = await fixture<PolicyProposals>(
+      html`<policy-proposals></policy-proposals>`
+    );
     const root = el.shadowRoot!;
     await waitUntil(() => !!root.querySelector('summary'));
     root.querySelector('details')!.open = true;
     root.querySelector<HTMLElement>('sl-button[variant="primary"]')!.click();
-    await waitUntil(() =>
+    const dialog = () =>
       document
         .querySelector('confirm-dialog')
-        ?.shadowRoot?.querySelector('sl-dialog[open]')
-    );
+        ?.shadowRoot?.querySelector('sl-dialog[open]');
+    await waitUntil(dialog);
     el.remove();
-    await answerConfirmDialog(true);
+    await waitUntil(() => !dialog());
     await el.updateComplete;
     expect(request.getCalls().filter((call) => call.args[1]?.method === 'POST'))
       .to.be.empty;
