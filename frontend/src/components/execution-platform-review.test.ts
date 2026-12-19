@@ -92,8 +92,29 @@ describe('execution-platform-review', () => {
     expect(q(element, '[data-platform-review]')).to.equal(null);
   });
 
+  it('describes publication without claiming a review while posting', async () => {
+    const element = await mount(
+      record({
+        status: 'publishing',
+        review: null,
+        review_id: null,
+        review_action: null,
+        review_url: null,
+        commit_status: null,
+        commit_url: null,
+        posted_at: null,
+      })
+    );
+    expect(q(element, 'h2').textContent).to.equal('Pull request publication');
+    expect(q(element, '[data-state]').textContent.trim()).to.equal('Posting');
+    expect(element.shadowRoot!.textContent).to.include('Not posted yet');
+    expect(q(element, '[data-link="review"]')).to.equal(null);
+    expect(q(element, '[data-action="publish"]')).to.equal(null);
+  });
+
   it('links the posted review, the status and the pull request', async () => {
     const element = await mount(record());
+    expect(q(element, 'h2').textContent).to.equal('Pull request publication');
     expect(q(element, '[data-state]').textContent.trim()).to.equal('Posted');
     expect(q(element, '[data-link="review"]').getAttribute('href')).to.equal(
       record().review_url
