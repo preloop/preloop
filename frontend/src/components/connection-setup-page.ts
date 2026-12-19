@@ -14,14 +14,30 @@ import { Router } from '../router';
 import { assignmentBlocker, type MemberAccess } from '../services/tool-sets';
 import type { ToolWithRules } from './tools-editor-component';
 import { pageTitle } from '../utils/page-title';
-import { safeSetupError } from '../utils/mcp-sign-in';
+import {
+  knownState,
+  safeSetupError,
+  signInFailure,
+  setupFailureParams,
+  watchPendingSignIns,
+  verifySignInViewer,
+  temporarySignInFailure,
+} from '../utils/mcp-sign-in';
 import {
   clearRuleSuggestions,
   pendingRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import type { McpConnectionSetup } from './mcp-connection-setup';
 import { type MCPServer } from './mcp-server-card';
-import { DirectoryError, request, tabs, toolsStyles } from './tool-directory';
+import {
+  DirectoryError,
+  hasOwnerSignInAccess,
+  invalidateTools,
+  request,
+  tabs,
+  toolsStyles,
+  withMemberStates,
+} from './tool-directory';
 import {
   serviceQuery,
   setupHref,
@@ -83,6 +99,83 @@ export class ConnectionSetupPage extends LitElement {
   @state() private message = '';
   private controller?: AbortController;
   private release?: () => void;
+  private consumedAddress = '';
+
+  private readonly signInCurrent = watchPendingSignIns(
+    this,
+    () =>
+      this.ready &&
+      !this.denied &&
+      this.servers.some((s) => s.member_connection_state === 'connecting'),
+    async (signal) => {
+      const previous = this.servers;
+      const access = this.access;
+      const controller = this.controller;
+      const current = () =>
+        !signal.aborted &&
+        !this.loading &&
+        this.signInCurrent() &&
+        controller === this.controller &&
+        previous === this.servers &&
+        access === this.access;
+      if (!current()) return;
+      try {
+        await verifySignInViewer(signal);
+        if (!current()) return;
+        const [servers, mine] = await Promise.all([
+          getMCPServers({ cache: 'no-store', signal, passive: true }),
+          request<MemberAccess>('/tool-sets/mine', {
+            signal,
+            cache: 'no-store',
+          }),
+        ]);
+        if (!current()) return;
+        if (JSON.stringify(mine) !== JSON.stringify(access))
+          throw new Error('Access changed.');
+        const rows = await withMemberStates(
+          servers,
+          signal,
+          this.user ?? undefined
+        );
+        if (!current()) return;
+        const fresh = new Map(rows.map((s) => [s.id, s]));
+        this.servers = previous.map((row) => {
+          const next = fresh.get(row.id);
+          if (
+            !next ||
+            next.status !== row.status ||
+            next.connection_mode !== row.connection_mode ||
+            next.is_shared !== row.is_shared ||
+            next.read_only !== row.read_only ||
+            next.account_id !== row.account_id ||
+            next.owner_user_id !== row.owner_user_id ||
+            (row.connection_mode === 'shared' &&
+              next.connection_state !== row.connection_state) ||
+            next.auth_type !== row.auth_type ||
+            next.name !== row.name
+          )
+            throw new Error('Service changed.');
+          return {
+            ...row,
+            member_connection_state: next.member_connection_state,
+            member_sign_in_error: next.member_sign_in_error,
+          };
+        });
+      } catch (error) {
+        if (current() && !temporarySignInFailure(error)) {
+          this.ready = false;
+          this.failed = true;
+          this.access = null;
+          this.servers = [];
+        }
+      }
+    },
+    () => {
+      this.controller?.abort();
+      this.servers = [];
+      this.denied = true;
+    }
+  );
 
   private watchSession(): void {
     this.release?.();
@@ -233,6 +326,57 @@ export class ConnectionSetupPage extends LitElement {
     go('/console/tools');
   };
 
+  private hasDiscoveryPermission(permission: string): boolean {
+    return (
+      !!this.user &&
+      this.can(permission) &&
+      hasPermission(this.user.permissions, permission)
+    );
+  }
+
+  private canSignInAsOwner(server: MCPServer, user: UserProfile): boolean {
+    const { account, effectivePerson, person } = this.session.cache.scope;
+    return (
+      server.connection_mode === 'shared' &&
+      server.auth_type === 'oauth' &&
+      (server.status === 'active' || server.status === 'error') &&
+      knownState(server.connection_state) &&
+      server.connection_state !== 'connected' &&
+      (server.connection_state !== 'connecting' || server.status === 'error') &&
+      server.account_id === account &&
+      server.owner_user_id === user.id &&
+      user.id === effectivePerson &&
+      (user.person_id || user.id) === person &&
+      user.account_id === account &&
+      typeof this.access?.can_manage === 'boolean' &&
+      hasOwnerSignInAccess(this.session, user) &&
+      this.signInCurrent()
+    );
+  }
+
+  private canChangeDiscovery(id: string, permission: string): boolean {
+    const server = this.servers.find((s) => s.id === id);
+    return !!(
+      this.isConnected &&
+      !this.session.cache.disposed &&
+      this.ready &&
+      !this.loading &&
+      !this.denied &&
+      !this.failed &&
+      this.user &&
+      this.params.get('setup_service') === id &&
+      server &&
+      !server.is_shared &&
+      !server.read_only &&
+      server.status !== 'disabled' &&
+      (this.hasDiscoveryPermission(permission) ||
+        (permission === 'edit_mcp_servers' &&
+          this.canSignInAsOwner(server, this.user))) &&
+      (server.connection_mode !== 'per_member' ||
+        this.access?.can_manage === true)
+    );
+  }
+
   private async connect(id: string): Promise<void> {
     const session = this.session;
     const current = (): boolean =>
@@ -329,6 +473,16 @@ export class ConnectionSetupPage extends LitElement {
                   .servers=${this.servers}
                   .tools=${this.tools}
                   .serverId=${service?.id ?? ''}
+                  .discoveryActions=${{
+                    signIn: this.canChangeDiscovery(
+                      service?.id ?? '',
+                      'edit_mcp_servers'
+                    ),
+                    edit: this.hasDiscoveryPermission('edit_mcp_servers'),
+                    scan: this.hasDiscoveryPermission('manage_mcp_servers'),
+                  }}
+                  .canRegister=${this.session.enabled && this.can('manage_own_agents')}
+                  .memberAccess=${this.session.enabled ? this.access : undefined}
                   .inventoryReady=${this.ready}
                   .loading=${this.loading}
                   @setup-close=${this.close}

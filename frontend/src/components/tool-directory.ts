@@ -43,6 +43,7 @@ export interface ServerSummary {
   status: string;
   connection_mode: string;
   sign_in_issue?: string | null;
+  can_retry_own_sign_in?: boolean;
   personal_state?: string | null;
   auth_type: string;
   tool_prefix: string | null;
@@ -59,6 +60,27 @@ export interface Totals extends ConsoleCount {
   tools?: number;
   rules_available?: boolean;
   can_manage?: boolean;
+}
+
+/** Owner recovery requires the same live membership and its explicit grants. */
+export function hasOwnerSignInAccess(
+  session: ConsoleSession,
+  viewer?: UserProfile
+): boolean {
+  const current = currentConsoleSession();
+  const allowed = (permissions: UserProfile['permissions']): boolean =>
+    Array.isArray(permissions) &&
+    ['view_tools', 'view_mcp_servers', 'manage_own_mcp_servers'].every(
+      (grant) => permissions.includes(grant)
+    );
+  return !!(
+    session.enabled &&
+    current?.enabled &&
+    current.cache === session.cache &&
+    allowed(session.permissions) &&
+    allowed(current.permissions) &&
+    (!viewer || allowed(viewer.permissions))
+  );
 }
 
 export class DirectoryError extends Error {
