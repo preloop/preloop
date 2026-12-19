@@ -260,6 +260,11 @@ export class AIModelsView extends LitElement {
   @state()
   private modelOverview = new Map<string, AIModelOverviewItem>();
 
+  // The overview omits counts since acknowledgement. Keep the last batch
+  // separate so a realtime overview cannot erase it while the next batch loads.
+  @state()
+  private markerCounts = new Map<string, number>();
+
   /**
    * Failures this account has already acknowledged, as the Overview and
    * /console/attention read them. Without these the page kept flagging models
@@ -583,6 +588,7 @@ export class AIModelsView extends LitElement {
     this.snapshotScope = Promise.resolve(null);
     this.models = [];
     this.modelOverview = new Map();
+    this.markerCounts = new Map();
     this.isLoading = true;
     this.initialLoad = true;
     this.error = null;
@@ -675,6 +681,7 @@ export class AIModelsView extends LitElement {
       accessDenied = true;
       this.models = [];
       this.modelOverview = new Map();
+      this.markerCounts = new Map();
       this.catalogueFromSnapshot = false;
       this.usageFromSnapshot = false;
       this.usageReady = false;
@@ -807,6 +814,12 @@ export class AIModelsView extends LitElement {
     };
   }
 
+  private markerCountKey(modelId: string, state: ModelAttentionState): string {
+    // A newer failure can change the row's active alias. Only reuse a
+    // count for the same model, alias and acknowledgement timestamp.
+    return JSON.stringify([modelId, state.itemId, state.markerFailureAt]);
+  }
+
   /**
    * A model whose acknowledged failure has been overtaken by a newer one is
    * flagged again, and the honest number to show then is how many failures
@@ -821,13 +834,19 @@ export class AIModelsView extends LitElement {
     isCurrent: () => boolean
   ): Promise<void> {
     const pairs: string[] = [];
+    const keys = new Map<string, string>();
     for (const item of this.modelOverview.values()) {
       const state = this.attentionStateFor(item);
       if (state.status === 'failing' && state.markerFailureAt) {
         pairs.push(`${item.ai_model_id}:${state.markerFailureAt}`);
+        keys.set(
+          item.ai_model_id,
+          this.markerCountKey(item.ai_model_id, state)
+        );
       }
     }
     if (pairs.length === 0) {
+      if (this.markerCounts.size) this.markerCounts = new Map();
       return;
     }
     try {
@@ -836,22 +855,16 @@ export class AIModelsView extends LitElement {
         failedSinceByModel: pairs,
       });
       if (!isCurrent()) return;
-      // Merge rather than replace: the rest of the page is already painted
-      // from the first answer, and the two windows are the same.
-      const merged = new Map(this.modelOverview);
-      for (const [modelId, failedSince] of Object.entries(counts)) {
-        const item = merged.get(modelId);
-        if (item && typeof failedSince === 'number') {
-          merged.set(modelId, {
-            ...item,
-            failed_requests_since: failedSince,
-          });
-        }
+      const next = new Map<string, number>();
+      for (const [modelId, key] of keys) {
+        const count = counts[modelId];
+        if (typeof count === 'number') next.set(key, count);
       }
-      this.modelOverview = merged;
+      this.markerCounts = next;
     } catch {
-      // A missing split is not worth a banner: the row still says Attention,
-      // it just cannot add "N failed since fix".
+      // A failed read cannot confirm the current count. Keep the Attention
+      // badge and omit the number until the next successful read.
+      if (isCurrent()) this.markerCounts = new Map();
     }
   }
 
@@ -1801,14 +1814,15 @@ export class AIModelsView extends LitElement {
    * mostly repeats what the operator already dealt with.
    */
   private renderSinceMarker(modelId: string, state: ModelAttentionState) {
-    if (state.status !== 'failing' || state.failuresSinceMarker === null) {
-      return null;
-    }
+    if (state.status !== 'failing' || !state.markerFailureAt) return null;
+    const count =
+      state.failuresSinceMarker ??
+      this.markerCounts.get(this.markerCountKey(modelId, state));
+    if (count === undefined) return null;
     const reason = state.dismissal?.reason;
     return html`
       <div class="cell-secondary" data-testid=${`since-marker-${modelId}`}>
-        ${this.formatCompactNumber(state.failuresSinceMarker)} failed
-        ${markerSinceLabel(reason)}
+        ${this.formatCompactNumber(count)} failed ${markerSinceLabel(reason)}
       </div>
     `;
   }
