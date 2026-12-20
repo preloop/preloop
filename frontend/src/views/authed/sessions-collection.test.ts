@@ -282,7 +282,7 @@ describe('Sessions collection', () => {
       );
       expect(find(t, '.small').offsetWidth > 0).to.equal(width < 768);
       expect(find(t, 'td.cost').offsetWidth > 0).to.equal(width >= 1200);
-      expect(find(t, 'td.cost').textContent).to.include('est. $0.04');
+      expect(find(t, 'td.cost').textContent).to.include('est. $0.0400');
       expect(find(t, 'td.num').textContent).to.equal('8');
       expect(first.getAttribute('aria-rowindex')).to.equal('2');
       expect(requests.map((q) => q.limit)).to.deep.equal([50, 50]);
@@ -1434,7 +1434,7 @@ describe('Sessions collection', () => {
     ).to.deep.equal([]);
   });
 
-  it('hands a typed thread to the hosted reader without a history loop', async () => {
+  it('opens a typed thread in the session case without a history loop', async () => {
     const before = location.href;
     const id = '00000000-0000-4000-8000-000000000001';
     const render = sinon.stub(router, 'render').resolves();
@@ -1451,9 +1451,7 @@ describe('Sessions collection', () => {
       document.body.appendChild(host);
       await waitUntil(() => render.called);
       const target =
-        '/console/flow-conversations/' +
-        id +
-        '/talk?window=1&mode=live#position';
+        '/console/sessions/thread-' + id + '?window=1&mode=live#position';
       // The entry is replaced first, so Back skips the forwarding address.
       expect(render.firstCall.args).to.deep.equal([target]);
       expect(location.pathname + location.search + location.hash).to.equal(

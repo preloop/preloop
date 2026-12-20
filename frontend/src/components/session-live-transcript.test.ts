@@ -89,6 +89,95 @@ describe('session-live-transcript', () => {
   };
   const text = (el: Element) => el.shadowRoot!.textContent ?? '';
 
+  it('reads response previews and pairs captured calls with their results', async () => {
+    const recorded = turn(1, {
+      answer: null,
+      tools: [{ id: 'a', name: 'read', decision: 'allowed' }],
+      tool_count: 1,
+    });
+    respond = (url) =>
+      url.pathname.endsWith('/gateway-events')
+        ? json({
+            logs: [
+              {
+                id: 'event',
+                timestamp: recorded.timestamp,
+                payload: {
+                  conversation_preview: {
+                    messages: [
+                      {
+                        role: 'assistant',
+                        source: 'request',
+                        text: 'Older answer',
+                      },
+                      {
+                        role: 'assistant',
+                        source: 'response',
+                        text: 'Inventory checked',
+                      },
+                    ],
+                  },
+                  tools: [
+                    {
+                      kind: 'call',
+                      call_id: 'abc',
+                      name: 'read',
+                      text: 'inventory.json',
+                    },
+                    { kind: 'result', call_id: 'abc', text: '24 units' },
+                  ],
+                },
+              },
+            ],
+          })
+        : json(page([recorded]));
+    const el = await mount();
+    await waitUntil(() => text(el).includes('Inventory checked'));
+    expect(text(el)).not.to.contain('Older answer');
+    const card = el.shadowRoot!.querySelector(
+      'session-tool-card'
+    ) as HTMLElement & { tool: { arguments: string; result: string } };
+    expect(card.tool.arguments).to.equal('inventory.json');
+    expect(card.tool.result).to.equal('24 units');
+    card.shadowRoot!.querySelector('summary')!.click();
+    await waitUntil(() => text(card).includes('24 units'));
+    expect(text(card)).to.include('inventory.json');
+  });
+
+  it('does not attach a later reply to the last turn of a historical window', async () => {
+    respond = (url) =>
+      url.pathname.endsWith('/gateway-events')
+        ? json({
+            logs: [
+              {
+                id: 'later',
+                timestamp: turn(3).timestamp,
+                payload: {
+                  conversation_preview: {
+                    messages: [
+                      {
+                        role: 'assistant',
+                        source: 'response',
+                        text: 'Later reply',
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          })
+        : json(
+            page(
+              [turn(1, { answer: null, next_timestamp: turn(2).timestamp })],
+              { next_after: 't1' }
+            )
+          );
+    const el = await mount('t1');
+    await waitUntil(() => urls.length === 2);
+    await el.updateComplete;
+    expect(text(el)).not.to.contain('Later reply');
+  });
+
   it('reads one bounded window and shows facts and decisions', async () => {
     respond = () =>
       json(
@@ -105,7 +194,11 @@ describe('session-live-transcript', () => {
         ])
       );
     const el = await mount();
-    expect(urls).to.have.length(1);
+    expect(urls).to.have.length(2);
+    expect(urls[1].pathname).to.equal(
+      `/api/v1/runtime-sessions/${ID}/gateway-events`
+    );
+    expect(urls[1].searchParams.get('history')).to.equal('delta');
     expect(urls[0].pathname).to.equal(`/api/v1/runtime-sessions/${ID}/turns`);
     expect(urls[0].searchParams.get('limit')).to.equal('50');
     const body = text(el);

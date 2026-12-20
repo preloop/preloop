@@ -1950,6 +1950,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         ranked = (
             select(
                 b.id.label("turn_id"),
+                b.end_ts,
                 event.id,
                 role.label("role"),
                 func.row_number()
@@ -2025,6 +2026,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         )
         for item in db.execute(facts):
             turn = turns[item.turn_id]
+            turn.next_timestamp = item.end_ts
             if item.role == "tool":
                 turn.tool_count = item.marker_count
                 turn.truncated |= item.marker_count > 8

@@ -106306,6 +106306,11 @@ components:
           type: boolean
           title: Herdr
           default: false
+        blocked_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Blocked Reason
         offline_reason:
           anyOf:
           - type: string
@@ -113792,6 +113797,12 @@ components:
           type: string
           format: date-time
           title: Timestamp
+        next_timestamp:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Next Timestamp
         prompt:
           anyOf:
           - type: string
