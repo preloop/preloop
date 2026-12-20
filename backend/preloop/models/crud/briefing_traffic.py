@@ -1,18 +1,23 @@
 """Authorized model, tool and budget facts shared by Usage and Gateway."""
 
 from datetime import datetime
+from itertools import pairwise
 from typing import Any
 
 from sqlalchemy import (
+    ColumnElement,
+    DateTime,
     String,
     and_,
     case,
+    column,
     func,
     literal_column,
     or_,
     select,
     true,
     union_all,
+    values,
 )
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -31,14 +36,23 @@ AUDIT = models.AuditLog
 ERRORS = (*pulse.ERROR_STATUSES, "failure", "error", "denied", "blocked")
 
 
-def model_scope(read: Read, window: pulse.Window) -> Any:
+def model_scope(read: Read, window: pulse.Window) -> ColumnElement[bool]:
+    """Limit model traffic to the authorized account and reporting window."""
+    return _model_range(read, window.since, window.until)
+
+
+def _model_range(
+    read: Read,
+    since: datetime | ColumnElement[datetime],
+    until: datetime | ColumnElement[datetime],
+) -> ColumnElement[bool]:
     """Match the customer gateway's reporting scope, excluding internal usage."""
     return and_(
         USAGE.account_id == read.account,
         gateway_action_condition(),
         exclude_customer_overhead_condition(),
-        USAGE.timestamp >= window.since,
-        USAGE.timestamp < window.until,
+        USAGE.timestamp >= since,
+        USAGE.timestamp < until,
     )
 
 
@@ -64,29 +78,48 @@ def tokens() -> Any:
 
 
 def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
-    at = func.date_trunc(w.granularity, USAGE.timestamp)
+    """Aggregate disjoint UTC ranges without sorting all receipts in the window."""
+    # Keep the first bucket's display label even when its lower bound is clipped.
+    # The exclusive end of the last bucket is the exact request cutoff.
+    buckets = values(
+        column("bucket", DateTime()),
+        column("lo", DateTime()),
+        column("hi", DateTime()),
+        name="buckets",
+    ).data(
+        [
+            (start, max(start, w.since), stop)
+            for start, stop in pairwise((*w.starts, w.until))
+        ]
+    )
+    totals = (
+        select(
+            func.count().label("requests"),
+            func.count().filter(USAGE.status_code >= 400).label("failed"),
+            func.count().filter(USAGE.status_code == 429).label("rate_limited"),
+            func.sum(tokens()).label("tokens"),
+            func.sum(USAGE.prompt_tokens).label("input"),
+            func.sum(USAGE.completion_tokens).label("output"),
+            func.sum(USAGE.cache_read_tokens).label("cache_read"),
+            func.sum(USAGE.cache_creation_tokens).label("cache_creation"),
+            func.sum(USAGE.reasoning_tokens).label("reasoning"),
+            func.sum(USAGE.estimated_cost).filter(priced()).label("dollars"),
+            func.count().filter(~priced()).label("unpriced"),
+            func.count().filter(tokens().is_(None)).label("missing_tokens"),
+            func.count()
+            .filter(priced() & (USAGE.estimated_cost == 0))
+            .label("zero_priced"),
+        )
+        .where(_model_range(read, buckets.c.lo, buckets.c.hi))
+        .correlate(buckets)
+        .lateral()
+    )
+    # A scalar aggregate returns a row even for an empty range. Preserve gaps.
     rows = (
         read.db.execute(
-            select(
-                at.label("bucket"),
-                func.count().label("requests"),
-                func.count().filter(USAGE.status_code >= 400).label("failed"),
-                func.count().filter(USAGE.status_code == 429).label("rate_limited"),
-                func.sum(tokens()).label("tokens"),
-                func.sum(USAGE.prompt_tokens).label("input"),
-                func.sum(USAGE.completion_tokens).label("output"),
-                func.sum(USAGE.cache_read_tokens).label("cache_read"),
-                func.sum(USAGE.cache_creation_tokens).label("cache_creation"),
-                func.sum(USAGE.reasoning_tokens).label("reasoning"),
-                func.sum(USAGE.estimated_cost).filter(priced()).label("dollars"),
-                func.count().filter(~priced()).label("unpriced"),
-                func.count().filter(tokens().is_(None)).label("missing_tokens"),
-                func.count()
-                .filter(priced() & (USAGE.estimated_cost == 0))
-                .label("zero_priced"),
-            )
-            .where(model_scope(read, w))
-            .group_by(at)
+            select(buckets.c.bucket, totals)
+            .select_from(buckets.join(totals, true()))
+            .where(totals.c.requests > 0)
         )
         .mappings()
         .all()
@@ -169,15 +202,19 @@ def _held_outcomes(read: Read, window: pulse.Window) -> tuple[Any, Any]:
     approval_id = AUDIT.details.op("->>", return_type=String())(
         literal_column("'approval_id'")
     )
-    created = (
-        select(keys[0])
-        .where(
-            AUDIT.account_id == read.account,
-            AUDIT.action == "approval_created",
-            AUDIT.timestamp < window.until,
-            approval_id == outcomes.c.aid,
-        )
+    # Keep action and timestamp outside the keyed lookup. Flattening it
+    # lets PostgreSQL bitmap-scan the entire approval_created action index
+    # again for each outcome. OFFSET 0 retains all rows, including ties.
+    found = (
+        select(keys[0], AUDIT.action, AUDIT.timestamp)
+        .where(AUDIT.account_id == read.account, approval_id == outcomes.c.aid)
         .correlate(outcomes)
+        .offset(0)
+        .subquery()
+    )
+    created = (
+        select(found.c.cid)
+        .where(found.c.action == "approval_created", found.c.timestamp < window.until)
         .distinct()
         .lateral()
     )

@@ -466,6 +466,8 @@ def test_activity_held_call_resolution(
     for seconds, action, status, cid, aid in (
         (90000, "approval_created", "success", "old", "bridge"),
         (89000, "approval_created", "success", "old", "bridge"),
+        # A non-creation carrying both keys cannot bridge a held call.
+        (88500, "approval_notification_sent", "success", "future", "bridge"),
         (88000, "approval_created", "success", "future", ""),
         (0, "approval_created", "success", "future", "bridge"),
         (50, "approval_expired", "success", "future", "direct"),
