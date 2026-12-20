@@ -493,3 +493,38 @@ def test_activity_held_call_resolution(
         "future": "pending_approval",
         "empty": "pending_approval",
     }
+
+
+def test_activity_session_ancestry(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Old vetoes and foreign ancestors stay out of both histogram and preview."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC)
+    at = now.replace(tzinfo=None) - timedelta(days=1)
+    account = test_user.account_id
+    visible = _session(db_session, account, "ordinary")
+    parent = _session(db_session, account, "outside window")
+    child = _session(db_session, account, "old veto")
+    foreign = _session(db_session, test_viewer_user.account_id, "foreign")
+    orphan = _session(db_session, account, "foreign root")
+    visible.started_at = child.started_at = foreign.started_at = orphan.started_at = at
+    parent.started_at = at - timedelta(days=60)
+    child.parent_session_id = parent.id
+    orphan.root_session_id = foreign.id
+    receipt = _seed(db_session, test_user, "paid")
+    receipt.runtime_session_id = parent.id
+    receipt.timestamp = now - timedelta(days=60)
+    receipt.runtime_principal_type = "flow_execution"
+    receipt.runtime_principal_id = "malformed"
+    db_session.flush()
+
+    response = client.get(ROOT + "activity?range=30d&kind=session")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["details"]["counts"]["sessions"] == 1
+    assert sum(value or 0 for value in data["details"]["histogram"]["total"]) == 1
+    assert [item["id"] for item in data["items"]] == [str(visible.id)]

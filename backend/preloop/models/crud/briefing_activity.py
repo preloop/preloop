@@ -310,6 +310,9 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
                     session.account_id == read.account,
                     at >= w.since,
                     at < w.until,
+                    # Check all-age vetoes once per distinct ancestor, even
+                    # when many sessions share the same parent or root.
+                    report=True,
                 )
             )
         )
