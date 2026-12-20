@@ -3,11 +3,11 @@ import {
   send,
   routeText,
   workflowUsage,
+  duration,
   type Destination,
 } from './rule-matches';
 import { currentConsoleSession } from '../console-session';
 import { isNewConsole } from '../utils/console-preferences';
-import { duration } from './rule-matches';
 import { confirmDialog } from './confirm-dialog';
 import './approval-intent-setting';
 import type { IntentViewer } from './approval-intent-setting';

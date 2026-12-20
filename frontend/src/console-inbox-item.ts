@@ -513,7 +513,9 @@ function publish(snapshot: BadgeSnapshot): void {
 export function inboxDecisions(): number | undefined {
   const decisions = published?.decisions;
   if (decisions === undefined || !Number.isSafeInteger(decisions)) return;
-  return Math.max(0, decisions + pendingDelta);
+  // Pending policy reviews are decisions too, as in inboxBadge().
+  const preview = policyPreview(boundCache)?.count ?? 0;
+  return Math.max(0, decisions + pendingDelta) + preview;
 }
 
 /** The last waiting count published to the badge, if any. */
