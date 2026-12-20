@@ -186,7 +186,15 @@ def test_lost_response_and_first_use(
     event(status="failed")
     event(tool="pay_refund")
     event(preview=True)
-    assert client.get(path).json() == after
+    waiting = client.get(path).json()
+    # Calls by this agent on this key arrive whatever happened to them;
+    # another key, agent or a preview never does. None completes setup.
+    assert [(a["tool_name"], a["result"]) for a in waiting.pop("arrivals")] == [
+        ("pay_refund", "allowed"),
+        ("pay_lookup", "failed"),
+        ("pay_lookup", "held"),
+    ]
+    assert waiting == after
     first = str(event().id)
     event()
     verified = client.get(path).json()
@@ -1344,3 +1352,235 @@ def test_hidden_server_and_inactive_owner(
     )
     assert client.post(ROOT, json=initial).status_code == 404
     assert client.get(ROOT + "/" + draft["operation_id"]).status_code == 404
+
+
+def _arrival_event(
+    db: Session,
+    user: models.User,
+    receipt: dict[str, Any],
+    *,
+    status: str = "executed",
+    tool: str = "lookup",
+    when: Any = None,
+    **values: Any,
+) -> Any:
+    """Record one governed tool call as the gateway does, with synthetic ids."""
+    from preloop.models.crud import crud_audit_log
+
+    details = dict(
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=receipt["agent_id"],
+        api_key_id=receipt["api_key_id"],
+        arguments={"secret": "synthetic-argument"},
+        result={"rows": ["synthetic-result"]},
+    )
+    details.update(values)
+    row = crud_audit_log.log_action(
+        db,
+        account_id=user.account_id,
+        action="tool_call",
+        resource_type="tool",
+        resource_id=tool,
+        status=status,
+        details=details,
+    )
+    if when is not None:
+        row.timestamp = when
+        db.flush()
+    return row
+
+
+def test_stable_endpoint_before_creation(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """Review shows the address the agent will have; creation keeps it."""
+    import re
+
+    from preloop.api.endpoints import agent_access as api
+
+    first = client.post(ROOT + "/preview", json=draft).json()["endpoint"]
+    assert re.fullmatch(r"/mcp/v1/sets/agent-[0-9a-f]{32}", first)
+    assert client.post(ROOT + "/preview", json=draft).json()["endpoint"] == first
+    other = dict(draft, operation_id=str(uuid4()))
+    assert client.post(ROOT + "/preview", json=other).json()["endpoint"] != first
+    created = client.post(ROOT, json=_payload(client, draft)).json()
+    assert created["endpoint"] == first
+    # Not computable from what another person can see: the account, the
+    # person and the operation id alone do not give the address.
+    from preloop.models.crud.access_request import digest
+
+    plain = digest(test_user.account_id, test_user.person_id, draft["operation_id"])
+    assert first != f"/mcp/v1/sets/agent-{plain[:32]}"
+    peer = models.User(id=uuid4(), account_id=test_user.account_id, person_id=uuid4())
+    assert api.endpoint_slug(peer, UUID(draft["operation_id"])) not in first
+
+
+def test_previewed_address_answers_nothing_before_creation(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No tools at the previewed address, even with another agent's valid key."""
+    from preloop.api.auth.jwt import _authenticate_with_api_key
+    from preloop.models.crud import crud_api_key
+    from preloop.services import dynamic_fastmcp as gateway
+    from preloop.services.mcp_http import PreloopBearerAuthBackend
+
+    endpoint = client.post(ROOT + "/preview", json=draft).json()["endpoint"]
+    slug = endpoint.rsplit("/", 1)[-1]
+    with pytest.raises(LookupError):
+        tool_sets.resolve(db_session, test_user.account_id, None, slug)
+    # Another agent exists with its own valid key.
+    other = dict(draft, operation_id=str(uuid4()), display_name="Other agent")
+    created = client.post(ROOT, json=_payload(client, other)).json()
+    assert created["endpoint"] != endpoint
+    key = crud_api_key.get(db_session, id=created["api_key_id"])
+    assert key
+    principal = _authenticate_with_api_key(
+        db_session, key, allow_managed_agent=True, allow_tool_set_key=True
+    )
+    identity = PreloopBearerAuthBackend._build_auth_result(uuid4().hex, principal, key)
+    assert identity
+
+    def surface(at: str) -> Any:
+        with monkeypatch.context() as scoped:
+            scoped.setattr(gateway, "get_db", lambda: iter([db_session]))
+            scoped.setattr(db_session, "close", lambda: None)
+            try:
+                context = gateway.create_user_context_from_scope(
+                    {"user": identity[1], "preloop.tool_set_slug": at}
+                )
+            except Exception:
+                return None
+        return context.tool_surface if context else None
+
+    def tools(at: str) -> bool:
+        found = surface(at)
+        return bool(found and found.enabled and found.members)
+
+    # The other agent's key opens its own address and not the previewed one,
+    # which yields no surface or an empty, disabled one: no tools.
+    assert tools(created["endpoint"].rsplit("/", 1)[-1])
+    assert not tools(slug)
+
+
+def test_existing_agents_keep_their_slugs(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipt reads the stored slug; nothing recomputes an existing one."""
+    from preloop.api.endpoints import agent_access as api
+
+    created = client.post(ROOT, json=_payload(client, draft)).json()
+    selected = db_session.get(models.ToolSet, UUID(created["tool_set_id"]))
+    assert selected and created["endpoint"] == f"/mcp/v1/sets/{selected.slug}"
+
+    def refuse(*_: Any) -> str:
+        raise AssertionError("an existing agent's slug was recomputed")
+
+    monkeypatch.setattr(api, "endpoint_slug", refuse)
+    again = client.get(ROOT + "/" + draft["operation_id"]).json()
+    assert again["endpoint"] == created["endpoint"]
+
+
+def test_connected_and_arrivals(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key's use and each call show while waiting; only a read completes."""
+    from datetime import UTC, datetime, timedelta
+
+    from preloop.models.crud import agent_access as store
+    from preloop.models.crud import crud_api_key, managed_agent_auth
+
+    path = ROOT + "/" + draft["operation_id"]
+    created = client.post(ROOT, json=_payload(client, draft)).json()
+    created.pop("token")
+    waiting = client.get(path).json()
+    assert waiting["state"] == "waiting"
+    assert waiting["agent_name"] == draft["display_name"]
+    assert "connected_at" not in waiting and "arrivals" not in waiting
+    # The key authenticates once (as the tool endpoint does): Connected.
+    assert managed_agent_auth.authenticate(
+        db_session,
+        account_id=test_user.account_id,
+        key_id=UUID(created["api_key_id"]),
+        agent_id=created["agent_id"],
+        touch=True,
+    )
+    db_session.flush()
+    connected = client.get(path).json()
+    assert connected["state"] == "waiting" and connected["connected_at"]
+    # A held write: one arrival, still waiting.
+    held = _arrival_event(db_session, test_user, created, status="pending_approval")
+    data = client.get(path).json()
+    assert data["state"] == "waiting"
+    assert data["arrivals"] == [
+        {
+            "case_id": str(held.id),
+            "tool_name": "lookup",
+            "at": data["arrivals"][0]["at"],
+            "result": "held",
+        }
+    ]
+    # Refused and failed calls arrive and do not complete setup; no
+    # arrival carries arguments or results.
+    for status, result in (
+        ("declined", "refused"),
+        ("failed", "failed"),
+        ("upstream_error", "failed"),
+        ("cancelled", "failed"),
+    ):
+        _arrival_event(db_session, test_user, created, status=status)
+        data = client.get(path).json()
+        assert data["state"] == "waiting"
+        assert data["arrivals"][0]["result"] == result
+    assert len(data["arrivals"]) == 5
+    assert all(
+        set(item) == {"case_id", "tool_name", "at", "result"}
+        for item in data["arrivals"]
+    )
+    assert "synthetic" not in str(data)
+    stamps = [item["at"] for item in data["arrivals"]]
+    assert stamps == sorted(stamps, reverse=True)
+    # Another agent, another key of this agent and previews never appear;
+    # nor calls older than an hour or from before the key was issued.
+    before = {item["case_id"] for item in data["arrivals"]}
+    _arrival_event(db_session, test_user, created, runtime_principal_id=str(uuid4()))
+    _arrival_event(db_session, test_user, created, api_key_id=str(uuid4()))
+    _arrival_event(db_session, test_user, created, preview=True)
+    _arrival_event(
+        db_session,
+        test_user,
+        created,
+        when=datetime.now(UTC) + timedelta(seconds=5) - timedelta(hours=2),
+    )
+    assert {item["case_id"] for item in client.get(path).json()["arrivals"]} == before
+    row = store.receipt(db_session, test_user, UUID(draft["operation_id"]))
+    assert row and row.issued_at
+    key = crud_api_key.get(db_session, id=created["api_key_id"])
+    assert key
+    early = row.issued_at - timedelta(seconds=1)
+    _arrival_event(db_session, test_user, created, when=early)
+    assert store.arrivals(db_session, row, key)[-1]["at"] > store._utc(early)
+    # A read that runs verifies, as today; arrivals are then not read.
+    _arrival_event(db_session, test_user, created, tool="pay_lookup")
+    read_names = (row.selection or {}).get("read_names", [])
+    _arrival_event(db_session, test_user, created, tool=read_names[0])
+    calls: list[Any] = []
+    monkeypatch.setattr(store, "arrivals", lambda *a, **k: calls.append(a) or [])
+    verified = client.get(path).json()
+    assert verified["state"] == "verified" and verified["first_use"]
+    assert "arrivals" not in verified and "connected_at" not in verified
+    assert calls == []

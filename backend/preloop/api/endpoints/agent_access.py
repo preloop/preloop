@@ -1,8 +1,10 @@
 """Reviewed agent setup, one-time disclosure and exact first-use verification."""
 
+import hmac
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from hashlib import sha256
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
@@ -44,6 +46,30 @@ def operator(
 
 
 router = APIRouter(dependencies=[Depends(console_rules.enabled), Depends(operator)])
+
+
+def endpoint_slug(user: models.User, operation_id: UUID) -> str:
+    """The tool set slug an operation's agent will have, known before creation.
+
+    The same account, person and operation give the same slug, so Review can
+    show the address the agent will use. It is keyed with the server secret:
+    nobody can compute another person's address from the ids they can see.
+    It is an address, not a secret, and nothing answers there until the
+    agent exists; the key is what gives access. Same length and alphabet as
+    the random slug it replaces.
+
+    Args:
+        user: The person who started the operation.
+        operation_id: The client's operation id.
+
+    Returns:
+        ``agent-`` and 32 lowercase hex characters.
+    """
+    from preloop.api.auth.jwt import SECRET_KEY
+
+    message = digest(user.account_id, user.person_id, operation_id)
+    keyed = hmac.new(SECRET_KEY.encode(), message.encode(), sha256).hexdigest()
+    return f"agent-{keyed[:32]}"
 
 
 def authorize(db: Session, user: models.User, *, writes: bool = False) -> None:
@@ -124,12 +150,20 @@ class AgentFirstUse(BaseModel):
     at: datetime
 
 
+class AgentArrival(AgentFirstUse):
+    """A call that arrived as this agent on this key, and what happened to it."""
+
+    result: Literal["allowed", "held", "refused", "failed"]
+
+
 class AgentAccessReceipt(BaseModel):
     """Durable, safe-to-refetch state. The endpoint is always a relative path."""
 
     operation_id: UUID
     state: Literal["waiting", "verified", "revoked", "expired", "cancelled", "changed"]
     agent_id: UUID | None = None
+    # Shown beside each arrival ("as <agent name>"), also on a reopened check.
+    agent_name: str | None = None
     credential_id: UUID | None = None
     api_key_id: UUID | None = None
     tool_set_id: UUID | None = None
@@ -137,6 +171,8 @@ class AgentAccessReceipt(BaseModel):
     endpoint: str | None = None
     revision: str | None = None
     first_use: AgentFirstUse | None = None
+    connected_at: datetime | None = None
+    arrivals: list[AgentArrival] | None = None
 
 
 class AgentAccessIssuance(AgentAccessReceipt):
@@ -182,6 +218,7 @@ def status(
     result = AgentAccessReceipt(
         operation_id=row.operation_id,
         agent_id=agent.id,
+        agent_name=agent.display_name,
         credential_id=credential.id,
         api_key_id=key.id,
         tool_set_id=selected.id,
@@ -218,6 +255,12 @@ def status(
         result.first_use = AgentFirstUse.model_validate(event)
     elif key.is_expired:
         result.state = "expired"
+    if result.state == "waiting":
+        # Only while waiting: what arrived so far, and whether the key was used.
+        result.connected_at = store.connected_at(row, key)
+        result.arrivals = [
+            AgentArrival.model_validate(item) for item in store.arrivals(db, row, key)
+        ] or None
     return result
 
 
@@ -265,6 +308,7 @@ class AgentAccessReview(BaseModel):
     service_server_ids: list[UUID]
     workflow: AgentAccessDestination | None
     samples: list[AgentAccessComparison]
+    endpoint: str
 
 
 @router.post(ROOT + "/preview", response_model=AgentAccessReview)
@@ -332,6 +376,7 @@ def preview_agent_access(
             service_server_ids=sorted(checked.overlay.service_servers),
             workflow=checked.route,
             samples=samples,
+            endpoint=f"/mcp/v1/sets/{endpoint_slug(current_user, draft.operation_id)}",
         )
 
 
@@ -403,7 +448,7 @@ def create_agent_with_access(
             current_user.id,
             None,
             name=p.name,
-            slug=f"agent-{uuid4().hex}",
+            slug=endpoint_slug(current_user, draft.operation_id),
             description="",
             enabled=True,
             include_builtins=False,

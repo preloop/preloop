@@ -1,6 +1,6 @@
 """Transactional operations for tools-only agent setup and verification."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -250,6 +250,91 @@ def first_use(
         tool_name=record.resource_id,
         at=record.timestamp.replace(tzinfo=UTC),
     )
+
+
+# What happened to a governed tool call, in the words the wizard shows.
+ARRIVAL_RESULTS = {
+    "executed": "allowed",
+    "pending_approval": "held",
+    "declined": "refused",
+    "failed": "failed",
+    "upstream_error": "failed",
+    "cancelled": "failed",
+}
+# Enough to see a first held call and the read that follows it.
+ARRIVAL_LIMIT = 5
+# The check is for right after creation; the hour bounds the audit read.
+ARRIVAL_WINDOW = timedelta(hours=1)
+
+
+def _utc(value: datetime) -> datetime:
+    """Stored times are naive UTC; compare them as aware UTC."""
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def connected_at(row: models.AgentAccess, key: models.ApiKey) -> datetime | None:
+    """The key's last use, only when it is after the key was issued."""
+    if not row.issued_at or not key.last_used_at:
+        return None
+    used = _utc(key.last_used_at)
+    return used if used >= _utc(row.issued_at) else None
+
+
+def arrivals(
+    db: Session,
+    row: models.AgentAccess,
+    key: models.ApiKey,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Recent tool calls by this agent on this key, whatever happened to them.
+
+    The same account, action, agent, key and "not a preview" conditions as
+    :func:`first_use`, for any tool and any result, from the later of issue
+    time and an hour ago, newest first. Never arguments, results or another
+    agent's or key's calls.
+
+    Args:
+        db: Request session.
+        row: The setup operation.
+        key: The operation's current key.
+        now: Current time, for tests.
+
+    Returns:
+        At most ``ARRIVAL_LIMIT`` rows of case id, tool name, time and result.
+    """
+    if not row.issued_at:
+        return []
+    event = models.AuditLog
+    details = event.details
+    since = max(_utc(row.issued_at), _utc(now or datetime.now(UTC)) - ARRIVAL_WINDOW)
+    if row.issued_at.tzinfo is None:
+        # Compare in the same form the first-use read compares issue time.
+        since = since.replace(tzinfo=None)
+    records = db.execute(
+        select(event.id, event.timestamp, event.resource_id, event.status)
+        .where(
+            event.account_id == row.account_id,
+            event.action == "tool_call",
+            event.resource_type == "tool",
+            event.status.in_(ARRIVAL_RESULTS),
+            event.timestamp >= since,
+            details["runtime_principal_type"].as_string() == "managed_agent",
+            details["runtime_principal_id"].as_string() == str(row.agent_id),
+            details["api_key_id"].as_string() == str(key.id),
+            details["preview"].as_string().is_(None),
+        )
+        .order_by(event.timestamp.desc(), event.id.desc())
+        .limit(ARRIVAL_LIMIT)
+    ).all()
+    return [
+        dict(
+            case_id=record.id,
+            tool_name=record.resource_id,
+            at=_utc(record.timestamp),
+            result=ARRIVAL_RESULTS[record.status],
+        )
+        for record in records
+    ]
 
 
 def revoke(db: Session, row: models.AgentAccess) -> None:
