@@ -20,8 +20,11 @@ from typing import (
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    ARRAY,
     String,
     and_,
+    bindparam,
+    column,
     case,
     false,
     func,
@@ -29,6 +32,7 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    true,
 )
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
@@ -102,7 +106,9 @@ def _audit_event_estimated_cost(details: Optional[Dict[str, Any]]) -> float:
         return 0.0
 
 
-def _narrow_audit_rows(query: Any) -> List[_GroupingRow]:
+def _narrow_audit_rows(
+    query: Any, *, link_ids: list[str] | None = None, by_approval: bool = False
+) -> List[_GroupingRow]:
     """Run ``query`` for the grouping fields only, not the full row.
 
     Grouping and outcome evaluation read four keys of ``details``. Tool call
@@ -112,13 +118,36 @@ def _narrow_audit_rows(query: Any) -> List[_GroupingRow]:
     ``details`` trimmed to those keys; :func:`_hydrate_groups` swaps in the
     full rows for the page that is returned.
     """
-    rows = query.with_entities(
+    projected_query = query.with_entities(
         AuditLog.id,
         AuditLog.action,
         AuditLog.status,
         AuditLog.timestamp,
         *(AuditLog.details[key].label(key) for key in _GROUPING_DETAIL_KEYS),
-    ).all()
+    )
+    if link_ids is None:
+        rows = projected_query.all()
+    else:
+        # A long IN list can make PostgreSQL scan every JSON document for
+        # this account. Probe one unique link at a time in the same statement.
+        # Literal JSON keys let generic plans use the partial expression indexes.
+        links = (
+            func.unnest(bindparam(None, value=link_ids, type_=ARRAY(String)))
+            .table_valued(column("link_id", String))
+            .render_derived(name="links")
+        )
+        key = literal_column("'approval_id'" if by_approval else "'correlation_id'")
+        probe = (
+            projected_query.filter(
+                AuditLog.details.op("->>", return_type=String())(key) == links.c.link_id
+            )
+            .correlate(links)
+            .offset(0)
+            .statement.lateral()
+        )
+        rows = query.session.execute(
+            select(probe).select_from(links.join(probe, true()))
+        ).all()
     projected: List[_GroupingRow] = []
     for row in rows:
         projected.append(
@@ -1203,11 +1232,9 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                     sub
                     for sub in _narrow_audit_rows(
                         db.query(AuditLog).filter(
-                            AuditLog.account_id == account_id_str,
-                            AuditLog.details["correlation_id"].astext.in_(
-                                list(correlation_ids)
-                            ),
-                        )
+                            AuditLog.account_id == account_id_str
+                        ),
+                        link_ids=list(correlation_ids),
                     )
                     if sub.action in sub_actions
                 ),
@@ -1245,11 +1272,10 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
                         sub
                         for sub in _narrow_audit_rows(
                             db.query(AuditLog).filter(
-                                AuditLog.account_id == account_id_str,
-                                AuditLog.details["approval_id"].astext.in_(
-                                    list(approval_chains)
-                                ),
-                            )
+                                AuditLog.account_id == account_id_str
+                            ),
+                            link_ids=list(approval_chains),
+                            by_approval=True,
                         )
                         if sub.action in GROUP_CHILD_ACTIONS
                     ),

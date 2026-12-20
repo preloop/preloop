@@ -890,13 +890,15 @@ class TestGroupedStandalonePolicyDecisions:
         sub_reads = [
             s
             for s in statements
-            if "(audit_log.details ->> " in s
-            and ") IN (" in s
+            if "JOIN LATERAL" in s
+            and "unnest(" in s
             and "count(" not in s
             and "EXISTS" not in s
         ]
         assert sub_reads
+        assert any("audit_log.details ->> 'correlation_id'" in sql for sql in sub_reads)
         for sql in sub_reads:
+            assert "OFFSET" in sql and "links.link_id" in sql
             assert "audit_log.action IN" not in sql
             assert "ORDER BY" not in sql
         by_cid = {g["correlation_id"]: g for g in groups}
