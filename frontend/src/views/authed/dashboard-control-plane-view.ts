@@ -2060,8 +2060,10 @@ export class DashboardView extends AuthedElement {
       });
     });
     void this.fetchDashboardData();
-    if (!this.guideOnly) void this.restoreOverviewSnapshots();
-    this.connectRealtime();
+    if (!this.guideOnly) {
+      void this.restoreOverviewSnapshots();
+      this.connectRealtime();
+    }
   }
 
   private ownerRequest = 0;
@@ -2178,13 +2180,8 @@ export class DashboardView extends AuthedElement {
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = null;
     this.answeredSnapshots.clear();
-    this.pendingTopicRefreshes.clear();
     this.queuedDashboardRefresh = null;
-    this.unsubscribeRealtime?.();
-    for (const key of Object.keys(this.refreshTimers)) {
-      window.clearTimeout(this.refreshTimers[key]);
-      delete this.refreshTimers[key];
-    }
+    this.disconnectRealtime();
     if (this.backgroundTimer !== null) {
       window.clearInterval(this.backgroundTimer);
       this.backgroundTimer = null;
@@ -2449,6 +2446,16 @@ export class DashboardView extends AuthedElement {
     return this.guideWrites;
   }
 
+  private disconnectRealtime(): void {
+    this.unsubscribeRealtime?.();
+    this.unsubscribeRealtime = undefined;
+    this.pendingTopicRefreshes.clear();
+    for (const key of Object.keys(this.refreshTimers)) {
+      window.clearTimeout(this.refreshTimers[key]);
+      delete this.refreshTimers[key];
+    }
+  }
+
   /**
    * The X on the card. With the guide on the server it asks first and names
    * the switch that brings the card back; without it (an older server) the
@@ -2458,6 +2465,7 @@ export class DashboardView extends AuthedElement {
   private async hideNextSteps(): Promise<void> {
     if (!this.guideOnServer) {
       this.nextStepsDismissed = true;
+      if (this.guideOnly) this.disconnectRealtime();
       try {
         localStorage.setItem(NEXT_STEPS_DISMISSED_KEY, 'true');
       } catch {
@@ -2467,6 +2475,7 @@ export class DashboardView extends AuthedElement {
     }
     if (!(await confirmDialog({ ...HIDE_NEXT_STEPS_DIALOG }))) return;
     this.nextStepsHiddenNow = true;
+    if (this.guideOnly) this.disconnectRealtime();
     await this.patchGuide({ next_steps_hidden: true });
   }
 
@@ -3371,10 +3380,27 @@ export class DashboardView extends AuthedElement {
       if (!options.preserveLoadingState) {
         // One small read for the guide, beside the profile: the takeover
         // and Next steps wait on it, and nothing waits on them.
-        void this.loadGuidePreference();
+        const guide = this.loadGuidePreference();
+        // Home already has its own live sections. A dismissed checklist
+        // needs only the profile for the Fleet map launcher.
+        if (this.guideOnly) {
+          await guide;
+          if (!this.isConnected || generation !== this.dashboardLoadGeneration)
+            return;
+        }
         // A full load decides Next steps afresh.
         this.pinnedSteps = new Map();
         this.nextStepsPainted = false;
+      }
+      if (this.guideOnly) {
+        if (this.nextStepsHidden || this.planShown) {
+          this.disconnectRealtime();
+          await adminPromise;
+          if (this.isConnected && generation === this.dashboardLoadGeneration)
+            this.loading = false;
+          return;
+        }
+        if (!this.unsubscribeRealtime) this.connectRealtime();
       }
       const featuresPromise = this.fetchFeatures();
       this.featuresReady = featuresPromise;

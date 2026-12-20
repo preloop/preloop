@@ -4966,6 +4966,36 @@ describe('DashboardView', () => {
       return element;
     }
 
+    it('skips checklist reads and realtime subscriptions when Home steps are hidden', async () => {
+      guideResponse = { ...guideResponse!, next_steps_hidden: true };
+      mePermissions = ['view_agents', 'manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await fixture<DashboardView>(
+        html`<dashboard-view briefing steps-only></dashboard-view>`
+      );
+      await waitUntil(() => element['guideResolved'] && !element['loading']);
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      expect(element['canOpenFleetMap']).to.be.true;
+      const paths = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin).pathname);
+      for (const path of [
+        'agents',
+        'flows/summary',
+        'flows/executions',
+        'tools/summary',
+        'mcp-servers',
+        'budget/policies',
+        'users',
+      ]) {
+        expect(paths, path).not.to.include('/api/v1/' + path);
+      }
+      expect(
+        subscribeStub.getCalls().map((call) => call.args[0])
+      ).not.to.include('managed_agents');
+    });
+
     it('loads only checklist inputs at /console and keeps guide topics live', async () => {
       const url = location.href;
       history.replaceState(history.state, '', '/console');

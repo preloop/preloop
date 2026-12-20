@@ -597,6 +597,76 @@ def test_activity_preview_keeps_ties_and_full_counts(
     assert [row["status"] for row in errors.items] == ["failed"]
 
 
+def test_error_activity_keeps_effective_failures_across_pages(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Early source filters retain denials, resolved calls and decision times."""
+    _save(client, new_console=True)
+    workflow = _seed(db_session, test_user, "workflow")
+    stamp = datetime.now(UTC) - timedelta(minutes=1)
+    for offset, (action, status, key) in enumerate(
+        (
+            ("tool_call", "pending_approval", "refused"),
+            ("tool_call", "pending_approval", "allowed"),
+            ("approval_denied", "success", "refused"),
+            ("approval_tool_executed", "executed", "allowed"),
+            ("policy_deny", "success", ""),
+            ("tool_call", "FAILED", ""),
+            ("tool_call", "executed", ""),
+        )
+    ):
+        _audit(
+            db_session,
+            test_user.account_id,
+            action,
+            status,
+            stamp + timedelta(seconds=offset),
+            {"correlation_id": key},
+            "example",
+        )
+    _audit(db_session, test_viewer_user.account_id, "tool_call", "failed", stamp)
+    for status in ("expired", "declined", "approved"):
+        db_session.add(
+            models.ApprovalRequest(
+                account_id=test_user.account_id,
+                approval_workflow_id=workflow.id,
+                tool_name="example",
+                status=status,
+                requested_at=(stamp - timedelta(days=31)).replace(tzinfo=None),
+                resolved_at=stamp.replace(tzinfo=None),
+            )
+        )
+    db_session.flush()
+    path = ROOT + "activity"
+    params = {"range": "30d", "filter": "errors"}
+    whole = client.get(path, params=params).json()
+    assert whole["details"]["counts"] == {
+        "total": 6,
+        "calls": 2,
+        "errors": 2,
+        "work": 0,
+        "sessions": 0,
+        "decided": 2,
+        "audit": 4,
+    }
+    assert sorted(row["status"] for row in whole["items"]) == [
+        "FAILED",
+        "declined",
+        "declined",
+        "denied",
+        "denied",
+        "expired",
+    ]
+    first = client.get(path, params={**params, "limit": 3}).json()
+    second = client.get(path, params={**params, "cursor": first["next_cursor"]}).json()
+    assert first["details"] == second["details"]
+    assert first["items"] + second["items"] == whole["items"]
+    assert client.get(path, params={"cursor": first["next_cursor"]}).status_code == 409
+
+
 def test_account_tool_buckets(
     db_session: Session, test_user: models.User, test_viewer_user: models.User
 ) -> None:

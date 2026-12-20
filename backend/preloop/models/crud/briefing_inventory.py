@@ -241,7 +241,7 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
             case(
                 (
                     U.runtime_session_id.is_(None),
-                    _direct(read.account, U, lookup_key=True),
+                    _direct(read.account, U),
                 ),
                 else_=U.runtime_session_id.in_(approved),
             )
@@ -282,6 +282,13 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
                 first.c.runtime_session_id.cast(String),
             ),
         ).subquery()
+        # Filter the small identity mapping before joining receipt rows.
+        authorized = select(keys, A.owner_user_id).join(
+            A, and_(A.id == keys.c.id, read.agents())
+        )
+        if selected is not None:
+            authorized = authorized.where(A.id.cast(String).in_(select(selected.c.id)))
+        keys = authorized.offset(0).subquery()
         fallback = U.runtime_principal_id.is_(None)
         query = query.join(
             keys,
@@ -293,10 +300,8 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
                     U.runtime_principal_id, U.runtime_session_id.cast(String)
                 ),
             ),
-        ).join(A, and_(A.id == keys.c.id, read.agents()))
-        if selected is not None:
-            query = query.where(A.id.cast(String).in_(select(selected.c.id)))
-        identity = (A.id if tab == "agents" else A.owner_user_id).cast(String)
+        )
+        identity = (keys.c.id if tab == "agents" else keys.c.owner_user_id).cast(String)
     query = query.add_columns(
         identity.label("key"),
         func.count().label("requests"),

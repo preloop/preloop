@@ -254,6 +254,20 @@ def test_agent_hidden_fallback_and_older_ancestor_veto(
     direct.runtime_principal_type = "managed_agent"
     direct.runtime_principal_id = str(visible.id)
     direct.estimated_cost = 1
+    # A direct receipt can belong to a visible agent but use a private key.
+    private_key = models.ApiKey(
+        account_id=test_user.account_id,
+        name="private",
+        key_hash=uuid4().hex,
+        context_data={"builtin_agent": True},
+    )
+    db_session.add(private_key)
+    db_session.flush()
+    unlinked = _seed(db_session, test_user, "paid")
+    unlinked.runtime_principal_type = "managed_agent"
+    unlinked.runtime_principal_id = str(visible.id)
+    unlinked.estimated_cost = 8
+    unlinked.api_key_id = private_key.id
     db_session.flush()
     url = URL + "/page?tab=agents&range=24h"
     (before,) = client.get(url).json()["items"]

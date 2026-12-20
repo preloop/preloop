@@ -32,6 +32,7 @@ from preloop.models.crud.spend_visibility import ordinary_usage
 
 MAX_EVENTS = 500
 ERROR_STATES = (*ERRORS, "FAILED", "TIMEOUT", "TIMED_OUT", "budget_denied", "refused")
+DENIED_ACTIONS = ("approval_denied", "policy_deny")
 AGENT = models.ManagedAgent
 
 
@@ -163,6 +164,7 @@ def _events(
     *,
     preview: bool = False,
     count_audit: bool = False,
+    errors_only: bool = False,
 ) -> Any:
     log, approval = models.AuditLog, models.ApprovalRequest
     session, flow = models.RuntimeSession, models.Flow
@@ -207,6 +209,17 @@ def _events(
         log.timestamp >= since,
         log.timestamp < w.until,
     ]
+    if errors_only:
+        # Keep the action/status indexes available before resolving outcomes.
+        # The final filter still checks effective status: a held call can be
+        # declined later, and a denial can itself be logged as successful.
+        scope.append(
+            or_(
+                log.status.in_(ERROR_STATES),
+                log.action.in_(DENIED_ACTIONS),
+                and_(log.action == "tool_call", log.status == pulse.HELD_STATUS),
+            )
+        )
     if personal:
         scope.append(
             or_(
@@ -256,7 +269,7 @@ def _events(
         literal(None, String)
         if count_audit
         else case(
-            (log.action.in_(("approval_denied", "policy_deny")), "denied"),
+            (log.action.in_(DENIED_ACTIONS), "denied"),
             else_=log.status if personal else tool_status(read, w),
         )
     )
@@ -303,6 +316,9 @@ def _events(
                 ),
             ),
         ]
+        if errors_only:
+            # Compare the native enum before the UNION casts it to text.
+            conditions.append(approval.status.in_(("declined", "expired")))
         if personal:
             conditions.append(or_(routed, requester, console_inbox._voted(read.user)))
         if agent_id:
@@ -342,7 +358,8 @@ def _events(
             .join(flow, flow.id == run.flow_id)
             .where(read.flows(), run.start_time >= since, run.start_time < w.until)
         )
-    if "sessions" in read.rights:
+    # Session events are always active or ended.
+    if "sessions" in read.rights and not errors_only:
         at = func.coalesce(session.last_activity_at, session.started_at)
         sessions = select(
             session.id.cast(String),
@@ -451,7 +468,9 @@ def _histogram(
     read: Read, kind: str | None, agent_id: UUID | None, mode: str, account_feed: bool
 ) -> tuple[Result, Any]:
     """Return full counts and the matching evidence query."""
-    events = _events(read, agent_id, count_audit=account_feed)
+    events = _events(
+        read, agent_id, count_audit=account_feed, errors_only=mode == "errors"
+    )
     c = events.c
     failed = c.status.in_(ERROR_STATES)
     tool = c.kind == "tool"

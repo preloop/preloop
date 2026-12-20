@@ -280,7 +280,7 @@ def test_model_visibility_applies_before_aggregation(
     assert set(result.providers) == {"provider:openai"}
 
 
-def test_one_sql_aggregate_per_grouping(
+def test_one_sql_read_for_model_and_provider_totals(
     db_session: Session, fleet: dict[str, Any]
 ) -> None:
     _usage(db_session, fleet["user"].account_id, fleet["a"])
@@ -298,8 +298,8 @@ def test_one_sql_aggregate_per_grouping(
         _read(db_session, fleet["user"])
     finally:
         event.remove(connection, "before_cursor_execute", record)
-    assert len(statements) == 2
-    assert all("GROUP BY" in sql for sql in statements)
+    assert len(statements) == 1
+    assert "GROUP BY GROUPING SETS" in statements[0]
     assert all(
         "'model_gateway'" in sql and "'replay_validation'" in sql for sql in statements
     )
@@ -424,10 +424,10 @@ def test_provider_account_sharing_does_not_duplicate_ledger_rows(
     assert result.providers["provider:openai"].request_count == 2
 
 
-def test_gateway_indexes_support_both_aggregate_queries(
+def test_gateway_index_supports_combined_aggregates(
     db_session: Session, fleet: dict[str, Any]
 ) -> None:
-    """Both aggregates can bound a scan of the partial gateway totals index."""
+    """The combined query can bound a scan of the partial gateway totals index."""
     from sqlalchemy import text
 
     _usage(db_session, fleet["user"].account_id, fleet["a"])
@@ -446,7 +446,7 @@ def test_gateway_indexes_support_both_aggregate_queries(
         _read(db_session, fleet["user"])
     finally:
         event.remove(connection, "before_cursor_execute", record)
-    assert len(queries) == 2, "expected the model and provider aggregates"
+    assert len(queries) == 1, "expected combined model and provider aggregates"
 
     # Probe index eligibility on this fixed window. On a tiny ledger, a
     # single-column index can cost less even with sequential scans discouraged.
