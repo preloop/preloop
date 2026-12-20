@@ -14,6 +14,7 @@ import {
   restoreAttentionItem,
 } from '../api';
 import {
+  DECISION_KINDS as REQUEST_KINDS,
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
   INBOX_KINDS,
@@ -391,12 +392,8 @@ export class InboxNeedsYou extends LitElement {
       .count {
         color: var(--console-meta-color);
         font-variant-numeric: tabular-nums;
-        /* Shrinks before the links do, on one line: a later count cannot
-           change the header's height under usable rows. */
         min-inline-size: 0;
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
+        overflow-wrap: anywhere;
       }
       header a {
         margin-inline-start: auto;
@@ -1067,9 +1064,14 @@ export class InboxNeedsYou extends LitElement {
     return this.hiddenIds[row.id] === row.revision;
   }
 
-  /** Rows that may show on Home, in order, before the limit. */
+  /** Show requests first, keeping the Inbox order within each group. */
   private visible(rows: InboxRow[]): InboxRow[] {
-    return rows.filter((row) => !this.isHidden(row) && !this.gone.has(row.id));
+    return rows
+      .filter((row) => !this.isHidden(row) && !this.gone.has(row.id))
+      .sort(
+        (a, b) =>
+          Number(REQUEST_KINDS.has(b.kind)) - Number(REQUEST_KINDS.has(a.kind))
+      );
   }
 
   /**

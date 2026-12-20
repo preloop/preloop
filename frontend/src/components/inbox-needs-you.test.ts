@@ -138,6 +138,52 @@ describe('Needs you and the Inbox badge', () => {
     expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
   });
 
+  it('shows both counts and keeps View all in reach at 390px', async () => {
+    await setViewport({ width: 390, height: 844 });
+    await loadShoelaceTokens();
+    document.body.style.margin = '0';
+    const requests: InboxRow[] = [1, 2].map((id) => ({
+      ...row(id),
+      id: `question:${id}`,
+      kind: 'questions',
+      requested_at: '2026-01-01T10:00:00Z',
+    }));
+    const notices = [3, 4, 5].map((id) => ({
+      ...row(id),
+      requested_at: '2026-01-01T11:00:00Z',
+    }));
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).endsWith('/inbox/count')
+          ? { waiting: 5, decisions: 2, by_kind: { questions: 2, failures: 3 } }
+          : {
+              items: [notices[0], ...requests, ...notices.slice(1)],
+              next_cursor: null,
+            }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you
+        style="width:calc(100vw - 2rem); margin-inline:auto; font:14px system-ui"
+      ></inbox-needs-you>`
+    );
+    await waitUntil(
+      () => label(el) === '2 requests need your decision. 3 notices.'
+    );
+    const root = el.shadowRoot!;
+    const count = root.querySelector<HTMLElement>('.count')!;
+    expect(count.scrollWidth).to.be.at.most(count.clientWidth);
+    expect(document.documentElement.scrollWidth).to.equal(390);
+    const link = root.querySelector<HTMLAnchorElement>('header a')!;
+    expect(link.getBoundingClientRect().right).to.be.at.most(390);
+    expect(link.getAttribute('href')).to.equal('/console/inbox');
+    expect(
+      [...root.querySelectorAll<HTMLElement>('.rows article')].map(
+        (row) => row.dataset.id
+      )
+    ).to.deep.equal([requests[0].id, requests[1].id, notices[0].id]);
+  });
+
   it('shows the same scoped count as the badge, through a pending decision', async () => {
     const el = await fixture<InboxNeedsYou>(
       html`<inbox-needs-you></inbox-needs-you>`
@@ -1566,8 +1612,8 @@ describe('Needs you: a saved read that the refresh changes', () => {
         (a) => a.getBoundingClientRect().top
       );
       const height = el.getBoundingClientRect().height;
-      // Row 2 was decided elsewhere and row 3 was revised; an approval with
-      // its Approve button would take row 2's place.
+      // Row 2 was decided elsewhere and row 3 was revised. The new approval
+      // moves to the start when the person asks to see the latest rows.
       items = [
         items[0],
         {
@@ -1602,13 +1648,13 @@ describe('Needs you: a saved read that the refresh changes', () => {
       root.querySelector<HTMLButtonElement>('button.latest')!.click();
       await el.updateComplete;
       expect(ids(el)).to.deep.equal([
-        'failure:flow-1:tool_error',
         'approval:new',
+        'failure:flow-1:tool_error',
         'failure:flow-3:tool_error',
       ]);
       await waitUntil(() => root.activeElement?.getAttribute('data-id'));
       expect(root.activeElement!.getAttribute('data-id')).to.equal(
-        'failure:flow-1:tool_error'
+        'approval:new'
       );
       expect(writes).to.deep.equal([]);
     });
