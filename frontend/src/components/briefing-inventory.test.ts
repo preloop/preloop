@@ -104,6 +104,39 @@ describe('Home Inventory body', () => {
     invalidateApiCaches();
   });
 
+  it('keeps restored counts but waits for the panel before reading the latest rows', async () => {
+    const data = env({ counts: { agents: 10 }, sorts: { agents: ['name'] } });
+    const el = await fixture<BriefingInventory>(
+      html`<briefing-inventory
+        style="position:fixed;top:300vh;left:0;width:500px;display:block"
+        defer-rows
+        .data=${data}
+      ></briefing-inventory>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-tab=agents]')).to.exist;
+    el.range = '7d';
+    await el.updateComplete;
+    expect(fetch.called).to.be.false;
+    el.style.top = '0';
+    await waitUntil(() => fetch.called);
+    expect(fetch.calledOnce).to.be.true;
+    expect(String(fetch.firstCall.args[0])).to.include('range=7d');
+  });
+
+  for (const pinned of [false, true]) {
+    it(`loads an offscreen ${pinned ? 'pinned' : 'explicitly opened'} list immediately`, async () => {
+      await fixture<BriefingInventory>(
+        html`<briefing-inventory
+          style="position:fixed;top:300vh;width:500px"
+          ?defer-rows=${pinned}
+          .selection=${pinned ? { tab: 'agents', sort: 'name', direction: 'asc' } : undefined}
+          .data=${env({ counts: { agents: 10 }, sorts: { agents: ['name'] } })}
+        ></briefing-inventory>`
+      );
+      expect(fetch.calledOnce).to.be.true;
+    });
+  }
+
   it('shares an unfinished read when refreshed parent data arrives', async () => {
     setConsoleSession({
       enabled: true,

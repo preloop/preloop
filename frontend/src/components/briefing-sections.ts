@@ -811,6 +811,7 @@ export class BriefingSections extends LitElement {
         return html`<briefing-gateway .data=${read}></briefing-gateway>`;
       default:
         return html`<briefing-inventory
+          ?defer-rows=${!this.toggleRevision.has(id) && this.pinned?.tab !== id}
           .selection=${this.pinned?.tab === id ? this.pinned.filters.options : undefined}
           @retry-counts=${() => void this.load('inventory')}
           .data=${read}
