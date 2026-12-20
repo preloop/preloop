@@ -669,6 +669,9 @@ def test_agent_write_responses_and_events(
     allowed: bool,
 ) -> None:
     """Inert write results cannot grant spend or broadcast it to other readers."""
+    # Load route decorators before installing the non-callable role sentinel.
+    # This route is otherwise imported lazily only on a cold test shard.
+    from preloop.api.endpoints import agent_control  # noqa: F401
     from preloop.services.managed_agent_identity import IdentityMutationCounts
     from preloop.services import managed_agent_onboarding_cleanup as cleanup
 
