@@ -566,8 +566,8 @@ export class PlanStepDialogs extends LitElement {
         ?open=${this.open === 'handoff' && !this.recovering}
         @plan-dialog-close=${(event: CustomEvent) => this.close(!event.detail?.preserve)}
         @plan-saved=${(e: CustomEvent<ConsolePlan>) => {
+          // The dialog shows its receipt; Done closes it and returns focus.
           this.saved(e.detail);
-          this.close();
         }}
       ></plan-handoff>
       <plan-skip

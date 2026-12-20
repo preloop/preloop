@@ -349,10 +349,12 @@ def test_people_search_pages_members(
 ) -> None:
     """Only active members of this account are offered."""
     member(db_session, test_user.account_id, "Searchable Person")
-    found = client.get(f"{PLAN}/people", params={"q": "searchable"}).json()
+    found = client.get(
+        f"{PLAN}/people", params={"q": "searchable", "step": "team"}
+    ).json()
     assert [p["name"] for p in found["people"]] == ["Searchable Person"]
     assert found["next_offset"] is None
-    everyone = client.get(f"{PLAN}/people").json()["people"]
+    everyone = client.get(f"{PLAN}/people?step=team").json()["people"]
     assert str(test_viewer_user.id) not in {p["id"] for p in everyone}
 
 
@@ -403,7 +405,7 @@ def test_invite_binding_rechecks_permission_and_account(
         )
         body = step(client.get(PLAN).json(), "agents")
         assert not body["facts"]["can_invite"] and not body["facts"]["can_search"]
-        assert client.get(f"{PLAN}/people").status_code == 403
+        assert client.get(f"{PLAN}/people?step=team").status_code == 403
         assert bind(mine) == 403
     with monkeypatch.context() as gates:
         gates.setattr(console_plan, "members_have_full_access", lambda: False)
@@ -411,7 +413,7 @@ def test_invite_binding_rechecks_permission_and_account(
     with monkeypatch.context() as gates:
         gates.setattr(endpoint, "has_permission", lambda *_: False)
         assert bind(mine) == 403
-        assert client.get("/api/v1/console/plan/people").status_code == 403
+        assert client.get("/api/v1/console/plan/people?step=team").status_code == 403
     # Keep the invitation roleless through the rejection checks above.
     _invitation_role(db_session, mine, "manage_agents")
     assert bind(mine) == 200

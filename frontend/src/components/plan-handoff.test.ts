@@ -29,7 +29,13 @@ const step: PlanStep = {
 };
 
 describe('Hand off', () => {
-  let people: { id: string; name: string; email: string }[];
+  let people: {
+    id: string;
+    name: string;
+    email: string;
+    eligible?: boolean;
+  }[];
+  const searches: URLSearchParams[] = [];
   let assign: () => Response;
   const patches: Record<string, unknown>[] = [];
 
@@ -69,6 +75,7 @@ describe('Hand off', () => {
           email: 'confirmed@example.com',
           status: 'pending',
         });
+      searches.push(url.searchParams);
       const q = url.searchParams.get('q') ?? '';
       return json({
         people: people.filter((p) =>
@@ -334,5 +341,137 @@ describe('Hand off', () => {
             String(c.args[0]).endsWith('/invitations')
         )
     ).to.be.false;
+  });
+
+  describe('who can take the step, and the receipt', () => {
+    const controls: PlanStep = { ...step, key: 'controls', revision: 5 };
+
+    it('lists a person without access, marked, and never chooses them', async () => {
+      people = [
+        {
+          id: 'u-2',
+          name: 'Priya Example',
+          email: 'p@example.com',
+          eligible: true,
+        },
+        {
+          id: 'u-3',
+          name: 'Tom Example',
+          email: 't@example.com',
+          eligible: false,
+        },
+      ];
+      const view = await fixture<PlanHandoff>(
+        html`<plan-handoff .step=${controls} open></plan-handoff>`
+      );
+      await waitUntil(() => root(view).querySelector('li[role="option"]'));
+      expect(searches.at(-1)!.get('step')).to.equal('controls');
+      const [priya, tom] = [
+        ...root(view).querySelectorAll<HTMLElement>('li[role="option"]'),
+      ];
+      expect(tom.getAttribute('aria-disabled')).to.equal('true');
+      expect(tom.textContent!.replace(/\s+/g, ' ')).to.contain(
+        'Needs more access: cannot change rules'
+      );
+      expect(priya.querySelector('.missing')).to.equal(null);
+      tom.click();
+      await view.updateComplete;
+      expect(root(view).querySelector('.summary')).to.equal(null);
+      expect(primary(view).disabled).to.be.true;
+      const input = root(view).querySelector<HTMLInputElement>('#person')!;
+      const key = (k: string) =>
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: k }));
+      key('ArrowDown');
+      key('ArrowDown');
+      await view.updateComplete;
+      expect(tom.getAttribute('aria-selected')).to.equal('true');
+      key('Enter');
+      await view.updateComplete;
+      expect(root(view).querySelector('.summary')).to.equal(null);
+      expect(primary(view).disabled).to.be.true;
+    });
+
+    it('shows a receipt with Copy link and Done after handing to a member', async () => {
+      const view = await mount();
+      root(view).querySelector<HTMLElement>('li[role="option"]')!.click();
+      await view.updateComplete;
+      primary(view).click();
+      await waitUntil(() => root(view).querySelector('.receipt'));
+      expect(
+        root(view)
+          .querySelector('.receipt')!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim()
+      ).to.equal(
+        'Handed to Alex Example. It is in their Inbox now. Their access stays the same.'
+      );
+      const write = sinon.stub().resolves();
+      sinon.stub(navigator, 'clipboard').value({ writeText: write });
+      const buttons = [
+        ...root(view).querySelectorAll<HTMLElement>('sl-button'),
+      ];
+      expect(buttons.map((b) => b.textContent!.trim())).to.deep.equal([
+        'Copy link',
+        'Done',
+      ]);
+      buttons[0].click();
+      await waitUntil(() => write.called);
+      expect(write.firstCall.args[0]).to.equal(
+        `${location.origin}/console/plan#agents`
+      );
+      const closed = new Promise((resolve) =>
+        view.addEventListener('plan-dialog-close', resolve, { once: true })
+      );
+      buttons[1].click();
+      await closed;
+    });
+
+    it('says an invited person gets the step on acceptance', async () => {
+      const cache = new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      });
+      setConsoleSession({
+        enabled: true,
+        permissions: ['invite_users'],
+        cache,
+      });
+      const host = await fixture<PlanStepDialogs>(
+        html`<plan-step-dialogs></plan-step-dialogs>`
+      );
+      host.dispatchEvent(new CustomEvent('plan-handoff', { detail: step }));
+      await host.updateComplete;
+      const handoff = host.shadowRoot!.querySelector('plan-handoff')!;
+      const input =
+        handoff.shadowRoot!.querySelector<HTMLInputElement>('#person')!;
+      input.value = 'new@example.com';
+      input.dispatchEvent(new Event('input'));
+      await waitUntil(() => handoff.shadowRoot!.querySelector('button.more'));
+      handoff.shadowRoot!.querySelector<HTMLElement>('button.more')!.click();
+      await waitUntil(() => host.shadowRoot!.querySelector('invite-person'));
+      const form = host.shadowRoot!.querySelector('invite-person')!;
+      form.dispatchEvent(
+        new CustomEvent('invite-person-sent', {
+          detail: { id: 'invite-9', email: 'new@example.com' },
+        })
+      );
+      form.dispatchEvent(new CustomEvent('invite-person-closed'));
+      await host.updateComplete;
+      await handoff.updateComplete;
+      primary(handoff).click();
+      await waitUntil(() => root(handoff).querySelector('.receipt'));
+      expect(
+        root(handoff)
+          .querySelector('.receipt')!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim()
+      ).to.equal(
+        'new@example.com gets this step when they accept. Until then it stays with Jane Doe.'
+      );
+      cache.dispose();
+    });
   });
 });

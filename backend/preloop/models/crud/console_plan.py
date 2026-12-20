@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_role, people_directory
+from preloop.models.crud import crud_audit_log, crud_role, people_directory
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.permissions import members_have_full_access, user_holds_permission
 
@@ -162,6 +162,27 @@ def _record(row: models.ConsolePlanStep, entry: dict[str, Any]) -> None:
     row.revision += 1
 
 
+def _audit(
+    db: Session,
+    user: models.User,
+    action: str,
+    row: models.ConsolePlanStep,
+    details: dict[str, Any] | None = None,
+) -> None:
+    """One Audit log event per recorded change, in the same transaction."""
+    crud_audit_log.log_action(
+        db,
+        account_id=user.account_id,
+        user_id=user.id,
+        action=action,
+        resource_type="console_plan_step",
+        resource_id=row.step_key,
+        status="success",
+        details=details or {},
+        commit=False,
+    )
+
+
 def hand_off(
     db: Session,
     user: models.User,
@@ -216,11 +237,22 @@ def hand_off(
             raise InvalidStepChangeError("Choose someone in this account.")
         if row.owner_id == owner.id and row.invitation_id is None:
             return row
+        previous = row.owner_id
         row.owner_id = owner.id
         row.invitation_id = None
         row.assigned_by_id = user.id
         _record(
             row, {"action": "assigned", "actor": str(user.id), "owner": str(owner.id)}
+        )
+        _audit(
+            db,
+            user,
+            "plan_step_handed_off",
+            row,
+            {
+                "from_owner": str(previous) if previous else None,
+                "to_owner": str(owner.id),
+            },
         )
     else:
         assert invitation is not None
@@ -240,6 +272,16 @@ def hand_off(
                 "action": "invited",
                 "actor": str(user.id),
                 "invitation": str(invitation.id),
+            },
+        )
+        _audit(
+            db,
+            user,
+            "plan_step_handed_off",
+            row,
+            {
+                "from_owner": str(row.owner_id) if row.owner_id else None,
+                "to_invitation": str(invitation.id),
             },
         )
     db.flush()
@@ -275,6 +317,7 @@ def skip(
     row.skipped_by_id = user.id
     row.skipped_at = _now()
     _record(row, {"action": "skipped", "actor": str(user.id), "reason": text})
+    _audit(db, user, "plan_step_skipped", row, {"reason": text})
     db.flush()
     return row
 
@@ -303,6 +346,7 @@ def restore(
     row.skipped_by_id = None
     row.skipped_at = None
     _record(row, {"action": "restored", "actor": str(user.id)})
+    _audit(db, user, "plan_step_restored", row)
     db.flush()
     return row
 

@@ -17,6 +17,7 @@ from preloop.api.auth.permissions import has_permission
 from preloop.api.endpoints.console_navigation import operator_id
 from preloop.models import models
 from preloop.models.crud import console_outcome as outcomes
+from preloop.models.crud import crud_audit_log
 from preloop.models.crud import console_plan as plan_steps
 from preloop.models.crud import console_targets as targets
 from preloop.models.crud import user_guide_preference as guide
@@ -187,6 +188,7 @@ def merge_outcomes(
                 raise HTTPException(403, "You cannot choose this resource.")
             if targets.lookup(db, user, choice, refs) is None:
                 raise HTTPException(422, "This resource is unavailable.")
+    before = {row.choice for row in outcomes.list_outcomes(db, user.account_id)}
     try:
         rows = outcomes.merge(
             db,
@@ -200,6 +202,22 @@ def merge_outcomes(
         plan_steps.ensure_steps(
             db, user.account_id, user.id, {"outcomes": [row.choice for row in rows]}
         )
+    # A repeated save adds nothing and writes no event.
+    for row in rows:
+        if row.choice not in before:
+            crud_audit_log.log_action(
+                db,
+                account_id=user.account_id,
+                user_id=user.id,
+                action="console_outcome_chosen",
+                resource_type="console_outcome",
+                resource_id=row.choice,
+                status="success",
+                details={
+                    "choices_added": [r.choice for r in rows if r.choice not in before]
+                },
+                commit=False,
+            )
     db.commit()
     return _read(db, user)
 

@@ -612,13 +612,21 @@ def change_step(
 
 @router.get("/plan/people")
 def find_people(
+    step: str = Query(..., max_length=32),
     q: str = Query(default="", max_length=200),
     offset: int = Query(default=0, ge=0),
     user: models.User = Depends(get_current_active_user),
     _operator: Any = Depends(operator_id),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Search active members a step can be handed to, 50 at a time."""
+    """Search active members, 50 at a time, marking who can take the step.
+
+    People who lack the step's permission stay listed with ``eligible``
+    false, so a colleague never looks absent; the hand-off still refuses
+    them on the server.
+    """
+    if step not in plan_steps.STEP_KEYS:
+        raise HTTPException(422, "Unknown step.")
     if (
         not can_edit_outcomes(db, user)
         or not has_permission(user, "view_users", db)
@@ -651,6 +659,7 @@ def find_people(
                     approver=details[row.id]["approver"],
                     role_controls=controls,
                 )["label"],
+                "eligible": plan_steps.eligible(db, step, row),
             }
             for row in rows[:PEOPLE_PAGE]
         ],

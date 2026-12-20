@@ -415,4 +415,55 @@ describe('Rollout plan', () => {
       'Jane Doe Handed back by Sam Lee: "Not my area."'
     );
   });
+
+  it('returns focus to the row menu when the hand-off receipt is done', async () => {
+    (window.fetch as sinon.SinonStub).callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (init?.method === 'PATCH') return json(body);
+      if (url.pathname.endsWith('/console/plan')) return json(body);
+      return json({
+        people: [
+          {
+            id: 'u-9',
+            name: 'Priya Example',
+            email: 'p@example.com',
+            eligible: true,
+          },
+        ],
+        next_offset: null,
+      });
+    });
+    const view = await mount();
+    const planRows = view.shadowRoot!.querySelector('plan-rows')!;
+    planRows.dispatchEvent(
+      new CustomEvent('plan-handoff', {
+        detail: body!.team!.steps[1],
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const host = view.shadowRoot!.querySelector('plan-step-dialogs')!;
+    const handoff = host.shadowRoot!.querySelector('plan-handoff')!;
+    await waitUntil(() =>
+      handoff.shadowRoot!.querySelector('li[role="option"]')
+    );
+    handoff
+      .shadowRoot!.querySelector<HTMLElement>('li[role="option"]')!
+      .click();
+    await handoff.updateComplete;
+    handoff
+      .shadowRoot!.querySelector<HTMLElement>('sl-button[variant="primary"]')!
+      .click();
+    await waitUntil(() => handoff.shadowRoot!.querySelector('.receipt'));
+    handoff
+      .shadowRoot!.querySelector<HTMLElement>(
+        '.receipt ~ sl-button[variant="primary"]'
+      )!
+      .click();
+    const menu = rows(view).querySelector('#agents .menu sl-icon-button');
+    await waitUntil(
+      () => rows(view).activeElement === menu,
+      'focus back on the row menu'
+    );
+  });
 });

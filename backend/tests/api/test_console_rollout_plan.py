@@ -638,3 +638,127 @@ def test_find_lists_the_plan_only_when_the_person_can_read_it(
     row.owner_id = colleague.id
     db_session.flush()
     assert "plan" in client.get(NAVIGATION).json()["children"]["home"]
+
+
+# --------------------------------------------------------------------------
+# Hand off: who can take a step, and the Audit log
+# --------------------------------------------------------------------------
+
+PEOPLE = "/api/v1/console/plan/people"
+
+
+def test_people_search_marks_who_can_take_the_step(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acceptance 25: listed but not eligible without the step's permission."""
+    from preloop.utils import permissions
+    from tests.permission_helpers import grant_permission
+
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    tom = member(db_session, test_user.account_id, "Tom Example")
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "manage_policies")
+
+    def marks() -> dict[str, bool]:
+        people = client.get(PEOPLE, params={"step": "controls"}).json()["people"]
+        return {p["name"]: p["eligible"] for p in people}
+
+    # Roles off: every active member is eligible.
+    assert marks()["Tom Example"] is True
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    found = marks()
+    assert found["Tom Example"] is False
+    assert found["Priya Example"] is True
+    assert tom.id != priya.id
+    assert client.get(PEOPLE, params={"step": "nope"}).status_code == 422
+
+
+def audit_events(db: Session, account_id: Any) -> list[models.AuditLog]:
+    """Plan and outcome events of the account, oldest first."""
+    return (
+        db.query(models.AuditLog)
+        .filter(
+            models.AuditLog.account_id == account_id,
+            models.AuditLog.resource_type.in_(["console_plan_step", "console_outcome"]),
+        )
+        .order_by(models.AuditLog.timestamp)
+        .all()
+    )
+
+
+def test_each_plan_change_writes_exactly_one_event(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 33 for choose, hand off, skip and restore."""
+    account = test_user.account_id
+    assert client.put(OUTCOMES, json={"choices": ["team"]}).status_code == 200
+    events = audit_events(db_session, account)
+    assert [(e.action, e.resource_id, e.user_id) for e in events] == [
+        ("console_outcome_chosen", "team", test_user.id)
+    ]
+    # Saving the same choice again adds nothing and logs nothing.
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    assert len(audit_events(db_session, account)) == 1
+
+    colleague = member(db_session, account)
+    plan = client.get(PLAN).json()
+    revision = step(plan, "agents")["revision"]
+    handed = client.patch(
+        f"{PLAN}/steps/agents",
+        json={
+            "action": "hand_off",
+            "revision": revision,
+            "owner_id": str(colleague.id),
+        },
+    )
+    assert handed.status_code == 200
+    moved = step(handed.json(), "agents")
+    # The identical hand-off again is a no-op and writes nothing.
+    client.patch(
+        f"{PLAN}/steps/agents",
+        json={
+            "action": "hand_off",
+            "revision": moved["revision"],
+            "owner_id": str(colleague.id),
+        },
+    )
+    # A stale change is refused and writes nothing.
+    stale = client.patch(
+        f"{PLAN}/steps/agents",
+        json={"action": "skip", "revision": revision, "reason": "Later"},
+    )
+    assert stale.status_code == 409
+    # A refused change (blank reason) writes nothing.
+    blank = client.patch(
+        f"{PLAN}/steps/agents",
+        json={"action": "skip", "revision": moved["revision"], "reason": "  "},
+    )
+    assert blank.status_code == 422
+    skipped = client.patch(
+        f"{PLAN}/steps/agents",
+        json={"action": "skip", "revision": moved["revision"], "reason": "Later"},
+    )
+    assert skipped.status_code == 200
+    client.patch(
+        f"{PLAN}/steps/agents",
+        json={
+            "action": "restore",
+            "revision": step(skipped.json(), "agents")["revision"],
+        },
+    )
+    events = audit_events(db_session, account)
+    assert [(e.action, e.resource_id) for e in events] == [
+        ("console_outcome_chosen", "team"),
+        ("plan_step_handed_off", "agents"),
+        ("plan_step_skipped", "agents"),
+        ("plan_step_restored", "agents"),
+    ]
+    assert events[1].details == {
+        "from_owner": str(test_user.id),
+        "to_owner": str(colleague.id),
+    }
+    assert events[2].details == {"reason": "Later"}
+    assert all(e.user_id == test_user.id for e in events)

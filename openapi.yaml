@@ -25776,11 +25776,26 @@ paths:
       tags:
       - Console
       summary: Find People
-      description: Search active members a step can be handed to, 50 at a time.
+      description: 'Search active members, 50 at a time, marking who can take the
+        step.
+
+
+        People who lack the step''s permission stay listed with ``eligible``
+
+        false, so a colleague never looks absent; the hand-off still refuses
+
+        them on the server.'
       operationId: find_people_api_v1_console_plan_people_get
       security:
       - bearerAuth: []
       parameters:
+      - name: step
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 32
+          title: Step
       - name: q
         in: query
         required: false

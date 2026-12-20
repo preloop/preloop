@@ -148,6 +148,8 @@ export interface PlanPerson {
   id: string;
   name: string | null;
   email: string;
+  /** Holds the permission the step's work needs. Absent means unknown. */
+  eligible?: boolean;
 }
 
 /** What Start shows before anything is chosen. Derived; nothing is saved. */
@@ -316,11 +318,16 @@ export function changeStep(
 }
 
 export function findPeople(
+  step: string,
   query: string,
   offset = 0,
   signal?: AbortSignal
 ): Promise<{ people: PlanPerson[]; next_offset: number | null }> {
-  const params = new URLSearchParams({ q: query, offset: String(offset) });
+  const params = new URLSearchParams({
+    step,
+    q: query,
+    offset: String(offset),
+  });
   return call(`/plan/people?${params}`, { signal });
 }
 
