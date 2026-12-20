@@ -19,6 +19,8 @@ from preloop.models.crud.tracker import visible_project
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.services import effective_access as access
 from preloop.services.action_catalogue import definitions
+from preloop.services.flow_execution_limits import parse_execution_limits
+from preloop.services.review_reference import REFERENCE, ReviewSize
 from preloop.services.review_publication import (
     normalize_repository,
     parse_pull_request_url,
@@ -523,11 +525,7 @@ def _reviewers(
     prices = get_effective_pricing_bulk(
         db, account_id=user.account_id, ai_models=eligible
     )
-    return {
-        str(model.id): (model, prices[str(model.id)])
-        for model in eligible
-        if _complete_quote(prices[str(model.id)])
-    }
+    return {str(model.id): (model, prices[str(model.id)]) for model in eligible}
 
 
 def reviewer_price(
@@ -535,7 +533,7 @@ def reviewer_price(
 ) -> tuple[models.AIModel, AIModelPricingResponse]:
     """Revalidate the selected registration and current price before use."""
     selection = _reviewers(db, user, [model_id]).get(str(model_id))
-    if not selection:
+    if not selection or not _complete_quote(selection[1]):
         raise HTTPException(422, "Choose a priced model available for hosted review.")
     return selection
 
@@ -560,10 +558,15 @@ def reviewer_choices(
 
     eligible = _reviewers(db, user, ids)
     if not eligible or not holds_permission(db, user, "view_cost"):
-        return dict.fromkeys(eligible)
+        return {
+            key: None for key, (_, quote) in eligible.items() if _complete_quote(quote)
+        }
     attempts = _attempts(db, user, preset)
     return {
-        key: _quoted_estimate(attempts, quote) for key, (_, quote) in eligible.items()
+        key: _quoted_estimate(
+            attempts, quote, parse_execution_limits(preset.agent_config).max_usd
+        )
+        for key, (_, quote) in eligible.items()
     }
 
 
@@ -595,62 +598,115 @@ def estimate(
                 else "Estimate unavailable. No fully priced reviews to compare."
             ),
         }
-    return _quoted_estimate(attempts, quote)
+    return _quoted_estimate(
+        attempts, quote, parse_execution_limits(preset.agent_config).max_usd
+    )
 
 
 def _quoted_estimate(
-    attempts: list[Any], quote: AIModelPricingResponse
+    attempts: list[Any], quote: AIModelPricingResponse, limit_usd: float | None = None
 ) -> dict[str, Any]:
-    """Use complete attempts on one registration, or show the actual unit price."""
-    prices = []
+    """Estimate one review from visible attempts or reference usage.
+
+    Args:
+        attempts: Up to a hundred recent attempts in this account.
+        quote: Selected registration's effective rates.
+        limit_usd: Stop limit copied from the preset at creation.
+
+    Returns:
+        An estimate with its basis, range and sample size.
+    """
     rate = quote.price
-    input_rate = (
-        rate.input_per_1m if rate.input_per_1m is not None else rate.blended_per_1m
+    result: dict[str, Any] = dict(
+        tier="unavailable",
+        per_review=None,
+        low=None,
+        high=None,
+        samples=0,
+        attempts=len(attempts),
+        currency=quote.currency,
+        limit_usd=limit_usd,
+        sizes=None,
+        reference_version=None,
+        basis="This model has no complete price set.",
     )
-    output_rate = (
-        rate.output_per_1m if rate.output_per_1m is not None else rate.blended_per_1m
+    if not _complete_quote(quote):
+        return result
+    result["rate"] = rate.model_dump(exclude_none=True)
+    in_rate = (
+        rate.input_per_1m if rate.input_per_1m is not None else rate.blended_per_1m or 0
     )
-    for attempt in attempts:
-        if (
-            not attempt.requests
-            or attempt.status == "FAILED"
-            or attempt.incomplete
-            or attempt.models != 1
-            or attempt.model_id != quote.ai_model_id
-        ):
+    out_rate = (
+        rate.output_per_1m
+        if rate.output_per_1m is not None
+        else rate.blended_per_1m or 0
+    )
+    cache_rate = (
+        in_rate if rate.cached_input_per_1m is None else rate.cached_input_per_1m
+    )
+
+    def price(size: ReviewSize) -> float:
+        """Apply the registration's rates to metered units."""
+        return (rate.request_price or 0) * size.requests + (
+            (size.prompt - size.cached) * in_rate
+            + size.cached * cache_rate
+            + size.completion * out_rate
+        ) / 1e6
+
+    same, complete = [], []
+    for row in attempts:
+        if not row.requests or row.status == "FAILED" or row.incomplete:
             continue
-        price = (rate.request_price or 0) * attempt.requests
-        if input_rate is not None and output_rate is not None:
-            if (
-                attempt.inputs != attempt.requests
-                or attempt.outputs != attempt.requests
-            ):
-                continue
-            cached = attempt.cached or 0
-            cached_rate = rate.cached_input_per_1m
-            price += (
-                (attempt.prompt - cached) * input_rate
-                + cached * (input_rate if cached_rate is None else cached_rate)
-                + attempt.completion * output_rate
-            ) / 1e6
-        prices.append(price)
-    basis = (
-        f"Current prices for this model applied to {len(prices)} complete "
-        f"attempt{'s' if len(prices) != 1 else ''} from {len(attempts)} recent "
-        f"reviewer run{'s' if len(attempts) != 1 else ''}."
-        if prices
-        else "No complete attempts with this model in recent visible reviewer runs."
+        tokens = row.inputs == row.outputs == row.requests
+        if not tokens and (in_rate or out_rate or cache_rate):
+            continue
+        value = price(
+            ReviewSize(
+                row.prompt or 0, row.cached or 0, row.completion or 0, row.requests
+            )
+        )
+        if not value and any(result["rate"].values()):
+            continue
+        if tokens:
+            complete.append(value)
+        if row.models == 1 and row.model_id == quote.ai_model_id:
+            same.append(value)
+    own = len(same) >= 5
+    prices = sorted(same if own else complete)
+    n = len(prices)
+    result["samples"] = n
+    if n >= 5:
+        return dict(
+            result,
+            tier="own_model" if own else "own_repriced",
+            per_review=sum(prices) / n,
+            low=prices[math.ceil(n / 10) - 1],
+            high=prices[math.ceil(9 * n / 10) - 1],
+            basis=f"Your last {n} reviews on this model."
+            if own
+            else f"Your last {n} reviews, at this model's prices. They ran on another model, so this one may read more or less.",
+        )
+    version, reference = REFERENCE
+    sizes = {name: price(size) for name, size in reference.items()}
+    history = (
+        f"{n} comparable reviews are too few to estimate from."
+        if n
+        else "No complete reviews to compare yet."
+        if attempts
+        else "No reviews have run in this account yet."
     )
-    return {
-        "per_review": sum(prices) / len(prices) if prices else None,
-        "samples": len(prices),
-        "attempts": len(attempts),
-        "basis": basis,
-        "currency": quote.currency,
-        "rate": rate.model_dump(exclude_none=True),
-        "low": min(prices, default=None),
-        "high": max(prices, default=None),
-    }
+    typical = reference["typical"]
+    return dict(
+        result,
+        tier="reference",
+        reference_version=version,
+        sizes=sizes,
+        per_review=sizes["typical"],
+        low=sizes["small"],
+        high=sizes["large"],
+        basis=f"From a reference review at this model's prices: about {typical.prompt / 1e6:.2g}M input tokens, "
+        f"{typical.cached / typical.prompt:.0%} cached. {history}",
+    )
 
 
 def setup_plan(

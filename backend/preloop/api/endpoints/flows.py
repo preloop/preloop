@@ -2184,19 +2184,6 @@ def read_review_receipts(
         db, flow_id=flow.id, account_id=current_user.account_id
     )
 
-    costs = {}
-    if attempts[0] and work_selection.holds_permission(db, current_user, "view_cost"):
-        costs = {
-            row.id: float(row.cost)
-            for row in review_scope.comparable_usage(
-                db,
-                current_user.account_id,
-                [flow.id],
-                attempt_ids=[attempt.id for attempt in attempts if attempt],
-            )
-            if row.requests and row.priced == row.requests
-        }
-
     def attempt(row: Any) -> Optional[Dict[str, Any]]:
         if row is None:
             return None
@@ -2247,6 +2234,24 @@ def read_review_receipts(
                     >= flow.created_at.replace(tzinfo=None)
                     and attempts[0] is None
                 )
+    costs = {}
+    if attempts[0] and work_selection.holds_permission(db, current_user, "view_cost"):
+        ids = [row.id for row in attempts if row]
+        if posted:
+            ids.append(uuid.UUID(posted["execution_id"]))
+        costs = {
+            row.id: float(row.cost)
+            for row in review_scope.comparable_usage(
+                db,
+                current_user.account_id,
+                [flow.id],
+                attempt_ids=ids,
+            )
+            if row.requests and row.priced == row.requests
+        }
+
+        if posted:
+            posted["estimated_cost"] = costs.get(uuid.UUID(posted["execution_id"]))
     return {
         "flow_id": str(flow.id),
         "repository": name,

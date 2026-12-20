@@ -248,6 +248,38 @@ describe('Hosted review setup', () => {
     }
   });
 
+  it('explains reference sizes, the inherited limit and the selected trigger', async () => {
+    Object.assign(data['flows/review-setup/coverage']!, {
+      estimate: {
+        tier: 'reference',
+        low: 0.03,
+        high: 0.24,
+        per_review: 0.09,
+        sizes: { small: 0.03, typical: 0.09, large: 0.24 },
+        limit_usd: 50,
+        samples: 0,
+        basis: 'From a reference review.',
+      },
+    });
+    const root = await setup();
+    await pick(root, 'example/api');
+    await click(root, 'Continue');
+    await waitUntil(() => root.textContent!.includes('Small change'));
+    for (const phrase of [
+      'Estimate: $0.03 to $0.24 per review',
+      'Typical change',
+      'Large change',
+      'An estimate, not a quote.',
+      'A review stops at $50.00.',
+    ])
+      expect(root.textContent).to.include(phrase);
+    expect(root.textContent).not.to.include('each new push');
+    const trigger = root.querySelectorAll('select')[1];
+    trigger.value = 'updates';
+    trigger.dispatchEvent(new Event('change'));
+    await waitUntil(() => root.textContent!.includes('each new push'));
+  });
+
   it('shows only proven choices, default first, distinguishes zero from a unit rate', async () => {
     data['ai-models'] = [
       { ...model, id: 'old', name: 'Old' },
@@ -271,8 +303,8 @@ describe('Hosted review setup', () => {
     const select = root.querySelector('select')!;
     await waitUntil(() => select.textContent!.includes('can review'));
     expect(select.value).to.equal('zero');
-    expect(select.options[0].textContent).to.include('est. $0.00 per review');
-    expect(select.options[1].textContent).to.include('$1.00');
+    expect(select.options[0].textContent).to.include('No metered cost');
+    expect(select.options[1].textContent).to.include('Estimate unavailable');
     expect(select.textContent).not.to.include('Old');
     expect(requests.filter((p) => p.includes('candidate_id='))).to.have.length(
       1
@@ -296,10 +328,8 @@ describe('Hosted review setup', () => {
     });
     const root = await setup();
     await toConfirm(root);
-    expect(root.textContent).to.include(
-      'about €1.50 in / €2.00 out per 1M tokens'
-    );
-    expect(root.textContent).to.include('€0.00 per 1M cached input tokens');
+    expect(root.textContent).to.include('Price: €1.50 in, €2.00 out');
+    expect(root.textContent).to.include('€0.00 cached');
     expect(root.textContent).not.to.include('€0.00 per request');
     expect(root.textContent).not.to.include('per review');
   });
@@ -1025,7 +1055,9 @@ describe('Hosted review setup', () => {
     });
     const root = await setup();
     await toConfirm(root);
-    expect(root.textContent).to.include('Range $0.001 – $0.005');
+    expect(root.textContent!.replace(/\s+/g, ' ')).to.include(
+      'Range $0.0010 to $0.0050'
+    );
     expect(root.textContent).to.include('2 of 3 recent reviews.');
     expect(root.textContent).to.include('The hosted reviewer uses Model');
     const access = root.querySelector('what-this-allows')!;

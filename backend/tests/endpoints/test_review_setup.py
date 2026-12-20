@@ -119,7 +119,7 @@ def preset(db_session, test_user):
             name=f"Reviewer preset {uuid.uuid4().hex[:6]}",
             prompt_template="Review {{trigger_event.payload}}",
             agent_type="codex",
-            agent_config={},
+            agent_config={"limits": {"max_usd": 50}},
             is_preset=True,
             allowed_mcp_tools=[
                 {"server_name": "preloop-mcp", "tool_name": name}
@@ -744,7 +744,7 @@ def test_setup_prices_complete_runs_and_binds_the_preview(
     project = _project(db_session, tracker)
     earlier = _project(db_session, tracker, "web")
     flow_id = _enable(client, tracker, earlier, model).json()["flow_id"]
-    for size in (1000, 3000):
+    for size in (1000, 1000, 2000, 2000, 3000):
         run = _attempt(db_session, flow_id)
         db_session.add(
             models.ApiUsage(
@@ -769,8 +769,8 @@ def test_setup_prices_complete_runs_and_binds_the_preview(
     }
     data = client.get("/api/v1/flows/review-setup/coverage", params=params).json()
     assert "try to post" in data["preview"]["sentence"]
-    assert data["estimate"]["samples"] == 2
-    assert data["estimate"]["attempts"] == 3
+    assert data["estimate"]["samples"] == 5
+    assert data["estimate"]["attempts"] == 6
     assert data["estimate"]["low"] == pytest.approx(0.003)
     assert data["estimate"]["high"] == pytest.approx(0.005)
     row = data["repositories"][0]
@@ -995,8 +995,8 @@ def test_quoted_attempts_require_one_known_model_and_complete_usage(
     path = "/api/v1/flows/review-setup/coverage"
     params = {"tracker_id": str(tracker.id), "ai_model_id": str(model.id)}
     current = client.get(path, params=params).json()["estimate"]
-    assert current["samples"] == 1
-    assert current["per_review"] == pytest.approx(0.003)
+    assert current["samples"] == 3
+    assert current["tier"] == "reference"
     assert "this model" in current["basis"]
     choices = {
         "tracker_id": str(tracker.id),
@@ -1006,7 +1006,7 @@ def test_quoted_attempts_require_one_known_model_and_complete_usage(
     assert set(options) == {str(model.id), str(other.id)}
     assert options[str(model.id)] == current
     assert options[str(other.id)]["per_review"] == 0
-    assert options[str(other.id)]["samples"] == 1
+    assert options[str(other.id)]["samples"] == 3
     with (
         patch("preloop.services.work_selection.holds_permission", return_value=False),
         patch.object(review_scope, "comparable_usage") as usage,
@@ -1028,12 +1028,17 @@ def test_choices_require_current_complete_prices_without_inventing_a_review(
     path = "/api/v1/flows/review-setup/coverage"
     params = {"tracker_id": str(tracker.id), "candidate_id": str(model.id)}
     option = client.get(path, params=params).json()["choices"][str(model.id)]
-    assert option["per_review"] is None
+    assert option["limit_usd"] == 50
+    assert option["tier"] == "reference"
+    assert option["per_review"] > 0
     assert option["samples"] == 0
     assert option["rate"] == {"input_per_1m": 1.0, "output_per_1m": 2.0}
     model.meta_data = {"pricing": {"input_price_per_1k": 0.1, "request_price": 0.02}}
     db_session.flush()
-    assert client.get(path, params=params).json()["choices"] == {}
+    assert (
+        client.get(path, params=params).json()["choices"][str(model.id)]["tier"]
+        == "unavailable"
+    )
     assert (
         client.get(
             path, params={"tracker_id": str(tracker.id), "ai_model_id": str(model.id)}
