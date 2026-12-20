@@ -115,6 +115,21 @@ function summary(r: Row): string {
   return words[r.effective_state || r.approval_state] || 'Unknown';
 }
 
+export function reportingHint(
+  rows: readonly { versions?: string[]; loaded?: unknown; direct?: string }[]
+): string {
+  const hints = [];
+  if (rows.some((row) => !row.versions?.length))
+    hints.push(
+      'Versions appear when a device reports an installed extension’s version.'
+    );
+  if (rows.some((row) => !row.direct && row.loaded == null))
+    hints.push(
+      'Loaded needs direct evidence or Claude Code extension load telemetry. Unknown does not mean unused.'
+    );
+  return hints.join(' ');
+}
+
 @customElement('extension-directory')
 export class ExtensionDirectory extends AgentCollection<Row> {
   protected path = path;
@@ -638,6 +653,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       counts = d.totals as Counts | undefined,
       grouped = !!f.group,
       empty = counts?.total === 0 && !this.filtered;
+    const hint = grouped ? '' : reportingHint(d.pager.rows);
     const mismatch =
       counts?.snapshot &&
       d.pager.rows.length &&
@@ -759,6 +775,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
             </div>`
           : nothing
       }
+      ${hint ? html`<p class="meta">${hint}</p>` : nothing}
       ${d.render('Extensions', grouped ? [{ label: 'Kind' }, { label: 'Definitions', numeric: true }] : columns, (r) => this.row(r), this.sort, this.empty(html`Onboard agents to see their extensions. ${this.can('manage_agents') ? html`<a href="/console/agents?dialog=onboard">Onboard agents</a>` : nothing}`))}
       ${this.dialogs()}
       ${

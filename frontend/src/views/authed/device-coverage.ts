@@ -285,6 +285,13 @@ const WINDOWS: Record<string, [string, number]> = {
  * reports, server paged, with counts from their own reads. Today's roster,
  * settings, map and classic list stay at their paths.
  */
+export function repairStatus(findings?: number | null): string {
+  return (
+    'No assignable repair' +
+    (findings ? ' · ' + plural(findings, 'open finding') : '')
+  );
+}
+
 @customElement('device-coverage')
 export class DeviceCoverage extends LitElement {
   @state() private session: ConsoleSession | null = null;
@@ -1599,7 +1606,9 @@ export class DeviceCoverage extends LitElement {
       <h2 id="ask-title">Ask owners</h2>
       <p>
         Each selected machine sends one Inbox request to its owner, or to an
-        account admin when no owner is linked. Settings do not change.
+        account admin when no owner is linked. Only missing reports, settings
+        repairs and pinned version updates can be assigned here. Review security
+        findings separately on the device page. Settings do not change.
       </p>
       ${
         items.length
@@ -1628,12 +1637,13 @@ export class DeviceCoverage extends LitElement {
                                 : item.reason
                                   ? `${reasons[item.reason] ?? item.reason} · ${item.recipient ? `${item.recipient.name} · ${item.recipient.role}` : 'No eligible owner or admin is visible'}`
                                   : item.token
-                                    ? 'Nothing to ask'
+                                    ? repairStatus(item.row.open_findings)
                                     : 'Checking evidence…'
                           }${item.result === 'sent' ? ' · Sent' : item.result === 'failed' ? ' · Not sent' : ''}</small
                         ></span
                       >
                     </label>
+                    ${item.row.open_findings ? html`<a href=${'/console/devices/' + item.row.fingerprint + '?tab=findings'}>Review findings</a>` : nothing}
                   </li>`
               )}
             </ul>`
@@ -1643,7 +1653,9 @@ export class DeviceCoverage extends LitElement {
               ? html`<p role="alert">
                   Could not load devices. Close and retry.
                 </p>`
-              : html`<p>No machine in this view has a gap an owner can fix.</p>`
+              : html`<p>
+                  No assignable report or settings repairs in this view.
+                </p>`
       }
       ${this.askMessage ? html`<p role="status">${this.askMessage}</p>` : nothing}
       <footer>

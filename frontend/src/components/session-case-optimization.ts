@@ -104,6 +104,20 @@ const reasons: Record<string, string> = {
   model_empty_response: 'The model returned no usable suggestions.',
 };
 
+export function initialThrough(
+  scope: Pick<AnalysisScope, 'too_large' | 'fits_through'> & {
+    selection: Pick<AnalysisSelection, 'first' | 'through'>;
+  }
+): number | undefined {
+  const fit = scope.fits_through;
+  return scope.too_large &&
+    fit != null &&
+    fit >= scope.selection.first &&
+    (scope.selection.through == null || fit < scope.selection.through)
+    ? fit
+    : undefined;
+}
+
 export class CaseOptimization {
   private id = '';
   private active = false;
@@ -250,6 +264,7 @@ export class CaseOptimization {
     this.read?.abort();
     const read = (this.read = new AbortController());
     const id = this.id;
+    const initial = !this.selection;
     const selection = this.selection ?? {};
     this.pending = true;
     this.error = '';
@@ -261,7 +276,7 @@ export class CaseOptimization {
       (signal) => sessionAnalysis(id, 'scope', selection, signal),
       read.signal
     );
-    if (hit && !this.scope) {
+    if (hit && !this.scope && !(initial && initialThrough(hit.value))) {
       this.accept(hit.value);
       this.busy = false;
     }
@@ -269,6 +284,11 @@ export class CaseOptimization {
     try {
       const data = await refresh;
       if (read.signal.aborted) return;
+      const through = initial && !data.active_job && initialThrough(data);
+      if (through) {
+        this.selection = { ...data.selection, through };
+        return this.load();
+      }
       this.accept(data);
       if (data.active_job) this.poll(data.active_job);
     } catch (error) {

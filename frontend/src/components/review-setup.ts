@@ -124,6 +124,39 @@ async function readPresetPrivacy(
   return config.disable_session_summaries ? 'no-summaries' : 'standard';
 }
 
+export function reviewTrackers(rows: Tracker[]): {
+  visible: Tracker[];
+  summary: string;
+} {
+  let other = 0,
+    inactive = 0,
+    invalid = 0;
+  const visible = rows.filter((t) => {
+    if (
+      !Object.prototype.hasOwnProperty.call(
+        REVIEW_PROVIDERS,
+        t.tracker_type.toLowerCase()
+      )
+    )
+      other++;
+    else if (!t.is_active) inactive++;
+    else if (!t.is_valid) invalid++;
+    else return true;
+    return false;
+  });
+  const reasons = [
+    other && other + ' not a code host',
+    inactive && inactive + ' inactive',
+    invalid && invalid + ' invalid',
+  ].filter(Boolean);
+  return {
+    visible,
+    summary: reasons.length
+      ? rows.length - visible.length + ' hidden · ' + reasons.join(' · ')
+      : '',
+  };
+}
+
 type Tracker = {
   id: string;
   name: string;
@@ -519,6 +552,7 @@ export class ReviewSetup extends LitElement {
   @state() private outcomes: Record<string, Outcome> = {};
   @state() private receipts: Record<string, ReviewReceipts> = {};
   @state() private minutes: number | null = null;
+  private hiddenTrackers = '';
   private trackers: Tracker[] = [];
   @state() private projects: ReviewProject[] = [];
   @state() private matched = 0;
@@ -581,6 +615,7 @@ export class ReviewSetup extends LitElement {
     this.projects = [];
     this.choices = undefined;
     this.models = [];
+    this.hiddenTrackers = '';
     this.trackers = [];
     this.receipts = {};
     this.outcomes = {};
@@ -695,22 +730,14 @@ export class ReviewSetup extends LitElement {
         return;
       }
       this.presetId = summary.id;
-      this.trackers = (trackers as Tracker[])
-        .filter(
-          (t) =>
-            t.is_active &&
-            t.is_valid &&
-            Object.prototype.hasOwnProperty.call(
-              REVIEW_PROVIDERS,
-              t.tracker_type.toLowerCase()
-            )
-        )
-        .sort(
-          (a, b) =>
-            a.name.localeCompare(b.name) ||
-            a.tracker_type.localeCompare(b.tracker_type) ||
-            a.id.localeCompare(b.id)
-        );
+      const { visible, summary: hidden } = reviewTrackers(trackers);
+      this.hiddenTrackers = hidden;
+      this.trackers = visible.sort(
+        (a, b) =>
+          a.name.localeCompare(b.name) ||
+          a.tracker_type.localeCompare(b.tracker_type) ||
+          a.id.localeCompare(b.id)
+      );
       this.minutes = account.hosted_minutes_remaining ?? null;
       this.models = (models as AIModel[]).filter(supportsReviewer);
       this.modelReason =
@@ -1365,8 +1392,17 @@ export class ReviewSetup extends LitElement {
   }
 
   private renderRepository() {
+    const hint = this.hiddenTrackers
+      ? html`<p class="meta">
+          ${this.hiddenTrackers}. In
+          <a href=${consoleHref('/console/trackers')}>Trackers</a>, reactivate
+          inactive code hosts or repair invalid connections and validate again.
+          Ask an admin if needed.
+        </p>`
+      : nothing;
     if (!this.trackers.length)
       return html`<div class="stack">
+        ${hint}
         <p>Reviews need a repository and reviewer model. No agent install.</p>
         <p>
           ${this.canConnect ? html`<a href=${this.connectHref()}>Connect a tracker</a>` : 'Ask an administrator to connect a tracker'}.
@@ -1407,6 +1443,7 @@ export class ReviewSetup extends LitElement {
           )}
         </select>
       </label>
+      ${hint}
       ${
         this.projects.length || this.query || this.paging || this.pageError
           ? html`<label class="field"

@@ -120,6 +120,7 @@ describe('session-case-view', () => {
     return el;
   };
   let features = false;
+  let scopeBodies: unknown[] = [];
   let optimizeRequest: ((path: string) => Response) | undefined;
   const shadow = (el: Element, selector: string): HTMLElement | null =>
     el.shadowRoot!.querySelector(selector);
@@ -157,8 +158,11 @@ describe('session-case-view', () => {
     extra = () => null;
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin);
-      if (optimizeRequest && url.pathname.includes('/optimizations/'))
+      if (optimizeRequest && url.pathname.includes('/optimizations/')) {
+        if (url.pathname.endsWith('/scope'))
+          scopeBodies.push(JSON.parse(String(init?.body)));
         return optimizeRequest(url.pathname);
+      }
       if (optimizeRequest && url.pathname.endsWith('/turns'))
         return json({
           items: [
@@ -1421,6 +1425,27 @@ describe('session-case-view', () => {
       expect(shadow(el, '[data-problem]')!.textContent).to.contain(
         `This session has ${big} turns; try 1 to ${big}.`
       );
+    });
+
+    it('starts on the server fitted range and retains the snapshot', async () => {
+      scopeBodies = [];
+      scope = () =>
+        json({
+          ...data,
+          result: null,
+          result_id: null,
+          ...(scopeBodies.length === 1
+            ? { too_large: true, fits_through: 40 }
+            : { selection: { ...selection, through: 40 } }),
+        });
+      const el = await mount('?mode=optimize', null, true);
+      await waitUntil(() =>
+        shadow(el, '.analysis [role=status]')?.textContent?.includes(
+          'Turns 1 to 40'
+        )
+      );
+      expect(scopeBodies).to.deep.equal([{}, { ...selection, through: 40 }]);
+      expect(shadow(el, '[data-problem]')).to.equal(null);
     });
 
     it('states the size limit and offers a range that fits', async () => {

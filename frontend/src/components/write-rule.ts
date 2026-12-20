@@ -59,6 +59,25 @@ const blank = (): Draft => ({
   widen: false,
 });
 
+export function callAction(outcome: string, canSave: boolean): Draft['action'] {
+  return canSave && outcome === 'approved' ? 'allow' : 'require_approval';
+}
+
+export function proposedEffect(
+  result: Result,
+  action: Draft['action']
+): unknown {
+  return html`${effect(result)}
+  ${
+    action === 'require_approval' && result.outcome === 'blocked'
+      ? html`<small
+          >Preloop cannot send this call for approval until the blocking check
+          above passes.</small
+        >`
+      : nothing
+  }`;
+}
+
 @customElement('write-rule')
 export class WriteRule extends LitElement {
   static styles = [
@@ -314,6 +333,10 @@ export class WriteRule extends LitElement {
         this.selected = result.tool;
         this.data = {
           ...blank(),
+          action: callAction(
+            result.outcome,
+            result.can_save && !result.proposal_id && !proposal_id
+          ),
           ids: [result.tool.id],
           original_revision: result.tool.revision,
           case_id: this.caseId,
@@ -1093,13 +1116,14 @@ export class WriteRule extends LitElement {
                         this.unchanged(pair.saved, pair.proposed)
                           ? html`<div class="same">
                               <small>Saved and proposed</small
-                              >${effect(pair.proposed)}
+                              >${proposedEffect(pair.proposed, this.data.action)}
                             </div>`
                           : html`<div>
                                 <small>Saved</small>${effect(pair.saved)}
                               </div>
                               <div>
-                                <small>Proposed</small>${effect(pair.proposed)}
+                                <small>Proposed</small
+                                >${proposedEffect(pair.proposed, this.data.action)}
                               </div>`
                       }
                     </div>`

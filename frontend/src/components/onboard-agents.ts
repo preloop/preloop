@@ -93,6 +93,11 @@ const DESTINATIONS: [SetupDestination, string][] = [
   ['manual', 'I will paste the settings myself'],
 ];
 
+export function defaultConnection(rows: OrgConnection[]): string {
+  const enabled = rows.filter((row) => row.enabled);
+  return enabled.length === 1 ? enabled[0].id : '';
+}
+
 interface OrgConnection {
   id: string;
   name: string;
@@ -528,45 +533,61 @@ export class OnboardAgents extends LitElement {
     this.error = '';
     const source = this.source;
     // Never show one source's setup, or an earlier refusal, under another.
-    if (this.setup && this.setup.source !== source) this.setup = undefined;
+    if (
+      this.setup &&
+      (this.setup.source !== source ||
+        (source === 'organization' &&
+          this.setup.organization?.id !==
+            (this.params.get('connection') ||
+              defaultConnection(this.orgs ?? []))))
+    )
+      this.setup = undefined;
     if (this.refused !== source) this.refused = '';
     const tasks: Promise<unknown>[] = [];
+    const organizations =
+      source === 'organization' && this.step >= 2 && !this.orgs
+        ? request<OrgConnection[]>('/account/claude-org-connections', {
+            signal,
+          }).then((rows) => {
+            if (!signal.aborted) this.orgs = rows;
+          })
+        : Promise.resolve();
     if (source && this.step >= 2)
       tasks.push(
-        readDiscoverySetup(
-          source,
-          this.destination,
-          this.params.get('connection') || '',
-          signal
-        ).then(
-          (s) => {
-            if (signal.aborted) return;
-            this.setup = s;
-            this.refused = '';
-          },
-          (e) => {
-            // Managed distribution needs an admin; the CLI may still be open.
-            // Only this exact refusal is recoverable. Signed-out, other
-            // sources and other reads keep their own handling below.
-            if (
-              source === 'mdm' &&
-              e instanceof DirectoryError &&
-              e.status === 403
-            ) {
+        organizations
+          .then(() => {
+            signal.throwIfAborted();
+            return readDiscoverySetup(
+              source,
+              this.destination,
+              this.params.get('connection') ||
+                defaultConnection(this.orgs ?? []),
+              signal
+            );
+          })
+          .then(
+            (s) => {
               if (signal.aborted) return;
-              this.setup = undefined;
-              this.refused = 'mdm';
-              return;
+              this.setup = s;
+              this.refused = '';
+            },
+            (e) => {
+              // Managed distribution needs an admin; the CLI may still be open.
+              // Only this exact refusal is recoverable. Signed-out, other
+              // sources and other reads keep their own handling below.
+              if (
+                source === 'mdm' &&
+                e instanceof DirectoryError &&
+                e.status === 403
+              ) {
+                if (signal.aborted) return;
+                this.setup = undefined;
+                this.refused = 'mdm';
+                return;
+              }
+              throw e;
             }
-            throw e;
-          }
-        )
-      );
-    if (source === 'organization' && this.step >= 2 && !this.orgs)
-      tasks.push(
-        request<OrgConnection[]>('/account/claude-org-connections', {
-          signal,
-        }).then((rows) => (this.orgs = rows))
+          )
       );
     const agent = this.params.get('agent');
     if (source === 'cli' && agent && this.step >= 2)
@@ -617,6 +638,8 @@ export class OnboardAgents extends LitElement {
         return;
       }
       if (e instanceof DirectoryError && e.status === 503) return;
+      // Directory invalidation can cancel the shared count independently of setup.
+      if (e instanceof DOMException && e.name === 'AbortError') return;
       throw e;
     }
   }
@@ -1050,7 +1073,7 @@ export class OnboardAgents extends LitElement {
 
   private renderOrganization() {
     const orgs = this.orgs;
-    const id = this.params.get('connection') || '';
+    const id = this.params.get('connection') || defaultConnection(orgs ?? []);
     const org = this.setup?.organization;
     return html`<h3>Claude organization</h3>
       ${
@@ -1067,7 +1090,7 @@ export class OnboardAgents extends LitElement {
                       connection: (e.target as HTMLSelectElement).value || null,
                     })}
                 >
-                  <option value="">Choose an organization</option>
+                  ${defaultConnection(orgs) && orgs.some((o) => o.id === id) ? nothing : html`<option value="">Choose an organization</option>`}
                   ${orgs.map(
                     (o) =>
                       html`<option value=${o.id} .selected=${o.id === id}>
