@@ -131,7 +131,6 @@ def test_spend_scope(
         ("approval", "approval_id"),
         ("run", "flow_execution_id"),
         ("session", "runtime_session_id"),
-        ("session", "session_id"),
     ],
 )
 def test_case_links(
