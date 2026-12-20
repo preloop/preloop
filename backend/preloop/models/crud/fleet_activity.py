@@ -234,13 +234,13 @@ def _missing_cost(usage: Any, *, lookup_budget: bool) -> Any:
     )
 
 
-def _totals(usage: Any) -> list[Any]:
+def _totals(usage: Any, *, missing_cost: Any) -> list[Any]:
     """The ``FleetUsageTotals`` aggregate columns (see ``fleet_usage``)."""
     currency = func.coalesce(usage.currency, "USD")
     # Every group is nonempty and NULL means USD. Comparing the extremes
     # allows hash aggregation without sorting wide receipt metadata.
     one_currency = func.min(currency) == func.max(currency)
-    known_cost = case((usage.missing_cost, None), else_=usage.estimated_cost)
+    known_cost = case((missing_cost, None), else_=usage.estimated_cost)
     return [
         func.count().label("request_count"),
         func.sum(usage.prompt_tokens).label("input_tokens"),
@@ -254,7 +254,7 @@ def _totals(usage: Any) -> list[Any]:
                 or_(
                     usage.prompt_tokens.is_(None),
                     usage.completion_tokens.is_(None),
-                    usage.missing_cost,
+                    missing_cost,
                 )
             )
             | ~one_currency
@@ -352,7 +352,7 @@ def usage_totals(
         select(
             cast(rows.c.key_a, String).label("key_a"),
             cast(rows.c.key_b, String).label("key_b"),
-            *_totals(rows.c),
+            *_totals(rows.c, missing_cost=rows.c.missing_cost),
         )
         .group_by(rows.c.key_a, rows.c.key_b)
         .order_by(func.count().desc())
