@@ -1075,7 +1075,7 @@ describe('add-agent', () => {
         new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })
       );
       await el.updateComplete;
-      expect($(el, '[data-snippet="client"]')).to.exist;
+      expect(!!$(el, '[data-snippet="client"]')).to.equal(true);
       expect($(el, '[data-first-call]')!.getAttribute('role')).to.equal(
         'status'
       );
@@ -1138,7 +1138,7 @@ describe('add-agent', () => {
       clock.tick(5 * 60_000);
       await settle();
       expect(reads()).to.equal(stopped);
-      expect($(el, '[data-check-now]')).to.exist;
+      expect(!!$(el, '[data-check-now]')).to.equal(true);
     });
 
     it('shows a connection and the calls that arrived, with held ones named', async () => {
@@ -1195,6 +1195,78 @@ describe('add-agent', () => {
       expect(new URL(location.href).searchParams.has('operation')).to.equal(
         false
       );
+    });
+
+    it('offers Retry when the setup in the address cannot be read for now', async () => {
+      const url = new URL(location.href);
+      url.searchParams.set('operation', CASE);
+      history.replaceState(history.state, '', url);
+      const path = `GET /api/v1/account/agents/with-access/${CASE}`;
+      handlers[path] = () => json({ detail: 'Unavailable' }, 503);
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-resume-failed]'), 'resume failed');
+      expect(!!$(el, '[data-foreign]')).to.equal(false);
+      handlers[path] = () =>
+        json({
+          operation_id: CASE,
+          state: 'waiting',
+          agent_id: AGENT,
+          credential_id: CRED,
+          endpoint: ENDPOINT,
+          agent_name: 'support-agent',
+        });
+      ($(el, '[data-resume-retry]') as HTMLElement).click();
+      await waitUntil(() => $(el, '[data-first-call]'), 'verify');
+      expect(!!$(el, '[data-resume-failed]')).to.equal(false);
+    });
+
+    it('starts the wait again for a replacement key', async () => {
+      const clock = sinon.useFakeTimers({
+        now: Date.parse('2026-12-16T10:00:00Z'),
+        shouldAdvanceTime: true,
+        toFake: ['setInterval', 'clearInterval', 'Date'],
+      });
+      const url = new URL(location.href);
+      url.searchParams.set('operation', CASE);
+      history.replaceState(history.state, '', url);
+      const path = `GET /api/v1/account/agents/with-access/${CASE}`;
+      handlers[path] = () => json(waiting(CASE, { revision: REVISION }));
+      handlers[`POST /api/v1/account/agents/with-access/${CASE}/replace`] =
+        () =>
+          json(
+            waiting(CASE, {
+              credential_id: CRED2,
+              revision: REVISION,
+              token: FAKE_KEY_2,
+            })
+          );
+      const el = await mount();
+      try {
+        await waitUntil(() => $(el, '[data-replace]'), 'reopened');
+        const settle = async () => {
+          for (let i = 0; i < 5; i++) await el.updateComplete;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        };
+        // Past the fast phase, with the nothing-yet hint showing.
+        clock.tick(11 * 60_000);
+        await settle();
+        expect(!!$(el, '[data-nothing-yet]')).to.equal(true);
+        handlers[path] = () =>
+          json(waiting(CASE, { credential_id: CRED2, revision: REVISION }));
+        ($(el, '[data-replace]') as HTMLElement).click();
+        await waitUntil(() => $(el, '[data-key]'), 'replacement');
+        await settle();
+        expect(!!$(el, '[data-nothing-yet]')).to.equal(false);
+        // The new key is checked every 5 s again.
+        const reads = () => sent('GET', path.slice(4)).length;
+        const before = reads();
+        clock.tick(FIRST_USE_POLL_MS);
+        await settle();
+        expect(reads()).to.equal(before + 1);
+      } finally {
+        clock.restore();
+        el.remove();
+      }
     });
 
     it('says a setup in the address is not yours without telling which', async () => {

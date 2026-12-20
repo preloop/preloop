@@ -38,8 +38,9 @@ request on this key reaches the endpoint (listing tools counts), then each
 tool call that arrives: allowed, held for approval, refused or failed. Only a
 read that runs completes setup. The check reads every 5 seconds for 10
 minutes, then every 30 seconds, and stops after an hour; **Check now** reads
-at once. Closing the dialog keeps the check in the address without the key,
-so you can reopen it, and replace a lost key from there.
+at once. While the dialog is open, the address carries the check (never the
+key), so reloading the page reopens Verify, where you can replace a lost key.
+Closing the dialog removes it from the address.
 
 ## Register a custom agent
 

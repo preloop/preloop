@@ -191,6 +191,8 @@ export class AddAgent extends LitElement {
   @state() private connectTab: 'client' | 'terminal' = 'client';
   /** Waiting with nothing seen for a minute: say what usually goes wrong. */
   @state() private nothingYet = false;
+  /** The operation in the address that could not be read for now. */
+  @state() private resumeFailed = '';
   /** A reopened address whose setup is not this person's or is gone. */
   @state() private foreign = false;
 
@@ -938,6 +940,7 @@ export class AddAgent extends LitElement {
    */
   private async resume(operation: string): Promise<void> {
     this.operationId = operation;
+    this.resumeFailed = '';
     this.phase = 'checking';
     try {
       const receipt = await readAgentAccess(operation, this.life.signal);
@@ -956,8 +959,13 @@ export class AddAgent extends LitElement {
       this.step = 3;
     } catch (error) {
       if ((error as Error).name === 'AbortError' || !this.live) return;
-      this.phase = 'cancelled';
-      this.foreign = true;
+      // Only "not found" or "not allowed" means the setup is gone or not
+      // this person's; anything else may pass, so offer to read it again.
+      const status = error instanceof AgentAccessError ? error.status : 0;
+      if (status === 403 || status === 404) {
+        this.phase = 'cancelled';
+        this.foreign = true;
+      } else this.resumeFailed = operation;
     }
   }
 
@@ -1038,6 +1046,9 @@ export class AddAgent extends LitElement {
       void _secret;
       this.receipt = next;
       this.showToken = false;
+      // A new key waits from now: fast checks again, no stale hint.
+      this.waitingSince = 0;
+      this.nothingYet = false;
       this.startPolling();
     } catch (error) {
       if (!this.live) return;
@@ -1914,6 +1925,16 @@ export class AddAgent extends LitElement {
           >Retry</sl-button
         >
       </p>`;
+    if (this.resumeFailed)
+      return html`<p role="alert" data-resume-failed>
+          Could not open this setup. Check your connection and try again.
+        </p>
+        <sl-button
+          size="small"
+          data-resume-retry
+          @click=${() => this.resume(this.resumeFailed)}
+          >Retry</sl-button
+        >`;
     if (this.foreign)
       return html`<p role="alert" data-foreign>
           This setup is not yours or no longer exists.
