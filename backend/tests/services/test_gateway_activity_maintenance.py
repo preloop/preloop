@@ -437,3 +437,69 @@ def test_run_compacts_flow_logs_only_when_enabled(
     assert summary["flow_log_compaction"]["compacted_rows"] == 1
     db_session.refresh(row)
     assert COMPACTION_KEY in row.metadata_
+
+
+def test_compaction_advances_over_filtered_windows(
+    db_session, test_user, cap, monkeypatch
+) -> None:
+    """A full skipped window is progress, including across identical timestamps."""
+    from preloop.models.crud import runtime_session_activity as activity
+
+    monkeypatch.setattr(activity, "COMPACTION_SCAN_ROWS", 2)
+    session = _session(db_session, test_user.account_id)
+    held = _session(db_session, test_user.account_id, held=True)
+    stamp = datetime(1990, 1, 1, tzinfo=UTC)
+    rows = []
+    for index in range(1, 6):
+        row = _row(db_session, held if index == 2 else session, turns=5)
+        row.timestamp = stamp
+        row.id = uuid.UUID(int=index)
+        rows.append(row)
+    rows[0].metadata_ = {**rows[0].metadata_, COMPACTION_KEY: {"version": 1}}
+    db_session.flush()
+
+    def step() -> maintenance.MaintenanceResult:
+        return maintenance.compact_existing_rows(
+            db_session, batch_size=1, max_batches=1
+        )
+
+    skipped = step()
+    assert not skipped.exhausted and skipped.compacted_rows == 0
+    assert maintenance._compaction_cursor["after"] == (stamp, rows[1].id)
+    assert [step().compacted_rows for _ in range(3)] == [1, 1, 1]
+    for row in rows:
+        db_session.refresh(row)
+    assert rows[0].metadata_[COMPACTION_KEY] == {"version": 1}
+    assert COMPACTION_KEY not in rows[1].metadata_
+    assert all(COMPACTION_KEY in row.metadata_ for row in rows[2:])
+
+
+def test_compaction_finishes_old_walk_then_rechecks_released_hold(
+    db_session, test_user, cap, monkeypatch
+) -> None:
+    """The daily reset must neither starve the tail nor forget a released hold."""
+    from preloop.models.crud import runtime_session_activity as activity
+
+    monkeypatch.setattr(activity, "COMPACTION_SCAN_ROWS", 1)
+    held = _session(db_session, test_user.account_id, held=True)
+    session = _session(db_session, test_user.account_id)
+    first = _row(db_session, held, turns=5)
+    second = _row(db_session, session, turns=5)
+    first.timestamp = datetime(1990, 1, 1, tzinfo=UTC)
+    second.timestamp = datetime(1990, 1, 2, tzinfo=UTC)
+    db_session.flush()
+    step = maintenance.compact_existing_rows
+    assert step(db_session, batch_size=1, max_batches=1).compacted_rows == 0
+    maintenance._compaction_cursor["started_at"] -= maintenance._CURSOR_MAX_AGE_S + 1
+    held.legal_hold = False
+    db_session.flush()
+    assert step(db_session, batch_size=1, max_batches=1).compacted_rows == 1
+    db_session.refresh(first)
+    db_session.refresh(second)
+    assert COMPACTION_KEY not in first.metadata_
+    assert COMPACTION_KEY in second.metadata_
+    monkeypatch.setattr(activity, "COMPACTION_SCAN_ROWS", 4096)
+    assert step(db_session, batch_size=1, max_batches=1).exhausted
+    assert step(db_session, batch_size=1, max_batches=1).compacted_rows == 1
+    db_session.refresh(first)
+    assert COMPACTION_KEY in first.metadata_

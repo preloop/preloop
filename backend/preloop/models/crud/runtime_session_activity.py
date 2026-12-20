@@ -40,6 +40,7 @@ ApiKey = models.ApiKey
 RuntimeSession = models.RuntimeSession
 RuntimeSessionActivity = models.RuntimeSessionActivity
 
+COMPACTION_SCAN_ROWS = 4096
 MAX_AGENT_CONTROL_MESSAGE_SUMMARY_LEN = 2000
 # Bound the memory used by a worker materializing captured request bodies.
 MAX_ANALYSIS_BYTES = 32 * 1024 * 1024
@@ -3085,6 +3086,42 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         ).rowcount
         return int(updated or 0), ids[-1]
 
+    def gateway_compaction_page(
+        self,
+        db: Session,
+        *,
+        min_stored_bytes: int,
+        limit: int,
+        after: Optional[tuple[datetime, Any]] = None,
+    ) -> tuple[list[RuntimeSessionActivity], Optional[tuple[datetime, Any]]]:
+        """Bound marker checks even when the entire backlog is already slim.
+
+        Find the end of a raw window using the timestamp index before
+        looking at any JSON. A short tail has no upper bound. Never step
+        past a matching row omitted by the smaller rewrite limit.
+        """
+        model = self.model
+        key = tuple_(model.timestamp, model.id)
+        boundary = (
+            select(model.timestamp, model.id)
+            .where(key > tuple_(*after) if after is not None else true())
+            .order_by(model.timestamp, model.id)
+            .offset(COMPACTION_SCAN_ROWS - 1)
+            .limit(1)
+        )
+        last = db.execute(boundary).first()
+        through = (last.timestamp, last.id) if last is not None else None
+        rows = self.gateway_call_batch(
+            db,
+            min_stored_bytes=min_stored_bytes,
+            limit=limit,
+            after=after,
+            through=through,
+        )
+        if len(rows) >= max(1, limit):
+            through = (rows[-1].timestamp, rows[-1].id)
+        return rows, through
+
     def gateway_call_batch(
         self,
         db: Session,
@@ -3095,6 +3132,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         account_id: Optional[Any] = None,
         before_timestamp: Optional[datetime] = None,
         skip_marker: Optional[str] = None,
+        through: Optional[tuple[datetime, Any]] = None,
     ) -> list[RuntimeSessionActivity]:
         """Return one keyset page of model gateway call rows for maintenance.
 
@@ -3111,6 +3149,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             after: ``(timestamp, id)`` of the last row of the previous page.
             account_id: Restrict to one account.
             before_timestamp: Only rows strictly older than this.
+            through: Inclusive end of the raw compaction window.
             skip_marker: Skip rows whose ``body_compaction`` marker already
                 has this key set (for example ``"bodies_stripped"``); when
                 ``None``, skip rows that carry any marker.
@@ -3135,6 +3174,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             filters.append(func.coalesce(marker[skip_marker].astext, "false") != "true")
         if account_id is not None:
             filters.append(model.account_id == account_id)
+        if through is not None:
+            filters.append(tuple_(model.timestamp, model.id) <= tuple_(*through))
         if before_timestamp is not None:
             filters.append(model.timestamp < before_timestamp)
         if after is not None:
