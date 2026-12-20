@@ -238,6 +238,80 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
+  it('counts requests apart from notices and leads with the request (#3355)', async () => {
+    counts = {
+      waiting: 91,
+      decisions: 1,
+      decided: 0,
+      mine: 0,
+      by_kind: { approvals: 1, discoveries: 90 },
+    };
+    const notice = (n: number): InboxRow => ({
+      ...failure,
+      id: `discovery:${n}`,
+      kind: 'discoveries',
+      title: 'A plugin changed outside its pin',
+    });
+    pages = () =>
+      json({
+        items: [
+          approval(1, {
+            evidence: {
+              ...approval(1).evidence,
+              requester: 'Jane Doe',
+              rule_name: 'Large refunds',
+              why: 'amount exceeds 100',
+            },
+          }),
+          ...Array.from({ length: 20 }, (_, n) => notice(n)),
+        ],
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    await waitUntil(() =>
+      root(view).querySelector('.state')!.textContent!.includes('decision')
+    );
+    expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
+      '1 request needs your decision. 90 notices.'
+    );
+    const first = root(view).querySelector('article')!;
+    expect(first.dataset.id).to.equal('approval:req-1');
+    expect(first.querySelector('.detail')!.textContent).to.equal(
+      'Jane Doe via Example agent · Large refunds: amount exceeds 100'
+    );
+    expect(first.querySelector('.row')!.getAttribute('aria-expanded')).to.equal(
+      'true'
+    );
+  });
+
+  it('reads only what is routed to me by name (#3355)', async () => {
+    counts = { ...counts, routed_to_me: 1 };
+    const view = await mount('/console/inbox', '?routed=me');
+    await ready(view);
+    for (const endpoint of ['/console/inbox']) {
+      const params = requests.find((u) =>
+        u.pathname.endsWith(endpoint)
+      )!.searchParams;
+      expect(params.get('routed')).to.equal('me');
+    }
+    await waitUntil(() =>
+      root(view).querySelector('.state')!.textContent!.includes('routed')
+    );
+    expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
+      '1 routed to you by name.'
+    );
+    const current = root(view).querySelector(
+      'nav.tabs a[aria-current="page"]'
+    )!;
+    expect(current.textContent!.trim()).to.equal('Routed to me (1)');
+    expect(inboxFilters('/console/inbox', '?routed=me&state=decided').routed).to
+      .be.undefined;
+    expect(inboxHref({ state: 'waiting', routed: true })).to.equal(
+      '/console/inbox?routed=me'
+    );
+  });
+
   for (const path of ['/console/approvals', '/console/inbox/approvals']) {
     it(
       'opens the Decided tab for the old history link at ' + path,
@@ -407,9 +481,13 @@ describe('Inbox, the routed queue', () => {
     const tabs = Array.from(root(view).querySelectorAll('nav.tabs a'));
     expect(tabs.map((a) => a.textContent!.trim())).to.deep.equal([
       'Waiting',
+      'Routed to me',
       'Decided',
     ]);
     expect(tabs[1].getAttribute('href')).to.equal(
+      '/console/inbox?q=refund&range=7d&routed=me'
+    );
+    expect(tabs[2].getAttribute('href')).to.equal(
       '/console/inbox?state=decided&kind=failures&q=refund&range=7d'
     );
     const read = requests.find((u) => u.pathname.endsWith('/console/inbox'))!;

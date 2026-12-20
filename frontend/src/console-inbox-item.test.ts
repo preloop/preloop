@@ -81,3 +81,44 @@ describe('Inbox source contract', () => {
     expect(at('price:' + alias + 'x')).to.have.length(200);
   });
 });
+
+describe('Inbox badge counts decisions, not notices (#3355)', () => {
+  it('publishes the decision count beside the waiting total', async () => {
+    const { default: sinon } = await import('sinon');
+    const item = await import('./console-inbox-item');
+    localStorage.setItem('accessToken', 'test-only');
+    const fetch = sinon.stub(window, 'fetch').resolves(
+      new Response(
+        JSON.stringify({
+          waiting: 91,
+          decisions: 2,
+          decided: 0,
+          mine: 0,
+          by_kind: { approvals: 2, discoveries: 89 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const events: InstanceType<typeof item.InboxCountEvent>[] = [];
+    const listen = (event: Event) =>
+      events.push(event as InstanceType<typeof item.InboxCountEvent>);
+    window.addEventListener(item.INBOX_COUNT_EVENT, listen);
+    try {
+      item.resetInboxCountForTest();
+      await item.refreshInboxCount();
+      const last = events.at(-1)!;
+      expect(last.detail).to.equal(91);
+      expect(last.decisions).to.equal(2);
+      expect(item.inboxDecisions()).to.equal(2);
+      const settle = item.pendingDecision();
+      expect(item.inboxDecisions()).to.equal(1);
+      settle(true);
+      expect(item.inboxDecisions()).to.equal(2);
+    } finally {
+      window.removeEventListener(item.INBOX_COUNT_EVENT, listen);
+      fetch.restore();
+      item.resetInboxCountForTest();
+      localStorage.removeItem('accessToken');
+    }
+  });
+});

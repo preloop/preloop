@@ -1,11 +1,19 @@
 import { directoryRoles } from '../services/directory-roles';
+import { ROLE_LABELS, roleLabel, type RoleLabelId } from '../utils/role-labels';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import { ApiError, createInvitation, resendInvitation } from '../api';
+import {
+  ApiError,
+  createInvitation,
+  getMCPServers,
+  getToolsSummary,
+  resendInvitation,
+} from '../api';
+import './tool-sets-panel';
 import {
   InvitationSession,
   sessionOwner,
@@ -35,21 +43,18 @@ import {
   type PlannedAccess,
 } from './what-this-allows';
 
-export type RoleChoice = 'admin' | 'member' | 'approver' | 'viewer';
+export type RoleChoice = RoleLabelId;
 
-/** What each label means, in the words the page uses. */
-export const ROLE_MEANING: Record<RoleChoice, string> = {
-  admin: 'Manages people and rules. Billing depends on owner rights.',
-  member: 'Can run flows, use tools and decide approvals. Cannot change rules.',
-  viewer: 'Can inspect tools, flows and agents without running them.',
-  approver: 'A Member who also decides on held calls routed to them.',
-};
+/** What each label means: the one list the Roles page also reads. */
+export const ROLE_MEANING = Object.fromEntries(
+  ROLE_LABELS.map((label) => [label.id, label.meaning])
+) as Record<RoleChoice, string>;
 
 export const ROLE_TITLE: Record<RoleChoice, string> = {
-  admin: 'Admin',
-  member: 'Member',
-  viewer: 'Viewer',
-  approver: 'Approver',
+  admin: roleLabel('admin').name,
+  member: roleLabel('member').name,
+  viewer: roleLabel('viewer').name,
+  approver: roleLabel('approver').name,
 };
 
 /** The role each label stands for. Labels are never stored as roles. */
@@ -188,6 +193,14 @@ export class InvitePerson extends LitElement {
    * invitation (no planned set), as the classic page sent it.
    */
   @state() private delegated = false;
+  /** The in-place tool set editor, open from the Tools step (#3356). */
+  @state() private creatingSet = false;
+  @state() private catalogueLoading = false;
+  @state() private catalogueError = false;
+  @state() private catalogue: {
+    tools: Awaited<ReturnType<typeof getToolsSummary>>;
+    servers: { id: string; name: string }[];
+  } | null = null;
   @query('sl-dialog') private dialog?: SlDialog;
 
   static styles = [
@@ -574,6 +587,7 @@ export class InvitePerson extends LitElement {
     this.sendError = '';
     this.sent = null;
     this.preview = null;
+    this.creatingSet = this.catalogueError = false;
   }
 
   private close(): void {
@@ -979,6 +993,81 @@ export class InvitePerson extends LitElement {
     });
   }
 
+  /** Open the tool set editor in place; the invite keeps its draft. */
+  private async createSet(): Promise<void> {
+    if (this.catalogueLoading || this.delegated) return;
+    const generation = this.generation;
+    this.catalogueLoading = true;
+    this.catalogueError = false;
+    try {
+      const [tools, servers] = this.catalogue
+        ? [this.catalogue.tools, this.catalogue.servers]
+        : await Promise.all([getToolsSummary(), getMCPServers()]);
+      if (generation !== this.generation || !this.open) return;
+      this.catalogue = {
+        tools,
+        servers: servers.map((server) => ({
+          id: server.id,
+          name: server.name,
+        })),
+      };
+      this.creatingSet = true;
+    } catch {
+      if (generation === this.generation) this.catalogueError = true;
+    } finally {
+      if (generation === this.generation) this.catalogueLoading = false;
+    }
+  }
+
+  /** The new set joins the choices and is selected, ready for Review. */
+  private onSetCreated(event: CustomEvent<ToolSet>): void {
+    const set = event.detail;
+    if (!this.creatingSet || !set?.id || this.sets === null) return;
+    this.sets = [...this.sets.filter((s) => s.id !== set.id), set];
+    this.toolSet = set.id;
+    this.fieldError = '';
+    this.creatingSet = false;
+  }
+
+  private async onSetCancel(event: Event): Promise<void> {
+    const editor = event.currentTarget as HTMLElement & {
+      hideCreationDialog(): Promise<void>;
+    };
+    if (!this.creatingSet) return;
+    await editor.hideCreationDialog?.();
+    this.creatingSet = false;
+  }
+
+  private renderCreateSet() {
+    return html`<sl-button
+        variant="text"
+        size="small"
+        data-create-set
+        ?loading=${this.catalogueLoading}
+        @click=${() => this.createSet()}
+        >Create a tool set</sl-button
+      >
+      ${
+        this.catalogueError
+          ? html`<p class="error" role="alert">
+              Could not load the tools to choose from. Try again, or choose a
+              saved set.
+            </p>`
+          : nothing
+      }
+      ${
+        this.creatingSet && this.catalogue
+          ? html`<tool-sets-panel
+              create-only
+              .tools=${this.catalogue.tools}
+              .servers=${this.catalogue.servers}
+              @tool-set-created=${this.onSetCreated}
+              @tool-set-cancel=${this.onSetCancel}
+            ></tool-sets-panel>`
+          : nothing
+      }`;
+  }
+
   private renderTools() {
     if (this.delegated)
       return html`<div class="stack">
@@ -998,7 +1087,7 @@ export class InvitePerson extends LitElement {
         this.sets.length
           ? nothing
           : html`<p class="help">
-              Create a tool set or explicitly choose No tools.
+              No tool set exists yet. Create one here, or choose No tools.
             </p>`
       }
       ${this.sets.map(
@@ -1049,6 +1138,7 @@ export class InvitePerson extends LitElement {
           ></span
         >
       </label>
+      ${this.renderCreateSet()}
       ${this.fieldError ? html`<span class="error" role="alert">${this.fieldError}</span>` : nothing}
     </fieldset>`;
   }

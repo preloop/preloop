@@ -702,7 +702,8 @@ export class SessionLiveActivity extends LitElement {
             : nothing
         }
         ${
-          state.transport === 'reconnecting'
+          // A finished run has nothing to reconnect to (#3357).
+          state.transport === 'reconnecting' && !this.ended
             ? html`<span
                 class="transport"
                 data-testid="live-activity-transport"
@@ -789,7 +790,7 @@ export class SessionLiveActivity extends LitElement {
       }
       ${!this.state && status.line && work.model && (work.count || 0) > 1 ? html`<span class="transport">${work.model} · ${work.count} requests</span>` : nothing}
       ${pending.length && !this.inlineApprovals ? html`<sl-button variant="neutral" size="small" @click=${() => this.dispatchEvent(new CustomEvent('session-approval-jump', { detail: { id: pending[0].id }, bubbles: true, composed: true }))}>Next pending approval</sl-button>` : nothing}
-      ${!this.connected ? html`<span class="transport">Reconnecting · last update ${new Date(this.lastUpdate).toLocaleTimeString()}</span>` : nothing}
+      ${!this.connected && !this.ended ? html`<span class="transport">Reconnecting · last update ${new Date(this.lastUpdate).toLocaleTimeString()}</span>` : nothing}
       ${truncated ? html`<span class="transport">Additional tool history omitted by capture limits.</span>` : nothing}
       ${this.error ? html`<span>${this.error}</span><sl-button variant="neutral" size="small" @click=${() => this.refresh()}>Retry approvals</sl-button>` : nothing}
     </div>`;

@@ -2136,6 +2136,20 @@ export function costSentence(cost: ReviewCost): string {
 }
 
 /**
+ * The heading names a per-review figure only when the card shows one; over
+ * a total or a partial estimate it says Review cost (#3357).
+ */
+export function costTitle(cost: ReviewCost | null | undefined): string {
+  return cost &&
+    cost.posted > 0 &&
+    cost.complete &&
+    cost.per_review != null &&
+    !cost.posts_truncated
+    ? 'Cost per review'
+    : 'Review cost';
+}
+
+/**
  * Cost per review on the flow page: attributable attempt cost over distinct
  * posted reviews, with the first and latest posted review linked.
  */
@@ -2400,7 +2414,7 @@ export class ReviewCostCard extends LitElement {
       aria-busy=${String(!cost && !this.failed)}
     >
       <header>
-        <h2 id="cost-title">Cost per review</h2>
+        <h2 id="cost-title">${costTitle(cost)}</h2>
         ${this.renderRange()}
       </header>
       ${

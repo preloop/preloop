@@ -372,6 +372,37 @@ describe('Grant access adapter', () => {
     expect(result.progress.invitationId).to.equal('inv-1');
   });
 
+  it('says whose sign-in each chosen server uses (#3356)', async () => {
+    stubApi();
+    const el = await fixture<GrantAccessWizard>(
+      html`<grant-access-wizard></grant-access-wizard>`
+    );
+    const set = {
+      ...SET,
+      members: [
+        { mcp_server_id: 'desk', tool_name: null },
+        { mcp_server_id: 'pay', tool_name: null },
+        { mcp_server_id: 'wiki', tool_name: null },
+      ],
+    };
+    el['sets'] = [set];
+    el['draft'] = { ...el['draft'], toolSetId: set.id, newScope: null };
+    el.servers = [
+      { id: 'desk', name: 'Desk', connection_mode: 'shared' },
+      { id: 'pay', name: 'Payments', connection_mode: 'per_member' },
+      { id: 'wiki', name: 'Wiki' },
+    ];
+    const said = el['signInSentence']();
+    expect(said).to.contain(
+      'Each person signs in to Payments with their own account'
+    );
+    expect(said).to.contain("Desk uses the account's shared connection");
+    expect(said).to.contain('sign in to Wiki themselves depends');
+    el.servers = [{ id: 'desk', name: 'Desk', connection_mode: 'shared' }];
+    el['sets'] = [SET];
+    expect(el['signInSentence']()).not.to.contain('own account');
+  });
+
   it('requires an explicit role, a tool and confirmed connections', () => {
     expect(validate(emptyDraft('person', 'set-1'), [])).to.include(
       'Choose a role explicitly.'

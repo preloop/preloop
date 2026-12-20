@@ -11,6 +11,7 @@ import {
 } from '../../test-helpers/capability-api';
 import { csvCell } from './delivery-report-view';
 import './delivery-reports-view';
+import { weekName } from './delivery-reports-view';
 import './governance-view';
 import type { GovernanceView } from './governance-view';
 import './settings/compliance-view';
@@ -125,6 +126,40 @@ describe('Reports in the new frame', () => {
       'No weekly report is scheduled.'
     );
     expect(root.textContent!.split(pitch).length - 1).to.equal(1);
+  });
+
+  it('does not say nothing is scheduled over a failed scheduled week (#3357)', async () => {
+    setup([
+      {
+        path: path + '/page',
+        method: 'POST',
+        body: { items: [{ ...items[0], status: 'FAILED' }] },
+      },
+      { path: path + '/count', method: 'POST', body: { matched: 1, total: 1 } },
+      {
+        path: path + '/schedules',
+        body: {
+          ...schedules,
+          failing: [
+            { reason: 'The last week failed.', latest_execution_id: '0' },
+          ],
+        },
+      },
+    ]);
+    const el = await fixture(
+      html`<delivery-reports-view></delivery-reports-view>`
+    );
+    const root = el.shadowRoot!;
+    await waitUntil(() =>
+      root
+        .querySelector('view-header')
+        ?.getAttribute('description')
+        ?.includes('earlier schedule')
+    );
+    expect(weekName('2026-12-07', '2026-12-14')).to.equal(
+      '7 Dec 2026 to 14 Dec 2026'
+    );
+    expect(weekName('2026-12-07', null)).to.equal('Week of 7 Dec 2026');
   });
 
   it('previews the wall time and scope before sending the reviewed version', async () => {

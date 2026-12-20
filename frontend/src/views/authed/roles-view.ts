@@ -27,36 +27,22 @@ import type { Role, RoleListResponse } from '../../types';
 import { roleSummary, permissionNames } from '../../components/role-picker';
 import { orderedRoles, roleTitle, roleLabel } from '../../utils/role-label';
 import '../../components/role-assign-dialog';
+import { ROLE_LABELS, type RoleLabel } from '../../utils/role-labels';
 
-export interface LabelRow {
-  id: 'admin' | 'member' | 'approver';
-  name: string;
-  meaning: string;
-  assignment: string;
+export type LabelRow = RoleLabel & { id: 'admin' | 'member' | 'approver' };
+
+/**
+ * The three labels People filters by, in the words the invite uses too.
+ * Viewer is a stored role and lists with its own permissions below.
+ */
+export const LABEL_ROWS: readonly LabelRow[] = ROLE_LABELS.filter(
+  (label): label is LabelRow => label.id !== 'viewer'
+);
+
+/** A label's name. */
+function roleLabelName(id: LabelRow['id']): string {
+  return LABEL_ROWS.find((row) => row.id === id)!.name;
 }
-
-/** The three labels. They are projections of real roles, never stored rows. */
-export const LABEL_ROWS: readonly LabelRow[] = [
-  {
-    id: 'admin',
-    name: 'Admin',
-    meaning: 'Manages people and rules. Billing depends on owner rights.',
-    assignment: 'Owner or admin',
-  },
-  {
-    id: 'member',
-    name: 'Member',
-    meaning:
-      'Uses assigned tools and sees their own activity. Cannot change rules.',
-    assignment: 'Assigned tools',
-  },
-  {
-    id: 'approver',
-    name: 'Approver',
-    meaning: 'A Member who also decides on held calls routed to them.',
-    assignment: 'Named workflow',
-  },
-];
 
 /** The label a stored role is shown under, when it stands for one. */
 function labelOf(role: Role): LabelRow['id'] | undefined {
@@ -296,7 +282,12 @@ export class RolesView extends LitElement {
   }
 
   private presentRole(role: Role, showLabels: boolean): ConsoleRow {
-    const label = LABEL_ROWS.find((row) => row.id === labelOf(role))?.name;
+    const id = labelOf(role);
+    // Approver is a Member with a named workflow: list it on the same role.
+    const label =
+      id === 'member'
+        ? `${roleLabelName('member')}, ${roleLabelName('approver')}`
+        : id && roleLabelName(id);
     const origin =
       role.is_system_role === true
         ? 'Built in'

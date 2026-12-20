@@ -18,6 +18,14 @@ describe('document console comparison', () => {
   let writes: sinon.SinonStub;
   let listeners: sinon.SinonSpy;
 
+  // The frame hint is the person's own last verified frame (#3358); every
+  // other write would leak a choice or identity across documents.
+  const others = (): unknown[][] =>
+    writes.args.filter(([key]) => key !== 'preloop.console.frame');
+  const choiceWrites = (): boolean => others().length > 0;
+  const invalidatedOnce = (key: string): boolean =>
+    others().length === 1 && others()[0][0] === key;
+
   // A fresh module per document, sharing only the synthetic server.
   async function open(path: string): Promise<Preferences> {
     history.replaceState({ index: 4 }, '', path);
@@ -96,7 +104,7 @@ describe('document console comparison', () => {
     expect(sibling.isNewConsole()).to.be.true;
     expect(sibling.consoleSwitchState()).to.equal('ready');
     expect(classic.isNewConsole()).to.be.false;
-    expect(writes.called).to.be.false;
+    expect(choiceWrites()).to.be.false;
   });
 
   for (const choice of [null, false, undefined, true]) {
@@ -112,7 +120,7 @@ describe('document console comparison', () => {
       }
       if (!choice)
         expect(requests.some((url) => url.endsWith('/navigation'))).to.be.false;
-      expect(writes.called).to.be.false;
+      expect(choiceWrites()).to.be.false;
     });
   }
 
@@ -136,7 +144,7 @@ describe('document console comparison', () => {
     const outside = await open('/console-other?ui=classic');
     expect(outside.isNewConsole()).to.be.true;
     expect(location.search).to.equal('?ui=classic');
-    expect(writes.called).to.be.false;
+    expect(choiceWrites()).to.be.false;
   });
 
   it('waits for the draft guard and keeps Classic through sibling rereads', async () => {
@@ -188,7 +196,7 @@ describe('document console comparison', () => {
       expect(prefs.isNewConsole()).to.be.false;
       expect(requests.filter((r) => r === 'GET ' + me)).to.have.length(3);
       expect(requests.some((r) => r.endsWith('/navigation'))).to.be.false;
-      expect(writes.called).to.be.false;
+      expect(choiceWrites()).to.be.false;
     } finally {
       router.unsubscribe();
     }
@@ -216,7 +224,7 @@ describe('document console comparison', () => {
     scope = 'two';
     await other.loadConsolePreferences();
     expect(other.isNewConsole()).to.be.true;
-    expect(writes.called).to.be.false;
+    expect(choiceWrites()).to.be.false;
   });
 
   it('ignores a later SPA flag and keeps ordinary saves and invalidations', async () => {
@@ -233,7 +241,7 @@ describe('document console comparison', () => {
     await prefs.prepareConsoleFrame();
     expect(prefs.isNewConsole()).to.be.false;
     expect(requests.filter((r) => r === 'PATCH ' + me)).to.have.length(1);
-    expect(writes.calledOnceWith(prefs.CONSOLE_INVALIDATION_KEY)).to.be.true;
+    expect(invalidatedOnce(prefs.CONSOLE_INVALIDATION_KEY)).to.be.true;
   });
 
   it('retains a mounted New frame on a transient failure and allows switch back', async () => {
@@ -241,11 +249,11 @@ describe('document console comparison', () => {
     saved = undefined;
     await prefs.loadConsolePreferences();
     expect(prefs.isNewConsole()).to.be.true;
-    expect(writes.called).to.be.false;
+    expect(choiceWrites()).to.be.false;
     saved = true;
     expect(await prefs.setNewConsole(false)).to.be.true;
     expect(saved).to.be.false;
     expect(location.search + location.hash).to.equal('?status=paused#row');
-    expect(writes.calledOnceWith(prefs.CONSOLE_INVALIDATION_KEY)).to.be.true;
+    expect(invalidatedOnce(prefs.CONSOLE_INVALIDATION_KEY)).to.be.true;
   });
 });
