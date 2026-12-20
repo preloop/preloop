@@ -744,7 +744,7 @@ function deliveryTime(when: string, zone: string): string {
 }
 
 /** The report week as Classic names it: "7 Dec to 14 Dec" (#3357). */
-export function weekName(from: string, to: string | null): string {
+export function weekName(from: string | null, to: string | null): string {
   return to ? `${day(from)} to ${day(to)}` : 'Week of ' + day(from);
 }
 

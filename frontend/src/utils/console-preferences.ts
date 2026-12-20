@@ -344,10 +344,9 @@ function lastFrameWasNew(): boolean {
 function rememberFrame(on: boolean | null): void {
   if (!frameOwner) return;
   try {
-    localStorage.setItem(
-      CONSOLE_FRAME_HINT_KEY,
-      JSON.stringify({ owner: frameOwner, new: on === true })
-    );
+    const hint = JSON.stringify({ owner: frameOwner, new: on === true });
+    if (localStorage.getItem(CONSOLE_FRAME_HINT_KEY) === hint) return;
+    localStorage.setItem(CONSOLE_FRAME_HINT_KEY, hint);
   } catch {
     /* The hint is optional. */
   }
