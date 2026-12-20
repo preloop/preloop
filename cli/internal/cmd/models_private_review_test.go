@@ -205,7 +205,7 @@ func TestPrivateReviewInvocation(t *testing.T) {
 			defer s.Close()
 			file := filepath.Join(t.TempDir(), "permission_hook.json")
 			data := []byte(fmt.Sprintf(`{"base_url":%q,"source":"codex_cli","token":"synthetic-token"}`, s.URL))
-			if err := os.WriteFile(file, data, 0600); err != nil {
+			if err := writePrivateHookFile(file, data); err != nil {
 				t.Fatal(err)
 			}
 			cmd := newPrivateReviewCommand(false)
