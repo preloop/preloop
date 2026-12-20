@@ -9,6 +9,7 @@ import './review-setup';
 import { clearDraft, offerDraft } from './agent-suggestion';
 import {
   costSentence,
+  costTitle,
   receiptLine,
   reviewEvents,
   supportsReviewer,
@@ -1327,6 +1328,17 @@ describe('Cost per review', () => {
       created_at: null,
     },
   };
+
+  it('titles a total Review cost, not Cost per review (#3357)', () => {
+    expect(costTitle(base as never)).to.equal('Cost per review');
+    expect(
+      costTitle({ ...base, posted: 0, per_review: null } as never)
+    ).to.equal('Review cost');
+    expect(costTitle({ ...base, complete: false } as never)).to.equal(
+      'Review cost'
+    );
+    expect(costTitle(undefined)).to.equal('Review cost');
+  });
 
   it('states numerator and denominator and never invents an average', () => {
     expect(costSentence(base)).to.include('Est. $0.05 per review');
