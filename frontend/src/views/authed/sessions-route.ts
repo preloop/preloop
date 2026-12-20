@@ -72,31 +72,11 @@ export class SessionsRoute implements ReactiveController {
     return this.legacy && !this.collection && !this.hostedPath();
   }
 
-  /**
-   * A selected runtime id opens its case. Until the case adopts hosted
-   * modes, a typed thread belongs to the hosted reader.
-   */
+  /** Both bound runtimes and typed threads have a session case. */
   private hostedPath(): string {
     if (!currentConsoleSession()?.enabled) return '';
-    const params = new URLSearchParams(this.search);
-    const thread = /^thread-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/i.exec(
-      params.get('sessionId') ?? ''
-    );
-    if (!thread) {
-      // A selected id goes to the case; search text stays in Back history.
-      const id = params.get('sessionId');
-      return id ? sessionCasePath(id, this.search, location.hash) : '';
-    }
-    params.delete('sessionId');
-    params.delete('q');
-    params.delete('searchRef');
-    return (
-      '/console/flow-conversations/' +
-      thread[1] +
-      '/talk' +
-      (params.size ? '?' + params : '') +
-      location.hash
-    );
+    const id = new URLSearchParams(this.search).get('sessionId');
+    return id ? sessionCasePath(id, this.search, location.hash) : '';
   }
 
   private get collection(): boolean {

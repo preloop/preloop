@@ -3937,17 +3937,19 @@ export class PreloopSessionObserver extends LitElement {
                 </dd>
               </div>
               ${
-                sessionCostWithheld(session.raw)
-                  ? html`<div>
-                      <dt>Cost</dt>
-                      <dd title="Spend is restricted">Withheld</dd>
-                    </div>`
-                  : session.estimatedCost !== null
+                this.caseMode
+                  ? nothing
+                  : sessionCostWithheld(session.raw)
                     ? html`<div>
-                        <dt>Cost est.</dt>
-                        <dd>${formatCost(session.estimatedCost)}</dd>
+                        <dt>Cost</dt>
+                        <dd title="Spend is restricted">Withheld</dd>
                       </div>`
-                    : nothing
+                    : session.estimatedCost !== null
+                      ? html`<div>
+                          <dt>Cost est.</dt>
+                          <dd>${formatCost(session.estimatedCost)}</dd>
+                        </div>`
+                      : nothing
               }
             </dl>`
           : nothing

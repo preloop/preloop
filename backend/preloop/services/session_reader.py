@@ -3,7 +3,7 @@
 import hashlib
 import re
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import jwt
@@ -36,7 +36,9 @@ from preloop.schemas.session_reader import (
 from preloop.services import session_search_audit
 from preloop.services.agent_control_dispatch import (
     SUPPORTED_CONTROL_AGENT_KINDS,
+    SessionControlMode,
     control_enrollment_verified,
+    native_control_session,
     offline_reason_code,
     resolve_session_control_mode,
 )
@@ -133,6 +135,22 @@ def _control(row: Any, facts: dict[str, Any], scope: ReaderScope) -> SessionCont
             and control_heartbeat_is_fresh(agent.control_last_heartbeat_at),
             last_heartbeat_at=agent.control_last_heartbeat_at,
         )
+    blocked = None
+    if not row.admitted:
+        if row.state == "ended":
+            blocked = "ended"
+        elif thread:
+            blocked = "conversation" if row.owner else "not_owner"
+        elif not scope.control:
+            blocked = "permission"
+        elif row.holder and row.holder != scope.user:
+            blocked = "held"
+        elif not agent:
+            blocked = "unmanaged"
+        elif agent.id not in scope.configured or agent.lifecycle_state != "active":
+            blocked = reason or "not_installed"
+        else:
+            blocked = row.routing_reason
     control = SessionControl(
         version="",
         mode=mode,
@@ -146,6 +164,7 @@ def _control(row: Any, facts: dict[str, Any], scope: ReaderScope) -> SessionCont
         else "unknown",
         can_release=scope.control and row.holder == scope.user,
         offline_reason=reason,
+        blocked_reason=blocked,
         queued_prompts=facts.get("queued", 0),
         owner=bool(row.owner),
         remaining_turns=max(0, thread.max_turns - thread.turns) if thread else None,
@@ -168,7 +187,7 @@ def _project(
     ).strip()[:256]
     title = row.title or facts.get("prompt") or row.name or "Untitled session"
     started = _utc(row.started)
-    until = _utc(row.ended) if row.ended else now
+    until = _utc(row.ended or row.activity) if row.state != "live" else now
     return SessionRow(
         id=row.id,
         runtime_session_id=row.runtime_id,
@@ -318,6 +337,36 @@ def resolve(
     return row
 
 
+def _native_delivery(
+    row: SessionRow,
+    scope: ReaderScope,
+    target: models.RuntimeSession,
+    decision: SessionControlMode,
+) -> Literal["send", "queue"] | None:
+    """Mirror native prompt routing without granting terminal takeover."""
+    agent = decision.agent
+    if (
+        not scope.control
+        or row.conversation_id
+        or row.state == "ended"
+        or row.control.controller == "other"
+        or target.parent_session_id
+        or not agent
+        or agent.id != row.agent_id
+        or agent.id not in scope.configured
+        or agent.lifecycle_state != "active"
+        or not native_control_session(agent, target)
+    ):
+        return None
+    if decision.reason_code == "sidecar_update_required":
+        return None
+    if decision.mode == "command":
+        return "queue" if decision.queued else "send"
+    if decision.reason_code in {"terminal_session", "turn_in_progress"}:
+        return "queue"
+    return None
+
+
 def resolve_with_usage(
     db: Session, user: models.User, session_id: str, *, scope: ReaderScope | None = None
 ) -> tuple[SessionRow, SessionUsageTotals | None]:
@@ -355,7 +404,6 @@ def resolve_with_usage(
         and row.agent_id
         and row.control.controller != "other"
         and row.state != "ended"
-        and row.control.delivery == "blocked"
         and not row.conversation_id
     ):
         target = crud_runtime_session.get_account_session(
@@ -366,20 +414,36 @@ def resolve_with_usage(
         if (
             target is not None
             and not target.parent_session_id
-            and (target.terminal_location or {}).get("multiplexer") == "herdr"
+            and (
+                row.source in {"claude_code", "codex", "custom"}
+                or (target.terminal_location or {}).get("multiplexer") == "herdr"
+            )
         ):
             decision = resolve_session_control_mode(
                 db, account_id=str(scope.account), session=target
             )
+            delivery: Literal["send", "queue"] | None
             if (
                 decision.herdr_target is not None
                 and decision.agent is not None
                 and decision.agent.id == row.agent_id
             ):
                 row.control.herdr = True
-                row.control.delivery = "send"
+                delivery = "send"
+            elif target.session_source_type in {"claude_code", "codex"} or (
+                decision.agent and native_control_session(decision.agent, target)
+            ):
+                delivery = _native_delivery(row, scope, target, decision)
+            else:
+                return row, usage
+            if delivery:
+                row.control.blocked_reason = None
                 row.control.offline_reason = None
-                row.control.version = hashlib.sha256(
-                    row.control.model_dump_json().encode()
-                ).hexdigest()[:20]
+            elif row.agent_id in scope.configured:
+                row.control.blocked_reason = decision.reason_code or "unreachable"
+            row.control.delivery = delivery or "blocked"
+            row.can_continue = bool(delivery)
+            row.control.version = hashlib.sha256(
+                row.control.model_dump_json().encode()
+            ).hexdigest()[:20]
     return row, usage

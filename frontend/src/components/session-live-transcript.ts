@@ -20,6 +20,10 @@
  * count, and "Jump to latest" (or reaching the bottom) resumes. Arrivals never
  * move the reader or take focus; completed replies are announced politely.
  */
+import { getRuntimeSessionGatewayEvents } from '../api';
+import { getGatewayEventPreviewMessages } from '../utils/session-observer';
+import { sessionTools, type SessionTool } from '../utils/session-live';
+import './session-tool-card';
 import { formatEstimate } from '../work-case-api';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -112,6 +116,12 @@ export function mergeTurns(
   return { turns, added };
 }
 
+interface Recording {
+  replies: Map<string, { at: number; text: string }>;
+  tools: Map<string, SessionTool>;
+  lastEventId: string | null;
+}
+
 @customElement('session-live-transcript')
 export class SessionLiveTranscript extends LitElement {
   /** Runtime session id whose turns are read. */
@@ -134,6 +144,8 @@ export class SessionLiveTranscript extends LitElement {
   /** The case asks for Requests granularity; the transcript offers it. */
   @property({ type: Boolean }) requests = false;
 
+  @state() private recordings = new Map<string, Recording>();
+  private recordingRevision = 0;
   @state() private turns: ReaderTurn[] = [];
   @state() private total = 0;
   @state() private loading = true;
@@ -237,6 +249,10 @@ export class SessionLiveTranscript extends LitElement {
         align-items: center;
         gap: 8px;
         margin-top: 6px;
+      }
+      .tool session-tool-card {
+        flex: 1;
+        min-width: 0;
       }
       .tool sl-icon {
         color: var(--console-meta-color);
@@ -345,6 +361,7 @@ export class SessionLiveTranscript extends LitElement {
   private async load(): Promise<void> {
     if (!this.sessionId && !this.conversationId) return;
     this.stopPolling();
+    this.recordings = new Map();
     this.reads?.abort();
     const reads = new AbortController();
     this.reads = reads;
@@ -374,6 +391,7 @@ export class SessionLiveTranscript extends LitElement {
       this.windowWithheld = false;
       this.checkWindow(window);
       this.apply(window, true);
+      void this.loadRecordings(this.turnId);
     } catch (error) {
       if (generation !== this.generation || reads.signal.aborted) return;
       if (
@@ -465,7 +483,10 @@ export class SessionLiveTranscript extends LitElement {
       }
       this.watermark = window.watermark;
       this.total = window.total;
-      if (window.items.length) this.arrive(window.items);
+      if (window.items.length) {
+        this.arrive(window.items);
+        if (!this.nextAfter) void this.loadRecordings(null);
+      }
     } catch (error) {
       if (
         generation === this.generation &&
@@ -521,6 +542,7 @@ export class SessionLiveTranscript extends LitElement {
       // Keep the oldest page the reader asked for; drop the newest instead,
       // and remember where they start so Later turns can bring them back.
       this.turns = turns.slice(0, MAX_MOUNTED_TURNS);
+      void this.loadRecordings(window.items[0]?.id ?? null);
       if (turns.length > MAX_MOUNTED_TURNS) {
         this.nextAfter = this.cursor(this.turns[this.turns.length - 1]!);
         this.following = false;
@@ -552,6 +574,9 @@ export class SessionLiveTranscript extends LitElement {
       this.checkWindow(window);
       const { turns } = mergeTurns(this.turns, window.items);
       this.turns = turns.slice(-MAX_MOUNTED_TURNS);
+      void this.loadRecordings(
+        window.items[window.items.length - 1]?.id ?? null
+      );
       if (turns.length > MAX_MOUNTED_TURNS)
         this.nextBefore = this.cursor(this.turns[0]!);
       this.nextAfter = window.next_after;
@@ -598,7 +623,122 @@ export class SessionLiveTranscript extends LitElement {
     }
   }
 
+  /** Read the same capture-policy-filtered delta page as Replay. */
+  private async loadRecordings(around: string | null): Promise<void> {
+    if (!this.sessionId || !this.turns.some((t) => !t.answer || t.tools.length))
+      return;
+    const generation = this.generation;
+    const revision = ++this.recordingRevision;
+    try {
+      const { logs, cost_withheld } = await getRuntimeSessionGatewayEvents(
+        this.sessionId,
+        {
+          limit: 50,
+          history: 'delta',
+          historyWindow: 40,
+          // A prompt can precede the final response by hundreds of calls.
+          around:
+            this.turns.find((t) => t.id === around)?.last_gateway_id ?? around,
+          signal: this.reads?.signal,
+        }
+      );
+      if (generation !== this.generation || revision !== this.recordingRevision)
+        return;
+      if (cost_withheld) {
+        this.windowWithheld = true;
+        this.dispatchEvent(new CustomEvent('session-cost-withheld'));
+      }
+      if (!logs?.length) return;
+      const turns = [...this.turns].reverse();
+      const mounted = new Map(turns.map((t) => [t.id, t]));
+      const recordings = new Map(
+        [...this.recordings].filter(([id]) => mounted.has(id))
+      );
+
+      const at = (timestamp: string | null) => {
+        if (!timestamp) return;
+        const turn = turns.find(
+          (t) => Date.parse(t.timestamp) <= Date.parse(timestamp)
+        );
+        if (
+          !turn ||
+          (turn.next_timestamp &&
+            Date.parse(timestamp) >= Date.parse(turn.next_timestamp))
+        )
+          return;
+        if (this.nextAfter && !turn.next_timestamp && turn === turns[0]) return;
+        let recording = recordings.get(turn.id);
+        if (!recording) {
+          recording = {
+            replies: new Map(),
+            tools: new Map(),
+            lastEventId: null,
+          };
+          recordings.set(turn.id, recording);
+        }
+        return { turn, recording };
+      };
+      for (const event of logs) {
+        const match = at(event.timestamp);
+        if (!match || !event.timestamp) continue;
+        const { turn, recording } = match;
+        if (event.id === turn.last_gateway_id) recording.lastEventId = event.id;
+        const text = getGatewayEventPreviewMessages(event)
+          .filter(
+            (message) =>
+              message.role === 'assistant' &&
+              message.source !== 'request' &&
+              !message.redacted &&
+              message.text
+          )
+          .map((message) => message.text)
+          .join('\n\n');
+        if (text)
+          recording.replies.set(event.id, {
+            at: Date.parse(event.timestamp),
+            text,
+          });
+      }
+      for (const tool of sessionTools(logs)) {
+        const tools = at(tool.timestamp)?.recording.tools;
+        if (!tools) continue;
+        const previous = tools.get(tool.id);
+        // A page may contain only one half of a call/result pair.
+        tools.set(
+          tool.id,
+          previous
+            ? {
+                ...previous,
+                ...tool,
+                name: tool.name === 'Unknown tool' ? previous.name : tool.name,
+                arguments: tool.arguments ?? previous.arguments,
+                result: tool.result ?? previous.result,
+                phase:
+                  tool.result === undefined && previous.result !== undefined
+                    ? previous.phase
+                    : tool.phase,
+                redacted: tool.redacted || previous.redacted,
+                truncated: tool.truncated || previous.truncated,
+              }
+            : tool
+        );
+      }
+      this.recordings = recordings;
+      if (this.following) this.settle(() => this.toBottom());
+    } catch {
+      // The authorized transcript remains readable without gateway history.
+    }
+  }
+
   private renderTurn(turn: ReaderTurn): unknown {
+    const recording = this.recordings.get(turn.id);
+    const answer =
+      turn.answer ||
+      [...(recording?.replies.values() ?? [])]
+        .sort((a, b) => a.at - b.at)
+        .map((reply) => reply.text)
+        .join('\n\n');
+    const tools = [...(recording?.tools.values() ?? [])];
     return html`<li
       class="row"
       data-turn=${turn.id}
@@ -618,14 +758,31 @@ export class SessionLiveTranscript extends LitElement {
               <p class="text">${turn.prompt}</p>`
           : nothing
       }
-      ${turn.tools.map(
-        (tool) =>
-          html`<div class="tool">
-            <sl-icon name="wrench" aria-hidden="true"></sl-icon>
-            <span class="who">${tool.name ?? 'Tool call'}</span>
-            ${decisionChip(tool.decision)}
-          </div>`
-      )}
+      ${turn.tools.map((tool) => {
+        // Policy markers lack a gateway call id. Never pair repeated calls by order.
+        const unique =
+          turn.tools.filter((t) => t.name === tool.name).length === 1 &&
+          tools.filter((t) => t.name === tool.name).length === 1;
+        const index = unique
+          ? tools.findIndex((t) => t.name === tool.name)
+          : -1;
+        const capture = index < 0 ? null : tools.splice(index, 1)[0];
+        return html`<div class="tool">
+          ${
+            capture
+              ? html`<session-tool-card .tool=${capture}></session-tool-card>`
+              : html`<details>
+                  <summary>${tool.name ?? 'Tool call'}</summary>
+                  No recording is linked to this decision.
+                  <button @click=${() => void this.loadRecordings(tool.id)}>
+                    Check recording
+                  </button>
+                </details>`
+          }
+          ${decisionChip(tool.decision)}
+        </div>`;
+      })}
+      ${tools.map((tool) => html`<session-tool-card .tool=${tool}></session-tool-card>`)}
       ${
         turn.tool_count > turn.tools.length
           ? html`<p class="text missing">
@@ -633,16 +790,15 @@ export class SessionLiveTranscript extends LitElement {
             </p>`
           : nothing
       }
-      <div class="head" style="margin-top:6px">
-        <span class="who">${this.agentName || 'Agent'}</span>
-        ${turn.prompt === null ? html`<span class="facts">${turnFacts(turn, this.hideCost || this.windowWithheld)}</span>` : nothing}
-      </div>
+      ${!turn.answer && this.sessionId && (turn.last_gateway_id ? recording?.lastEventId !== turn.last_gateway_id : !answer && !recording && turn.model) ? html`<button @click=${() => void this.loadRecordings(turn.id)}>Load recorded reply</button>` : nothing}
       ${
-        turn.answer !== null
-          ? html`<p class="text">${turn.answer}${turn.truncated ? '…' : ''}</p>`
-          : html`<p class="text missing">
-              Reply text was not captured for this turn.
-            </p>`
+        answer
+          ? html`<div class="head" style="margin-top:6px">
+                <span class="who">${this.agentName || 'Agent'}</span>
+                ${turn.prompt === null ? html`<span class="facts">${turnFacts(turn, this.hideCost || this.windowWithheld)}</span>` : nothing}
+              </div>
+              <p class="text">${answer}${turn.truncated ? '…' : ''}</p>`
+          : nothing
       }
     </li>`;
   }
@@ -723,7 +879,8 @@ export class SessionLiveTranscript extends LitElement {
                 ? html`<p class="notice">
                     This session has no recorded turns yet.
                   </p>`
-                : html`<ol>
+                : html`${this.turns.every((t) => !t.answer && !this.recordings.get(t.id)?.replies.size) ? html`<p class="missing">No reply text is available for these turns.</p>` : nothing}
+                    <ol>
                       ${repeat(
                         this.turns,
                         (turn) => turn.id,

@@ -1766,6 +1766,16 @@ describe('SessionReplayPanel Requests summary and replay start', () => {
       replayIndex: number;
       getVisibleReplayMessages(): Array<{ text: string | null }>;
     };
+    const controls = element.shadowRoot!.querySelectorAll('.transport-button');
+    expect(
+      Array.from(controls, (button) => button.getAttribute('aria-label'))
+    ).to.deep.equal([
+      'Jump to start',
+      'Previous event',
+      'Play',
+      'Next event',
+      'Jump to end',
+    ]);
     const messages = internals.getVisibleReplayMessages();
     expect(messages[internals.replayIndex]?.text).to.equal(
       'Move the Columns button'

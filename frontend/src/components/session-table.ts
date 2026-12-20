@@ -33,9 +33,7 @@ export function duration(seconds: number): string {
 
 export function cost(amount: number | null, currency = 'USD'): string {
   if (amount == null || !Number.isFinite(amount)) return 'Price unknown';
-  return currency === 'USD'
-    ? 'est. $' + amount.toFixed(amount > 0 && amount < 0.01 ? 4 : 2)
-    : 'est. ' + formatEstimate(amount, currency);
+  return 'est. ' + formatEstimate(amount, currency);
 }
 
 export function sessionPrice(row: SessionRow): string {
