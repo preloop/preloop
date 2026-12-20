@@ -241,6 +241,20 @@ describe('console preferences', () => {
         expect(isNewConsole()).to.be.false;
       });
 
+      for (const status of [404, 405]) {
+        it(
+          'keeps Classic for an unsupported preference endpoint ' + status,
+          async () => {
+            hint('member', true);
+            fetch.withArgs(me).callsFake(async () => json({}, status));
+            const frame = await prepareConsoleFrame();
+            expect(frame?.profile?.id).to.equal('member');
+            expect(frame?.choiceUnavailable).not.to.equal(true);
+            expect(fetch.withArgs(me).calledOnce).to.be.true;
+            expect(isNewConsole()).to.be.false;
+          }
+        );
+      }
       it('never retries a denial', async () => {
         hint('member', true);
         fetch.withArgs(me).callsFake(async () => json({}, 403));

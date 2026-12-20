@@ -412,9 +412,9 @@ export function loadConsolePreferences(
   const result = needsChoice
     ? Promise.race([
         choice,
-        new Promise<null>((resolve) => {
+        new Promise<never>((_, reject) => {
           timer = window.setTimeout(
-            () => resolve(null),
+            () => reject(new Error('Console preference read timed out.')),
             patient ? FRAME_CHOICE_PATIENCE_MS : FRAME_CHOICE_TIMEOUT_MS
           );
         }),
@@ -431,7 +431,7 @@ export function loadConsolePreferences(
         (data.new_console !== null && typeof data.new_console !== 'boolean')
       ) {
         reset('preferences');
-        choiceUnavailable = patient;
+        choiceUnavailable = patient && data !== null;
         return;
       }
       // Remember the first scope even across an unavailable preference read.
