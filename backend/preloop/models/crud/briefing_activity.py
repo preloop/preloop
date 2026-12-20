@@ -156,7 +156,7 @@ def _callers(read: Read, rows: list[Any]) -> dict[str, str]:
     return names
 
 
-def _events(read: Read, agent_id: UUID | None) -> Any:
+def _events(read: Read, agent_id: UUID | None, *, preview: bool = False) -> Any:
     log, approval = models.AuditLog, models.ApprovalRequest
     session, flow = models.RuntimeSession, models.Flow
     run: Any = models.FlowExecution
@@ -172,12 +172,32 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
         ),
     )
     personal = "audit" not in read.rights or read.owner is not None
+    since: Any = w.since
+    if preview and not personal and agent_id is None:
+        # Every in-scope audit row appears in the unfiltered feed. Once we
+        # have a full page plus its sentinel, no source can contribute older
+        # rows. Keep timestamp ties for the final kind/id sort. The bound
+        # and page share one database snapshot, including concurrent deletes.
+        boundary = (
+            select(log.timestamp)
+            .where(
+                log.account_id == read.account,
+                log.timestamp >= w.since,
+                log.timestamp < w.until,
+            )
+            .order_by(log.timestamp.desc())
+            .offset(MAX_EVENTS)
+            .limit(1)
+            .correlate(None)
+            .cte()
+        )
+        since = func.coalesce(select(boundary.c.timestamp).scalar_subquery(), w.since)
     own = select(AGENT.id.cast(String)).where(
         read.agents(), AGENT.owner_user_id == read.user.id
     )
     scope = [
         log.account_id == read.account,
-        log.timestamp >= w.since,
+        log.timestamp >= since,
         log.timestamp < w.until,
     ]
     if personal:
@@ -246,7 +266,7 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
         conditions = [
             approval.account_id == read.account,
             visible,
-            stamp >= w.since,
+            stamp >= since,
             stamp < w.until,
         ]
         if personal:
@@ -286,7 +306,7 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
                 null(),
             )
             .join(flow, flow.id == run.flow_id)
-            .where(read.flows(), run.start_time >= w.since, run.start_time < w.until)
+            .where(read.flows(), run.start_time >= since, run.start_time < w.until)
         )
     if "sessions" in read.rights:
         at = func.coalesce(session.last_activity_at, session.started_at)
@@ -308,7 +328,7 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
                 read.sessions(
                     session.id,
                     session.account_id == read.account,
-                    at >= w.since,
+                    at >= since,
                     at < w.until,
                     # Check all-age vetoes once per distinct ancestor, even
                     # when many sessions share the same parent or root.
@@ -470,6 +490,16 @@ def activity(
             raise StalePageError
         read.check(read.anchor, (found.at, found.status))
         query = query.where(tuple_(c.at, c.kind, c.id) < (found.at, source, identifier))
+    elif (
+        kind is None
+        and agent_id is None
+        and mode == "all"
+        and "audit" in read.rights
+        and read.owner is None
+    ):
+        page = _events(read, agent_id, preview=True)
+        query = select(page)
+        c = page.c
     rows = list(
         read.db.execute(
             query.order_by(c.at.desc(), c.kind.desc(), c.id.desc()).limit(

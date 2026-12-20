@@ -452,6 +452,9 @@ def test_activity_held_call_resolution(
     account = test_user.account_id
     for seconds, action, status, cid, aid in (
         (90000, "approval_created", "success", "old", "bridge"),
+        (89000, "approval_created", "success", "old", "bridge"),
+        (88000, "approval_created", "success", "future", ""),
+        (0, "approval_created", "success", "future", "bridge"),
         (50, "approval_expired", "success", "future", "direct"),
         (40, "tool_call", "pending_approval", "old", ""),
         (39, "tool_call", "pending_approval", "same", "direct"),
@@ -472,6 +475,14 @@ def test_activity_held_call_resolution(
             {"correlation_id": cid, "approval_id": aid},
             cid or "empty",
         )
+    _audit(
+        db_session,
+        test_viewer_user.account_id,
+        "approval_created",
+        "success",
+        now - timedelta(seconds=45),
+        {"correlation_id": "future", "approval_id": "bridge"},
+    )
     _audit(
         db_session,
         test_viewer_user.account_id,
@@ -528,3 +539,38 @@ def test_activity_session_ancestry(
     assert data["details"]["counts"]["sessions"] == 1
     assert sum(value or 0 for value in data["details"]["histogram"]["total"]) == 1
     assert [item["id"] for item in data["items"]] == [str(visible.id)]
+
+
+def test_activity_preview_keeps_ties_and_full_counts(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preview cutoff never truncates the histogram or filtered history."""
+    from preloop.models.crud import briefing_activity
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    monkeypatch.setattr(briefing_activity, "MAX_EVENTS", 2)
+    now = datetime.now(UTC)
+    for seconds in (1, 2, 2, 2, 50):
+        _audit(
+            db_session,
+            test_user.account_id,
+            "tool_call",
+            "failed" if seconds == 50 else "executed",
+            now - timedelta(seconds=seconds),
+            {},
+            "same",
+        )
+    db_session.flush()
+    read = Read(
+        db_session, test_user, "scope", None, {"audit"}, InboxAccess(), "24h", now
+    )
+    first = briefing_activity.activity(read, None, None, "all")
+    unbounded = briefing_activity.activity(read, "tool", None, "all")
+    assert first.items == unbounded.items
+    assert first.details["counts"]["calls"] == 5
+    assert first.details["counts"]["errors"] == 1
+    assert first.coverage["fold_capped"]
+    assert first.next_cursor is not None
+    errors = briefing_activity.activity(read, None, None, "errors")
+    assert [row["status"] for row in errors.items] == ["failed"]

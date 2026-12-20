@@ -3,7 +3,17 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import String, and_, case, func, or_, select, true, union_all
+from sqlalchemy import (
+    String,
+    and_,
+    case,
+    func,
+    literal_column,
+    or_,
+    select,
+    true,
+    union_all,
+)
 from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.models import models
@@ -153,19 +163,28 @@ def tool_status(read: Read, window: pulse.Window) -> Any:
         )
         .cte()
     )
+    # Resolve only the outcome ids in this window. A creation may be
+    # arbitrarily old, so probe the account/approval expression index without
+    # a lower time bound. Keep the key literal even on generic plans.
+    approval_id = AUDIT.details.op("->>", return_type=String())(
+        literal_column("'approval_id'")
+    )
     created = (
-        select(*keys)
+        select(keys[0])
         .where(
             AUDIT.account_id == read.account,
             AUDIT.action == "approval_created",
             AUDIT.timestamp < window.until,
+            approval_id == outcomes.c.aid,
         )
+        .correlate(outcomes)
         .distinct()
-        .subquery()
+        .lateral()
     )
     linked = (
         select(created.c.cid, outcomes.c.id, outcomes.c.timestamp, outcomes.c.status)
-        .join(outcomes, created.c.aid == outcomes.c.aid)
+        .select_from(outcomes.join(created, true()))
+        .where(outcomes.c.aid.is_not(None))
         .cte()
         .prefix_with("MATERIALIZED")
     )
