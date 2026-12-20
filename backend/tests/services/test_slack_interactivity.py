@@ -342,10 +342,9 @@ async def test_slack_button_to_console_audit(
         assert (await callback(submission)).status_code == 200
     method, interim = calls.pop()
     assert method == "chat.update"
-    label = "Approving..." if decision == "approve" else "Declining..."
-    assert interim["blocks"] == [
-        {"type": "section", "text": {"type": "plain_text", "text": label}}
-    ]
+    label = "Approving…" if decision == "approve" else "Denying…"
+    assert label in str(interim["blocks"]) and "count: 2" in str(interim["blocks"])
+    assert all(block["type"] != "actions" for block in interim["blocks"])
     assert (await callback(submission)).status_code == 200
     assert not calls
     await process_one(f.db, real_app)
@@ -368,9 +367,8 @@ async def test_slack_button_to_console_audit(
         "slack" in event.detail.lower() and event.actor_id == f.user.id
         for event in request.events
     )
-    crud_chat.work.update(
-        f.db, db_obj=receipt, obj_in={"next_attempt_at": datetime.utcnow()}
-    )
+    f.db.refresh(receipt)
+    assert receipt.next_attempt_at <= datetime.utcnow()
     await process_one(f.db, real_app)
     method, update = calls.pop()
     assert method == "chat.update" and update["channel"] == target
@@ -380,7 +378,13 @@ async def test_slack_button_to_console_audit(
         [event for event in request.events if event.event_type == "notification_sent"]
     ) == len(deliveries)
     if required == 1:
-        summary = f"{expected.capitalize()} by {f.user.username}"
+        assert (await callback(click)).status_code == 200
+        method, refusal = calls.pop()
+        assert method == "chat.postEphemeral" and "closed" in refusal["text"]
+        assert len(request.responses) == 1
+        summary = (
+            f"{'Denied' if decision == 'decline' else 'Approved'} by {f.user.username}"
+        )
         if decision == "decline":
             summary += "\nReason: Review the count"
         assert update["blocks"][-2]["elements"][0]["text"] == summary
@@ -790,7 +794,7 @@ async def test_first_post_after_deadline_records_only_an_expiry_notice(
     f.db.refresh(receipt)
     assert receipt.payload["posted_after_expiry"] and receipt.payload["delivered_at"]
     blocks = post.await_args.kwargs["blocks"]
-    assert blocks[-2]["elements"][0]["text"] == "Expired"
+    assert "Nobody answered, so the call was refused." in str(blocks)
     assert all(block["type"] != "actions" for block in blocks)
 
 
@@ -891,3 +895,47 @@ def test_review_limits(size: int) -> None:
         assert "Not shown in Slack" in str(modal)
     else:
         assert "Open case to decide" in str(modal)
+
+
+def test_claim_decision_first(fixture_db: SimpleNamespace) -> None:
+    """A signed decision wins the next worker pass over older rechecks."""
+    f = fixture_db
+    for i in range(200):
+        crud_chat.receive(
+            f.db,
+            connection=f.connection,
+            external_user_id="",
+            event_id=f"check-{i}",
+            payload={"slack_approval": str(uuid4())},
+        )
+    decision = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        external_user_id="member",
+        event_id="slack-action:example",
+        payload={"slack_decision": str(uuid4())},
+    )
+    assert crud_chat.claim(f.db).id == decision.id
+
+
+def test_quorum_and_automatic_outcomes() -> None:
+    """A vote removes the voter's controls even before final resolution."""
+    from preloop.services.slack_approvals import approval_message
+
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        tool_name="refund",
+        status="pending",
+        responses=[{"decision": "approved"}],
+        approval_workflow=models.ApprovalWorkflow(
+            approval_type="standard", approvals_required=2
+        ),
+    )
+    message, _ = approval_message(request, uuid4(), [], recipient_voted=True)
+    assert "Your response was recorded · 1 of 2 approved" in str(message)
+    assert all(block["type"] != "actions" for block in message["blocks"])
+    request.status = "approved"
+    request.auto_approved_reason = "timeout"
+    assert "Approved automatically at the deadline" in str(
+        approval_message(request, uuid4(), [])
+    )

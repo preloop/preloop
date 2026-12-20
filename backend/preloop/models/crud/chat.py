@@ -1251,6 +1251,23 @@ class CRUDChat:
             )
         return row
 
+    def wake_approval_copies(
+        self, db: Session, account_id: uuid.UUID, request_ids: list[uuid.UUID]
+    ) -> None:
+        """Wake pending copies in the transaction recording votes or expiry."""
+        if not request_ids:
+            return
+        work = models.ChatWork
+        ids = [str(item) for item in request_ids]
+        db.query(work).filter(
+            work.account_id == account_id,
+            work.status == "pending",
+            or_(
+                work.payload["slack_approval"].as_string().in_(ids),
+                work.payload["approval_request_id"].as_string().in_(ids),
+            ),
+        ).update({"next_attempt_at": datetime.utcnow()}, synchronize_session=False)
+
     def wake_slack_approval(self, db: Session, receipt_id: uuid.UUID) -> None:
         """Refresh the clicked copy on the worker’s next pass after a vote."""
         db.query(models.ChatWork).filter_by(id=receipt_id, status="pending").update(
@@ -1313,7 +1330,18 @@ class CRUDChat:
                     ),
                 )
             )
-            .order_by(models.ChatWork.created_at)
+            .order_by(
+                case(
+                    (
+                        models.ChatWork.payload["slack_decision"]
+                        .as_string()
+                        .is_not(None),
+                        0,
+                    ),
+                    else_=1,
+                ),
+                models.ChatWork.created_at,
+            )
             .with_for_update(skip_locked=True)
             .first()
         )

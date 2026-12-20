@@ -158,7 +158,9 @@ async def _personal_approval_due(
                 config,
                 row.payload.get("delivery_address") or row.payload,
                 row.provider_message_id,
-                "This Preloop request is no longer available to you.",
+                "This request is no longer available to you."
+                if connection.provider == "slack"
+                else "This Preloop request is no longer available to you.",
             )
         except ChatProviderRetryError:
             raise

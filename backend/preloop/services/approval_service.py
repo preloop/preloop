@@ -1263,6 +1263,16 @@ class ApprovalService:
             self.db, request_id=request_id
         )
 
+    async def _wake_chat_copies(self, request: ApprovalRequest) -> None:
+        """Reconcile every waiting delivery when this transaction commits."""
+        from preloop.models.crud import crud_chat
+
+        await self.db.run_sync(
+            lambda db: crud_chat.wake_approval_copies(
+                db, request.account_id, [request.id]
+            )
+        )
+
     async def update_approval_request(
         self,
         request_id: uuid.UUID,
@@ -1303,6 +1313,7 @@ class ApprovalService:
             setattr(approval_request, field, value)
 
         if str(getattr(approval_request, "status", "")) in self._TERMINAL_STATUSES:
+            await self._wake_chat_copies(approval_request)
             # A sealed original (reference-only, original_until_decided) is
             # deleted in the same transaction as the decision; the reference
             # record is what remains on the row.
@@ -2121,6 +2132,7 @@ class ApprovalService:
                         db, approval_request, result_fields
                     )
                 )
+            await self._wake_chat_copies(approval_request)
             await self.db.commit()
             await self.db.refresh(approval_request)
 
@@ -2343,6 +2355,7 @@ class ApprovalService:
                         db, approval_request, result_fields
                     )
                 )
+            await self._wake_chat_copies(approval_request)
             await self.db.commit()
             await self.db.refresh(approval_request)
 
