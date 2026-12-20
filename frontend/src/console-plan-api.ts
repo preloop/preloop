@@ -48,6 +48,33 @@ export interface PlanStep {
     expires_at: string;
   } | null;
   skipped?: { reason: string; by: string | null; at: string | null } | null;
+  /** The step's place in the plan, 1 to 6, from the server. */
+  number?: number;
+  /** Counts for nothing in this selection; decided on the server. */
+  optional?: boolean;
+  /** The owner is no longer an active member; their name is not sent. */
+  owner_left?: boolean;
+  /** Nobody holds the step (its giver left before it came back). */
+  unowned?: boolean;
+  /** How the step reached its owner: the last hand-off or hand-back. */
+  assigned?: {
+    by: string | null;
+    by_you: boolean;
+    to_you: boolean;
+    at: string | null;
+    back: boolean;
+    reason: string | null;
+  } | null;
+  /** The caller owns a step another member gave them and may return it. */
+  can_hand_back?: boolean;
+}
+
+/** One chosen outcome's progress, carried by its row in a plan without the team. */
+export interface RailFacts {
+  outcome: Exclude<OutcomeChoice, 'team'>;
+  verified: number;
+  total: number;
+  next: string | null;
 }
 
 export interface Progress {

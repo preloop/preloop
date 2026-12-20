@@ -323,4 +323,96 @@ describe('Rollout plan', () => {
       lines.map((l) => l.querySelector('.evidence')!.textContent!.trim())
     ).to.deep.equal(['In place.', 'Not in place yet.', 'Not in place yet.']);
   });
+
+  it('numbers rows from the server, not from their place in the list', async () => {
+    const controls = { ...steps()[4], number: 5 };
+    body = plan([controls], { can_edit: false });
+    const view = await mount();
+    expect(rows(view).querySelector('.mark')!.textContent!.trim()).to.equal(
+      '5'
+    );
+  });
+
+  it('marks optional rows from the server and offers no Skip on them', async () => {
+    const rowsBody = steps().map((s, index) => ({
+      ...s,
+      number: index + 1,
+      optional: !['review', 'controls'].includes(s.key),
+    }));
+    rowsBody[2].facts = {
+      rail: { outcome: 'review', verified: 1, total: 3, next: 'review_flow' },
+    };
+    body = plan(rowsBody);
+    body.team!.progress = { verified: 0, skipped: 0, total: 2 };
+    body.team!.next = { key: 'review', owner: OWNER };
+    const view = await mount();
+    const items = [...rows(view).querySelectorAll('.row')];
+    expect(items[0].querySelector('.optional')!.textContent).to.equal(
+      'Optional'
+    );
+    expect(items[2].querySelector('.optional')).to.equal(null);
+    expect(items[2].querySelector('.evidence')!.textContent).to.contain(
+      'Review every pull request · 1 of 3 steps complete · Choose repository and reviewer next.'
+    );
+    const button = items[2].querySelector('.action sl-button')!;
+    expect(button.textContent!.trim()).to.equal('Continue');
+    expect(button.getAttribute('href')).to.equal('/console?outcome=review');
+    expect(
+      view.shadowRoot!.querySelector('.state')!.textContent!.trim()
+    ).to.equal(
+      '0 of 2 verified · 0 skipped · First flow, code review next · Jane Doe'
+    );
+    const menu = items[0].querySelector('sl-menu')!;
+    expect(menu.querySelector('[value="plan-skip"]')).to.equal(null);
+    expect(menu.querySelector('[value="plan-handoff"]')).to.exist;
+    // The primary never points at an optional row.
+    expect(primaryAction(body.team!.steps).key).to.equal('review');
+  });
+
+  it('names how each owner got the step, and when nobody holds it', async () => {
+    const rowsBody = steps();
+    rowsBody[1] = {
+      ...rowsBody[1],
+      owner: null,
+      owner_left: true,
+    };
+    rowsBody[2] = {
+      ...rowsBody[2],
+      owner: null,
+      unowned: true,
+    };
+    rowsBody[3] = {
+      ...rowsBody[3],
+      assigned: {
+        by: 'Test User',
+        by_you: true,
+        to_you: false,
+        at: '2026-12-01T10:00:00Z',
+        back: false,
+        reason: null,
+      },
+    };
+    rowsBody[4] = {
+      ...rowsBody[4],
+      assigned: {
+        by: 'Sam Lee',
+        by_you: false,
+        to_you: false,
+        at: '2026-12-02T10:00:00Z',
+        back: true,
+        reason: 'Not my area.',
+      },
+    };
+    body = plan(rowsBody);
+    const view = await mount();
+    const owners = [...rows(view).querySelectorAll('.owner')].map((o) =>
+      o.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(owners[1]).to.equal('Owner left');
+    expect(owners[2]).to.equal('No owner');
+    expect(owners[3]).to.match(/^Jane Doe Handed over by you on /);
+    expect(owners[4]).to.equal(
+      'Jane Doe Handed back by Sam Lee: "Not my area."'
+    );
+  });
 });

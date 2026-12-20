@@ -3,7 +3,7 @@ import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
-import { planSummary } from '../../components/plan-card';
+import { planSummary, requiredSteps } from '../../components/plan-card';
 import {
   PLAN_CHANGED_EVENT,
   readPlan,
@@ -18,11 +18,13 @@ import { pageTitle } from '../../utils/page-title';
 import { nextStep, stepAction } from '../../utils/plan-catalogue';
 
 /** The page's single primary action, from the derived states only. */
-export function primaryAction(steps: PlanStep[]): {
+export function primaryAction(all: PlanStep[]): {
   label: string;
   href: string | null;
   key?: string;
 } {
+  // Optional rows count for nothing, so they never decide the primary.
+  const steps = requiredSteps(all);
   const verified = steps.filter((s) => s.state === 'done').length;
   const skipped = steps.filter((s) => s.state === 'skipped').length;
   if (steps.length && verified + skipped === steps.length) {

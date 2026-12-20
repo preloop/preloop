@@ -660,6 +660,7 @@ def _first_run(db: Session, account_id: UUID, picked: Step) -> Step:
 
 
 def _team(db: Session, account_id: UUID) -> Step:
+    """Done at two active members with no invitation still pending."""
     user, invite = models.User, models.UserInvitation
     members = _count(
         db,
@@ -675,27 +676,66 @@ def _team(db: Session, account_id: UUID) -> Step:
             invite.expires_at > datetime.now(UTC),
         ),
     )
-    facts = {"members": members, "pending_invites": pending}
-    if members >= 2:
-        return Step("team", DONE, f"{members} members.", "/console/people", facts)
+    sso = bool(
+        db.scalar(
+            select(models.AccountSsoConnection.id)
+            .where(
+                models.AccountSsoConnection.account_id == account_id,
+                models.AccountSsoConnection.enabled.is_(True),
+            )
+            .limit(1)
+        )
+    )
+    facts = {"members": members, "pending_invites": pending, "sso": sso}
+    signed = " Single sign-on is on." if sso else ""
+    people = f"{members} {'member' if members == 1 else 'members'}."
     if pending:
+        invites = "invitation" if pending == 1 else "invitations"
         return Step(
             "team",
             WAITING,
-            f"{pending} invitations pending.",
+            f"{people} {pending} {invites} pending.{signed}",
             "/console/people/invitations",
             facts,
         )
+    if members >= 2:
+        return Step("team", DONE, f"{people}{signed}", "/console/people", facts)
     return Step(
         "team",
         TODO,
-        "Single sign-on or invites, and a role for each person.",
+        f"Single sign-on or invites, and a role for each person.{signed}",
         "/console/people",
         facts,
     )
 
 
 def _agents(db: Session, account_id: UUID) -> Step:
+    """Machines that report, plus how many active members have an agent."""
+    step = _agent_devices(db, account_id)
+    member, agent = models.User, models.ManagedAgent
+    members = _count(
+        db,
+        select(func.count(member.id)).where(
+            member.account_id == account_id, member.is_active.is_(True)
+        ),
+    )
+    covered = _count(
+        db,
+        select(func.count(func.distinct(agent.owner_user_id)))
+        .join(member, member.id == agent.owner_user_id)
+        .where(
+            agent.account_id == account_id,
+            agent.lifecycle_state == "active",
+            member.account_id == account_id,
+            member.is_active.is_(True),
+        ),
+    )
+    step.facts.update(members=members, people_covered=covered)
+    step.evidence = f"{step.evidence} {covered} of {members} people have an agent."
+    return step
+
+
+def _agent_devices(db: Session, account_id: UUID) -> Step:
     found = _discovery(db, account_id)
     agents = _count(
         db,
@@ -731,14 +771,27 @@ def _agents(db: Session, account_id: UUID) -> Step:
     )
 
 
+def _report_flows(account_id: UUID) -> Any:
+    flow = models.Flow
+    return select(flow.id).where(
+        flow.account_id == account_id,
+        flow.agent_config["report_kind"].as_string() == "delivery_report",
+    )
+
+
 def _presets(db: Session, account_id: UUID) -> Step:
+    """Flows saved from presets, other than the review and the report flow."""
     flow = models.Flow
     rows: Any = db.execute(
         select(flow.is_enabled, func.count(flow.id))
         .where(
             flow.account_id == account_id,
             flow.is_preset.is_(False),
+            flow.builtin_agent.is_(False),
+            flow.retired_at.is_(None),
             flow.source_preset_id.is_not(None),
+            flow.id.not_in(_review_flows(account_id)),
+            flow.id.not_in(_report_flows(account_id)),
         )
         .group_by(flow.is_enabled)
     ).all()
@@ -837,46 +890,75 @@ def _controls(db: Session, account_id: UUID, can: Can) -> Step:
 
 
 def _reports(db: Session, account_id: UUID) -> Step:
+    """Scheduled by either kind of schedule; the latest report decides.
+
+    Report flows are filtered in SQL, so an account with hundreds of
+    scheduled flows loads none of the others.
+    """
+    from preloop.models.crud import delivery_schedule
+
     flow, run = models.Flow, models.FlowExecution
-    candidates: Any = db.execute(
-        select(flow.id, flow.is_enabled, flow.schedule_config, flow.agent_config)
-        .where(flow.account_id == account_id, flow.is_preset.is_(False))
-        .where(flow.trigger_event_source == "schedule")
-    ).all()
-    reports = [
-        row
-        for row in candidates
-        if isinstance(row.agent_config, dict)
-        and row.agent_config.get("report_kind") == "delivery_report"
-    ]
-    scheduled = [row for row in reports if row.is_enabled and row.schedule_config]
-    if not scheduled:
-        return Step("reports", TODO, "Not scheduled.", "/console/reports")
-    latest = db.scalar(
-        select(run.id)
+    schedule = models.DeliverySchedule
+    own: Any = db.execute(
+        select(flow.schedule_config)
         .where(
-            run.flow_id.in_([row.id for row in scheduled]),
-            func.jsonb_typeof(run.result) == "object",
+            flow.id.in_(_report_flows(account_id)),
+            flow.is_preset.is_(False),
+            flow.is_enabled.is_(True),
+            flow.trigger_event_source == "schedule",
+            flow.schedule_config.is_not(None),
         )
-        .order_by(run.start_time.desc())
         .limit(1)
+    ).first()
+    shared = db.scalar(
+        select(schedule.settings).where(schedule.account_id == account_id).limit(1)
     )
-    zone = (scheduled[0].schedule_config or {}).get("timezone")
-    if latest:
+    zone = None
+    if own is not None and isinstance(own.schedule_config, dict):
+        zone = own.schedule_config.get("timezone")
+    elif isinstance(shared, dict):
+        zone = shared.get("timezone")
+    facts: dict[str, Any] = {"timezone": zone, "cost_per_pull_request": None}
+    if own is None and shared is None:
+        tracker = models.Tracker
+        connected = db.scalar(
+            select(tracker.id)
+            .where(
+                tracker.account_id == account_id,
+                tracker.is_deleted.is_(False),
+                tracker.is_active.is_(True),
+                tracker.is_valid.is_(True),
+            )
+            .limit(1)
+        )
+        if connected is None:
+            return Step(
+                "reports",
+                TODO,
+                "Needs a connected tracker first.",
+                "/console/trackers",
+                facts,
+            )
+        return Step("reports", TODO, "Not scheduled.", "/console/reports", facts)
+    latest = (
+        delivery_schedule.report_query(db, account_id, {})
+        .with_entities(run.id, run.status, run.result)
+        .order_by(run.start_time.desc().nulls_last(), run.id.desc())
+        .limit(1)
+        .first()
+    )
+    if latest is None:
         return Step(
             "reports",
-            DONE,
-            "Weekly report posted.",
-            f"/console/reports/delivery/{latest}",
-            {"timezone": zone},
+            WAITING,
+            "Schedule saved. No report yet.",
+            "/console/reports",
+            facts,
         )
-    return Step(
-        "reports",
-        WAITING,
-        "Schedule saved. No report yet.",
-        "/console/reports",
-        {"timezone": zone},
-    )
+    href = f"/console/reports/delivery/{latest.id}"
+    if not isinstance(latest.result, dict):
+        return Step("reports", NEEDS_YOU, "The last report failed.", href, facts)
+    return Step("reports", DONE, "Weekly report posted.", href, facts)
 
 
 RAILS: dict[str, list[tuple[str, str | None]]] = {
@@ -971,14 +1053,45 @@ def rail(
     return steps
 
 
+# A plan without the team choice counts only the step each chosen outcome
+# maps to; the other rows stay visible as optional.
+OUTCOME_STEPS: dict[str, str] = {
+    "govern": "agents",
+    "review": "review",
+    "automate": "presets",
+    "approve": "controls",
+}
+RAIL_PRIORITY = (NEEDS_YOU, TODO, WAITING, UNKNOWN)
+
+
+def rail_state(steps: list[Step]) -> tuple[str, str | None]:
+    """Collapse one outcome's rail into a single state for its plan row.
+
+    Args:
+        steps: The rail's derived steps, in order.
+
+    Returns:
+        ``(state, next_key)``: done when every step is done, otherwise the
+        state of the first step in priority order and that step's key.
+    """
+    if steps and all(step.state == DONE for step in steps):
+        return DONE, None
+    for state in RAIL_PRIORITY:
+        for step in steps:
+            if step.state == state:
+                return state, step.key
+    return UNKNOWN, None
+
+
 def team_plan(
     db: Session,
     account_id: UUID,
     can: Can,
     review: models.Flow | None = None,
     review_missing: bool = False,
+    keys: set[str] | None = None,
 ) -> list[Step]:
-    """Derive the six ordered steps of the team rollout plan.
+    """Derive the ordered steps of the team rollout plan.
 
     Args:
         db: Active session.
@@ -986,12 +1099,16 @@ def team_plan(
         can: Whether the caller holds a permission.
         review: Selected review flow, when readable.
         review_missing: Whether a previous target can no longer be read.
+        keys: Derive only these steps (for example the caller's own);
+            ``None`` derives all six.
 
     Returns:
-        Six steps in plan order.
+        The requested steps in plan order.
     """
     steps = []
     for key, permission in TEAM_STEPS:
+        if keys is not None and key not in keys:
+            continue
         if key == "review" and review_missing:
             steps.append(
                 Step(
@@ -1019,12 +1136,19 @@ def team_plan(
                     can,
                     lambda: _review_flow(db, account_id, review),
                 )
-                if flow.state != DONE:
+                if flow.state == UNKNOWN:
+                    posted = flow
+                elif flow.state != DONE:
+                    # A paused review flow keeps its own sentence and link;
+                    # the generic need is only for an account with none.
+                    paused = flow.href not in (None, "/console/flows")
                     posted = Step(
                         "review",
                         TODO,
-                        "A tracker and a reviewer. Connect chat only if needed.",
-                        "/console/flows",
+                        flow.evidence
+                        if paused
+                        else "A tracker and a reviewer. Connect chat only if needed.",
+                        flow.href if paused else "/console/flows",
                     )
                 else:
                     posted.evidence = "On · Waiting for a pull request."

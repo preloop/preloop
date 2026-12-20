@@ -385,6 +385,48 @@ def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
     )
 
 
+ASSIGNMENTS = ("assigned", "accepted", "handed_back")
+
+
+def last_assignment(row: models.ConsolePlanStep) -> dict[str, Any] | None:
+    """The newest history entry that moved the step to its owner.
+
+    Args:
+        row: The stored step.
+
+    Returns:
+        The last ``assigned``, ``accepted`` or ``handed_back`` entry, if any.
+    """
+    for entry in reversed(row.history or []):
+        if entry.get("action") in ASSIGNMENTS:
+            return entry
+    return None
+
+
+def can_hand_back(row: models.ConsolePlanStep, user: models.User) -> bool:
+    """Whether this owner may return the step to the member who gave it.
+
+    A step that already came back cannot be bounced again: the editor hands
+    it off instead.
+
+    Args:
+        row: The stored step.
+        user: The caller.
+
+    Returns:
+        True when the caller owns a step another member gave them, it is
+        not skipped, and its last change was not a hand-back.
+    """
+    history = row.history or []
+    return (
+        row.owner_id == user.id
+        and row.assigned_by_id is not None
+        and row.assigned_by_id != user.id
+        and row.skipped_reason is None
+        and not (history and history[-1].get("action") == "handed_back")
+    )
+
+
 def recipients(
     db: Session, account_id: UUID, stored: dict[str, models.ConsolePlanStep]
 ) -> tuple[dict[UUID, models.User], dict[UUID, models.UserInvitation]]:
@@ -398,7 +440,11 @@ def recipients(
                     [
                         ref
                         for row in stored.values()
-                        for ref in (row.owner_id, row.skipped_by_id)
+                        for ref in (
+                            row.owner_id,
+                            row.skipped_by_id,
+                            row.assigned_by_id,
+                        )
                         if ref is not None
                     ]
                 ),

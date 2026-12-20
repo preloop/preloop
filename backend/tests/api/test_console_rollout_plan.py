@@ -1,0 +1,543 @@
+"""Team rollout plan: corrected step reads, outcome rows and the member view.
+
+Every state is derived on read. Nothing here stores whether a step was
+verified; the tests change account evidence and read again.
+"""
+
+from datetime import UTC, datetime, timedelta
+from typing import Any, Iterator
+from uuid import uuid4
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.orm import Session
+
+from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import console_outcomes
+from preloop.models import models
+from preloop.models.crud import console_setup as setup
+from preloop.models.crud import crud_account_sso_connection, crud_user
+from tests.endpoints.test_delivery_report_policy import _project
+
+PLAN = "/api/v1/console/plan"
+OUTCOMES = "/api/v1/console/outcomes"
+
+
+def everything(_permission: str) -> bool:
+    """Full read access."""
+    return True
+
+
+def member(
+    db: Session, account_id: Any, name: str = "Jane Doe", active: bool = True
+) -> models.User:
+    """A member of the account."""
+    handle = uuid4().hex
+    return crud_user.create(
+        db,
+        obj_in={
+            "account_id": account_id,
+            "username": handle,
+            "email": f"{handle}@example.com",
+            "full_name": name,
+            "is_active": active,
+        },
+    )
+
+
+def invitation(
+    db: Session, user: models.User, *, days: int = 7
+) -> models.UserInvitation:
+    """A pending invitation that expires in ``days`` (negative: expired)."""
+    row = models.UserInvitation(
+        account_id=user.account_id,
+        email=f"{uuid4().hex[:8]}@example.com",
+        invited_by=user.id,
+        token=uuid4().hex,
+        status="pending",
+        expires_at=datetime.now(UTC) + timedelta(days=days),
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def team_step(db: Session, user: models.User, key: str) -> setup.Step:
+    """Derive one team step with full access."""
+    return setup.team_plan(db, user.account_id, everything, keys={key})[0]
+
+
+def flow(db: Session, user: models.User, **values: Any) -> models.Flow:
+    """A saved flow of the account."""
+    values.setdefault("account_id", user.account_id)
+    row = models.Flow(
+        name=f"Flow {uuid4().hex[:6]}",
+        prompt_template="Do the work.",
+        agent_type="openhands",
+        agent_config=values.pop("agent_config", {}),
+        **values,
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def preset(db: Session, user: models.User) -> models.Flow:
+    """A preset flow other flows can be saved from."""
+    return flow(db, user, is_preset=True, account_id=None)
+
+
+def report_flow(
+    db: Session, user: models.User, *, scheduled: bool = True
+) -> models.Flow:
+    """The weekly delivery report flow, made from a preset."""
+    return flow(
+        db,
+        user,
+        agent_config={"report_kind": "delivery_report"},
+        trigger_event_source="schedule",
+        schedule_config={"cron": "0 9 * * 1", "timezone": "UTC"} if scheduled else None,
+        source_preset_id=preset(db, user).id,
+    )
+
+
+def report_run(
+    db: Session, row: models.Flow, *, status: str, result: Any, days_ago: int = 0
+) -> models.FlowExecution:
+    """One run of the report flow."""
+    run = models.FlowExecution(
+        flow_id=row.id,
+        status=status,
+        result=result,
+        start_time=datetime.now(UTC) - timedelta(days=days_ago),
+    )
+    db.add(run)
+    db.flush()
+    return run
+
+
+def tracker(db: Session, user: models.User) -> models.Tracker:
+    """A connected, valid tracker."""
+    row = models.Tracker(
+        account_id=user.account_id,
+        name="Code host",
+        tracker_type="github",
+        url="https://example.com",
+        api_key="unused",
+        is_active=True,
+        is_valid=True,
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def step(body: dict[str, Any], key: str) -> dict[str, Any]:
+    """One step of the team plan in a plan read."""
+    return next(s for s in body["team"]["steps"] if s["key"] == key)
+
+
+# --------------------------------------------------------------------------
+# Step 1: Bring the team
+# --------------------------------------------------------------------------
+
+
+def test_team_waits_on_pending_invitations_and_reads_sign_on(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 15."""
+    first = team_step(db_session, test_user, "team")
+    assert first.state == "todo"
+    member(db_session, test_user.account_id)
+    done = team_step(db_session, test_user, "team")
+    assert (done.state, done.evidence) == ("done", "2 members.")
+    pending = invitation(db_session, test_user)
+    waiting = team_step(db_session, test_user, "team")
+    assert (waiting.state, waiting.evidence) == (
+        "waiting",
+        "2 members. 1 invitation pending.",
+    )
+    assert waiting.href == "/console/people/invitations"
+    pending.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    db_session.flush()
+    assert team_step(db_session, test_user, "team").state == "done"
+    crud_account_sso_connection.create_for_account(
+        db_session,
+        account_id=test_user.account_id,
+        protocol="oidc",
+        fields={
+            "name": "Directory",
+            "enabled": True,
+            "oidc_issuer": "https://idp.example.com",
+        },
+    )
+    signed = team_step(db_session, test_user, "team")
+    assert signed.evidence == "2 members. Single sign-on is on."
+    assert signed.facts["sso"] is True
+
+
+def test_one_member_without_invitations_is_todo(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A single member and no invitation still needs the team brought in."""
+    row = team_step(db_session, test_user, "team")
+    assert row.state == "todo"
+    assert row.facts == {"members": 1, "pending_invites": 0, "sso": False}
+
+
+# --------------------------------------------------------------------------
+# Step 2: Onboard agents
+# --------------------------------------------------------------------------
+
+
+def test_agents_counts_people_with_an_active_agent(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 16."""
+    colleague = member(db_session, test_user.account_id)
+    now = datetime.now(UTC)
+
+    def agent(owner: models.User, state: str) -> None:
+        db_session.add(
+            models.ManagedAgent(
+                account_id=owner.account_id,
+                owner_user_id=owner.id,
+                display_name=uuid4().hex[:6],
+                agent_kind="codex",
+                session_source_type="client",
+                session_source_id=uuid4().hex,
+                lifecycle_updated_at=now,
+                last_seen_at=now,
+                lifecycle_state=state,
+            )
+        )
+        db_session.flush()
+
+    agent(test_user, "active")
+    agent(test_user, "active")
+    agent(colleague, "decommissioned")
+    row = team_step(db_session, test_user, "agents")
+    assert row.facts["members"] == 2
+    assert row.facts["people_covered"] == 1
+    assert row.evidence.endswith(" 1 of 2 people have an agent.")
+
+
+# --------------------------------------------------------------------------
+# Step 3: First flow, code review
+# --------------------------------------------------------------------------
+
+
+def test_paused_review_flow_keeps_its_sentence_and_link(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 17."""
+    paused = flow(
+        db_session,
+        test_user,
+        trigger_event_source="tracker",
+        trigger_event_types=["pull_request_opened"],
+        is_enabled=False,
+    )
+    row = team_step(db_session, test_user, "review")
+    assert (row.state, row.evidence) == ("todo", "The review flow is paused.")
+    assert row.href == f"/console/flows/{paused.id}"
+
+
+def test_no_review_flow_keeps_the_generic_need(
+    db_session: Session, test_user: models.User
+) -> None:
+    """With no review flow at all the need is the sentence."""
+    row = team_step(db_session, test_user, "review")
+    assert row.state == "todo"
+    assert row.evidence == "A tracker and a reviewer. Connect chat only if needed."
+
+
+# --------------------------------------------------------------------------
+# Step 4: More flows from presets
+# --------------------------------------------------------------------------
+
+
+def test_presets_ignore_review_report_retired_and_builtin_flows(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 18."""
+    source = preset(db_session, test_user).id
+    flow(
+        db_session,
+        test_user,
+        source_preset_id=source,
+        trigger_event_source="tracker",
+        trigger_event_types=["pull_request_opened"],
+    )
+    report_flow(db_session, test_user)
+    flow(
+        db_session,
+        test_user,
+        source_preset_id=source,
+        retired_at=datetime.now(UTC),
+    )
+    flow(db_session, test_user, source_preset_id=source, builtin_agent=True)
+    assert team_step(db_session, test_user, "presets").state == "todo"
+    other = flow(db_session, test_user, source_preset_id=source)
+    done = team_step(db_session, test_user, "presets")
+    assert (done.state, done.facts["saved"]) == ("done", 1)
+    paused = flow(db_session, test_user, source_preset_id=source, is_enabled=False)
+    waiting = team_step(db_session, test_user, "presets")
+    assert (waiting.state, waiting.evidence) == (
+        "waiting",
+        "1 of 2 preset flows are paused.",
+    )
+    assert other.id != paused.id
+
+
+# --------------------------------------------------------------------------
+# Step 6: Reports
+# --------------------------------------------------------------------------
+
+
+def test_reports_without_schedule_or_tracker(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 19, the two To do sentences."""
+    first = team_step(db_session, test_user, "reports")
+    assert (first.state, first.evidence) == ("todo", "Needs a connected tracker first.")
+    assert first.href == "/console/trackers"
+    tracker(db_session, test_user)
+    second = team_step(db_session, test_user, "reports")
+    assert (second.state, second.evidence) == ("todo", "Not scheduled.")
+    assert second.facts["cost_per_pull_request"] is None
+
+
+def test_reports_flow_schedule_waits_fails_and_posts(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 19: waiting, a failed latest report, then a posted one."""
+    row = report_flow(db_session, test_user)
+    assert team_step(db_session, test_user, "reports").state == "waiting"
+    report_run(db_session, row, status="SUCCEEDED", result={"summary": {}}, days_ago=14)
+    failed = report_run(db_session, row, status="FAILED", result=None, days_ago=7)
+    needs = team_step(db_session, test_user, "reports")
+    assert (needs.state, needs.evidence) == ("needs_you", "The last report failed.")
+    assert needs.href == f"/console/reports/delivery/{failed.id}"
+    timed = report_run(db_session, row, status="TIMEOUT", result=None, days_ago=3)
+    assert team_step(db_session, test_user, "reports").href.endswith(str(timed.id))
+    posted = report_run(db_session, row, status="SUCCEEDED", result={"summary": {}})
+    done = team_step(db_session, test_user, "reports")
+    assert (done.state, done.evidence) == ("done", "Weekly report posted.")
+    assert done.href == f"/console/reports/delivery/{posted.id}"
+
+
+def test_reports_delivery_schedule_counts_as_scheduled(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 19: the Reports page's own schedule is a schedule too."""
+    report_flow(db_session, test_user, scheduled=False)
+    project = _project(db_session, test_user.account_id, "example/app")
+    db_session.add(
+        models.DeliverySchedule(
+            account_id=test_user.account_id,
+            project_id=project.id,
+            owner_id=test_user.id,
+            settings={"timezone": "Europe/Paris"},
+            revision=1,
+            next_at=datetime.now(UTC) + timedelta(days=1),
+        )
+    )
+    db_session.flush()
+    row = team_step(db_session, test_user, "reports")
+    assert (row.state, row.evidence) == ("waiting", "Schedule saved. No report yet.")
+    assert row.facts["timezone"] == "Europe/Paris"
+
+
+@pytest.fixture
+def flow_loads(db_session: Session) -> Iterator[list[str]]:
+    """Record every statement that selects whole flow rows."""
+    seen: list[str] = []
+
+    def record(_conn: Any, _cursor: Any, statement: str, *_args: Any) -> None:
+        seen.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def test_reports_never_loads_other_scheduled_flows(
+    db_session: Session, test_user: models.User, flow_loads: list[str]
+) -> None:
+    """Acceptance 20: 300 scheduled flows, one bounded query per question."""
+    db_session.add_all(
+        [
+            models.Flow(
+                account_id=test_user.account_id,
+                name=f"Nightly {n}",
+                prompt_template="Run.",
+                agent_type="openhands",
+                agent_config={},
+                trigger_event_source="schedule",
+                schedule_config={"cron": "0 1 * * *"},
+            )
+            for n in range(300)
+        ]
+    )
+    report_flow(db_session, test_user)
+    db_session.flush()
+    flow_loads.clear()
+    row = team_step(db_session, test_user, "reports")
+    assert row.state == "waiting"
+    reads = [s for s in flow_loads if "FROM flow " in s or "FROM flow\n" in s]
+    assert reads, flow_loads
+    # Every flow read filters on the report kind in SQL and is limited.
+    assert all("agent_config" in s and "LIMIT" in s for s in reads), reads
+
+
+# --------------------------------------------------------------------------
+# Optional rows and outcome rows
+# --------------------------------------------------------------------------
+
+
+def test_plan_without_team_counts_only_the_chosen_outcomes(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 21."""
+    client.put(OUTCOMES, json={"choices": ["review", "approve"]})
+    body = client.get(PLAN).json()
+    team = body["team"]
+    assert [s["number"] for s in team["steps"]] == [1, 2, 3, 4, 5, 6]
+    required = {s["key"] for s in team["steps"] if not s["optional"]}
+    assert required == {"review", "controls"}
+    assert team["progress"]["total"] == 2
+    review = step(body, "review")
+    assert review["facts"]["rail"]["outcome"] == "review"
+    assert review["facts"]["rail"]["total"] == 3
+    assert review["href"] == "/console?outcome=review"
+    assert step(body, "controls")["facts"]["rail"]["outcome"] == "approve"
+    assert team["next"]["key"] in {"review", "controls"}
+    assert team["next"]["key"] != "team"
+    refused = client.patch(
+        f"{PLAN}/steps/team",
+        json={
+            "action": "skip",
+            "revision": step(body, "team")["revision"],
+            "reason": "x",
+        },
+    )
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "This step is optional."
+
+
+def test_both_rails_done_completes_the_plan(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acceptance 21: two complete outcomes complete the plan."""
+    client.put(OUTCOMES, json={"choices": ["review", "approve"]})
+
+    def done(_db: Any, _account: Any, outcome: str, *_args: Any) -> list[setup.Step]:
+        return [setup.Step(key, setup.DONE, "Done.") for key, _ in setup.RAILS[outcome]]
+
+    monkeypatch.setattr(setup, "rail", done)
+    team = client.get(PLAN).json()["team"]
+    assert team["progress"] == {"verified": 2, "skipped": 0, "total": 2}
+    assert team["next"] is None
+
+
+def test_team_choice_makes_every_step_required(client: TestClient) -> None:
+    """Acceptance 22."""
+    client.put(OUTCOMES, json={"choices": ["team", "review"]})
+    team = client.get(PLAN).json()["team"]
+    assert not any(s["optional"] for s in team["steps"])
+    assert team["progress"]["total"] == 6
+    assert "rail" not in step({"team": team}, "review")["facts"]
+
+
+def test_removed_evidence_reopens_a_done_step(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 23: pausing the review flow leaves Done on the next read."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    tracker(db_session, test_user)
+    review = flow(
+        db_session,
+        test_user,
+        trigger_event_source="tracker",
+        trigger_event_types=["pull_request_opened"],
+    )
+    run = models.FlowExecution(flow_id=review.id, status="SUCCEEDED")
+    db_session.add(run)
+    db_session.flush()
+    db_session.add(
+        models.ReviewPublicationReceipt(
+            account_id=test_user.account_id,
+            execution_id=run.id,
+            repository="example/app",
+            pull_request="7",
+            provider="github",
+            review_action="COMMENT",
+        )
+    )
+    db_session.flush()
+    assert step(client.get(PLAN).json(), "review")["state"] == "done"
+    review.is_enabled = False
+    db_session.flush()
+    reopened = step(client.get(PLAN).json(), "review")
+    assert reopened["state"] == "todo"
+    assert reopened["evidence"] == "The review flow is paused."
+
+
+def test_failed_read_is_unknown_never_done(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Acceptance 24."""
+    from sqlalchemy.exc import OperationalError
+
+    client.put(OUTCOMES, json={"choices": ["team"]})
+
+    def broken(*_args: Any) -> setup.Step:
+        raise OperationalError("select", {}, Exception("timeout"))
+
+    monkeypatch.setitem(setup.READS, "presets", broken)
+    body = client.get(PLAN).json()
+    assert step(body, "presets")["state"] == "unknown"
+    assert body["team"]["progress"]["verified"] == 0
+
+
+# --------------------------------------------------------------------------
+# Owners
+# --------------------------------------------------------------------------
+
+
+def test_deactivated_owner_reads_owner_left(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 34: the name is not shown once the owner left."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    gone = member(db_session, test_user.account_id, "Former Member", active=False)
+    row = db_session.query(models.ConsolePlanStep).filter_by(
+        account_id=test_user.account_id, step_key="agents"
+    )[0]
+    row.owner_id = gone.id
+    db_session.flush()
+    agents = step(client.get(PLAN).json(), "agents")
+    assert agents["owner"] is None
+    assert agents["owner_left"] is True
+    assert agents["number"] == 2
+
+
+@pytest.fixture
+def as_member(app: FastAPI) -> Iterator[Any]:
+    """Act as another member who is not a plan editor."""
+    original = console_outcomes.has_permission
+
+    def use(user: models.User) -> None:
+        app.dependency_overrides[get_current_active_user] = lambda: user
+        console_outcomes.has_permission = lambda *_args: False  # type: ignore[assignment]
+
+    try:
+        yield use
+    finally:
+        console_outcomes.has_permission = original  # type: ignore[assignment]

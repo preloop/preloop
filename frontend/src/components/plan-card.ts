@@ -6,12 +6,18 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
-import type { OutcomeChoice, PlanStep, TeamPlan } from '../console-plan-api';
+import type {
+  OutcomeChoice,
+  PlanStep,
+  RailFacts,
+  TeamPlan,
+} from '../console-plan-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
   nextStep,
   outcomeTitle,
+  RAIL_STEPS,
   STATE_LABEL,
   stepAction,
   stepWords,
@@ -21,10 +27,33 @@ import {
 export type PlanRowEvent =
   'plan-handoff' | 'plan-skip' | 'plan-restore' | 'plan-controls';
 
+/** A required row's outcome progress, when the team choice is not chosen. */
+export function railFacts(step: PlanStep): RailFacts | undefined {
+  const rail = step.facts.rail as RailFacts | undefined;
+  return rail && typeof rail.total === 'number' ? rail : undefined;
+}
+
+/** "{outcome} · N of M steps complete · {next} next." for an outcome row. */
+export function railSentence(rail: RailFacts): string {
+  const head = `${outcomeTitle(rail.outcome)} · ${rail.verified} of ${rail.total} steps complete`;
+  if (rail.verified >= rail.total || !rail.next) return head + '.';
+  const next = RAIL_STEPS[rail.next]?.title ?? rail.next;
+  return `${head} · ${next} next.`;
+}
+
+/** Required rows only: optional rows count for nothing. */
+export function requiredSteps(steps: PlanStep[]): PlanStep[] {
+  return steps.filter((step) => !step.optional);
+}
+
 /** One sentence of the plan's state, as on the page and the Home card. */
 export function planSummary(plan: TeamPlan): string {
   const { verified, skipped, total } = plan.progress;
-  const parts = [`${verified} verified`, `${skipped} skipped`];
+  const someOptional = plan.steps.some((step) => step.optional);
+  const parts = [
+    someOptional ? `${verified} of ${total} verified` : `${verified} verified`,
+    `${skipped} skipped`,
+  ];
   const next = plan.steps.find((step) => step.key === plan.next?.key);
   if (next) {
     parts.push(`${stepWords(next).title} next`);
@@ -33,6 +62,29 @@ export function planSummary(plan: TeamPlan): string {
     parts.push('Complete');
   }
   return parts.join(' · ');
+}
+
+/** Short date for owner lines, in the reader's locale. */
+function day(at: string | null | undefined): string {
+  if (!at) return '';
+  const date = new Date(at);
+  return Number.isNaN(date.getTime())
+    ? ''
+    : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+/** The one quiet line under the owner's name: the first that applies. */
+export function ownerLine(step: PlanStep): string {
+  if (step.invitation)
+    return `Invitation ${step.invitation.status} · ${step.invitation.email}`;
+  const assigned = step.assigned;
+  if (assigned?.back)
+    return `Handed back by ${assigned.by ?? 'a colleague'}: "${assigned.reason ?? ''}"`;
+  if (assigned?.by_you) return `Handed over by you on ${day(assigned.at)}`;
+  if (assigned?.to_you && assigned.by)
+    return `Handed to you by ${assigned.by} on ${day(assigned.at)}`;
+  if (step.owner_left) return 'Owner left';
+  return '';
 }
 
 const rowStyles = css`
@@ -178,20 +230,9 @@ export class PlanRows extends LitElement {
     );
   }
 
-  private optional(step: PlanStep): boolean {
-    if (!this.rails.length) return false;
-    const related: Record<string, string[]> = {
-      agents: ['govern', 'approve'],
-      review: ['review'],
-      presets: ['automate'],
-      controls: ['approve', 'govern'],
-    };
-    const wanted = related[step.key];
-    return Boolean(wanted && !wanted.some((rail) => this.rails.includes(rail)));
-  }
-
   private resumeLinks(step: PlanStep): unknown {
-    if (!this.editor) return nothing;
+    // An outcome row already links to its outcome with its own button.
+    if (!this.editor || railFacts(step)) return nothing;
     const rows: Partial<Record<OutcomeChoice, string>> = {
       approve: 'controls',
       govern: 'agents',
@@ -210,12 +251,13 @@ export class PlanRows extends LitElement {
   }
 
   private renderMark(step: PlanStep, index: number): unknown {
+    const number = step.number ?? index + 1;
     if (step.state === 'done')
       return html`<span class="mark done" aria-hidden="true"
         ><sl-icon name="check-lg"></sl-icon
       ></span>`;
     return html`<span class="mark ${step.state}" aria-hidden="true"
-      >${index + 1}</span
+      >${number}</span
     >`;
   }
 
@@ -225,6 +267,18 @@ export class PlanRows extends LitElement {
         <span class="state">Skipped</span> · ${step.skipped.reason}
         ${step.skipped.by ? html` · ${step.skipped.by}` : nothing}
         ${step.skipped.at ? html` · <time datetime=${step.skipped.at}>${new Date(step.skipped.at).toLocaleString()}</time>` : nothing}
+      </div>`;
+    const rail = railFacts(step);
+    if (rail)
+      return html`<div class="evidence">
+        ${
+          step.state === 'done'
+            ? nothing
+            : html`<span class="state ${step.state}"
+                  >${STATE_LABEL[step.state]}</span
+                >
+                · `
+        }${railSentence(rail)}
       </div>`;
     // Nothing measured yet: the need line already says it.
     if (step.state === 'todo' && step.evidence.trim() === need.trim())
@@ -243,6 +297,13 @@ export class PlanRows extends LitElement {
     if (step.state === 'skipped' || step.facts.reason === 'no_access')
       return nothing;
     const { label, href } = stepAction(step);
+    const rail = railFacts(step);
+    if (rail)
+      return html`<sl-button
+        size="small"
+        href=${`/console?outcome=${rail.outcome}`}
+        >${step.state === 'done' ? label : 'Continue'}</sl-button
+      >`;
     if (step.key === 'controls')
       return html`<sl-button
         size="small"
@@ -271,7 +332,9 @@ export class PlanRows extends LitElement {
         ${
           step.state === 'skipped'
             ? html`<sl-menu-item value="plan-restore">Restore</sl-menu-item>`
-            : html`<sl-menu-item value="plan-skip">Skip</sl-menu-item>`
+            : step.optional
+              ? nothing
+              : html`<sl-menu-item value="plan-skip">Skip</sl-menu-item>`
         }
       </sl-menu>
     </sl-dropdown>`;
@@ -287,7 +350,7 @@ export class PlanRows extends LitElement {
             <div class="name">
               ${words.title}
               ${
-                this.optional(step)
+                step.optional
                   ? html`<span class="optional">Optional</span>`
                   : nothing
               }
@@ -296,13 +359,10 @@ export class PlanRows extends LitElement {
             ${this.renderEvidence(step, words.need)} ${this.resumeLinks(step)}
           </div>
           <div class="owner">
-            ${step.owner?.name ?? nothing}
+            ${step.owner?.name ?? (step.unowned ? 'No owner' : nothing)}
             ${
-              step.invitation
-                ? html`<span class="pending"
-                    >Invitation ${step.invitation.status} ·
-                    ${step.invitation.email}</span
-                  >`
+              ownerLine(step)
+                ? html`<span class="pending">${ownerLine(step)}</span>`
                 : nothing
             }
           </div>
@@ -312,6 +372,13 @@ export class PlanRows extends LitElement {
       })}
     </div>`;
   }
+}
+
+/** A required step is To do, Waiting or Needs you. */
+export function needsWork(steps: PlanStep[]): boolean {
+  return requiredSteps(steps).some((step) =>
+    ['todo', 'waiting', 'needs_you'].includes(step.state)
+  );
 }
 
 const RECEIPT_KEY = 'preloop.console.plan.receipt';
@@ -436,6 +503,16 @@ export class PlanCard extends LitElement {
     remember(OPEN_KEY + this.scope, this.open ? 'team' : null);
   }
 
+  protected willUpdate(): void {
+    // A required step that needs work again brings the line back and
+    // forgets the dismissal, so the next completion shows a new receipt.
+    // "Cannot tell yet" alone never does: a slow read is not undone work.
+    if (this.dismissed && this.plan && needsWork(this.plan.steps)) {
+      this.dismissed = false;
+      remember(this.receiptKey, null);
+    }
+  }
+
   private dismiss(): void {
     this.dismissed = true;
     remember(this.receiptKey, 'dismissed');
@@ -446,6 +523,7 @@ export class PlanCard extends LitElement {
     if (!plan || !plan.steps.length) return nothing;
     const { verified, skipped, total } = plan.progress;
     const complete = verified + skipped === total;
+    if (this.dismissed && !complete && !needsWork(plan.steps)) return nothing;
     if (complete) {
       if (this.dismissed) return nothing;
       return html`<section aria-label="Your plan">
@@ -461,7 +539,7 @@ export class PlanCard extends LitElement {
         </div>
       </section>`;
     }
-    const next = nextStep(plan.steps);
+    const next = nextStep(requiredSteps(plan.steps));
     return html`<section aria-label="Your plan">
       <div class="head">
         <h2>Your plan</h2>
