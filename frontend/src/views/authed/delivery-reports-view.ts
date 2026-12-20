@@ -786,6 +786,9 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
   }
 
   private liveCard(week?: DeliveryReportRow) {
+    // Hide the scoped result during a renewal. A verified same-reader
+    // renewal can reuse it without starting another weekly read.
+    if (!this.can('view_flows')) return nothing;
     if (
       !this.pageConfirmed ||
       !this.mayReadCost ||
@@ -822,7 +825,11 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
       const { signal } = (this.liveRead = new AbortController());
       readSummary(params, signal)
         .then((response) => {
-          if (signal.aborted || !this.mayReadCost) return;
+          if (signal.aborted) return;
+          if (!this.mayReadCost) {
+            this.liveKey = '';
+            return;
+          }
           if (!response.per_pull_request) throw new Error();
           this.live = response;
           this.changed();
@@ -1218,7 +1225,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
                 failed ? 'danger' : sent ? 'success' : 'neutral'
               ),
               html`<span style="white-space: normal; overflow-wrap: anywhere"
-                >${r.projects.join(', ') || r.flow_name || 'No repository'}${!pricedColumn && !failed && this.pageConfirmed ? html` · Report run · ${reportSpend(r)}` : nothing}</span
+                >${r.projects.join(', ') || r.flow_name || 'No repository'}${!failed && this.pageConfirmed && (!pricedColumn || (!r.cost && r.cost_per_pr == null)) ? html` · Report run · ${reportSpend(r)}` : nothing}</span
               >`,
               ...(pricedColumn
                 ? [

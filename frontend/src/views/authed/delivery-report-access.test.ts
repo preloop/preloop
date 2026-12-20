@@ -1103,7 +1103,18 @@ describe('Delivery report access boundaries', () => {
     );
   }
 
+  function pricedWeek(): void {
+    invalidateUserProfileCache();
+    block = async (path) =>
+      path.endsWith('/pull-requests/summary')
+        ? Response.json({
+            per_pull_request: { mean: 1.79, counted: 52, of: 58 },
+          })
+        : undefined;
+  }
+
   it('retains the native list and week across a verified same-cache renewal', async () => {
+    pricedWeek();
     localStorage.setItem('accessToken', memberToken(1));
     permissions = ['view_flows', 'view_cost', 'view_projects'];
     const session = frame(true, permissions);
@@ -1112,7 +1123,9 @@ describe('Delivery report access boundaries', () => {
     const list = (
       await fixture(html`<delivery-reports-view></delivery-reports-view>`)
     ).shadowRoot!;
-    await waitUntil(() => content(list).includes('$4.12'));
+    await waitUntil(
+      () => content(list).includes('$4.12') && content(list).includes('$1.79')
+    );
     const search = list.querySelector<HTMLInputElement>('input[type=search]')!;
     search.focus();
     button(root, 'Download report').click();
@@ -1136,6 +1149,7 @@ describe('Delivery report access boundaries', () => {
     await waitUntil(() =>
       [list, root].every((view) => content(view).includes('$4.12'))
     );
+    expect(content(list)).to.include('$1.79');
     expect(root.querySelector('dialog[open]') === dialog).to.equal(true);
     expect(list.querySelector('input[type=search]') === search).to.equal(true);
     expect(calls.slice(before)).to.deep.equal([profile]);
@@ -1153,6 +1167,7 @@ describe('Delivery report access boundaries', () => {
       'withdraws native amounts on a profile change before frame replacement: ' +
         change,
       async () => {
+        pricedWeek();
         localStorage.setItem('accessToken', memberToken(1));
         permissions = ['view_flows', 'view_cost', 'view_projects'];
         frame(true, permissions);
@@ -1161,7 +1176,10 @@ describe('Delivery report access boundaries', () => {
         const list = (
           await fixture(html`<delivery-reports-view></delivery-reports-view>`)
         ).shadowRoot!;
-        await waitUntil(() => content(list).includes('$4.12'));
+        await waitUntil(
+          () =>
+            content(list).includes('$4.12') && content(list).includes('$1.79')
+        );
         const before = calls.length;
         if (change === 'principal') {
           block = async (path) =>

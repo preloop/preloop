@@ -1081,8 +1081,13 @@ describe('FlowView in the new console', () => {
     await waitUntil(() => !!q(el, 'review-cost'));
     const card = q(el, 'review-cost')!;
     await waitUntil(() => !!card.shadowRoot!.querySelector('cost-days'));
-    expect(seen[0].searchParams.get('days')).to.equal('7');
-    expect(seen[0].searchParams.get('tz')).to.be.a('string').and.not.empty;
+    // The facts use a fixed period independently of the selected chart.
+    expect(seen.map((url) => url.searchParams.get('days'))).to.include.members([
+      '7',
+      '30',
+    ]);
+    for (const url of seen)
+      expect(url.searchParams.get('tz')).to.be.a('string').and.not.empty;
     expect((q(card, 'select') as HTMLSelectElement).value).to.equal('7');
     const days = card.shadowRoot!.querySelector('cost-days')!;
     await days.updateComplete;
@@ -1375,6 +1380,16 @@ describe('FlowView in the new console', () => {
     let reads = 0;
     const api: Api = {
       permissions,
+      cost: async () =>
+        json({
+          days: 30,
+          attempts: 5,
+          cost: 0,
+          complete: true,
+          posted: 0,
+          unpriced_requests: 0,
+          summary: { per_run: { mean: 0, of: 5, counted: 5, shown: true } },
+        }),
       flow: async () => {
         const first = ++reads === 1;
         if (first) await held;

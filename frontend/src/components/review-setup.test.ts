@@ -738,7 +738,7 @@ describe('Hosted review setup', () => {
     const root = await setup();
     await toConfirm(root);
     expect(document.title).to.contain('Confirm');
-    expect(root.textContent).to.include('est. $0.04 per review');
+    expect(root.textContent).to.include('Estimate: about $0.04 per review');
     expect(
       button(root, 'Enable reviews').hasAttribute('disabled'),
       'rights unconfirmed'

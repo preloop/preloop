@@ -2186,6 +2186,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Review delivery check',
       'Enable an existing flow',
       'Read-only review posted by Preloop',
+      'Estimating and checking review cost',
       'Current limits',
     ],
     excerpt:
