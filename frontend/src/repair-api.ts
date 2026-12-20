@@ -389,6 +389,11 @@ export function readReviewReceipts(
 }
 
 export type ReviewCost = {
+  summary?: {
+    per_run: import('./pull-request-cost').Average;
+    per_review?: import('./pull-request-cost').Average;
+  };
+  backfilling?: boolean;
   days: number;
   cost: number | null;
   priced_cases?: number;

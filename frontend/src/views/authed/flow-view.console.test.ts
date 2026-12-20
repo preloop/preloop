@@ -915,6 +915,47 @@ describe('FlowView in the new console', () => {
     expect(location.search).to.equal('');
   });
 
+  it('shows covered means beside undelivered attempts', async () => {
+    const average = {
+      mean: 0.06,
+      median: 0.04,
+      p90: 0.13,
+      counted: 8,
+      of: 10,
+      left_out: { partial: 2 },
+    };
+    fetch = stubApi({
+      cost: async () =>
+        json({
+          days: 30,
+          attempts: 12,
+          posted: 10,
+          cost: 0.81,
+          complete: false,
+          per_review: 0.06,
+          unpriced_requests: 2,
+          summary: {
+            per_review: {
+              ...average,
+              no_review: { attempts: 1, amount: 0.13 },
+            },
+            per_run: average,
+          },
+        }),
+    });
+    const el = await mount('?tab=cost');
+    await waitUntil(() => text(q(el, '.flow-facts')).includes('$0.06'));
+    const card = q(el, 'review-cost')!;
+    await waitUntil(() =>
+      text(q(card, 'section')).includes('From 8 of 10 reviewed pull requests')
+    );
+    expect(text(q(card, 'section'))).to.include('Partial');
+    expect(text(q(card, 'section'))).to.include(
+      'Attempts that posted no review: 1'
+    );
+    expect(text(q(card, 'section'))).to.include('Cost per run');
+  });
+
   it('shows a priced range for flows without a required-publication flag', async () => {
     fetch = stubApi({ flow: { ...FLOW, git_clone_config: null } });
     const el = await mount('?tab=cost');

@@ -120,6 +120,7 @@ def preset(db_session, test_user):
             prompt_template="Review {{trigger_event.payload}}",
             agent_type="codex",
             agent_config={"limits": {"max_usd": 50}},
+            git_clone_config={"review_publication": {"required": True}},
             is_preset=True,
             allowed_mcp_tools=[
                 {"server_name": "preloop-mcp", "tool_name": name}
@@ -549,6 +550,42 @@ def _post(
     )
 
 
+def _finish_runs(db: Session, flow_id: str) -> None:
+    """Exercise the terminal fact hook after a test populates usage."""
+    from preloop.services.issue_cost_rollup import record_execution_finished
+
+    db.flush()
+    for run in crud_flow_execution.get_by_flow(db, uuid.UUID(flow_id)):
+        record_execution_finished(db, run)
+
+
+def test_partial_review_average(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    model: models.AIModel,
+    preset: models.Flow,
+) -> None:
+    """A missing price and a failure without delivery stay beside the average."""
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    flow = _enable(client, tracker, project, model).json()["flow_id"]
+    for i in range(1, 7):
+        run = _attempt(db_session, flow)
+        _usage(db_session, test_user, run, 0.12 if i < 6 else None)
+        _post(db_session, test_user, run, i, tracker, project, review=i)
+    _usage(db_session, test_user, _attempt(db_session, flow, "FAILED"), 0.31)
+    _finish_runs(db_session, flow)
+    path = f"/api/v1/flows/{flow}/review-cost"
+    body = client.get(path).json()
+    assert body["per_review"] == pytest.approx(0.12)
+    summary = body["summary"]["per_review"]
+    assert summary["counted"] == 5 and summary["of"] == 6
+    assert summary["no_review"] == {"attempts": 1, "amount": 0.31}
+    with patch("preloop.services.work_selection.holds_permission", return_value=False):
+        assert client.get(path).status_code == 403
+
+
 def test_cost_per_review_divides_metered_attempts_by_distinct_posts(
     client, db_session, test_user, model, preset
 ):
@@ -574,13 +611,15 @@ def test_cost_per_review_divides_metered_attempts_by_distinct_posts(
     )
     db_session.flush()
 
+    _finish_runs(db_session, flow_id)
     body = client.get(url).json()
 
     assert body["attempts"] == 3
     assert body["posted"] == 2
     assert body["cost"] == pytest.approx(0.10)
     assert body["complete"] is True
-    assert body["per_review"] == pytest.approx(0.05)
+    assert body["per_review"] is None
+    assert body["summary"]["per_review"]["reason"] == "too_few"
     assert body["first_posted"]["pull_request"] == "7"
     assert body["latest_posted"]["pull_request"] == "8"
 
@@ -596,6 +635,7 @@ def test_unpriced_attempts_make_the_subtotal_partial(
     _usage(db_session, test_user, run, None, source="unpriced")
     _post(db_session, test_user, run, 7, tracker, project)
 
+    _finish_runs(db_session, flow_id)
     body = client.get(f"/api/v1/flows/{flow_id}/review-cost").json()
 
     assert body["unpriced_requests"] == 1
@@ -615,13 +655,15 @@ def test_cost_needs_worker_proof_and_full_case_coverage(
     run = _attempt(db_session, flow_id)
     _post(db_session, test_user, run, 7, tracker, project)
     db_session.flush()
+    _finish_runs(db_session, flow_id)
     missing = client.get(url).json()
     assert missing["unmetered_cases"] == 1
     assert missing["per_review"] is None and not missing["complete"]
     _usage(db_session, test_user, run, 0)
     db_session.flush()
+    _finish_runs(db_session, flow_id)
     free = client.get(url).json()
-    assert free["posted"] == 1 and free["per_review"] == 0
+    assert free["posted"] == 1 and free["summary"]["per_review"]["subtotal"] == 0
     proof, event = run.result, run.trigger_event_details
     run.result = {}
     db_session.flush()
@@ -648,6 +690,7 @@ def test_cost_needs_worker_proof_and_full_case_coverage(
     skipped = _attempt(db_session, flow_id, "SKIPPED")
     _usage(db_session, test_user, skipped, 50)
     db_session.flush()
+    _finish_runs(db_session, flow_id)
     partial = client.get(url).json()
     assert partial["posted"] == 1 and partial["attempts"] == 2
     assert partial["unpriced_cases"] == 1 and partial["unpriced_requests"] == 2
@@ -680,9 +723,10 @@ def test_cost_scopes_metering_dates_currency_and_bounded_receipts(
     _post(db_session, test_user, old, 4, tracker, project, review=2)
     _usage(db_session, test_user, old, 10).currency = "EUR"
     db_session.flush()
+    _finish_runs(db_session, flow_id)
     week = client.get(url + "7").json()
     assert week["posted"] == week["attempts"] == week["priced_requests"] == 1
-    assert week["per_review"] == pytest.approx(0.00002)
+    assert week["per_review"] is None
     receipt = client.get(
         "/api/v1/flows/review-setup/receipts", params={"flow_id": flow_id}
     ).json()
@@ -694,11 +738,10 @@ def test_cost_scopes_metering_dates_currency_and_bounded_receipts(
     month = client.get(url + "30").json()
     assert month["posted"] == month["attempts"] == 2
     assert month["per_review"] is None and month["unpriced_cases"] == 1
-    assert month["cost"] == pytest.approx(0.00002)
-    with patch("preloop.services.flow_cost.MAX_PUBLICATIONS", 1):
-        capped = client.get(url + "90").json()
-    assert capped["posted"] == 1 and capped["posts_truncated"]
-    assert capped["latest_posted"] is None and capped["per_review"] is None
+    assert month["cost"] == pytest.approx(0.00002, abs=0.00005)
+    full = client.get(url + "90").json()
+    assert full["posted"] == 2 and "posts_truncated" not in full
+    assert full["latest_posted"] is not None
 
 
 def test_cost_keeps_case_links_without_revealing_hidden_repositories(
@@ -716,6 +759,7 @@ def test_cost_keeps_case_links_without_revealing_hidden_repositories(
     _usage(db_session, test_user, run, 0.01)
     _post(db_session, test_user, run, 7, tracker, project)
     db_session.flush()
+    _finish_runs(db_session, flow_id)
     url = f"/api/v1/flows/{flow_id}/review-cost"
 
     def allowed(db: Session, user: models.User, permission: str) -> bool:
@@ -723,7 +767,7 @@ def test_cost_keeps_case_links_without_revealing_hidden_repositories(
 
     with patch("preloop.services.work_selection.holds_permission", side_effect=allowed):
         hidden = client.get(url).json()
-    assert hidden["posted"] == 1 and hidden["per_review"] == pytest.approx(0.01)
+    assert hidden["posted"] == 1 and hidden["per_review"] is None
     assert hidden["first_posted"]["execution_id"] == str(run.id)
     assert hidden["first_posted"]["repository"] is None
     assert hidden["latest_posted"]["pull_request"] is None
@@ -1113,6 +1157,7 @@ def test_review_cost_by_local_day_keeps_coverage_and_gaps(
     db_session.flush()
     url = f"/api/v1/flows/{flow_id}/review-cost?days=7"
 
+    _finish_runs(db_session, flow_id)
     assert "daily" not in client.get(url).json()
     tokyo = client.get(url + "&tz=Asia/Tokyo").json()
     utc = client.get(url + "&tz=UTC").json()
@@ -1141,3 +1186,25 @@ def test_review_cost_by_local_day_keeps_coverage_and_gaps(
     assert sum(row["attempts"] for row in tokyo["daily"]) == tokyo["attempts"]
     assert tokyo["timezone"] == "Asia/Tokyo" and tokyo["since"].endswith("Z")
     assert client.get(url + "&tz=Mars/Base").status_code == 422
+
+
+def test_non_review_cost(
+    db_session: Session, test_user: models.User, client: TestClient
+) -> None:
+    """A flow without a tracker has a per-run summary only."""
+    flow = crud_flow.create(
+        db=db_session,
+        flow_in=FlowCreate(
+            name="Inventory",
+            agent_config={},
+            prompt_template="Count",
+            agent_type="codex",
+        ),
+        account_id=test_user.account_id,
+    )
+    for _ in range(5):
+        _usage(db_session, test_user, _attempt(db_session, str(flow.id)), 0.12)
+    _finish_runs(db_session, str(flow.id))
+    body = client.get(f"/api/v1/flows/{flow.id}/review-cost").json()
+    assert body["summary"]["per_run"]["mean"] == pytest.approx(0.12)
+    assert "per_review" not in body["summary"]

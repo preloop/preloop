@@ -277,12 +277,14 @@ def _summary(units: list[Unit]) -> dict[str, Any]:
     )
 
 
-def reviews(rows: list[Any], window: Window) -> dict[str, Any]:
+def reviews(
+    rows: list[Any], window: Window, verified: set[UUID] | None = None
+) -> dict[str, Any]:
     """Count every attempt on reviewed targets and separate undelivered work."""
     posted = {
         r.key
         for r in rows
-        if r.posted
+        if (r.posted if verified is None else r.execution_id in verified)
         and r.posted_at
         and r.key
         and window.start <= r.posted_at.replace(tzinfo=UTC) < window.end
@@ -461,3 +463,73 @@ def rows(
             for u in filtered[offset : offset + limit]
         ],
     )
+
+
+def flow_summary(
+    db: Session,
+    account_id: UUID,
+    flow_id: UUID,
+    window: Window,
+    *,
+    verified: set[UUID],
+    reviewer: bool,
+    timezone: str | None,
+) -> dict[str, Any]:
+    """Summarize attempts with validated delivery receipts and local day buckets.
+
+    Args:
+        db: Request session.
+        account_id: Authorized tenant.
+        flow_id: Authorized flow.
+        window: Rolling period.
+        verified: Attempts with matching tracker confirmation.
+        reviewer: Whether publication is required.
+        timezone: Optional local zone for the chart.
+
+    Returns:
+        Run and review distributions plus the original coverage fields.
+    """
+    from zoneinfo import ZoneInfo
+
+    rows = crud.facts(db, account_id, window.end, start=window.start, flow_id=flow_id)
+    runs = [attempt(r) for r in rows]
+    metrics = {"per_run": average(runs)}
+    if reviewer:
+        # Keep the existing provider, head and project proof requirements.
+        metrics["per_review"] = reviews(rows, window, verified)
+    review = metrics.get("per_review", {})
+    gaps = sum(
+        bool(p.missing or p.incomplete or (p.amount is None and not p.unmetered))
+        for p in runs
+    )
+    unmetered = sum(p.unmetered for p in runs)
+    result = dict(
+        summary=metrics,
+        attempts=len(rows),
+        cost=metrics["per_run"]["subtotal"],
+        posted=review.get("of", 0),
+        per_review=review.get("mean"),
+        complete=not (gaps or unmetered),
+        priced_cases=len(rows) - gaps - unmetered,
+        unpriced_cases=gaps,
+        unmetered_cases=unmetered,
+        unpriced_requests=sum(p.missing for p in runs),
+        priced_requests=sum(p.requests - p.missing for p in runs),
+        backfilling=any(r.request_count is None for r in rows),
+    )
+    if timezone:
+        zone = ZoneInfo(timezone)
+        days: dict[str, list[Part]] = defaultdict(list)
+        for row, part in zip(rows, runs, strict=True):
+            days[row.start_time.astimezone(zone).date().isoformat()].append(part)
+        result["daily"] = [
+            dict(
+                day=day,
+                attempts=len(parts),
+                cost=average(parts)["subtotal"],
+                unpriced_cases=sum(bool(p.missing or p.incomplete) for p in parts),
+                unmetered_cases=sum(p.unmetered for p in parts),
+            )
+            for day, parts in sorted(days.items())
+        ]
+    return result

@@ -6906,6 +6906,7 @@ def read_flow(
 @require_permission("view_flows")
 def read_flow_review_cost(
     *,
+    response: Response,
     db: Session = Depends(get_db),
     flow_id: uuid.UUID,
     days: int = Query(default=30, ge=1, le=365),
@@ -6914,11 +6915,10 @@ def read_flow_review_cost(
 ) -> Dict[str, Any]:
     """Cost per posted review over a range, with its numerator and denominator.
 
-    ``per_review`` is given only when every attempt request was priced and at
-    least one review was posted; otherwise the subtotal is labelled partial
-    and no exact average is returned.
+    Review and run averages include their denominators and pricing gaps.
 
     Args:
+        response: Private response headers.
         db: Database session.
         flow_id: Reviewer flow.
         days: Range in days, ending now.
@@ -6939,6 +6939,7 @@ def read_flow_review_cost(
 
     from preloop.services.flow_cost import review_cost
 
+    response.headers["Cache-Control"] = "private, no-store"
     if tz is not None:
         try:
             ZoneInfo(tz)
@@ -6964,6 +6965,11 @@ def read_flow_review_cost(
         account_id=current_user.account_id,
         flow_id=flow_id,
         tracker=tracker,
+        reviewer=bool(
+            ((flow.git_clone_config or {}).get("review_publication") or {}).get(
+                "required"
+            )
+        ),
         can_view_projects=work_selection.holds_permission(
             db, current_user, "view_projects"
         ),

@@ -1,3 +1,9 @@
+import {
+  estimated,
+  subtotal,
+  exclusions,
+  type Average,
+} from '../pull-request-cost';
 import './console-windowed-list';
 import { readStatus } from '../console-read-cache';
 import { formatUsd, formatUsdExact } from '../utils/money';
@@ -2280,6 +2286,7 @@ export class ReviewCostCard extends LitElement {
   @property() flowId = '';
   /** Offer a range (7, 30 or 90 days) instead of the fixed 30. */
   @property({ type: Boolean }) ranged = false;
+  @property({ type: Boolean }) reviewer = true;
   @state() private days = 30;
   @state() private cost: ReviewCost | null = null;
   private unbind?: () => void;
@@ -2373,6 +2380,52 @@ export class ReviewCostCard extends LitElement {
     }
   }
 
+  private distribution(a: Average, review: boolean) {
+    const unit = review ? 'reviewed pull requests' : 'runs';
+    return html`<div>
+      ${
+        !a.of
+          ? `No ${review ? 'confirmed reviews' : 'runs'} in the last ${this.days} days.`
+          : a.mean == null
+            ? subtotal(a, unit)
+            : html`<strong style="font-size:var(--console-stat-value)"
+                  >${estimated(a.mean)}</strong
+                >
+                per ${review ? 'review' : 'run'}
+                <p class="meta">
+                  From ${a.counted} of ${a.of}
+                  ${unit}${review ? '' : ' in the last ' + this.days + ' days'}.
+                  ${exclusions(a)}
+                </p>`
+      }
+      ${a.counted < a.of ? html`<sl-badge variant="warning" pill>Partial</sl-badge>` : nothing}
+    </div>`;
+  }
+  private rangeMetrics(cost: ReviewCost) {
+    const a = cost.summary?.per_review;
+    const runs = cost.summary!.per_run;
+    const fact = (label: string, value: string | number) =>
+      html`<span class="meta">${label}<b>${value}</b></span>`;
+    return html`${
+        this.reviewer && a
+          ? html`${this.distribution(a, true)}
+              <div class="numbers">
+                ${fact('Median', a.median == null ? '—' : estimated(a.median))}${fact('9 in 10 under', a.p90 == null ? '—' : estimated(a.p90))}
+                ${fact('Reviewed pull requests', a.of)}${fact('Attempts', cost.attempts)}${fact('All attempts', estimated(cost.cost))}
+              </div>
+              ${a.no_review?.attempts ? html`<p class="meta">Attempts that posted no review: ${a.no_review.attempts}, ${estimated(a.no_review.amount)}. They are not in the figure. <a href=${consoleHref('/console/runs?flow_id=' + encodeURIComponent(this.flowId))}>Open runs</a></p>` : nothing}
+              <p class="meta">
+                One review per pull request, with its retries. Skipped runs cost
+                nothing and are not counted. The setup estimate is separate.
+              </p>`
+          : nothing
+      }
+      ${cost.unpriced_requests ? html`<p class="meta">${cost.unpriced_requests} requests had no price. <a href=${consoleHref('/console/spend?panel=pricing')}>Set price</a></p>` : nothing}
+      ${cost.backfilling ? html`<p class="meta">Older runs are still being counted.</p>` : nothing}
+      <cost-days .cost=${cost}></cost-days>
+      ${this.reviewer ? html`<h2>Cost per run</h2>` : nothing}${this.distribution(runs, false)}`;
+  }
+
   private metrics(cost: ReviewCost) {
     const exact =
       cost.complete &&
@@ -2443,7 +2496,9 @@ export class ReviewCostCard extends LitElement {
       aria-busy=${String(!cost && !this.failed)}
     >
       <header>
-        <h2 id="cost-title">Cost per review</h2>
+        <h2 id="cost-title">
+          ${this.reviewer ? 'Cost per review' : 'Cost per run'}
+        </h2>
         ${this.renderRange()}
       </header>
       ${
@@ -2458,16 +2513,12 @@ export class ReviewCostCard extends LitElement {
       }
       ${
         cost
-          ? html`${this.ranged ? html`${this.metrics(cost)}<cost-days .cost=${cost}></cost-days>` : html`<p>${costSentence(cost)}</p>`}
+          ? html`${this.ranged && cost.summary ? this.rangeMetrics(cost) : this.ranged ? html`${this.metrics(cost)}<cost-days .cost=${cost}></cost-days>` : html`<p>${costSentence(cost)}</p>`}
               <p class="meta receipts">
                 ${link('First posted', cost.first_posted)}
                 ${later ? link('Latest posted', cost.latest_posted) : nothing}
               </p>
-              <p class="meta">
-                Counts one confirmed review per pull request. Includes retries
-                and failed attempts, excludes skips. The setup estimate is
-                separate.
-              </p>`
+              <slot name="lifetime"></slot>`
           : this.failed
             ? nothing
             : html`<div class="loading" aria-hidden="true"></div>`

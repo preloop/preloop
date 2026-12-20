@@ -1,3 +1,5 @@
+import { readReviewCost, type ReviewCost } from '../../repair-api';
+import { estimated } from '../../pull-request-cost';
 import {
   flowDetailLayout,
   pendingCaseRows,
@@ -1073,6 +1075,9 @@ export class FlowView extends LitElement {
   private unsubscribe?: () => void;
 
   disconnectedCallback() {
+    this.rangeRead?.abort();
+    this.rangeKey = '';
+    this.rangeCost = undefined;
     super.disconnectedCallback();
     this.dismissAction();
     this.stopProfile?.();
@@ -1814,7 +1819,73 @@ export class FlowView extends LitElement {
   private flowDocumentTitle = '';
   private headingAnnounced = false;
 
+  @state() private rangeCost?: ReviewCost | null;
+  private rangeRead?: AbortController;
+  private rangeKey = '';
+
+  private loadRangeCost() {
+    const flow = this.flowId;
+    const enabled =
+      this.consolePage &&
+      this.isConnected &&
+      flow &&
+      this.flowReady &&
+      this.permissionsKnown &&
+      this.canViewCost &&
+      this.flow.execution_stats != null;
+    const key = enabled ? flow + ':' + this.costRevision : '';
+    if (key === this.rangeKey) return;
+    this.rangeRead?.abort();
+    this.rangeKey = key;
+    this.rangeCost = undefined;
+    if (!enabled || !flow) return;
+    const { signal } = (this.rangeRead = new AbortController());
+    const cache = currentConsoleSession()?.cache;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const load = (s: AbortSignal) => readReviewCost(flow, 30, s, tz);
+    const cached = cache?.read(
+      { resource: 'flow.cost', filters: { flow, days: 30, tz } },
+      load,
+      signal
+    );
+    this.rangeCost = cached?.hit?.value;
+    (cached?.refresh ?? load(signal))
+      .then((value) => {
+        if (
+          !signal.aborted &&
+          this.canViewCost &&
+          cache === currentConsoleSession()?.cache
+        )
+          this.rangeCost = value;
+      })
+      .catch(() => {
+        if (!signal.aborted) this.rangeCost = null;
+      });
+  }
+
+  private costFact() {
+    const summary = this.rangeCost?.summary;
+    const metric = this.isReviewer ? summary?.per_review : summary?.per_run;
+    if (this.rangeCost === undefined)
+      return html`<strong><span class="stroke"></span></strong>`;
+    if (metric?.mean != null)
+      return html`<strong
+        title=${`Last 30 days, from ${metric.counted} of ${metric.of} ${this.isReviewer ? 'reviewed pull requests' : 'runs'}`}
+        >${estimated(metric.mean)}</strong
+      >`;
+    return html`<a
+      class="fact-link"
+      href=${flowTabHref(window.location.pathname, this._routeSearch, 'cost')}
+      @click=${(e: MouseEvent) => {
+        e.preventDefault();
+        this.selectTab('cost');
+      }}
+      >See Cost</a
+    >`;
+  }
+
   protected updated(): void {
+    this.loadRangeCost();
     this.revalidateRun();
     if (
       this.focusAfterRun &&
@@ -3250,8 +3321,6 @@ export class FlowView extends LitElement {
       ? ''
       : gitLabProjectSummary(this.flow.trigger_config);
     const stats = this.flow.execution_stats;
-    const total = Number(stats?.total_execs || 0);
-    const cost = this.lifetimeCost;
     const runs = stats?.runs;
     const failed = stats?.failed;
     // A saved definition can withhold history while its case page refreshes.
@@ -3315,25 +3384,12 @@ export class FlowView extends LitElement {
         !this.permissionsKnown || (this.canViewCost && stats !== null)
           ? html`<div>
               <span class="fact-label"
-                >${this.isReviewer ? 'Cost per review' : 'Metered cost'}</span
+                >${this.isReviewer ? 'Cost per review' : 'Cost per run'}</span
               >
               ${
                 loading || !this.permissionsKnown
                   ? html`<strong>${stroke}</strong>`
-                  : this.isReviewer
-                    ? html`<a
-                        class="fact-link"
-                        href=${flowTabHref(window.location.pathname, this._routeSearch, 'cost')}
-                        @click=${(event: MouseEvent) => {
-                          event.preventDefault();
-                          this.selectTab('cost');
-                        }}
-                        >See Cost</a
-                      >`
-                    : html`<strong
-                        title=${`Over ${formatCountExact(total)} cases`}
-                        >${cost === nothing ? 'Unavailable' : cost}</strong
-                      >`
+                  : this.costFact()
               }
             </div>`
           : nothing
@@ -3530,7 +3586,6 @@ export class FlowView extends LitElement {
 
   private renderActivityTab() {
     return html`
-      ${this.renderFacts(false)}
       ${
         this.isInteractive && this.flow.execution_stats !== null
           ? html`<flow-conversation-list
@@ -3647,25 +3702,27 @@ export class FlowView extends LitElement {
       <review-cost
         class="flow-card"
         ranged
+        .reviewer=${this.isReviewer}
         .flowId=${this.flowId || ''}
-      ></review-cost>
-      <section class="flow-card" data-testid="flow-run-cost">
-        <h2>All runs · lifetime</h2>
-        <p>
-          ${cost === nothing ? 'Cost unavailable' : cost} over
-          ${formatCount(total)} case${total === 1 ? '' : 's'}.
-        </p>
-        <p class="meta">
-          Only priced model calls count toward the total. A case may show its
-          saved estimate when metering is unavailable.
-          <a
-            href=${consoleHref(
-              `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`
-            )}
-            >Open Spend</a
-          >
-        </p>
-      </section>
+      >
+        <section slot="lifetime" data-testid="flow-run-cost">
+          All runs, all time
+          <p>
+            ${cost === nothing ? 'Cost unavailable' : cost} over
+            ${formatCount(total)} run${total === 1 ? '' : 's'}.
+          </p>
+          <p class="meta">
+            Only priced model calls count toward the total. A case may show its
+            saved estimate when metering is unavailable.
+            <a
+              href=${consoleHref(
+                `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`
+              )}
+              >Open Spend</a
+            >
+          </p>
+        </section></review-cost
+      >
     `;
   }
 
@@ -3722,7 +3779,8 @@ export class FlowView extends LitElement {
     return html`
       ${keyed(this.costScope, this.renderFlowDialogs())}
       <div class="flow-page" aria-busy=${loading ? 'true' : 'false'}>
-        ${this.renderConsoleHeader(loading)} ${this.renderConsoleTabs()}
+        ${this.renderConsoleHeader(loading)} ${this.renderFacts(loading)}
+        ${this.renderConsoleTabs()}
         <div class="flow-grid">
           <div
             class="flow-main"
@@ -3748,7 +3806,7 @@ export class FlowView extends LitElement {
             }
             ${
               loading
-                ? html`${this.renderFacts(true)}${this.renderCases(true)}`
+                ? html`${this.renderCases(true)}`
                 : tab === 'setup'
                   ? this.renderSetupTab()
                   : tab === 'access'

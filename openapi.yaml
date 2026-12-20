@@ -42845,10 +42845,9 @@ paths:
       - Flows
       summary: Read Flow Review Cost
       description: "Cost per posted review over a range, with its numerator and denominator.\n\
-        \n``per_review`` is given only when every attempt request was priced and at\n\
-        least one review was posted; otherwise the subtotal is labelled partial\n\
-        and no exact average is returned.\n\nArgs:\n    db: Database session.\n  \
-        \  flow_id: Reviewer flow.\n    days: Range in days, ending now.\n    tz:\
+        \nReview and run averages include their denominators and pricing gaps.\n\n\
+        Args:\n    response: Private response headers.\n    db: Database session.\n\
+        \    flow_id: Reviewer flow.\n    days: Range in days, ending now.\n    tz:\
         \ IANA zone of the reader. When given, attempts and priced cost are\n    \
         \    also returned per local calendar day, with the exact range.\n    current_user:\
         \ Caller.\n\nReturns:\n    Range, cost, attempts, posted reviews, unpriced\
