@@ -1938,6 +1938,8 @@
   merge_outcomes_api_v1_console_outcomes_put
 - H POST /api/v1/console/outcomes/dismiss
   look_around_first_api_v1_console_outcomes_dismiss_post
+- P DELETE /api/v1/console/outcomes/{choice}
+  stop_tracking_api_v1_console_outcomes__choice__delete
 - R GET /api/v1/console/price-gaps
   list_price_gaps_api_v1_console_price_gaps_get
 - H PUT /api/v1/console/price-gaps/dismissals/{item_id}
@@ -1950,6 +1952,8 @@
   change_step_api_v1_console_plan_steps__key__patch
 - R GET /api/v1/console/plan/people
   find_people_api_v1_console_plan_people_get
+- R GET /api/v1/console/plan/preview
+  preview_plan_api_v1_console_plan_preview_get
 - R GET /api/v1/console/plan/targets/{choice}
   find_targets_api_v1_console_plan_targets__choice__get
 - R POST /api/v1/console/search
