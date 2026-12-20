@@ -38,6 +38,7 @@ def ordinary_session_id(
     target_id: Any = None,
     agent_id: Any = None,
     ancestor_ids: Select[tuple[UUID]] | None = None,
+    probe_usage: bool = False,
 ) -> ColumnElement[bool]:
     """Exclude reserved runtimes before paging, enrichment or content reads.
 
@@ -140,7 +141,8 @@ def ordinary_session_id(
         ancestor_ids = select(ancestors.c.id)
     if ancestor_ids is not None:
         candidates = candidates.where(session.id.in_(ancestor_ids))
-        linked = linked.where(usage.runtime_session_id.in_(ancestor_ids))
+        if not probe_usage:
+            linked = linked.where(usage.runtime_session_id.in_(ancestor_ids))
         recorded = recorded.where(activity.runtime_session_id.in_(ancestor_ids))
         controlled = controlled.where(command.runtime_session_id.in_(ancestor_ids))
 
@@ -154,11 +156,22 @@ def ordinary_session_id(
         bound_sessions = bound_sessions.where(
             binding_row.runtime_session_id.in_(ancestor_ids)
         )
+    # For a bounded page, probe historical usage by candidate session.
+    # An IN subplan can scan every receipt before checking the ancestor set.
+    # Bulk reports retain their set-based lookup.
+    has_link = (
+        linked.where(usage.runtime_session_id == session.id)
+        .correlate(session)
+        .offset(0)
+        .exists()
+        if probe_usage
+        else session.id.in_(linked)
+    )
     direct = candidates.where(
         or_(
             bound(session.session_source_type, session.session_source_id),
             bound(session.runtime_principal_type, session.runtime_principal_id),
-            session.id.in_(linked),
+            has_link,
             session.id.in_(bound_sessions),
             session.id.in_(recorded),
             session.id.in_(controlled),

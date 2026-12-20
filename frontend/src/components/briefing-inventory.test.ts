@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
 import { invalidateApiCaches } from '../api';
 import type {
   BriefingSection,
@@ -100,6 +102,44 @@ describe('Home Inventory body', () => {
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('shares an unfinished read when refreshed parent data arrives', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetch.callsFake(async () => {
+      await held;
+      return json({}, 503);
+    });
+    try {
+      const el = await fixture<BriefingInventory>(
+        html`<briefing-inventory
+          .data=${env({ counts: { agents: 2 }, sorts: { agents: ['requests'] } })}
+        ></briefing-inventory>`
+      );
+      await waitUntil(() => fetch.called);
+      const signal = fetch.firstCall.args[1].signal as AbortSignal;
+      el.data = { ...el.data! };
+      await el.updateComplete;
+      expect(signal.aborted).to.equal(false);
+      expect(fetch.callCount).to.equal(1);
+      el.remove();
+      expect(signal.aborted).to.equal(true);
+    } finally {
+      release();
+      setConsoleSession(null);
+    }
   });
 
   it('keeps the six priority orders', () => {

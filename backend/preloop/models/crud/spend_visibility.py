@@ -225,7 +225,12 @@ def ordinary_sessions(
         ancestor_ids = select(nodes.c.id)
     ordinary = and_(
         session.id.is_not(None),
-        ordinary_session_id(session.id, account_id, ancestor_ids=ancestor_ids),
+        ordinary_session_id(
+            session.id,
+            account_id,
+            ancestor_ids=ancestor_ids,
+            probe_usage=scope_history and not report,
+        ),
         _ordinary_source(
             account_id, session.session_source_type, session.session_source_id
         ),

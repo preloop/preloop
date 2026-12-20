@@ -75,6 +75,49 @@ describe('Home Activity and Delivery bodies', () => {
     invalidateApiCaches();
   });
 
+  it('shares an unfinished read when refreshed parent data arrives', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetch.callsFake(async () => {
+      await held;
+      return json({}, 503);
+    });
+    try {
+      const el = await fixture<BriefingActivity>(
+        html`<briefing-activity
+          .data=${activity([item({})])}
+        ></briefing-activity>`
+      );
+      const kind = el.shadowRoot!.querySelector<HTMLSelectElement>(
+        'select[aria-label="Kind"]'
+      )!;
+      kind.value = 'tool';
+      kind.dispatchEvent(new Event('change'));
+      await waitUntil(() => fetch.called);
+      const signal = fetch.firstCall.args[1].signal as AbortSignal;
+      el.data = { ...el.data! };
+      await el.updateComplete;
+      expect(signal.aborted).to.equal(false);
+      expect(fetch.callCount).to.equal(1);
+      el.remove();
+      expect(signal.aborted).to.equal(true);
+    } finally {
+      release();
+      setConsoleSession(null);
+    }
+  });
+
   it('caps the feed at three rows on narrow and six elsewhere', () => {
     expect(visibleRows(390)).to.equal(3);
     expect(visibleRows(820)).to.equal(6);

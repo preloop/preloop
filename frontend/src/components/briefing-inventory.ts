@@ -528,10 +528,11 @@ export class BriefingInventory extends LitElement {
 
   private async load(): Promise<void> {
     const tab = this.tab;
-    this.abort?.abort();
+    const previous = this.abort;
     this.failedRead = false;
     this.loading = false;
     if (!tab || !this.data?.details.counts?.[tab]) {
+      previous?.abort();
       this.page = undefined;
       return;
     }
@@ -552,6 +553,9 @@ export class BriefingInventory extends LitElement {
       filters,
       abort.signal
     );
+    // Subscribe before releasing the old observer. A parent refresh can
+    // request the same page while its first fetch is still in flight.
+    previous?.abort();
     this.page = hit ?? this.page;
     try {
       const page = await refresh;

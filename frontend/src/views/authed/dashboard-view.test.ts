@@ -915,6 +915,35 @@ describe('DashboardView', () => {
     }
   });
 
+  it('cancels the pulse on a range change and on leaving Overview', async () => {
+    let release!: () => void;
+    pulseGate = new Promise<void>((resolve) => (release = resolve));
+    try {
+      const element = await mountDashboard();
+      const pulses = () =>
+        fetchStub
+          .getCalls()
+          .filter((call) =>
+            String(call.args[0]).startsWith('/api/v1/overview/pulse')
+          );
+      await waitUntil(() => pulses().length === 1);
+      const signal = () => pulses().at(-1)!.args[1].signal as AbortSignal;
+      const first = signal();
+      const range = element['gatewayTimeRange'];
+      void element['loadPulse'](range);
+      expect(first.aborted).to.equal(false);
+      void element['loadPulse'](range === 'last-7' ? 'last-30' : 'last-7');
+      await waitUntil(() => pulses().length === 2);
+      expect(first.aborted).to.equal(true);
+      const second = signal();
+      expect(second.aborted).to.equal(false);
+      element.remove();
+      expect(second.aborted).to.equal(true);
+    } finally {
+      release();
+    }
+  });
+
   it('reads the pulse again after a quick switch away and back', async () => {
     // A then B then A, with B still in flight: the figures for A must come
     // back, not stay cleared under A's label until the reuse window ends.
@@ -2570,7 +2599,19 @@ describe('DashboardView', () => {
         },
       ];
 
+      runtimeSessionsResponse.total = 42;
       const element = await mountLoaded();
+      await element['refreshFleet']();
+      const sessionReads = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) => url.pathname === '/api/v1/runtime-sessions')
+        .map((url) => url.searchParams);
+      // The initial fold and realtime fleet refresh only need the total
+      // and presence. Attention still reads its own page of recent activity.
+      const fold = sessionReads.filter((query) => query.get('limit') === '1');
+      expect(fold).to.have.length(2);
+      expect(fold.every((query) => query.get('sort') === 'started')).to.be.true;
 
       const strip = element.shadowRoot?.querySelector(
         '.audit-trail'
@@ -2587,7 +2628,7 @@ describe('DashboardView', () => {
       const linkText = (link: HTMLAnchorElement) =>
         (link.textContent ?? '').replace(/\s+/g, ' ').trim();
       expect(linkText(links[0])).to.contain('2 approvals decided');
-      expect(linkText(links[1])).to.contain('1 session');
+      expect(linkText(links[1])).to.contain('42 sessions');
       expect(linkText(links[2])).to.contain('1 audit event');
 
       // It is a line under the Inventory, not a row inside it.

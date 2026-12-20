@@ -1,5 +1,6 @@
 """One newest-first activity stream with caller filtering before aggregation."""
 
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -389,8 +390,17 @@ def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
     return approvals, executions
 
 
-def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> Result:
+def activity(
+    read: Read,
+    kind: str | None,
+    agent_id: UUID | None,
+    mode: str,
+    *,
+    checkpoint: Callable[[], None] | None = None,
+) -> Result:
     """Count raw events, then fold adjacent matching tools for the preview."""
+    if checkpoint is not None:
+        checkpoint()
     events = _events(read, agent_id)
     c = events.c
     failed = c.status.in_(ERROR_STATES)
@@ -446,6 +456,8 @@ def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> 
         },
     }
     result.series = result.details["histogram"][metric]
+    if checkpoint is not None:
+        checkpoint()
     if read.anchor is not None:
         source, _, identifier = read.anchor.partition(":")
         found = read.db.execute(
@@ -462,6 +474,8 @@ def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> 
             )
         )
     )
+    if checkpoint is not None:
+        checkpoint()
     approvals, runs = _links(read, rows)
     callers = _callers(read, rows)
     agents = {}

@@ -1197,6 +1197,8 @@ def test_search_lookahead_limits_history_to_ordered_candidates(
     assert "JOIN LATERAL" in statements[0]
     assert "api_usage.id = gateway_candidates.id" in statements[0]
 
+    assert "api_usage.runtime_session_id = runtime_session.id" in statements[0]
+
     last = search(
         db_session, account_id=account_id, include_total=False, limit=1, offset=1
     )

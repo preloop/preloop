@@ -311,11 +311,12 @@ abstract class WorkFeed<
 
   /** Refresh the chart and its rows under one predicate. */
   protected async reread(preserve = false): Promise<void> {
-    this.abort?.abort();
+    const previous = this.abort;
     this.failedRead = false;
     if (!preserve) this.resetPages();
     this.loading = !!this.pageAbort;
     if (!this.filtering) {
+      previous?.abort();
       if (this.data) this.accept(this.data, preserve);
       return;
     }
@@ -328,6 +329,9 @@ abstract class WorkFeed<
       this.filters,
       abort.signal
     );
+    // Subscribe before releasing the old observer. A parent refresh can
+    // request the same page while its first fetch is still in flight.
+    previous?.abort();
     if (hit && !this.current) this.accept(hit, preserve);
     try {
       const fresh = await refresh;

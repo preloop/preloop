@@ -5,7 +5,7 @@ from sqlalchemy import create_engine, literal, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine
 
-from preloop.models.crud.managed_agent import _subscription_columns
+from preloop.models.crud.managed_agent import _subscription_columns, _subscription_rows
 
 
 @pytest.mark.parametrize("driver", ["psycopg", "psycopg2"])
@@ -23,10 +23,12 @@ def test_subscription_aggregate_accepts_bound_jsonpath(
                 literal(10).label("prompt_tokens"),
                 literal(5).label("completion_tokens"),
                 literal(15).label("total_tokens"),
+                literal(0.0).label("estimated_cost"),
                 literal({"api_equivalent_cost": 1.25}, JSONB).label("meta_data"),
             ).cte("api_usage")
+            priced = _subscription_rows().subquery()
             row = connection.execute(
-                select(*_subscription_columns()).add_cte(usage)
+                select(*_subscription_columns(priced)).add_cte(usage)
             ).one()
         assert row.sub_requests == 1
         assert row.sub_covered == 1

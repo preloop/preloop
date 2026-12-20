@@ -116,7 +116,7 @@ def test_overview_reads_only_the_requested_attention_and_inventory_pages() -> No
     start = "start_date=2026-10-01T00%3A00%3A00.000Z"
     assert queries("approval-requests") == ["limit=100&status=pending", "limit=100"]
     assert queries("runtime-sessions") == [
-        f"{start}&status=all&limit=20",
+        f"sort=started&{start}&status=all&limit=1",
         "start_date=2026-10-21T01%3A00%3A00.000Z&status=all&limit=100",
     ]
     assert queries("audit-logs/overview") == [f"{start}&exceptions_limit=12"]

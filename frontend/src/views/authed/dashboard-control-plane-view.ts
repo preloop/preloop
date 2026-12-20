@@ -277,11 +277,11 @@ interface MCPServer {
 const FLOW_EXECUTIONS_PAGE_SIZE = 100;
 
 /**
- * Sessions above the fold answer one question - has anything ever run here -
- * so the first wave asks for a short page and the attention loader asks for
- * the window it needs later.
+ * The welcome card needs one row and Audit trail uses the filtered total.
+ * Ordering by start skips ranking every session by its most recent usage.
+ * Keep the bootstrap manifest in sync. Attention reads its own activity page.
  */
-const FOLD_SESSIONS_LIMIT = 20;
+const FOLD_SESSIONS = { status: 'all', sort: 'started', limit: 1 } as const;
 /**
  * A full reload within this long of the last pulse read keeps its figures:
  * the pulse is a window's counts, not a live feed, and the cards' rows have
@@ -863,6 +863,7 @@ export class DashboardView extends AuthedElement {
     range: TimeRangeKey;
     promise: Promise<void>;
     ticket: number;
+    controller: AbortController;
   } | null = null;
   private pulseTicket = 0;
   /** When the pulse on screen was read (ms since epoch). */
@@ -2124,6 +2125,9 @@ export class DashboardView extends AuthedElement {
     super.disconnectedCallback();
     this.cancelAttentionPreload();
     this.overviewLoad?.close();
+    ++this.pulseTicket;
+    this.pulseInFlight?.controller.abort();
+    this.pulseInFlight = null;
     ++this.dashboardLoadGeneration;
     ++this.modelUsageRequest;
     this.modelSpendWithheld = true;
@@ -2865,8 +2869,7 @@ export class DashboardView extends AuthedElement {
         : this.readOnboardingInput(
             'sessions',
             getAccountRuntimeSessions({
-              status: 'all',
-              limit: FOLD_SESSIONS_LIMIT,
+              ...FOLD_SESSIONS,
               startDate: this.getGatewayStartDate(),
             }),
             { items: [] } as unknown as Awaited<
@@ -3427,8 +3430,7 @@ export class DashboardView extends AuthedElement {
         this.readOnboardingInput(
           'sessions',
           getAccountRuntimeSessions({
-            status: 'all',
-            limit: FOLD_SESSIONS_LIMIT,
+            ...FOLD_SESSIONS,
             startDate: startDateStr,
           }),
           {
@@ -3661,15 +3663,20 @@ export class DashboardView extends AuthedElement {
     const prior = resolvePreviousTimeRange(range);
     const startDate = bounds.start.toISOString();
     const ticket = ++this.pulseTicket;
+    this.pulseInFlight?.controller.abort();
+    const controller = new AbortController();
     const promise = (async () => {
       try {
-        const pulse = await getOverviewPulse({
-          startDate,
-          endDate: bounds.end.toISOString(),
-          granularity,
-          priorStartDate: prior.startDate,
-          priorEndDate: prior.endDate,
-        });
+        const pulse = await getOverviewPulse(
+          {
+            startDate,
+            endDate: bounds.end.toISOString(),
+            granularity,
+            priorStartDate: prior.startDate,
+            priorEndDate: prior.endDate,
+          },
+          controller.signal
+        );
         if (!this.isConnected || ticket !== this.pulseTicket) return;
         this.pulse = pulse;
         this.pulseRange = range;
@@ -3702,7 +3709,7 @@ export class DashboardView extends AuthedElement {
         if (this.pulseInFlight?.ticket === ticket) this.pulseInFlight = null;
       }
     })();
-    this.pulseInFlight = { range, promise, ticket };
+    this.pulseInFlight = { range, promise, ticket, controller };
     return promise;
   }
 
