@@ -82,6 +82,19 @@ def test_activity(
         next(item for item in data["items"] if item["kind"] == "audit")["object_name"]
         == "example"
     )
+    lean = client.get(
+        path + "?limit=1", headers={"X-Preloop-Lean-Activity": "1"}
+    ).json()
+    assert lean["details"]["totals_deferred"] is True
+    assert lean["details"]["counts"] == {"work": 3, "calls": 4, "errors": 1}
+    assert set(lean["details"]["histogram"]) == {"work", "calls", "errors"}
+    assert lean["items"] == data["items"][:1]
+    # The presentation option does not change membership or invalidate cursors.
+    assert client.get(path, params={"cursor": lean["next_cursor"]}).status_code == 200
+    filtered = client.get(
+        path + "?kind=tool", headers={"X-Preloop-Lean-Activity": "1"}
+    ).json()
+    assert filtered["details"]["counts"]["total"] == 4
     assert data["details"]["counts"]["work"] == 3
     assert data["details"]["counts"]["errors"] == 1
     first = client.get(path + "?limit=1&kind=tool").json()
@@ -533,6 +546,12 @@ def test_activity_session_ancestry(
     receipt.runtime_principal_id = "malformed"
     db_session.flush()
 
+    fallback = client.get(
+        ROOT + "activity?range=30d", headers={"X-Preloop-Lean-Activity": "1"}
+    ).json()
+    assert fallback["unit"] == "cases"
+    assert fallback["details"]["counts"]["sessions"] == 1
+    assert "totals_deferred" not in fallback["details"]
     response = client.get(ROOT + "activity?range=30d&kind=session")
     assert response.status_code == 200
     data = response.json()

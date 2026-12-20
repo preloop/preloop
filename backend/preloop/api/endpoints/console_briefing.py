@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -358,6 +358,7 @@ def briefing_compliance(
 @router.get("/activity", response_model_exclude_unset=True)
 def briefing_activity_page(
     query: Annotated[ActivityQuery, Query()],
+    lean: Annotated[bool, Header(alias="X-Preloop-Lean-Activity")] = False,
     ctx: Context = Depends(_context),
     checkpoint: Callable[[], None] = Depends(read_checkpoint),
 ) -> BriefingSection:
@@ -367,7 +368,12 @@ def briefing_activity_page(
         return _response(
             read,
             briefing_activity.activity(
-                read, query.kind, query.agent_id, query.filter, checkpoint=checkpoint
+                read,
+                query.kind,
+                query.agent_id,
+                query.filter,
+                lean=lean,
+                checkpoint=checkpoint,
             ),
         )
     except StalePageError as exc:

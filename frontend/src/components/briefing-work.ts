@@ -298,7 +298,7 @@ abstract class WorkFeed<
     this.open = '';
   }
 
-  private fail(error: unknown): void {
+  protected fail(error: unknown): void {
     const status = readStatus(error);
     if (status === 401 || status === 403) this.cache?.dispose();
     if (status === 401 || status === 403 || status === 409 || status === 422) {
@@ -466,6 +466,60 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
   @state() private agentError = false;
   private agentRequest?: AbortController;
 
+  @state() private totals?: ActivityRead;
+  @state() private totalsRequest?: AbortController;
+  @state() private totalsError = false;
+
+  private async showTotals(): Promise<void> {
+    const read = this.current;
+    if (
+      !read?.details.totals_deferred ||
+      this.totalsRequest ||
+      this.loading ||
+      this.filtering
+    )
+      return;
+    const request = (this.totalsRequest = new AbortController());
+    this.totalsError = false;
+    const cursor = this.trail[this.trail.length - 1];
+    const stale = () =>
+      request.signal.aborted ||
+      this.current !== read ||
+      this.cache !== currentConsoleSession()?.cache;
+    try {
+      const full = cursor
+        ? await fetchSection<ActivityRead>(
+            'activity',
+            this.range,
+            { lean: 'false', limit: CONSOLE_PAGE_SIZE },
+            cursor,
+            request.signal
+          )
+        : await readSection<ActivityRead>(
+            this.cache,
+            'activity',
+            this.range,
+            { lean: 'false' },
+            request.signal
+          ).refresh;
+      if (stale()) return;
+      if (full.scope !== read.scope || full.details.personal) {
+        this.resetPages();
+        this.dispatchEvent(new CustomEvent('feed-denied'));
+        return;
+      }
+      if (full.details.counts?.total == null) this.totalsError = true;
+      else this.totals = full;
+    } catch (error) {
+      if (stale()) return;
+      if ([401, 403, 409, 422].includes(readStatus(error) ?? 0))
+        this.fail(error);
+      else this.totalsError = true;
+    } finally {
+      if (this.totalsRequest === request) this.totalsRequest = undefined;
+    }
+  }
+
   private async browseAgents(trail: string[]): Promise<void> {
     this.agentRequest?.abort();
     const abort = (this.agentRequest = new AbortController());
@@ -568,6 +622,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.totalsRequest?.abort();
     this.agentRequest?.abort();
     if (
       !this.visit ||
@@ -591,6 +646,12 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
 
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     super.willUpdate(changed);
+    if (changed.has('current') || changed.has('range')) {
+      this.totalsRequest?.abort();
+      this.totalsRequest = undefined;
+      this.totals = undefined;
+      this.totalsError = false;
+    }
     if (changed.has('range') || !this.agentCount || this.failedRead) {
       this.agentRequest?.abort();
       this.agentTrail = [];
@@ -738,6 +799,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
     const read = this.current ?? this.data;
     if (!read) return nothing;
     const counts = this.current?.details.counts;
+    const record = this.totals?.details.counts ?? counts;
     const histogram = this.current?.details.histogram;
     const items = this.current?.items ?? [];
     const shown = items.slice(this.offset, this.offset + this.cap);
@@ -825,7 +887,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         <span class="meta">
           ${
             counts
-              ? html`${this.filtering ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
+              ? html`${this.filtering && counts.total != null ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
                 · ${plural(counts.errors, 'error')} ·
                 ${formatCount(counts.work)} work`
               : nothing
@@ -897,7 +959,22 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
             read.coverage.fold_capped
               ? 'Folded counts stop at 500 events. '
               : nothing
-          }${counts && counts.decided != null ? html`${plural(counts.decided, 'decision')} · ${plural(counts.sessions, 'session')}${audit ? ' · ' + plural(counts.audit, 'audit event') : ''}` : 'Decided approvals, sessions and audit events stay in the record.'}
+          }${
+            record?.decided != null && record.sessions != null
+              ? html`${this.totals && record.total != null ? html`${plural(record.total, 'event')} · ` : nothing}${plural(record.decided, 'decision')}
+                ·
+                ${plural(record.sessions, 'session')}${audit && record.audit != null ? ' · ' + plural(record.audit, 'audit event') : ''}${this.totals ? html` · as of ${new Date(this.totals.until).toLocaleString()}` : nothing}`
+              : this.current?.details.totals_deferred
+                ? html`${this.totalsError ? html`<span role="alert">Could not load event totals.</span>` : nothing}
+                    <button
+                      class="link"
+                      ?disabled=${this.loading || !!this.totalsRequest}
+                      @click=${this.showTotals}
+                    >
+                      ${this.totalsRequest ? 'Loading event totals…' : 'Show event totals'}
+                    </button>`
+                : 'Decided approvals, sessions and audit events stay in the record.'
+          }
         </span>
         <span class="end">
           ${this.navigation()}

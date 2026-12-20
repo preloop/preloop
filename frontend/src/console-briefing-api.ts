@@ -141,12 +141,13 @@ export interface ActivityItem {
 }
 
 export interface ActivityDetails {
-  counts?: Record<
-    'total' | 'calls' | 'errors' | 'work' | 'sessions' | 'decided' | 'audit',
-    number
-  >;
+  totals_deferred?: boolean;
+  counts?: Record<'calls' | 'errors' | 'work', number> &
+    Partial<Record<'total' | 'sessions' | 'decided' | 'audit', number>>;
   personal?: boolean;
-  histogram?: Record<'calls' | 'errors' | 'work' | 'total', (number | null)[]>;
+  histogram?: Record<'calls' | 'errors' | 'work', (number | null)[]> & {
+    total?: (number | null)[];
+  };
 }
 
 export interface DeliveryItem {
@@ -292,10 +293,24 @@ export async function fetchSection<T extends BriefingSection<object, object>>(
   signal?: AbortSignal
 ): Promise<T> {
   const scope = getConsolePreferences().scope;
+  // Keep the projection in the cache key but off the query string. Older
+  // servers reject unknown query fields and safely ignore the header.
   if (path === 'delivery') filters = { measure: 'definition', ...filters };
+  const { lean, ...query } = filters;
+  const leanActivity =
+    path === 'activity' &&
+    lean !== 'false' &&
+    !query.kind &&
+    !query.agent_id &&
+    !query.filter;
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/console/briefing/${path}?${sectionQuery(range, filters, cursor)}`,
-    { signal, cache: 'no-store', passive: true }
+    `${REST_API_PREFIX}/console/briefing/${path}?${sectionQuery(range, query, cursor)}`,
+    {
+      signal,
+      cache: 'no-store',
+      passive: true,
+      headers: leanActivity ? { 'X-Preloop-Lean-Activity': '1' } : undefined,
+    }
   );
   if (!response.ok)
     throw new ApiError('This section could not load.', response.status);
@@ -320,7 +335,7 @@ export function sectionCacheKey(
   return {
     resource: 'console.briefing.' + path,
     range,
-    filters: { ...filters, projection: 2 },
+    filters: { ...filters, projection: path === 'activity' ? 3 : 2 },
   };
 }
 

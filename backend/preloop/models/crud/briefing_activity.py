@@ -292,8 +292,16 @@ def _events(
         conditions = [
             approval.account_id == read.account,
             visible,
-            stamp >= since,
-            stamp < w.until,
+            # Keep each time range indexable. A decision replaces the
+            # request time even when it falls outside the chosen window.
+            or_(
+                and_(approval.resolved_at >= since, approval.resolved_at < w.until),
+                and_(
+                    approval.resolved_at.is_(None),
+                    approval.requested_at >= since,
+                    approval.requested_at < w.until,
+                ),
+            ),
         ]
         if personal:
             conditions.append(or_(routed, requester, console_inbox._voted(read.user)))
@@ -439,24 +447,10 @@ def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
     return approvals, executions
 
 
-def activity(
-    read: Read,
-    kind: str | None,
-    agent_id: UUID | None,
-    mode: str,
-    *,
-    checkpoint: Callable[[], None] | None = None,
-) -> Result:
-    """Count raw events, then fold adjacent matching tools for the preview."""
-    if checkpoint is not None:
-        checkpoint()
-    account_feed = (
-        kind is None
-        and agent_id is None
-        and mode == "all"
-        and "audit" in read.rights
-        and read.owner is None
-    )
+def _histogram(
+    read: Read, kind: str | None, agent_id: UUID | None, mode: str, account_feed: bool
+) -> tuple[Result, Any]:
+    """Return full counts and the matching evidence query."""
     events = _events(read, agent_id, count_audit=account_feed)
     c = events.c
     failed = c.status.in_(ERROR_STATES)
@@ -521,12 +515,70 @@ def activity(
         },
     }
     result.series = result.details["histogram"][metric]
+    return result, query
+
+
+def _call_chart(read: Read) -> Result | None:
+    """Defer secondary totals only when the chart represents tool calls."""
+    rows = (
+        read.db.execute(
+            tool_buckets(read, read.window, ERROR_STATES, include_work=True)
+        )
+        .mappings()
+        .all()
+    )
+    if not rows:
+        return None
+    keys = ("calls", "errors", "work")
+    counts = {key: sum(row[key] for row in rows) for key in keys}
+    by_time = {row["at"]: row for row in rows}
+    histogram = {
+        key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
+        for key in keys
+    }
+    return Result(
+        "calls",
+        counts["calls"],
+        visible=True,
+        series=histogram["calls"],
+        details={
+            "counts": counts,
+            "histogram": histogram,
+            "personal": False,
+            "totals_deferred": True,
+        },
+    )
+
+
+def activity(
+    read: Read,
+    kind: str | None,
+    agent_id: UUID | None,
+    mode: str,
+    *,
+    lean: bool = False,
+    checkpoint: Callable[[], None] | None = None,
+) -> Result:
+    """Count raw events, then fold adjacent matching tools for the preview."""
+    if checkpoint is not None:
+        checkpoint()
+    account_feed = (
+        kind is None
+        and agent_id is None
+        and mode == "all"
+        and "audit" in read.rights
+        and read.owner is None
+    )
+    result = _call_chart(read) if lean and account_feed else None
+    if result is None:
+        if lean and account_feed and checkpoint is not None:
+            checkpoint()
+        result, query = _histogram(read, kind, agent_id, mode, account_feed)
     if checkpoint is not None:
         checkpoint()
     if account_feed:
-        page = _events(read, agent_id, preview=read.anchor is None)
-        query = select(page)
-        c = page.c
+        query = select(_events(read, agent_id, preview=read.anchor is None))
+    c = query.selected_columns
     if read.anchor is not None:
         source, _, identifier = read.anchor.partition(":")
         found = read.db.execute(

@@ -24227,6 +24227,13 @@ paths:
             format: uuid
           - type: 'null'
           title: Agent Id
+      - name: X-Preloop-Lean-Activity
+        in: header
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: X-Preloop-Lean-Activity
       responses:
         '200':
           description: Successful Response
