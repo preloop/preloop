@@ -752,6 +752,42 @@ def test_cost_and_rate_limit_breakdowns(
     )
 
 
+def test_fleet_flow_receipt_veto(db_session: Session, history: dict[str, Any]) -> None:
+    """An old conflicting receipt still vetoes a windowed execution-only link."""
+    account_id = history["account"].id
+    plain = history["plain"].id
+    _usage(
+        db_session,
+        account_id,
+        5,
+        flow_execution_id=history["visible"].id,
+        runtime_session_id=plain,
+    )
+
+    def requests() -> list[int]:
+        return [
+            row["request_count"]
+            for row in fleet_activity.usage_totals(
+                db_session,
+                account_id=account_id,
+                grouping="flow",
+                since=START,
+                until=END,
+                limit=10,
+            )
+        ]
+
+    assert requests() == [2]
+    _usage(
+        db_session,
+        account_id,
+        120,
+        flow_execution_id=history["hidden"].id,
+        runtime_session_id=plain,
+    )
+    assert requests() == [1]
+
+
 def test_fleet_sources_and_totals(
     db_session: Session, history: dict[str, Any], test_user: models.User
 ) -> None:
@@ -1288,3 +1324,69 @@ def test_inventory_veto_looks_up_history_by_ancestor(
     (statement,) = statements
     assert "api_usage.runtime_session_id = runtime_session.id" in statement
     assert "CASE WHEN (api_usage.runtime_session_id IS NULL)" in statement
+
+
+def test_named_fleet_gateway_edges_keep_history_before_the_cap(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Exclude unusable edges before the cap and retain older ancestor vetoes."""
+    account_id = history["account"].id
+    plain = history["plain"]
+    args: dict[str, Any] = dict(account_id=account_id, since=START, until=END)
+    _usage(db_session, account_id, 0, ai_model_id=history["model"].id)
+    _usage(db_session, account_id, 0, flow_id=history["visible"].flow_id)
+    _usage(
+        db_session,
+        account_id,
+        2,
+        runtime_session_id=plain.id,
+        flow_execution_id=history["visible"].id,
+        ai_model_id=history["model"].id,
+    )
+    (ordinary,) = fleet_activity.gateway_edges(db_session, **args, limit=1)
+    assert ordinary.flow_id == history["visible"].flow_id
+    assert ordinary.ai_model_id == history["model"].id
+    assert ordinary.requests == 2
+
+    _usage(
+        db_session,
+        account_id,
+        120,
+        runtime_session_id=plain.id,
+        flow_execution_id=history["hidden"].id,
+    )
+    (remaining,) = fleet_activity.gateway_edges(db_session, **args, limit=1)
+    assert remaining.flow_id == ordinary.flow_id and remaining.requests == 1
+    all_edges = fleet_activity.gateway_edges(
+        db_session, **args, limit=100, named_flows=False
+    )
+    assert sum(row.requests for row in all_edges) == 10
+
+
+def test_fleet_identity_reads_defer_configuration(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Map labels and flow authorization do not require encrypted webhook values."""
+    from sqlalchemy import inspect
+
+    from preloop.models.crud import fleet_map
+
+    account_id = str(history["account"].id)
+    flow = history["visible"].flow
+    model = history["model"]
+    flow_id, model_id = str(flow.id), model.id
+    db_session.expunge(flow)
+    db_session.expunge(model)
+
+    (host,) = fleet_activity.flows_by_ids(
+        db_session, account_id=account_id, flow_ids={flow_id}
+    )
+    assert "webhook_config" in inspect(host).unloaded
+    (label,) = fleet_map.models_by_id(
+        db_session, account_id=account_id, model_ids={model_id}
+    )
+    assert set(inspect(label).dict) - {"_sa_instance_state"} == {
+        "id",
+        "model_identifier",
+        "name",
+    }

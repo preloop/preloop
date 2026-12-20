@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints.fleet_map import router
 from preloop.models import models
-from preloop.models.crud import crud_ai_model
+from preloop.models.crud import crud_ai_model, fleet_activity
 from preloop.models.db.session import get_db_session
 from preloop.services import fleet_usage
 from preloop.services.fleet_map import build_fleet_map
@@ -186,6 +186,73 @@ def test_unknown_values_and_mixed_currencies_are_honest(
     assert result.providers["provider:openai"].partial
     assert result.providers["provider:openrouter"].currency == "EUR"
     assert not result.providers["provider:openrouter"].partial
+
+
+def test_principal_totals_preserve_currency_without_distinct_sort(
+    db_session: Session, fleet: dict[str, Any]
+) -> None:
+    """Default USD, mixed currency and unpriced rows keep their prior meaning."""
+    account_id = fleet["user"].account_id
+    for principal, currency, source in (
+        ("same", None, None),
+        ("same", "USD", None),
+        ("mixed", "EUR", None),
+        ("mixed", "USD", None),
+        ("unknown", "EUR", "unpriced"),
+    ):
+        _usage(
+            db_session,
+            account_id,
+            fleet["a"],
+            runtime_principal_type="managed_agent",
+            runtime_principal_id=principal,
+            currency=currency,
+            cost_source=source,
+        )
+
+    for principal, source, available in (
+        ("legacy", None, False),
+        ("priced", "override", False),
+        ("free", None, True),
+    ):
+        _usage(
+            db_session,
+            account_id,
+            fleet["a"],
+            runtime_principal_type="managed_agent",
+            runtime_principal_id=principal,
+            estimated_cost=0,
+            cost_source=source,
+            meta_data={"budget": {"pricing_available": available}},
+        )
+    _usage(
+        db_session,
+        account_id,
+        fleet["a"],
+        runtime_principal_id="excluded",
+        meta_data={"purpose": "replay_validation"},
+    )
+
+    rows = fleet_activity.usage_totals(
+        db_session,
+        account_id=account_id,
+        grouping="principal",
+        since=NOW - timedelta(hours=1),
+        until=NOW,
+        limit=10,
+    )
+    results = {
+        row["key_b"]: (row["currency"], row["estimated_cost"], row["partial"])
+        for row in rows
+    }
+    assert results == {
+        "same": ("USD", 0.02, False),
+        "mixed": (None, None, True),
+        "unknown": ("EUR", None, True),
+        "legacy": ("USD", None, True),
+        "priced": ("USD", 0.0, False),
+        "free": ("USD", 0.0, False),
+    }
 
 
 def test_cap_marks_every_total_partial(

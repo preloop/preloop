@@ -1,8 +1,8 @@
 """Inventory paging, permission and evidence tests."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -155,3 +155,118 @@ def test_resource_gate(
     result = client.get(URL).json()
     assert "series" not in result and result["details"]["first"] == "flows"
     assert client.get(URL + "/page?tab=agents").json()["items"] == []
+
+
+def test_agent_receipts_follow_one_account_local_identity(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Explicit principals win over session fallback before sorting and paging."""
+    _save(client, new_console=True)
+    session = _seed(db_session, test_user, "runtime")
+    first, second = sorted(
+        [_seed(db_session, test_user, "agent") for _ in range(2)],
+        key=lambda agent: agent.id,
+    )
+    foreign = _seed(db_session, test_viewer_user, "agent")
+    foreign.id = UUID(int=1)  # Earlier than either local UUID in the same session.
+    for agent in (first, second, foreign):
+        agent.runtime_session_id = session.id
+        agent.display_name = "shared"
+    # Same source id in two namespaces, also equal to a managed id.
+    first.session_source_type = "managed_agent"
+    first.session_source_id = second.session_source_id = str(second.id)
+    foreign.session_source_id = second.session_source_id
+    at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=5)
+    for i, (kind, principal, amount) in enumerate(
+        [
+            ("managed_agent", str(second.id), 2),
+            ("client", second.session_source_id, 3),
+            ("managed_agent", None, 7),
+            ("unknown", second.session_source_id, 11),
+            ("managed_agent", str(foreign.id), 13),
+        ]
+    ):
+        row = _seed(db_session, test_user, "paid")
+        row.timestamp = at + timedelta(seconds=i)
+        row.runtime_session_id = session.id
+        row.runtime_principal_type = kind
+        row.runtime_principal_id = principal
+        row.estimated_cost = amount
+        row.total_tokens = amount * 10
+        row.model_alias = f"model-{i}"
+    other = _seed(db_session, test_viewer_user, "paid")
+    other.runtime_principal_type = "managed_agent"
+    other.runtime_principal_id = str(second.id)
+    db_session.flush()
+
+    url = URL + "/page?tab=agents&sort=requests&limit=1"
+    page = client.get(url).json()
+    (top,) = page["items"]
+    assert top["id"] == str(second.id)
+    assert (top["requests"], top["tokens"], top["spend"], top["model"]) == (
+        2,
+        50,
+        5,
+        "model-1",
+    )
+    assert page["next_cursor"]
+    more = client.get(url + "&cursor=" + page["next_cursor"]).json()
+    (fallback,) = more["items"]
+    assert fallback["id"] == str(first.id)
+    assert (fallback["requests"], fallback["tokens"], fallback["spend"]) == (1, 70, 7)
+    assert not more.get("next_cursor")
+
+
+def test_agent_hidden_fallback_and_older_ancestor_veto(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Never reassign a hidden fallback or ignore a private ancestor outside the range."""
+    _save(client, new_console=True)
+    ancestor = _seed(db_session, test_user, "runtime")
+    session = _seed(db_session, test_user, "runtime")
+    session.parent_session_id = ancestor.id
+    denied, visible = sorted(
+        [_seed(db_session, test_user, "agent") for _ in range(2)],
+        key=lambda agent: agent.id,
+    )
+    denied.runtime_session_id = visible.runtime_session_id = session.id
+
+    def deny(ctx: Any, action: str, resource: Any) -> account_hooks.Decision:
+        if action == "resource:view" and resource.id == denied.id:
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    monkeypatch.setattr(account_hooks, "_authorizer", deny)
+    for principal in (None, denied.id, visible.id):
+        receipt = _seed(db_session, test_user, "paid")
+        receipt.runtime_session_id = session.id
+        if principal is not None:
+            receipt.runtime_principal_type = "managed_agent"
+            receipt.runtime_principal_id = str(principal)
+        receipt.estimated_cost = 4
+    direct = _seed(db_session, test_user, "paid")
+    direct.runtime_principal_type = "managed_agent"
+    direct.runtime_principal_id = str(visible.id)
+    direct.estimated_cost = 1
+    db_session.flush()
+    url = URL + "/page?tab=agents&range=24h"
+    (before,) = client.get(url).json()["items"]
+    assert before["id"] == str(visible.id)
+    assert (before["requests"], before["spend"]) == (2, 5)
+
+    private = _seed(db_session, test_user, "flow")
+    private.builtin_agent = True
+    old = _seed(db_session, test_user, "paid")
+    old.timestamp = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=90)
+    old.runtime_session_id = ancestor.id
+    old.flow_id = private.id
+    db_session.flush()
+    (after,) = client.get(url).json()["items"]
+    assert after["id"] == str(visible.id)
+    assert (after["requests"], after["spend"]) == (1, 1)

@@ -79,21 +79,35 @@ def list_pull_requests(
     e, f = models.FlowExecution, models.Flow
     at = _window_time(p.opened_at, p.approved_at, p.merged_at, since=since, until=until)
     target_rows = _targets(targets) if targets else None
+    active_statement = select(p.id).select_from(p)
     if target_rows is not None:
-        at = func.greatest(at, target_rows.c.at)
-    active_statement = select(p.id, at.label("at")).select_from(p)
-    if target_rows is not None:
+        # Split the URL and canonical-key matches into equality joins. An OR
+        # join evaluates the regex once per PR/target pair. Fold aliases before
+        # the cap so multiple references cannot duplicate one merge.
+        refs = select(target_rows).cte()
+        by_key = (
+            select(refs.c.key, func.max(refs.c.at).label("at"))
+            .group_by(refs.c.key)
+            .subquery()
+        )
+        by_url = (
+            select(refs.c.url, func.max(refs.c.at).label("at"))
+            .where(refs.c.url.is_not(None))
+            .group_by(refs.c.url)
+            .subquery()
+        )
         canonical_key = func.regexp_replace(
             func.lower(p.pr_key),
             r"^https://[^/]+/(.+?)/(?:-/)?(pull|pulls|merge_requests|pull-requests)/([0-9]+)/?$",
             case((p.pr_key.contains("/merge_requests/"), r"\1!\3"), else_=r"\1#\3"),
         )
         active_statement = active_statement.outerjoin(
-            target_rows,
-            or_(p.pr_key == target_rows.c.url, canonical_key == target_rows.c.key),
-        )
+            by_key, canonical_key == by_key.c.key
+        ).outerjoin(by_url, p.pr_key == by_url.c.url)
+        at = func.greatest(at, by_key.c.at, by_url.c.at)
     active = (
-        active_statement.where(p.account_id == account_id, at.is_not(None))
+        active_statement.add_columns(at.label("at"))
+        .where(p.account_id == account_id, at.is_not(None))
         .order_by(at.desc(), p.pr_key)
         .limit(limit)
         .cte("active_prs")

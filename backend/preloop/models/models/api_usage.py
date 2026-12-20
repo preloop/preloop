@@ -347,6 +347,33 @@ class ApiUsage(Base):
             "timestamp",
             postgresql_ops={"timestamp": "DESC"},
         ),
+        # Fleet groups direct principals across the whole time window. The
+        # principal-leading index instead serves a single agent's history.
+        # Only legacy zero-price receipts need an extra lookup by id.
+        Index(
+            "ix_api_usage_fleet_principal",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "runtime_principal_type",
+                "runtime_principal_id",
+                "prompt_tokens",
+                "completion_tokens",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "estimated_cost",
+                "currency",
+                "cost_source",
+                "id",
+            ],
+            postgresql_where=text(
+                "action_type = 'model_gateway' AND "
+                "((meta_data ->> 'purpose') IS NULL OR "
+                "(meta_data ->> 'purpose') <> 'replay_validation') AND "
+                "runtime_principal_id IS NOT NULL AND flow_id IS NULL "
+                "AND flow_execution_id IS NULL"
+            ),
+        ),
         # Agents list per-principal totals and latest request (#1694): both
         # LATERAL reads are index-only, so a cold cache does not fetch every
         # usage row from the heap. Migration 20261102_agent_usage_idx.

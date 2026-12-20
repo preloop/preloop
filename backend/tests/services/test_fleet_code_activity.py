@@ -1225,3 +1225,38 @@ def test_without_view_issues_only_work_a_visible_actor_touched_is_listed(
     assert all(item.node_ids for item in result.work)
     shown = {item.id for item in result.work}
     assert all(relation.target in shown for relation in result.relations)
+
+
+def test_pull_request_target_aliases_do_not_duplicate_merges(
+    db_session: Session, fleet: dict[str, Any]
+) -> None:
+    """One PR may match by canonical key and several exact URL aliases."""
+    from preloop.models.crud import fleet_work
+
+    account_id = fleet["user"].account_id
+    url = "https://github.com/acme/api/pull/42"
+    gitlab = "https://gitlab.com/example/widgets/-/merge_requests/8"
+    db_session.add(
+        models.IssueCostPullRequest(
+            account_id=account_id, pr_key=gitlab, opened_at=NOW - timedelta(days=2)
+        )
+    )
+    db_session.flush()
+    newest = NOW - timedelta(seconds=1)
+    rows = fleet_work.list_pull_requests(
+        db_session,
+        account_id=str(account_id),
+        since=NOW - timedelta(hours=1),
+        until=NOW,
+        limit=2,
+        targets={
+            "Acme/API#42": (NOW - timedelta(minutes=2), None),
+            "mirror/api#42": (newest, url),
+            "old/api#42": (NOW - timedelta(minutes=1), url),
+            "Example/Widgets!8": (NOW - timedelta(minutes=4), None),
+        },
+    )
+    assert [row.pr_key for row in rows] == [url, gitlab]
+    assert rows[0].at == newest and rows[0].active and rows[0].for_merges
+    assert rows[0].merge_flows == [str(fleet["flow"].id)]
+    assert rows[1].active and not rows[1].for_merges

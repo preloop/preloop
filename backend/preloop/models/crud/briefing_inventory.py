@@ -2,7 +2,18 @@
 
 from typing import Any
 
-from sqlalchemy import String, and_, case, column, func, or_, select, union_all, values
+from sqlalchemy import (
+    String,
+    and_,
+    case,
+    column,
+    func,
+    literal,
+    or_,
+    select,
+    union_all,
+    values,
+)
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -15,7 +26,11 @@ from preloop.models.crud.briefing_traffic import (
     tool_status,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
-from preloop.models.crud.spend_visibility import ordinary_usage
+from preloop.models.crud.spend_visibility import (
+    _direct,
+    ordinary_usage,
+    report_sessions,
+)
 from preloop.plugins import account_hooks
 
 SORTS = {
@@ -210,53 +225,77 @@ def counts(read: Read) -> Result:
     return result
 
 
-def _usage(read: Read, tab: str) -> Any:
+def _usage(read: Read, tab: str, selected: Any = None) -> Any:
     """Attribute to a stable id, with one row per owner, never a display name."""
     scope = model_scope(read, read.window)
     query = select().select_from(U).where(scope)
-    if tab in ("flows", "agents"):
-        query = query.where(ordinary_usage(read.account, scope))
+    if tab == "flows":
+        scope = and_(scope, U.flow_id.is_not(None))
+        query = query.where(scope, ordinary_usage(read.account, scope))
+    if tab == "agents":
+        # Linked receipts have already passed the same direct checks as
+        # part of their session's all-age history. Only unlinked rows need
+        # a separate decision on their own references.
+        approved = report_sessions(read.account, scope)
+        query = query.where(
+            case(
+                (
+                    U.runtime_session_id.is_(None),
+                    _direct(read.account, U, lookup_key=True),
+                ),
+                else_=U.runtime_session_id.in_(approved),
+            )
+        )
     identity: Any = U.flow_id.cast(String)
     if tab == "models":
         identity = func.coalesce(
             U.ai_model_id.cast(String), "alias-" + func.md5(U.model_alias)
         )
     if tab in ("people", "agents"):
-        # A session can have more than one historical agent association.
-        # Resolve one account-local id before applying the visibility predicate.
-        session_agent = (
-            select(A.id)
-            .where(
-                A.account_id == read.account,
-                A.runtime_session_id == U.runtime_session_id,
-            )
-            .order_by(A.id)
-            .limit(1)
-            .correlate(U)
-            .scalar_subquery()
+        # A missing principal falls back to the lowest account-local agent
+        # id for the session, chosen before applying viewer permissions.
+        first = (
+            select(A.id, A.runtime_session_id)
+            .where(A.account_id == read.account, A.runtime_session_id.is_not(None))
+            .distinct(A.runtime_session_id)
+            .order_by(A.runtime_session_id, A.id)
+            .subquery()
         )
+        # A typed principal and a session id are separate namespaces.
+        # Equijoins avoid walking all agents for every usage row.
+        keys = union_all(
+            select(
+                A.id,
+                literal(False).label("fallback"),
+                literal("managed_agent").label("kind"),
+                A.id.cast(String).label("key"),
+            ).where(A.account_id == read.account),
+            select(
+                A.id, literal(False), A.session_source_type, A.session_source_id
+            ).where(
+                A.account_id == read.account, A.session_source_type != "managed_agent"
+            ),
+            select(
+                first.c.id,
+                literal(True),
+                literal(""),
+                first.c.runtime_session_id.cast(String),
+            ),
+        ).subquery()
+        fallback = U.runtime_principal_id.is_(None)
         query = query.join(
-            A,
+            keys,
             and_(
-                read.agents(),
-                or_(
-                    and_(
-                        U.runtime_principal_type == "managed_agent",
-                        U.runtime_principal_id == A.id.cast(String),
-                    ),
-                    and_(
-                        U.runtime_principal_type != "managed_agent",
-                        U.runtime_principal_type == A.session_source_type,
-                        U.runtime_principal_id == A.session_source_id,
-                    ),
-                    and_(
-                        U.runtime_principal_id.is_(None),
-                        U.runtime_session_id.is_not(None),
-                        A.id == session_agent,
-                    ),
+                keys.c.fallback == fallback,
+                keys.c.kind == case((fallback, ""), else_=U.runtime_principal_type),
+                keys.c.key
+                == func.coalesce(
+                    U.runtime_principal_id, U.runtime_session_id.cast(String)
                 ),
             ),
-        )
+        ).join(A, and_(A.id == keys.c.id, read.agents()))
+        if selected is not None:
+            query = query.where(A.id.cast(String).in_(select(selected.c.id)))
         identity = (A.id if tab == "agents" else A.owner_user_id).cast(String)
     query = query.add_columns(
         identity.label("key"),
@@ -274,15 +313,15 @@ def _usage(read: Read, tab: str) -> Any:
     return query.group_by(identity).subquery()
 
 
-def _rows(read: Read, tab: str) -> Any:
-    obj = _base(read, tab).subquery()
+def _rows(read: Read, tab: str, selected: Any = None) -> Any:
+    obj = selected if selected is not None else _base(read, tab).subquery()
     query = select(obj)
     if (
         tab in ("agents", "models", "flows", "people")
         and "cost" in read.rights
         and (tab != "people" or "agents" in read.rights)
     ):
-        usage = _usage(read, tab)
+        usage = _usage(read, tab, selected)
         query = query.outerjoin(usage, obj.c.id == usage.c.key).add_columns(
             *(col for col in usage.c if col.key != "key")
         )
@@ -410,7 +449,10 @@ def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Resul
     if sort not in allowed:
         raise ValueError("Unavailable sort.")
     direction = direction or ("asc" if sort == "name" else "desc")
-    data = _rows(read, tab)
+    # For an identity sort the visible page is known before aggregating
+    # receipts. Keep the lookahead and page in one database snapshot.
+    page_first = tab == "agents" and sort == "last-active" and "cost" in read.rights
+    data = _base(read, tab).subquery() if page_first else _rows(read, tab)
     col = data.c[sort.replace("-", "_")]
     asc = direction == "asc"
     query = select(data).order_by(
@@ -426,7 +468,15 @@ def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Resul
         if value is not None:
             after = or_(after, col.is_(None), col > value if asc else col < value)
         query = query.where(after)
-    rows = read.db.execute(query.limit(read.limit + 1)).mappings().all()
+    query = query.limit(read.limit + 1)
+    if page_first:
+        selected = query.cte()
+        data = _rows(read, tab, selected)
+        col = data.c.last_active
+        query = select(data).order_by(
+            (col.asc() if asc else col.desc()).nulls_last(), data.c.id
+        )
+    rows = read.db.execute(query).mappings().all()
     result = Result(
         "objects",
         visible=True,

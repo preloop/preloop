@@ -5,7 +5,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import Row, and_, false, or_, select, tuple_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from preloop.models import models
 from preloop.models.crud import flow_visibility
@@ -345,6 +345,7 @@ def models_by_id(
     m = models.AIModel
     return (
         db.query(m)
+        .options(load_only(m.id, m.name, m.model_identifier))
         .filter(
             m.id.in_(sorted(model_ids, key=str)),
             or_(m.account_id == account_id, m.account_id.is_(None)),
