@@ -1839,6 +1839,8 @@ export class AgentsView extends LitElement {
       if (['add', 'onboard'].includes(url.searchParams.get('dialog') || ''))
         url.searchParams.delete('dialog');
       url.searchParams.delete('onboard');
+      // The wizard's reopenable check ends with the dialog.
+      url.searchParams.delete('operation');
       history.replaceState(history.state, '', url);
       this.adding = false;
       this.productionAdd = true;

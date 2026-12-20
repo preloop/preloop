@@ -61,6 +61,11 @@ export interface AgentAccessReview {
   service_server_ids: string[];
   workflow: AgentAccessDestination | null;
   samples: AgentAccessComparison[];
+  /**
+   * The relative path the agent will use, known before creation. Nothing
+   * answers there until the agent exists.
+   */
+  endpoint?: string;
 }
 
 export type AgentAccessState =
@@ -78,6 +83,19 @@ export interface AgentAccessReceipt {
   endpoint?: string;
   revision?: string;
   first_use?: { case_id: string; tool_name: string; at: string };
+  agent_name?: string;
+  /** The key's last use after issue, while waiting. */
+  connected_at?: string;
+  /** Recent calls on this key, newest first, while waiting. */
+  arrivals?: AgentArrival[];
+}
+
+/** A call that arrived as this agent on this key. Never arguments or results. */
+export interface AgentArrival {
+  case_id: string;
+  tool_name: string;
+  at: string;
+  result: 'allowed' | 'held' | 'refused' | 'failed';
 }
 
 /** Only the first successful issue or a replacement carries `token`. */
