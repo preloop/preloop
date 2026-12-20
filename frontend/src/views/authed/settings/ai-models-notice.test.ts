@@ -23,7 +23,7 @@ describe('Models registration notice', () => {
       openAddModelModal: AIModelsView.prototype.openAddModelModal,
       closeModal: AIModelsView.prototype.closeModal,
       clearSpend: () => {},
-      refreshTimer: null,
+      activity: { reset: () => {} },
       fetchGeneration: 0,
       async fetchModels(): Promise<void> {
         this.refreshes++;
