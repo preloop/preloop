@@ -285,6 +285,20 @@ class ApiUsage(Base):
             "timestamp",
             postgresql_where=text(AGENT_GATEWAY_INDEX_PREDICATE),
         ),
+        # Visibility checks all receipt ages and sources, even outside the
+        # report. Key columns allow B-tree deduplication of repeated links.
+        # Avoid a principal-type predicate so generic plans can use it too.
+        Index(
+            "ix_api_usage_session_visibility",
+            "account_id",
+            "runtime_session_id",
+            "api_key_id",
+            "flow_id",
+            "flow_execution_id",
+            "runtime_principal_type",
+            "runtime_principal_id",
+            postgresql_where=text("runtime_session_id IS NOT NULL"),
+        ),
         CheckConstraint(
             "cost_source IS NULL OR cost_source IN "
             "('override', 'model_config', 'provider', 'catalog', 'subscription', "

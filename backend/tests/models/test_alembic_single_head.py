@@ -992,6 +992,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270222_console_key_forward",
         "20270223_console_zero_forward",
         "20270224_briefing_traffic",
+        "20270225_session_visibility",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name
