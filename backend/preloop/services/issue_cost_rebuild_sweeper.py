@@ -134,7 +134,7 @@ class IssueCostRebuildSweeper:
                 cursor = await asyncio.to_thread(_fill_batch, cursor)
             except Exception:
                 cursor = None
-                logger.exception("Could not fill execution cost coverage")
+                logger.error("Could not fill execution cost coverage")
 
     async def _sweep_loop(self) -> None:
         """Wait one interval, then run a pass; repeat until stopped."""

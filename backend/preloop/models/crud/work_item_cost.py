@@ -20,12 +20,13 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud.report_visibility import ordinary_usage
+from preloop.models.crud.console_read import report_memory
+from preloop.models.crud.spend_visibility import report_usage
 from preloop.models.crud.api_usage import (
     exclude_customer_overhead_condition,
     gateway_action_condition,
@@ -172,7 +173,22 @@ def contributor_usage(
         )
     flow_id = func.coalesce(usage.flow_id, execution.flow_id)
     model = func.coalesce(usage.model_alias, "unknown")
-    identifiable = ordinary_usage(account_id).label("identifiable")
+    selection = and_(
+        usage.account_id == account_id,
+        gateway_action_condition(),
+        exclude_customer_overhead_condition(),
+        # Implied by the owner filter; stated so the planner can use
+        # ix_api_usage_customer_session_keys for the account range.
+        or_(
+            usage.runtime_session_id.is_not(None),
+            usage.flow_execution_id.is_not(None),
+        ),
+        or_(*owner),
+        usage.timestamp >= _naive(since),
+        usage.timestamp <= _naive(until),
+    )
+    receipts, visible = report_usage(account_id, selection)
+    identifiable = visible.label("identifiable")
     keys = [
         identifiable,
         usage.flow_execution_id,
@@ -198,22 +214,9 @@ def contributor_usage(
             *coverage_columns(usage)[1:],
             *_totals(usage, missing_cost=_missing_cost(usage, lookup_budget=False)),
         )
-        .select_from(usage)
+        .select_from(receipts)
         .outerjoin(execution, execution.id == usage.flow_execution_id)
-        .where(
-            usage.account_id == account_id,
-            gateway_action_condition(),
-            exclude_customer_overhead_condition(),
-            # Implied by the owner filter; stated so the planner can use
-            # ix_api_usage_customer_session_keys for the account range.
-            or_(
-                usage.runtime_session_id.is_not(None),
-                usage.flow_execution_id.is_not(None),
-            ),
-            or_(*owner),
-            usage.timestamp >= _naive(since),
-            usage.timestamp <= _naive(until),
-        )
+        .where(selection)
         .group_by(*keys)
         .limit(limit)
     )
@@ -230,7 +233,8 @@ def contributor_usage(
             if column.key != "identifiable"
         )
     )
-    return list(db.execute(projection).mappings())
+    with report_memory(db):
+        return list(db.execute(projection).mappings())
 
 
 def pull_request_details(

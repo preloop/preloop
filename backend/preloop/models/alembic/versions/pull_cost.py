@@ -5,7 +5,7 @@ from alembic import op
 from preloop.models.concurrent_index_ddl import concurrent_index_ddl
 
 revision = "20270303_pull_cost"
-down_revision = "20270301_fleet_linked"
+down_revision = "20270302_case_reads"
 branch_labels = None
 depends_on = None
 

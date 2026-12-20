@@ -261,11 +261,16 @@ export function unavailableCopy(access: AgentAccess): {
             }
           : undefined,
       };
-    case 'no_access':
+    // Say what is missing, not only that something is (#3357).
     case 'rollout':
       return {
+        title: 'The Preloop agent is not available for this account yet.',
+        body: 'It is being turned on for accounts in stages. Your role is not the reason. Find still works.',
+      };
+    case 'no_access':
+      return {
         title: 'Your role cannot start this conversation.',
-        body: 'An account admin can review your access.',
+        body: 'Starting one needs permission to view and run flows and to view sessions. An account admin can review your access.',
       };
     case 'emergency_stop':
       return {
@@ -1201,7 +1206,7 @@ export class PreloopAgentPanel extends LitElement {
         !status || status === 408 || status === 429 || status >= 500;
       this.loadError =
         status === 403
-          ? 'Your role cannot start this conversation.'
+          ? 'This sign-in cannot start a conversation. Sign in to the console in a browser, or ask an account admin to review your role.'
           : 'Could not load Preloop agent.';
     }
   }

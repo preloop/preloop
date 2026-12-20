@@ -44,6 +44,7 @@ export class ConsolePager<Row extends { id: string }> {
   private loadingKind?: 'refresh' | 'append';
   private inflight?: Promise<void>;
   pageFailed = false;
+  pageTimedOut = false;
   countFailed = false;
   /** A cached total may describe the list before current authorization arrives. */
   countConfirmed = false;
@@ -202,6 +203,7 @@ export class ConsolePager<Row extends { id: string }> {
     this.loadingKind =
       start > 0 && start === this.blocks.length ? 'append' : 'refresh';
     this.pageFailed = false;
+    this.pageTimedOut = false;
     this.changed();
     try {
       const length = Math.max(this.blocks.length, start + 1);
@@ -224,8 +226,10 @@ export class ConsolePager<Row extends { id: string }> {
       }
       this.blocks = blocks;
       this.publish();
-    } catch {
+    } catch (error) {
       if (generation === this.generation) {
+        this.pageTimedOut =
+          (error as { status?: number } | null)?.status === 504;
         this.pageFailed = true;
         this.failedStart = start;
       }

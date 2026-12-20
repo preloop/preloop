@@ -98,6 +98,58 @@ def test_six_tabs(
     assert client.get(URL + "/page?tab=devices").status_code == 403
 
 
+def test_inventory_counts_and_agent_seen_use_their_stated_sources(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Discovery adds candidates to the directory without changing runtime dates."""
+    monkeypatch.setattr(
+        console_navigation.get_plugin_manager(),
+        "get_enabled_features",
+        lambda: {"features": {"fleet_coverage": True}},
+    )
+    _save(client, new_console=True)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    agent = _seed(db_session, test_user, "agent")
+    agent.last_seen_at = now - timedelta(days=7)
+    linked = _seed(db_session, test_user, "candidate")
+    linked.managed_agent_id = agent.id
+    linked.last_seen_at = now
+    discovered = _seed(db_session, test_user, "candidate")
+    device = _seed(db_session, test_user, "device")
+    device.workstation_fingerprint = discovered.workstation_fingerprint
+    assert device.reported_by_user_id is None
+    active = _seed(db_session, test_user, "flow")
+    _seed(db_session, test_user, "flow").retired_at = datetime.now(UTC)
+    db_session.flush()
+
+    counts = client.get(URL).json()["details"]["counts"]
+    assert {tab: counts[tab] for tab in ("agents", "flows", "devices")} == {
+        "agents": 1,
+        "flows": 1,
+        "devices": 1,
+    }
+    classic_flows = client.get("/api/v1/flows/summary")
+    assert [row["id"] for row in classic_flows.json()] == [str(active.id)]
+    directory = client.get("/api/v1/agents/directory").json()["items"]
+    assert len(directory) == 2
+    managed = next(row for row in directory if row["agent_id"])
+    candidate = next(row for row in directory if not row["agent_id"])
+    assert candidate["owner"] is None
+    assert datetime.fromisoformat(candidate["seen"]).replace(tzinfo=None) == (
+        discovered.last_seen_at
+    )
+    classic = client.get("/api/v1/agents").json()["items"]
+    assert len(classic) == 1
+    assert managed["owner_id"] == classic[0]["owner_user_id"]
+    assert datetime.fromisoformat(managed["seen"]).replace(tzinfo=None) == (
+        datetime.fromisoformat(classic[0]["last_seen_at"]).replace(tzinfo=None)
+    )
+    assert datetime.fromisoformat(managed["last_seen_at"]).replace(tzinfo=None) == now
+
+
 def test_large_cursor(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

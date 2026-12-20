@@ -5,6 +5,7 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../api';
 import {
   inboxBadge,
+  inboxDecisions,
   readInboxCounts,
   refreshInboxPolicies,
 } from '../console-inbox-item';
@@ -100,7 +101,13 @@ describe('Policy review links', () => {
       if (url.pathname.endsWith('/features'))
         return Response.json({ features: { policies_console: true } });
       if (url.pathname.endsWith('/console/inbox/count'))
-        return Response.json({ waiting: 0, decided: 0, mine: 0, by_kind: {} });
+        return Response.json({
+          waiting: 0,
+          decisions: 0,
+          decided: 0,
+          mine: 0,
+          by_kind: {},
+        });
       if (url.pathname.endsWith('/console/rules/index'))
         return Response.json(
           url.searchParams.has('count')
@@ -370,6 +377,8 @@ describe('Policy review links', () => {
         release(Response.json([proposal(second)]));
         await waitUntil(() => policyPreview(cache)?.first?.id === second);
         expect(inboxBadge(cache)?.waiting).to.equal(1);
+        // The New-frame badge counts the policy review as a decision.
+        expect(inboxDecisions()).to.equal(1);
         expect(writes).to.eql([endpoint + '/' + first + '/' + action]);
         expect(reads()).to.eql([
           '?proposal=' + first,

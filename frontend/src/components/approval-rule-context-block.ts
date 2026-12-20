@@ -35,6 +35,10 @@ export class ApprovalRuleContextBlock extends LitElement {
   @property({ type: Object })
   ruleContext: ApprovalRuleContext | null = null;
 
+  /** The recorded approval requirement was resolved automatically. */
+  @property({ type: Boolean })
+  autoApproved = false;
+
   /**
    * Compact mode for list rows and other tight surfaces: rule name only, no
    * expression. A clipped expression reads as a different rule, so it is
@@ -205,7 +209,9 @@ export class ApprovalRuleContextBlock extends LitElement {
       <div class="rule-block" part="block">
         <div class="rule-heading">
           <sl-icon name="funnel"></sl-icon>
-          <span>Why this needs approval</span>
+          <span
+            >${this.autoApproved ? 'Why approval was requested' : 'Why this needs approval'}</span
+          >
         </div>
 
         <div class="rule-name">${context.rule_name}</div>
@@ -217,9 +223,14 @@ export class ApprovalRuleContextBlock extends LitElement {
             : nothing
         }
         ${
-          context.explanation
-            ? html`<div class="rule-explanation">${context.explanation}</div>`
-            : nothing
+          this.autoApproved && context.source === 'agent_permission_hook'
+            ? html`<div class="rule-explanation">
+                The agent's permission hook requested review. No Preloop access
+                rule matched this call.
+              </div>`
+            : context.explanation
+              ? html`<div class="rule-explanation">${context.explanation}</div>`
+              : nothing
         }
         ${
           this.detectorHint(context)

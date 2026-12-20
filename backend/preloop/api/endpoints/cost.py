@@ -28,7 +28,7 @@ from preloop.api.common import get_account_or_404
 from preloop.api.endpoints import console_rules
 from preloop.api.heavy_routes import heavy_route
 from preloop.models import models
-from preloop.models.crud import crud_account, crud_api_usage
+from preloop.models.crud import console_read, crud_account, crud_api_usage
 from preloop.models.crud.api_usage import ModelSessionScope
 from preloop.models.crud.report_visibility import report_scope
 from preloop.models.db.session import get_db_session
@@ -847,16 +847,20 @@ def count_spend_groups(
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month)
-    return work_cost.count_groups(
-        db,
-        session_scope=gateway_usage_scope(
-            db, account, current_user, include_sessions=dimension == "agent"
-        ),
-        account_id=str(account.id),
-        dimension=dimension,
-        window=window,
-        search=search,
-    )
+    try:
+        with console_read.bounded(db):
+            return work_cost.count_groups(
+                db,
+                session_scope=gateway_usage_scope(
+                    db, account, current_user, include_sessions=dimension == "agent"
+                ),
+                account_id=str(account.id),
+                dimension=dimension,
+                window=window,
+                search=search,
+            )
+    except TimeoutError as exc:
+        raise HTTPException(504, "Spend count timed out. Retry.") from exc
 
 
 @router.get("/spend/work", response_model=SpendWorkResponse)

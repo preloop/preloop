@@ -25329,7 +25329,11 @@ paths:
       description: 'Return one page of the caller''s routed queue.
 
 
-        Authorization and routing apply before sorting, counting and paging.'
+        Authorization and routing apply before sorting, counting and paging.
+
+        ``routed=me`` keeps only requests whose rule names the caller or one of
+
+        their teams.'
       operationId: read_inbox_api_v1_console_inbox_get
       security:
       - bearerAuth: []
@@ -25423,6 +25427,15 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: routed
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - const: me
+            type: string
+          - type: 'null'
+          title: Routed
       responses:
         '200':
           description: Successful Response
@@ -86185,6 +86198,14 @@ components:
         waiting:
           type: integer
           title: Waiting
+        decisions:
+          type: integer
+          title: Decisions
+          default: 0
+        routed_to_me:
+          type: integer
+          title: Routed To Me
+          default: 0
         partial:
           type: boolean
           title: Partial
@@ -106646,6 +106667,11 @@ components:
           type: boolean
           title: Herdr
           default: false
+        blocked_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Blocked Reason
         offline_reason:
           anyOf:
           - type: string
@@ -114132,6 +114158,18 @@ components:
           type: string
           format: date-time
           title: Timestamp
+        last_gateway_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Last Gateway Id
+        next_timestamp:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Next Timestamp
         prompt:
           anyOf:
           - type: string

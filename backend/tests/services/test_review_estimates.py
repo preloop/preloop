@@ -45,6 +45,8 @@ def test_estimate_tiers() -> None:
     assert result["sizes"]["typical"] == result["per_review"]
     assert result["low"] > 0 and result["high"] > result["low"]
     assert result["samples"] == 4
+    assert result["reference_version"] == "2026-12.1"
+    assert result["sizes"] == dict(small=16.070122, typical=25.1175, large=43.209197)
     quote.price = AIModelPrice(request_price=0)
     assert _quoted_estimate([], quote)["per_review"] == 0
     quote.price = AIModelPrice(input_per_1m=1)

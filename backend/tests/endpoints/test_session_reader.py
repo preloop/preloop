@@ -277,6 +277,8 @@ def test_turn_window(
     assert "private" not in result.text and len(result.content) < 8000
     page = result.json()
     assert page["total"] == 5
+    assert page["items"][0]["next_timestamp"] == page["items"][1]["timestamp"]
+    assert page["items"][1]["next_timestamp"] is None
     assert [turn["id"] for turn in page["items"]] == [str(p.id) for p in prompts[-2:]]
     receipt = models.RuntimeSessionActivity(
         account_id=test_user.account_id,
@@ -514,6 +516,7 @@ def test_model_metering_focus_and_deleted_anchor(
         and turn["total_tokens"] == 127
         and turn["estimated_cost"] == 3
     )
+    assert turn["last_gateway_id"] == str(rows[2].id)
     assert not page["cost_withheld"]
     assert turn["currency"] == "USD" and turn["unpriced_requests"] == 0
     from preloop.models.crud.base import CRUDBase
@@ -879,3 +882,151 @@ def test_personal_history_separates_titles_from_messages(
     monkeypatch.setattr(agent, "instance_enabled", lambda: False)
     assert not client.post(QUERY, json={}).json()["items"]
     assert client.get(RESOLVE, params={"session_id": alias}).status_code == 404
+
+
+def test_reader_activity_boundary(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A stale busy signal cannot keep an abandoned session live."""
+    runtime = _session(db_session, test_user, prompt=None)
+    runtime.turn_state = "working"
+    for age, expected in [(0, "live"), (3, "idle"), (0, "ended")]:
+        runtime.last_activity_at = datetime.now(UTC) - timedelta(days=age)
+        if expected == "ended":
+            runtime.ended_at = datetime.now(UTC)
+        db_session.commit()
+        row = client.get(RESOLVE, params={"session_id": str(runtime.id)}).json()
+        assert row["state"] == expected
+        assert row["control"]["blocked_reason"]
+
+
+@pytest.mark.parametrize("kind", ["claude_code", "codex"])
+def test_native_session_routes(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    kind: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compare the two readers without creating a runtime credential."""
+    from preloop.models.crud import crud_managed_agent, crud_managed_agent_enrollment
+
+    runtime = crud_runtime_session.upsert_by_source(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type=kind,
+        session_source_id=f"example:{uuid4()}",
+        started_at=datetime.now(UTC),
+    )
+    runtime.start_directory = "/example"
+    runtime.control_owned = kind == "codex"
+    agent = crud_managed_agent.upsert_from_runtime_session(
+        db_session,
+        account_id=test_user.account_id,
+        runtime_session_id=runtime.id,
+        session_source_type=kind,
+        session_source_id="example",
+        display_name="Example",
+        agent_kind=kind,
+        owner_user_id=test_user.id,
+    )
+    agent.control_last_heartbeat_at = datetime.now(UTC)
+    db_session.commit()
+
+    def control() -> dict[str, object]:
+        """Read detail admission for the current synthetic session."""
+        return dict(
+            client.get(RESOLVE, params={"session_id": str(runtime.id)}).json()[
+                "control"
+            ]
+        )
+
+    assert control()["delivery"] == "blocked"
+    assert control()["blocked_reason"] == "not_installed"
+    crud_managed_agent_enrollment.create_for_agent(
+        db_session,
+        account_id=test_user.account_id,
+        agent_id=agent.id,
+        created_by_user_id=test_user.id,
+        enrollment_type="cli_managed_config",
+        adapter_key=kind,
+        managed_config={},
+        validation_result={"control_channel_configured": True},
+    )
+    db_session.commit()
+    classic = client.get(f"/api/v1/runtime-sessions/{runtime.id}/control").json()
+    if kind == "claude_code":
+        assert classic["reason_code"] == "terminal_session"
+        assert control()["delivery"] == "queue"
+        bulk = client.post(QUERY, json={}).json()["items"][0]["control"]
+        assert bulk["delivery"] == "blocked"
+        assert bulk["blocked_reason"] == "ownership"
+    else:
+        assert classic["delivery_preview"]["state"] == "resumes_session"
+        assert control()["delivery"] == "send"
+        # A reachable id alone does not establish a legacy sidecar's ownership.
+        runtime.control_owned = None
+        runtime.last_activity_at = datetime.now(UTC) - timedelta(days=1)
+        native = runtime.session_source_id.split(":")[1]
+        agent.control_session_mode = "remote"
+        agent.control_reachable_session_ids = [native]
+        db_session.commit()
+        with monkeypatch.context() as patch:
+            owned: list[str] = []
+            patch.setattr(
+                "preloop.services.talk_capabilities.sidecar_features",
+                lambda db, agent: {"owned_session_ids": owned},
+            )
+            assert control()["blocked_reason"] == "session_owner_unknown"
+            owned.append(native)
+            assert control()["delivery"] == "send"
+        runtime.control_owned = True
+    parent = _session(db_session, test_user, prompt=None)
+    runtime.parent_session_id = parent.id
+    db_session.commit()
+    assert control()["blocked_reason"] == "subagent"
+    runtime.parent_session_id = None
+    agent.lifecycle_state = "disabled"
+    db_session.commit()
+    assert control()["delivery"] == "blocked"
+    agent.lifecycle_state = "active"
+    runtime.ended_at = datetime.now(UTC)
+    db_session.commit()
+    assert control()["delivery"] == "blocked"
+    runtime.ended_at = None
+    db_session.commit()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "preloop.services.session_reader.user_holds_permission",
+            lambda db, user, name: name != "control_managed_agent",
+        )
+        assert control()["blocked_reason"] == "permission"
+
+    from preloop.models.crud import crud_agent_control_command
+
+    claim = str(uuid4())
+    colleague = _colleague(db_session, test_user.account_id)
+    crud_agent_control_command.create_command(
+        db_session,
+        account_id=test_user.account_id,
+        managed_agent_id=agent.id,
+        runtime_session_id=runtime.id,
+        command_id=claim,
+        envelope={
+            "name": "request_takeover",
+            "payload": {"target_session_id": str(runtime.id)},
+        },
+        created_by_user_id=colleague.id,
+    )
+    crud_agent_control_command.mark_acked(
+        db_session,
+        account_id=test_user.account_id,
+        command_id=claim,
+        acked_at=datetime.now(UTC),
+    )
+    assert control()["blocked_reason"] == "held"
+    assert not control()["can_release"]
+    agent.control_session_mode = "local"
+    agent.control_last_heartbeat_at = datetime.now(UTC)
+    db_session.commit()
+    assert control()["controller"] == "local"

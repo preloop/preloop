@@ -1,5 +1,6 @@
 """Synthetic account-event publication and recipient boundaries."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -137,6 +138,10 @@ async def test_no_private_copies(
             emit_account_event(event)
             if topic == "flow_executions":
                 publisher.submit(f"flow-updates.{RUN}", json.dumps(event).encode())
+        # Wait for the worker to classify every frame before bounded shutdown.
+        async with asyncio.timeout(10):
+            while publisher.pending[0]:
+                await asyncio.sleep(0.01)
     finally:
         await publisher.stop()
     assert publisher.stats.submitted == (2 if topic == "flow_executions" else 1)

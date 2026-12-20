@@ -72,6 +72,13 @@ function slugify(name: string): string {
     .replace(/^-|-$/g, '');
 }
 
+/** A server label and, when readable, whose sign-in it uses. */
+export interface GrantServer {
+  id: string;
+  name: string;
+  connection_mode?: 'shared' | 'per_member';
+}
+
 /**
  * One guided flow that gives a person or an agent scoped tool access.
  *
@@ -81,7 +88,7 @@ function slugify(name: string): string {
 @customElement('grant-access-wizard')
 export class GrantAccessWizard extends LitElement {
   @property({ attribute: false }) tools: GrantTool[] = [];
-  @property({ attribute: false }) servers: { id: string; name: string }[] = [];
+  @property({ attribute: false }) servers: GrantServer[] = [];
   @property({ attribute: false }) sets: ToolSet[] = [];
   @property({ attribute: false }) initialSetId = '';
   /** The New Tools directory supplies a scope instead of a loaded catalogue. */
@@ -397,17 +404,21 @@ export class GrantAccessWizard extends LitElement {
   private async loadCatalogue(): Promise<{
     sets: ToolSet[];
     tools: GrantTool[];
-    servers: { id: string; name: string }[];
+    servers: GrantServer[];
   }> {
     const { signal } = this.lifetime;
     const [sets, tools, servers] = await Promise.all([
       request<ToolSet[]>('/tool-sets', { signal }),
       request<GrantTool[]>('/tools/summary', { signal }),
       hasPermission(this.session?.permissions, 'view_mcp_servers')
-        ? request<{ id: string; name: string }[]>('/mcp-servers', { signal })
+        ? request<GrantServer[]>('/mcp-servers', { signal })
         : [],
     ]);
-    // Keep only labels, never server configuration or sign-in data.
+    // Keep only labels and whose sign-in a server uses, never its
+    // configuration or sign-in data.
+    const modes = new Map(
+      servers.map(({ id, connection_mode }) => [id, connection_mode])
+    );
     const labels = new Map(servers.map(({ id, name }) => [id, name]));
     for (const t of tools)
       if (
@@ -420,8 +431,46 @@ export class GrantAccessWizard extends LitElement {
     return {
       sets,
       tools,
-      servers: Array.from(labels, ([id, name]) => ({ id, name })),
+      servers: Array.from(labels, ([id, name]) => {
+        const mode = modes.get(id);
+        return mode === 'shared' || mode === 'per_member'
+          ? { id, name, connection_mode: mode }
+          : { id, name };
+      }),
     };
+  }
+
+  /** Whose sign-in each chosen server uses, as the server is set up (#3356). */
+  private signInSentence(): string {
+    const scope = this.scope;
+    const ids = new Set(
+      (scope?.members ?? [])
+        .map((m) => m.mcp_server_id)
+        .filter((id): id is string => !!id)
+    );
+    const chosen = this.servers.filter((s) => ids.has(s.id));
+    const names = (mode?: GrantServer['connection_mode']) =>
+      chosen
+        .filter((s) => s.connection_mode === mode)
+        .map((s) => s.name)
+        .join(', ');
+    const own = names('per_member');
+    const shared = names('shared');
+    const unknown = names(undefined);
+    const parts = ['Everyone assigned to this tool set shares its policy.'];
+    if (own)
+      parts.push(
+        `Each person signs in to ${own} with their own account the first time they use it.`
+      );
+    if (shared)
+      parts.push(
+        `${shared} ${shared.includes(',') ? 'use' : 'uses'} the account's shared connection; nobody signs in separately.`
+      );
+    if (unknown)
+      parts.push(
+        `Whether people sign in to ${unknown} themselves depends on that server's settings.`
+      );
+    return parts.join(' ');
   }
 
   private async checkAccess(): Promise<boolean> {
@@ -1058,11 +1107,7 @@ export class GrantAccessWizard extends LitElement {
         }
       </fieldset>
       ${this.reassignment()}
-      <p class="meta">
-        Everyone assigned to this tool set shares its policy. Each person
-        connects their own account on each upstream server the first time they
-        use it.
-      </p>`;
+      <p class="meta">${this.signInSentence()}</p>`;
   }
 
   private agentDetails(): TemplateResult {

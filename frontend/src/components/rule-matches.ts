@@ -143,7 +143,12 @@ export function send<T>(
     signal,
   });
 }
+/**
+ * A workflow window in the largest whole unit: 86400 is "24 h", never
+ * "1440 min", so the table reads like the seconds the form asks for (#3357).
+ */
 export function duration(seconds: number): string {
+  if (seconds >= 3600 && seconds % 3600 === 0) return seconds / 3600 + ' h';
   return seconds % 60 === 0 ? seconds / 60 + ' min' : seconds + ' sec';
 }
 export function routeText(row: Destination): string {

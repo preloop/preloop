@@ -9,6 +9,7 @@ import './review-setup';
 import { clearDraft, offerDraft } from './agent-suggestion';
 import {
   costSentence,
+  costTitle,
   receiptLine,
   reviewEvents,
   supportsReviewer,
@@ -252,10 +253,10 @@ describe('Hosted review setup', () => {
     Object.assign(data['flows/review-setup/coverage']!, {
       estimate: {
         tier: 'reference',
-        low: 0.03,
-        high: 0.24,
-        per_review: 0.09,
-        sizes: { small: 0.03, typical: 0.09, large: 0.24 },
+        low: 0.02582778,
+        high: 0.10259205,
+        per_review: 0.04807746,
+        sizes: { small: 0.02582778, typical: 0.04807746, large: 0.10259205 },
         limit_usd: 50,
         samples: 0,
         currency: 'USD',
@@ -273,7 +274,7 @@ describe('Hosted review setup', () => {
     await click(root, 'Continue');
     await waitUntil(() => root.textContent!.includes('Small change'));
     for (const phrase of [
-      'Estimate: $0.03 to $0.24 per review',
+      'Estimate: $0.03 to $0.10 per review',
       'Typical change',
       'Large change',
       'An estimate, not a quote.',
@@ -1366,6 +1367,17 @@ describe('Cost per review', () => {
       created_at: null,
     },
   };
+
+  it('titles a total Review cost, not Cost per review (#3357)', () => {
+    expect(costTitle(base as never)).to.equal('Cost per review');
+    expect(
+      costTitle({ ...base, posted: 0, per_review: null } as never)
+    ).to.equal('Review cost');
+    expect(costTitle({ ...base, complete: false } as never)).to.equal(
+      'Review cost'
+    );
+    expect(costTitle(undefined)).to.equal('Review cost');
+  });
 
   it('states numerator and denominator and never invents an average', () => {
     expect(costSentence(base)).to.include('Est. $0.05 per review');

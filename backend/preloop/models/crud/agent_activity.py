@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import String, and_, cast, func, or_, select
+from sqlalchemy import String, and_, cast, func, literal_column, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from preloop.models import models
@@ -165,7 +165,8 @@ def range_facts(
                 audit.details["runtime_session_id"].as_string().is_(None),
                 audit.details["preview"].as_string().is_(None),
                 audit.details["runtime_principal_type"].as_string() == "managed_agent",
-                audit.details["runtime_principal_id"].as_string() == str(agent_id),
+                audit.details.op("->>")(literal_column("'runtime_principal_id'"))
+                == str(agent_id),
                 audit.details["api_key_id"]
                 .as_string()
                 .in_(

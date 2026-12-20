@@ -72,6 +72,31 @@ describe('PreloopFlowForm submit validation', () => {
     await element.updateComplete;
   };
 
+  for (const hasCompatible of [true, false]) {
+    it(`preselects a compatible PR tracker only when available (${hasCompatible})`, async () => {
+      const form = await mount({});
+      const jira = { ...TRACKER, id: 'tracker-2', tracker_type: 'jira' };
+      Object.assign(form, {
+        trackers: hasCompatible ? [TRACKER, jira] : [jira],
+      });
+      await (form as any).selectPreset({
+        id: 'example-review',
+        name: 'Example review',
+        trigger_event_types: [
+          'pull_request_opened',
+          'pull_request_ready_for_review',
+        ],
+      });
+      expect(form.flow.trigger_event_source).to.equal(
+        hasCompatible ? TRACKER.id : undefined
+      );
+      expect(form.flow.trigger_event_types).to.deep.equal([
+        'pull_request_opened',
+        'pull_request_ready_for_review',
+      ]);
+    });
+  }
+
   it('refuses a tracker trigger with no tracker and focuses the tracker field', async () => {
     const element = await mount({ name: 'Issue triage' });
     await chooseTrackerTrigger(element);

@@ -323,6 +323,15 @@ describe('Audit evidence in the new console', () => {
     );
   }
 
+  it('reports an audit page timeout and offers Retry', async () => {
+    failure = 504;
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    await waitUntil(
+      () => !!view.shadowRoot!.querySelector('[role=alert] button')
+    );
+    expect(view.shadowRoot!.textContent).to.contain('Events timed out');
+  });
+
   it('retries failed reads and clears a cached row when access is lost', async () => {
     failure = 503;
     const view = await fixture<AuditView>(html`<audit-view></audit-view>`);

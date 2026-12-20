@@ -4872,15 +4872,20 @@ ${(this.flow.custom_commands.commands || []).join('\n')}</pre>
                 >`
             : nothing
         }
-        ${cost === nothing ? nothing : html`${sep}${cost}`}
+        ${
+          cost === nothing
+            ? nothing
+            : html`${sep}<span>Lifetime spend ${cost}</span>`
+        }
         ${
           finished.length
             ? html`${sep}<span
                   class="strip-sample"
                   data-testid="flow-summary-sample"
                   title=${`From the last ${finished.length} finished runs`}
-                  >${Math.round((failed / finished.length) * 100)}%
-                  failed${
+                  >${Math.round((failed / finished.length) * 100)}% failed in
+                  ${finished.length} recent finished
+                  run${finished.length === 1 ? '' : 's'}${
                     average !== null
                       ? html` · avg ${flowDurationText(average)}`
                       : nothing

@@ -46,6 +46,26 @@ function json(body: unknown, status = 200): Response {
 }
 
 describe('Home Inventory body', () => {
+  it('names the scopes of the managed agent, non-retired flow and discovery device counts', async () => {
+    const el = await fixture<BriefingInventory>(
+      html`<briefing-inventory
+        .data=${env({ counts: { agents: 2, flows: 3, models: 5, tools: 6, devices: 4 }, first: 'agents' })}
+      ></briefing-inventory>`
+    );
+    const root = el.shadowRoot!;
+    for (const [tab, label] of [
+      ['agents', 'Managed agents'],
+      ['flows', 'Non-retired account flows'],
+      ['models', 'Models and aliases'],
+      ['tools', 'Account tool routes'],
+      ['devices', 'Discovery devices'],
+    ]) {
+      expect(root.querySelector(`[data-tab="${tab}"]`)?.textContent).to.contain(
+        label
+      );
+    }
+  });
+
   it('keeps a pinned empty tab and refuses an unavailable sort instead of opening a populated tab', async () => {
     const el = await fixture<BriefingInventory>(
       html`<briefing-inventory
