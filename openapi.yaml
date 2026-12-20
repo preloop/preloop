@@ -49005,13 +49005,13 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
-  /api/v1/chat/connections/{connection_id}/slack-link:
+  /api/v1/chat/connections/{connection_id}/slack-link/preview:
     post:
       tags:
       - Chat
-      summary: Accept Slack Link
-      description: Consume an ephemeral Slack offer after explicit console confirmation.
-      operationId: accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+      summary: Preview Slack Link
+      description: Describe the signed offer before the member consents.
+      operationId: preview_slack_link_api_v1_chat_connections__connection_id__slack_link_preview_post
       security:
       - bearerAuth: []
       parameters:
@@ -49035,8 +49035,53 @@ paths:
             application/json:
               schema:
                 type: object
-                additionalProperties:
-                  type: boolean
+                additionalProperties: true
+                title: Response Preview Slack Link Api V1 Chat Connections  Connection
+                  Id  Slack Link Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/slack-link:
+    post:
+      tags:
+      - Chat
+      summary: Accept Slack Link
+      description: Consume an ephemeral Slack offer after explicit console confirmation.
+      operationId: accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlackConfirmation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
                 title: Response Accept Slack Link Api V1 Chat Connections  Connection
                   Id  Slack Link Post
         '422':
@@ -109068,6 +109113,27 @@ components:
       - source
       title: SkillsSource
       description: Policy-only skills-directory marker.
+    SlackConfirmation:
+      properties:
+        slack_user_id:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Slack User Id
+        proof:
+          type: string
+          maxLength: 64
+          minLength: 40
+          title: Proof
+        approval_notifications:
+          type: boolean
+          title: Approval Notifications
+          default: false
+      type: object
+      required:
+      - slack_user_id
+      - proof
+      title: SlackConfirmation
     SlackLink:
       properties:
         slack_user_id:

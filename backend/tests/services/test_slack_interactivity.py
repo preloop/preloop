@@ -157,10 +157,18 @@ async def test_slack_button_to_console_audit(
             "account_id": f.account.id,
             "approval_workflow_id": workflow.id,
             "tool_name": "sample_tool",
-            "tool_args": {"count": 2, "body": "keep-private"},
+            "tool_args": {
+                "count": 2,
+                **(
+                    {"body": "keep-private", "details": "x" * 1240}
+                    if required == 2
+                    else {}
+                ),
+            },
             "api_key_id": key.id,
             "requester_session_digest": None,
             "rule_context": {
+                "requester_user_id": str(f.user.id),
                 "rule_name": "Review larger batches",
                 "expression": "args.count > 1",
             },
@@ -193,6 +201,7 @@ async def test_slack_button_to_console_audit(
         in message["blocks"][0]["text"]["text"]
     )
     assert "keep-private" not in str(message)
+    assert "count: 2" not in message["text"]
     assert "<!date^" in str(message) and "{ago}" in str(message)
     if with_dm:
         await process_one(f.db, real_app)
@@ -203,6 +212,8 @@ async def test_slack_button_to_console_audit(
         assert calls[-1][1]["channel"] == "DEXAMPLE"
         # Click the button from the private message that the member received.
         dm_message = calls[-1][1]
+        assert f.user.username in str(dm_message["blocks"])
+        assert f.user.username not in str(message["blocks"])
         calls.clear()
     deliveries = [
         event.detail
@@ -214,8 +225,9 @@ async def test_slack_button_to_console_audit(
     assert deliveries == ["Notification via Slack channel (sent)"] + (
         ["Notification via Slack DM to member@example.com (sent)"] if with_dm else []
     )
+    button_action = "review" if required == 2 else decision
     button = next(
-        b for b in message["blocks"][-1]["elements"] if b["action_id"] == decision
+        b for b in message["blocks"][-1]["elements"] if b["action_id"] == button_action
     )
     url = f"/api/v1/chat/ingress/{f.connection.id}"
 
@@ -261,6 +273,11 @@ async def test_slack_button_to_console_audit(
             "message_ts": "1720000000.123456",
         },
     }
+    for mismatch in ({"channel_id": "OTHER"}, {"message_ts": "0.0"}):
+        assert (
+            await callback({**click, "container": {**click["container"], **mismatch}})
+        ).status_code == 400
+        assert not calls and not request.responses
     assert (await callback({**click, "user": {"id": "UUNLINKED"}})).status_code == 200
     method, prompt = calls.pop()
     assert method == "chat.postEphemeral" and prompt["user"] == "UUNLINKED"
@@ -294,6 +311,29 @@ async def test_slack_button_to_console_audit(
     f.db.refresh(f.connection)
     assert f.connection.slack_app_id == "AEXAMPLE"
     submission = click
+    if button_action == "review":
+        method, modal = calls.pop()
+        assert method == "views.open"
+        assert "keep-private" not in str(modal)
+        assert "x" * 1240 in str(modal)
+        denied = {
+            "type": "view_submission",
+            "user": {"id": "UUNLINKED"},
+            "view": {**modal["view"], "id": "VDENIED", "state": {"values": {}}},
+        }
+        assert (await callback(denied)).status_code == 200
+        method, response = calls.pop()
+        assert (
+            method == "chat.postEphemeral"
+            and "eligible" in response["text"]
+            and not request.responses
+        )
+        submission = {
+            "type": "view_submission",
+            "user": click["user"],
+            "view": {**modal["view"], "id": "VREVIEW", "state": {"values": {}}},
+        }
+        assert (await callback(submission)).status_code == 200
     if decision == "decline":
         method, modal = calls.pop()
         assert method == "views.open" and modal["view"]["blocks"][0]["optional"]
@@ -318,10 +358,9 @@ async def test_slack_button_to_console_audit(
         assert (await callback(submission)).status_code == 200
     method, interim = calls.pop()
     assert method == "chat.update"
-    label = "Approving..." if decision == "approve" else "Declining..."
-    assert interim["blocks"] == [
-        {"type": "section", "text": {"type": "plain_text", "text": label}}
-    ]
+    label = "Approving…" if decision == "approve" else "Denying…"
+    assert label in str(interim["blocks"]) and "count: 2" in str(interim["blocks"])
+    assert all(block["type"] != "actions" for block in interim["blocks"])
     assert (await callback(submission)).status_code == 200
     assert not calls
     await process_one(f.db, real_app)
@@ -344,9 +383,8 @@ async def test_slack_button_to_console_audit(
         "slack" in event.detail.lower() and event.actor_id == f.user.id
         for event in request.events
     )
-    crud_chat.work.update(
-        f.db, db_obj=receipt, obj_in={"next_attempt_at": datetime.utcnow()}
-    )
+    f.db.refresh(receipt)
+    assert receipt.next_attempt_at <= datetime.utcnow()
     await process_one(f.db, real_app)
     method, update = calls.pop()
     assert method == "chat.update" and update["channel"] == target
@@ -356,7 +394,13 @@ async def test_slack_button_to_console_audit(
         [event for event in request.events if event.event_type == "notification_sent"]
     ) == len(deliveries)
     if required == 1:
-        summary = f"{expected.capitalize()} by {f.user.username}"
+        assert (await callback(click)).status_code == 200
+        method, refusal = calls.pop()
+        assert method == "chat.postEphemeral" and "closed" in refusal["text"]
+        assert len(request.responses) == 1
+        summary = (
+            f"{'Denied' if decision == 'decline' else 'Approved'} by {f.user.username}"
+        )
         if decision == "decline":
             summary += "\nReason: Review the count"
         assert update["blocks"][-2]["elements"][0]["text"] == summary
@@ -441,11 +485,12 @@ def test_display_arguments_independently_of_condition() -> None:
         },
     )
     message, _ = approval_message(request, uuid4(), [])
-    text = message["text"]
-    assert "title: example phrase" in text
+    assert "unpublished note" not in message["text"]
+    text = str(message["blocks"])
+    assert "title · compared by the rule: example phrase" in text
     assert "3" in text
     assert "unpublished note" in text and "internal memo" not in text
-    assert 'items: [{"count":3,' in text
+    assert 'items · compared by the rule: [{"count":3,' in text
 
 
 def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
@@ -464,8 +509,9 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
         approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
     )
     message, _ = approval_message(approval, uuid4(), [])
-    body = message["text"]
-    assert "Agent: Claude Code, signed in as Example member" in body
+    body = str(message["blocks"])
+    assert "Asked by Claude Code" in body
+    assert "Example member" not in str(message)
     assert body.count("amount 80.00 (sent as 8000 cents)") == 1
     assert "omit me" not in body
 
@@ -542,21 +588,73 @@ async def test_slack_channels_and_link_routes(
         assert (await client.get(base + "/slack-channels")).status_code == 403
         assert channels.await_count == 3
 
+        crud_chat.connections.update(
+            f.db, db_obj=f.connection, obj_in={"slack_app_id": "AEXAMPLE"}
+        )
+        for suffix in ("", "?limit=1"):
+            listing = (await client.get("/api/v1/chat/connections" + suffix)).json()
+            assert listing["providers_connected"] == ["slack"]
+            assert (
+                listing["connections"][0]["open_dm_url"]
+                == "https://slack.com/app_redirect?app=AEXAMPLE&team=team-test"
+            )
+        count = (await client.get("/api/v1/chat/connections?count_only=true")).json()
+        assert "providers_connected" not in count
         crud_chat.identities.delete(f.db, id=f.identity.id)
-        proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
+        proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER", "@member")
         body = {"slack_user_id": "UMEMBER", "proof": proof}
         assert (
             await client.post(
                 f"/api/v1/chat/connections/{uuid4()}/slack-link", json=body
             )
         ).status_code == 404
+        preview = base + "/slack-link/preview"
+        assert (
+            await client.post(preview, json={**body, "slack_user_id": "OTHER"})
+        ).status_code == 409
+        for _ in range(2):
+            assert (await client.post(preview, json=body)).json()[
+                "slack_user_label"
+            ] == "@member"
+            assert not crud_chat.identity(f.db, f.connection.id, user_id=f.user.id)
+        body["approval_notifications"] = True
         assert (await client.post(base + "/slack-link", json=body)).json() == {
-            "linked": True
+            "linked": True,
+            "external_user_label": "@member",
         }
+        assert (await client.post(preview, json=body)).status_code == 409
+        assert crud_chat.identity(
+            f.db, f.connection.id, user_id=f.user.id
+        ).approval_notifications
         assert (await client.post(base + "/slack-link", json=body)).status_code == 409
+        assert (await client.delete(base + "/identity")).status_code == 204
+        for action in ("chat_identity_linked", "chat_identity_unlinked"):
+            (event,) = crud_audit_log.get_by_account(
+                f.db, account_id=f.account.id, action=action
+            )
+            assert event.user_id == f.user.id
+            assert event.details["method"] == "slack_offer"
+            assert event.details["chat_member_id"] == "UMEMBER"
+            assert proof not in str(event.details)
+        stale = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
+        offer = crud_chat.slack_offer(f.db, f.connection, f.user, stale, "UMEMBER")
+        crud_chat.work.update(
+            f.db,
+            db_obj=offer,
+            obj_in={"next_attempt_at": datetime.utcnow() - timedelta(seconds=1)},
+        )
+        for path in (preview, base + "/slack-link"):
+            assert (
+                await client.post(path, json={**body, "proof": stale})
+            ).status_code == 409
+        fresh = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
         crud_chat.connections.update(
             f.db, db_obj=f.connection, obj_in={"enabled": False}
         )
+        for path in (preview, base + "/slack-link"):
+            assert (
+                await client.post(path, json={**body, "proof": fresh})
+            ).status_code == 409
         assert (await client.get(base + "/slack-channels")).status_code == 404
 
 
@@ -741,7 +839,7 @@ async def test_first_post_after_deadline_records_only_an_expiry_notice(
     f.db.refresh(receipt)
     assert receipt.payload["posted_after_expiry"] and receipt.payload["delivered_at"]
     blocks = post.await_args.kwargs["blocks"]
-    assert blocks[-2]["elements"][0]["text"] == "Expired"
+    assert "Nobody answered, so the call was refused." in str(blocks)
     assert all(block["type"] != "actions" for block in blocks)
 
 
@@ -805,3 +903,108 @@ def test_shared_workflow_receipts_follow_management_and_view_permission(
 
     monkeypatch.setattr(approval_requests, "check_global_approval_permission", deny)
     assert rows(mine)[0]["decision"] is None
+
+
+@pytest.mark.parametrize("size", [40, 300, 1240, 41000])
+def test_review_limits(size: int) -> None:
+    """Keep long arguments out of banners and require a complete review."""
+    from preloop.services.slack_approvals import approval_message, review_modal
+
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        tool_name="refund",
+        status="pending",
+        tool_args={"other": "z" * size, "currency": "EUR", "amount": 42},
+        rule_context={
+            "referenced_args": ["amount", "currency"],
+            "rule_name": "Check",
+            "expression": "amount > 10",
+        },
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(request, uuid4(), [], requester="Reviewer")
+    blocks = str(message["blocks"])
+    assert "Asked by Reviewer" in message["text"] and "EUR" not in message["text"]
+    assert blocks.index("amount") < blocks.index("currency") < blocks.index("other")
+    assert blocks.count("compared by the rule") == 2
+    assert ("Review and approve" in blocks) == (size > 300)
+    if size == 1240:
+        assert "z" * 300 + "… (1,240 characters)" in blocks
+    request.tool_args["note_body"] = "private value"
+    modal = review_modal(request, "receipt", None, None)
+    assert ("submit" in modal) == (size < 40000)
+    assert "private value" not in str(modal) and "private value" not in str(
+        approval_message(request, uuid4(), [])
+    )
+    if size < 40000:
+        assert "Not shown in Slack" in str(modal)
+    else:
+        assert "Open case to decide" in str(modal)
+
+
+def test_claim_decision_first(fixture_db: SimpleNamespace) -> None:
+    """A signed decision wins the next worker pass over older rechecks."""
+    f = fixture_db
+    for i in range(200):
+        crud_chat.receive(
+            f.db,
+            connection=f.connection,
+            external_user_id="",
+            event_id=f"check-{i}",
+            payload={"slack_approval": str(uuid4())},
+        )
+    decision = crud_chat.receive(
+        f.db,
+        connection=f.connection,
+        external_user_id="member",
+        event_id="slack-action:example",
+        payload={"slack_decision": str(uuid4())},
+    )
+    assert crud_chat.claim(f.db).id == decision.id
+
+
+def test_quorum_and_automatic_outcomes() -> None:
+    """A vote removes the voter's controls even before final resolution."""
+    from preloop.services.slack_approvals import approval_message
+
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        tool_name="refund",
+        status="pending",
+        responses=[{"decision": "approved"}],
+        approval_workflow=models.ApprovalWorkflow(
+            approval_type="standard", approvals_required=2
+        ),
+    )
+    message, _ = approval_message(request, uuid4(), [], recipient_voted=True)
+    assert "Your response was recorded · 1 of 2 approved" in str(message)
+    assert all(block["type"] != "actions" for block in message["blocks"])
+    request.status = "approved"
+    request.auto_approved_reason = "timeout"
+    assert "Approved automatically at the deadline" in str(
+        approval_message(request, uuid4(), [])
+    )
+
+
+def test_park_expiry_wakes_chat(fixture_db: SimpleNamespace) -> None:
+    """A parked expiry commits the outcome and both due times together."""
+    from preloop.services.approval_park import _mark_expired
+    from tests.services.test_personal_chat_approvals import default_request
+
+    f = fixture_db
+    request = default_request(f)
+    copies = [
+        crud_chat.receive(
+            f.db,
+            connection=f.connection,
+            external_user_id=target,
+            event_id=f"approval:{request.id}:{target}",
+            payload={"slack_approval": str(request.id)},
+            next_attempt_at=datetime.utcnow() + timedelta(minutes=1),
+        )
+        for target in ("channel", "member")
+    ]
+    _mark_expired(f.db, [request.id], datetime.utcnow())
+    f.db.expire_all()
+    assert request.status == "expired"
+    assert all(row.next_attempt_at <= datetime.utcnow() for row in copies)

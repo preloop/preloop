@@ -4,7 +4,9 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../../console-session';
-import { ApiError } from '../../../api';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import { ApiError, getUserProfile } from '../../../api';
 import { settingsPager, settingsRows } from './settings-list';
 import { settingsBadge, settingsStyles } from './settings-sections';
 import type { ConsolePager } from '../../../console-paging';
@@ -35,6 +37,8 @@ import {
   createChatLinkCode,
   deliveryFailureText,
   confirmSlackLink,
+  previewSlackLink,
+  type SlackPreview,
   testSlackDelivery,
   listChatConnections,
   linkCommand,
@@ -143,6 +147,7 @@ export class ChatConnectionsView extends LitElement {
       filters: { q: this.search.trim() },
       project: (data) => {
         this.canManage = data.can_manage;
+        if (this.canManage && this.connectSlack) this.showForm = true;
         if (!this.canManage) {
           this.choiceRequest++;
           this.presetRequest++;
@@ -207,6 +212,7 @@ export class ChatConnectionsView extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     void this.load();
+    if (this.slackOffer) void this.previewOffer(this.slackOffer);
   }
 
   disconnectedCallback() {
@@ -289,6 +295,7 @@ export class ChatConnectionsView extends LitElement {
           ) {
             this.updateConnections(result.connections);
             this.canManage = result.can_manage;
+            if (this.canManage && this.connectSlack) this.showForm = true;
           }
         }
       } catch {
@@ -326,6 +333,7 @@ export class ChatConnectionsView extends LitElement {
       if (!this.isConnected || generation !== this.generation) return;
       this.updateConnections(result.connections);
       this.canManage = result.can_manage;
+      if (this.canManage && this.connectSlack) this.showForm = true;
       this.scheduleStatusRefresh();
       if (this.canManage) {
         const flows = await getFlowChoices('chat');
@@ -651,11 +659,16 @@ export class ChatConnectionsView extends LitElement {
     });
   }
 
+  private connectSlack =
+    new URLSearchParams(location.search).get('connect') === 'slack';
+
   private renderForm() {
     return html`<chat-setup-wizard
+      .provider=${this.connectSlack ? 'slack' : ''}
       @chat-connection-created=${(
         event: CustomEvent<ChatConnection & { replaced_connection_id?: string }>
       ) => {
+        this.connectSlack = false;
         const { replaced_connection_id: replacedId, ...connection } =
           event.detail;
         if (this.directory) {
@@ -681,6 +694,7 @@ export class ChatConnectionsView extends LitElement {
         this.showForm = false;
       }}
       @chat-setup-cancel=${() => {
+        this.connectSlack = false;
         this.showForm = false;
       }}
     ></chat-setup-wizard>`;
@@ -691,6 +705,135 @@ export class ChatConnectionsView extends LitElement {
   @state() private slackOffer = new URLSearchParams(location.hash.slice(1))
     .get('slack-link')
     ?.split('.');
+
+  @state() private preview?: SlackPreview;
+  @state() private offerMessage = '';
+  @state() private sending = false;
+  private member = '';
+  private subscribe = false;
+
+  private async previewOffer(offer: string[]): Promise<void> {
+    const [id, user, proof] = offer;
+    try {
+      const [preview, profile] = await Promise.all([
+        previewSlackLink(id, user, proof),
+        getUserProfile(),
+      ]);
+      if (offer !== this.slackOffer) return;
+      this.selected = id;
+      this.member = profile.full_name || profile.username;
+      if (!this.member || preview.slack_user_id !== user) throw new Error();
+      if (preview.already_linked)
+        this.offerMessage =
+          preview.already_linked === 'this'
+            ? `Your account is already linked to ${preview.slack_user_label || user}.`
+            : 'Your Preloop user is linked to another Slack account. Unlink it in Chat first.';
+      else this.preview = preview;
+    } catch (error) {
+      if (this.slackOffer === offer)
+        this.offerMessage =
+          error instanceof ApiError && error.status === 404
+            ? 'This link belongs to another account.'
+            : 'This Slack link has expired or was used. Press the button in Slack again for a new one.';
+    }
+  }
+
+  private clearFragment(): void {
+    history.replaceState(
+      history.state,
+      '',
+      location.pathname + location.search
+    );
+  }
+  private closeOffer(): void {
+    this.clearFragment();
+    this.slackOffer = undefined;
+    this.preview = undefined;
+    this.offerMessage = '';
+    this.shadowRoot?.querySelector<HTMLElement>('main')?.focus();
+  }
+  private async acceptOffer(): Promise<void> {
+    const offer = this.slackOffer;
+    if (!offer || !this.preview || this.sending) return;
+    this.sending = true;
+    try {
+      await confirmSlackLink(offer[0], offer[1], offer[2], this.subscribe);
+      if (offer !== this.slackOffer) return;
+      this.clearFragment();
+      this.offerMessage =
+        'Linked. Go back to Slack and press the button again.';
+      this.invalidate();
+      if (this.directory) await this.directory.refresh();
+      else await this.load();
+    } catch (error) {
+      if (offer === this.slackOffer && !this.offerMessage)
+        this.offerMessage =
+          error instanceof ApiError
+            ? error.message
+            : 'Could not link Slack. Try again.';
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  private renderOffer() {
+    if (!this.slackOffer) return nothing;
+    const p = this.preview;
+    const url = this.connections.find(
+      (row) => row.id === this.slackOffer?.[0]
+    )?.open_dm_url;
+    return html`<sl-dialog
+      open
+      label=${p && !this.offerMessage ? `Link Slack account ${p.slack_user_label || p.slack_user_id} to your Preloop user?` : 'Link Slack account'}
+      @sl-request-close=${(event: Event) => {
+        if (this.sending) event.preventDefault();
+      }}
+      @sl-after-hide=${(event: Event) => {
+        if (event.target === event.currentTarget) this.closeOffer();
+      }}
+    >
+      ${
+        this.offerMessage
+          ? html`<p role="status">${this.offerMessage}</p>`
+          : p
+            ? html`<p>
+                  Workspace ${p.workspace_name} (${p.workspace_id}). Slack
+                  member ID ${p.slack_user_id}. You opened this from a button in
+                  Slack.
+                </p>
+                <p>
+                  Anyone using this Slack account will be able to decide
+                  requests as ${this.member}. Link only an account that is
+                  yours.
+                </p>
+                <sl-checkbox
+                  @sl-change=${(e: Event) => (this.subscribe = (e.target as HTMLInputElement).checked)}
+                  >Also send me requests as a direct message in
+                  Slack.</sl-checkbox
+                >
+                <p>
+                  This link expires at
+                  ${new Date(p.expires_at).toLocaleTimeString()}.
+                </p>
+                <sl-button
+                  slot="footer"
+                  variant="primary"
+                  ?loading=${this.sending}
+                  @click=${this.acceptOffer}
+                  >Link Slack account</sl-button
+                >`
+            : html`<sl-skeleton></sl-skeleton>`
+      }
+      ${this.offerMessage.startsWith('Linked.') && url ? html`<sl-button slot="footer" href=${url} target="_blank">Open Slack</sl-button>` : nothing}
+      <sl-button
+        slot="footer"
+        autofocus
+        ?disabled=${this.sending}
+        @click=${this.closeOffer}
+        >${this.offerMessage ? 'Close' : 'Cancel'}</sl-button
+      >
+    </sl-dialog>`;
+  }
 
   private renderConnection(connection: ChatConnection) {
     const ingressUrl = new URL(connection.ingress_url, window.location.origin)
@@ -767,31 +910,6 @@ export class ChatConnectionsView extends LitElement {
       ${
         connection.provider === 'slack' && connection.enabled
           ? html`
-              ${
-                this.slackOffer?.[0] === connection.id && !connection.linked
-                  ? html`<sl-button
-                      variant="primary"
-                      @click=${() =>
-                        this.act(async () => {
-                          await confirmSlackLink(
-                            connection.id,
-                            this.slackOffer![1],
-                            this.slackOffer![2]
-                          );
-                          if (!this.isConnected || this.unavailable) return;
-                          this.slackOffer = undefined;
-                          history.replaceState(
-                            null,
-                            '',
-                            location.pathname + location.search
-                          );
-                          if (!this.directory) await this.load();
-                        })}
-                      >Link my Preloop account to Slack user
-                      ${this.slackOffer[1]}</sl-button
-                    >`
-                  : nothing
-              }
               ${
                 this.canManage
                   ? this.presets
@@ -1003,7 +1121,7 @@ export class ChatConnectionsView extends LitElement {
   }
 
   render() {
-    return html`<view-header
+    return html`${this.renderOffer()}<view-header
         headerText=${isNewConsole() ? 'Chat' : 'Chat connections'}
         description=${isNewConsole() ? 'Link an identity and check which messages reach your workspace.' : ''}
       >
@@ -1029,7 +1147,7 @@ export class ChatConnectionsView extends LitElement {
               : nothing
         }
       </view-header>
-      <main class=${isNewConsole() ? 'workspace' : ''}>
+      <main tabindex="-1" class=${isNewConsole() ? 'workspace' : ''}>
         ${
           isNewConsole()
             ? html`

@@ -438,6 +438,8 @@ def test_upgraded_slack_pairing_also_receives_workflow_channel_request(
             destination={
                 "connection_id": str(f.connection.id),
                 "channel_id": "CEXAMPLE",
+                "channel_name": "refunds",
+                "dms": True,
             },
         )
         == 2
@@ -447,6 +449,8 @@ def test_upgraded_slack_pairing_also_receives_workflow_channel_request(
         f"approval:{request.id}:channel",
         f"approval:{request.id}:{f.user.id}",
     }
+    (dm,) = [row for row in rows if row.external_user_id]
+    assert dm.payload["chat_recipient_context"] == "Also posted in #refunds"
     # Other members may have received push. This member disabled approval push.
     assert all(row.next_attempt_at <= datetime.utcnow() for row in rows)
 

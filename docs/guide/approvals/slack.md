@@ -101,12 +101,30 @@ accounts again.
 
 ## Link your account and send a test
 
-Open **Settings → Chat connections → Link my account**. Copy the command and
-send it in a **DM to the bot**. The code expires in ten minutes. Refresh the
-connection to check **Your account is linked**. You can also start linking
-by clicking an approval button and following the private link Slack shows.
-Confirm the Slack user and workspace in the console, then click the original
-button again. **Unlink my account** revokes the pairing.
+In **Settings → Notifications**, turn on **Slack**. If it says **Not connected**,
+ask an administrator to select **Connect Slack**. Choose **Open Slack** if
+available, or open the Preloop app in Slack. Use **Copy** and send the command
+in a direct message to the bot. Keep the code private. It expires in ten minutes.
+The switch stays off until the page confirms the link automatically.
+
+You can also press a button on a shared Slack request and follow the private
+link. Check the workspace and Slack member shown in **Link Slack account**.
+Anyone using that Slack account can decide requests as you. Cancel if you do
+not recognize it. Select the optional direct message checkbox if you want
+personal alerts, confirm the link, then press the original button again.
+Use **Unlink my account** in Chat to revoke access. Both actions are audited.
+
+For a short request, **Approve** allows one call. **Deny** opens an optional
+reason. **Review and approve** shows the full permitted values when the
+message shortens or omits arguments. Content such as prompts and file bodies
+stays hidden. Use **Open case** to inspect it or to decide when the full
+request cannot fit in Slack. The message updates when another approver acts.
+
+A workflow can still send direct messages when your personal switch is off.
+If both routes apply, you get one direct message. A separate channel copy
+is identified in your message when its name is known. With **Quiet duplicate
+alerts** on, queued private messages delay email for one minute even if push
+is unavailable. A decision during that minute skips the email.
 
 An administrator can choose **Send test message** for their linked DM, or enter
 a channel ID to test channel delivery. Copy the ID from the bottom of the
@@ -137,7 +155,7 @@ time they act. Channel membership alone does not grant a vote.
    approve from the message**, choose the channel, keep **Send to approvers’ DMs**
    enabled if you want both deliveries, and save the workflow. Assign the
    workflow to the rule that needs review.
-3. Link your Slack identity. Click **Approve**, or click **Decline** and enter
+3. Link your Slack identity. Click **Approve**, or click **Deny** and enter
    an optional reason. For a question, click **Answer** and enter the option
    number or your answer. Use **Open in Preloop** for forms, full details, or
    requests that require additional authentication.
@@ -167,15 +185,14 @@ request is ready for human review, alongside any email or mobile push delivery.
    decide.
 3. Each approver links their account. Then in **Settings → Notifications →
    Channels**, turn on the connection. Its toggle starts off even after linking.
-   Select **Check link status** if the bot confirmed the link and the page has
-   yet to update.
+   If you link from this switch, the page checks automatically.
 4. Select **Send a test approval to me**. The bot sends a private sample that
    needs no vote. The connection shows the last delivery time and the reason
    for the most recent failure or cancellation, when available.
 
 | Platform | What the bot sends and how to respond |
 | --- | --- |
-| Slack | A private message with **Approve**, **Decline**, or **Answer** buttons. The question dialog accepts an option number or typed answer. |
+| Slack | A private message with **Approve**, **Review and approve**, **Deny**, or **Answer** buttons. The question dialog accepts an option number or typed answer. |
 | Mattermost | A private approval post with **Approve**, **Decline**, and **Open in Preloop** links. Open **Decline** to focus the optional comment field in Preloop, then confirm the decision. For questions, reply `answer REQUEST_ID ANSWER` or use the displayed `/preloop /answer` command on a legacy slash-command connection. |
 | Discord | A private message with commands. Run the server's `/preloop` command with `/approve REQUEST_ID`, `/deny REQUEST_ID`, or `/answer REQUEST_ID ANSWER` in the `message` field. The bot acknowledges privately. |
 | Microsoft Teams | A personal Adaptive Card with **Approve**, **Decline**, and **Open in Preloop**. You can also reply `approve REQUEST_ID`, `deny REQUEST_ID`, or `answer REQUEST_ID ANSWER`. |

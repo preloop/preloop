@@ -311,6 +311,17 @@ class CRUDChat:
             db.commit()
         return execution
 
+    def connected_providers(self, db: Session, account_id: uuid.UUID) -> list[str]:
+        """List enabled providers independently of pagination and visibility."""
+        connection = models.ChatConnection
+        return [
+            provider
+            for (provider,) in db.query(connection.provider)
+            .filter_by(account_id=account_id, enabled=True)
+            .distinct()
+            .order_by(connection.provider)
+        ]
+
     def page_connections(
         self,
         db: Session,
@@ -1005,7 +1016,11 @@ class CRUDChat:
         )
 
     def offer_slack_link(
-        self, db: Session, connection: models.ChatConnection, external_user_id: str
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        external_user_id: str,
+        handle: str | None = None,
     ) -> str:
         """Store only the digest of a private ten-minute Slack linking offer."""
         db.query(models.ChatWork).filter(
@@ -1021,21 +1036,21 @@ class CRUDChat:
                 "external_user_id": external_user_id,
                 "status": "link_offered",
                 "event_id": "link:" + hashlib.sha256(proof.encode()).hexdigest(),
-                "payload": {},
+                "payload": {"handle": handle},
                 "next_attempt_at": datetime.utcnow() + timedelta(minutes=10),
             },
         )
         return proof
 
-    def accept_slack_link(
+    def slack_offer(
         self,
         db: Session,
         connection: models.ChatConnection,
         user: models.User,
         proof: str,
         external_user_id: str,
-    ) -> None:
-        """Bind the signed Slack actor to the consenting console user exactly once."""
+    ) -> models.ChatWork:
+        """Validate a member-bound offer without consuming it."""
         offer = (
             db.query(models.ChatWork)
             .filter_by(
@@ -1050,12 +1065,64 @@ class CRUDChat:
         )
         if (
             not offer
+            or connection.provider != "slack"
+            or connection.account_id != user.account_id
             or offer.next_attempt_at <= datetime.utcnow()
             or not connection.enabled
         ):
             raise ValueError("This Slack link has expired or was used")
+        return offer
+
+    def accept_slack_link(
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        user: models.User,
+        proof: str,
+        external_user_id: str,
+        approval_notifications: bool = False,
+    ) -> models.ChatIdentity:
+        """Bind the signed Slack actor to the consenting console user exactly once."""
+        offer = self.slack_offer(db, connection, user, proof, external_user_id)
         offer.status = "linked"
-        self._link_identity(db, connection, user, offer.external_user_id)
+        return self._link_identity(
+            db,
+            connection,
+            user,
+            external_user_id,
+            approval_notifications=approval_notifications,
+            method="slack_offer",
+            handle=offer.payload.get("handle"),
+        )
+
+    def audit_identity(
+        self,
+        db: Session,
+        connection: models.ChatConnection,
+        identity: models.ChatIdentity,
+        *,
+        linked: bool,
+    ) -> None:
+        """Record identity changes in the same transaction without link material."""
+        from preloop.models.crud import crud_audit_log
+
+        crud_audit_log.log_action(
+            db,
+            account_id=connection.account_id,
+            user_id=identity.user_id,
+            action="chat_identity_linked" if linked else "chat_identity_unlinked",
+            resource_type="chat_connection",
+            resource_id=str(connection.id),
+            status="success",
+            details={
+                "provider": connection.provider,
+                "connection_id": str(connection.id),
+                "chat_member_id": identity.external_user_id,
+                "method": (identity.provider_state or {}).get("link_method", "code"),
+                "approval_notifications": bool(identity.approval_notifications),
+            },
+            commit=False,
+        )
 
     def consume_code(
         self,
@@ -1110,6 +1177,8 @@ class CRUDChat:
         external_user_id: str,
         *,
         approval_notifications: bool = False,
+        method: str = "code",
+        handle: str | None = None,
     ) -> models.ChatIdentity:
         """Commit both proofs and the unique identity together."""
         existing = self.identity(db, connection.id, external_user_id=external_user_id)
@@ -1128,6 +1197,10 @@ class CRUDChat:
         )
         if approval_notifications:
             identity.approval_notifications = True
+        if not existing:
+            if method == "slack_offer":
+                identity.provider_state = {"link_method": method, "handle": handle}
+            self.audit_identity(db, connection, identity, linked=True)
         db.add(identity)
         try:
             db.commit()
@@ -1177,6 +1250,23 @@ class CRUDChat:
                 .one()
             )
         return row
+
+    def wake_approval_copies(
+        self, db: Session, account_id: uuid.UUID, request_ids: list[uuid.UUID]
+    ) -> None:
+        """Wake pending copies in the transaction recording votes or expiry."""
+        if not request_ids:
+            return
+        work = models.ChatWork
+        ids = [str(item) for item in request_ids]
+        db.query(work).filter(
+            work.account_id == account_id,
+            work.status == "pending",
+            or_(
+                work.payload["slack_approval"].as_string().in_(ids),
+                work.payload["approval_request_id"].as_string().in_(ids),
+            ),
+        ).update({"next_attempt_at": datetime.utcnow()}, synchronize_session=False)
 
     def wake_slack_approval(self, db: Session, receipt_id: uuid.UUID) -> None:
         """Refresh the clicked copy on the worker’s next pass after a vote."""
@@ -1240,7 +1330,18 @@ class CRUDChat:
                     ),
                 )
             )
-            .order_by(models.ChatWork.created_at)
+            .order_by(
+                case(
+                    (
+                        models.ChatWork.payload["slack_decision"]
+                        .as_string()
+                        .is_not(None),
+                        0,
+                    ),
+                    else_=1,
+                ),
+                models.ChatWork.created_at,
+            )
             .with_for_update(skip_locked=True)
             .first()
         )
