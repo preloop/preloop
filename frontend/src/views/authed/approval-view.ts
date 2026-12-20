@@ -1853,7 +1853,9 @@ export class ApprovalView extends AuthedElement {
 
     const isQuestion = this.isQuestion;
     const ruleHref =
-      !this.publicOnly && !isQuestion ? approvalRuleHref(request) : null;
+      !this.publicOnly && !isQuestion
+        ? approvalRuleHref(request, isNewConsole() ? undefined : 'none')
+        : null;
 
     const target = approvalTarget(request);
     const modelHold = target?.startsWith('model.');
@@ -2086,6 +2088,7 @@ export class ApprovalView extends AuthedElement {
               <div class="content-section">
                 <approval-rule-context-block
                   .ruleContext=${request.rule_context}
+                  .autoApproved=${autoApproved && !isNewConsole()}
                   .toolName=${request.tool_name}
                 ></approval-rule-context-block>
               </div>

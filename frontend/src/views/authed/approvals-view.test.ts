@@ -336,6 +336,18 @@ describe('ApprovalsView', () => {
     return element;
   }
 
+  it('starts rule drafts from the Classic list with unchecked arguments', async () => {
+    const element = await renderList([
+      baseRequest({ id: 'example-call', tool_args: { project: 'example' } }),
+    ]);
+    const link = element.shadowRoot!.querySelector(
+      'a[href*="from_approval=example-call"]'
+    );
+    expect(link?.getAttribute('href')).to.equal(
+      '/console/rule-editor?from_approval=example-call&select_arguments=none'
+    );
+  });
+
   it('refreshes missed requests without a socket event and stops on disconnect', async () => {
     const clock = sinon.useFakeTimers({
       toFake: ['setInterval', 'clearInterval'],
@@ -1400,7 +1412,7 @@ describe('ApprovalsView', () => {
       // The separators are their own spans, spaced by the flex gap, so the
       // text node reading is the facts joined by the middle dot.
       expect((strip.textContent || '').replace(/\s+/g, ' ').trim()).to.equal(
-        '3 requests·1 waiting·1 approved·1 denied·0 timed out·1 of 2 decisions by a person approved·avg response 2m'
+        '3 requests·1 waiting in this view·1 approved·1 denied·0 timed out·1 of 2 decisions by a person approved·avg response 2m'
       );
     });
 
@@ -2012,6 +2024,9 @@ describe('ApprovalsView', () => {
       await element.updateComplete;
 
       expect((element as any).selectedIds).to.deep.equal(['ar-1']);
+      expect(
+        element.shadowRoot!.querySelector('.results-count')?.textContent
+      ).to.contain('1 waiting in this view');
     });
 
     it('extends the selection with shift and X and clears it with Escape', async () => {

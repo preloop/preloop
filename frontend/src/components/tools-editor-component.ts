@@ -144,6 +144,7 @@ export class ToolsEditorComponent extends LitElement {
   @property({ attribute: false }) readPresetServers = new Set<string>();
   @property({ type: Array }) tools: ToolWithRules[] = [];
   @property({ type: Array }) mcpServers: MCPServer[] = [];
+  @property({ type: Boolean }) serverStatusLoading = false;
   @property({ type: Object }) scopedToolRules: Record<
     string,
     AccessRuleSummary[]
@@ -1164,6 +1165,7 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _connectionStatus(server: MCPServer): string {
+    if (!server.status && this.serverStatusLoading) return 'Checking status…';
     const diagnostic = incompleteSignIn(server);
     if (diagnostic) return diagnostic;
     const signInStates: Record<string, string> = {

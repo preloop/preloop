@@ -215,10 +215,8 @@ export function stripParts(s: DevicesSummary | undefined): {
 } | null {
   if (!s) return null;
   const parts: string[] = [];
-  if (s.agents)
-    parts.push(
-      `${plural(s.agents, 'agent')}${s.machines ? ` on ${plural(s.machines, 'machine')}` : ''}.`
-    );
+  if (s.agents) parts.push(`${plural(s.agents, 'agent')} in coverage.`);
+  if (s.machines) parts.push(`${plural(s.machines, 'machine')} on the roster.`);
   if (s.definitions)
     parts.push(
       `${s.definitions.toLocaleString()} ${s.definitions === 1 ? 'extension needs' : 'extensions need'} a decision.`
@@ -977,7 +975,9 @@ export class DeviceCoverage extends LitElement {
         coverageChip(label, variant),
         this.reportText(row),
         this.sourceText(row),
-        row.owners ? plural(row.owners, 'person', 'people') : 'No owner',
+        row.owners
+          ? plural(row.owners, 'linked agent owner')
+          : 'No linked agent owner',
         agents,
         ext.total
           ? `${ext.total}${ext.needs_decision ? ` · ${ext.needs_decision} to decide` : ''}`

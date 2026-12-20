@@ -3708,6 +3708,9 @@ describe('ToolsView – tabs and toolbar', () => {
     await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
     const menu = el.shadowRoot?.querySelector('.workflows-list');
     expect(menu).to.exist;
+    expect(menu?.querySelector('sl-button[data-workflow-delete]')).to.be.null;
+    expect(menu?.querySelector('sl-menu-item[data-workflow-delete="policy-2"]'))
+      .to.exist;
     const editItem = menu?.querySelector(
       'sl-button[data-workflow-edit="policy-2"]'
     ) as HTMLElement;
@@ -6563,6 +6566,25 @@ describe('ToolsView – suggested rules', () => {
       expect(suggestionCalls()).to.be.empty;
     });
   }
+
+  it('shows a loading status until Classic server details arrive', async () => {
+    customInventory();
+    Object.assign(servers[0], {
+      auth_type: 'oauth',
+      connection_state: 'connected',
+    });
+    const details = holdRead('mcp-servers');
+    const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    const status = (): string =>
+      el
+        .shadowRoot!.querySelector('tools-editor-component')
+        ?.shadowRoot?.querySelector('.card-status')
+        ?.textContent?.trim() ?? '';
+    await waitUntil(() => !!status());
+    expect(status()).to.equal('Checking status…');
+    details.finish(Response.json(servers));
+    await waitUntil(() => status() === 'Connected');
+  });
 
   it('waits for fresh preset authority on return from the new Tools directory', async () => {
     history.replaceState(null, '', '/console/tools');

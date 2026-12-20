@@ -25,6 +25,14 @@ import { visibleRows } from './briefing-work';
 type CountsRead = BriefingSection<InventoryDetails>;
 type PageRead = BriefingSection<InventoryDetails, InventoryRow>;
 
+const INVENTORY_COUNT_LABELS: Partial<Record<InventoryTab, string>> = {
+  agents: 'Managed agents',
+  flows: 'Non-retired account flows',
+  models: 'Models and aliases',
+  tools: 'Account tool routes',
+  devices: 'Discovery devices',
+};
+
 export const TAB_PATH: Record<InventoryTab, string> = {
   agents: '/console/agents',
   flows: '/console/flows',
@@ -672,7 +680,7 @@ export class BriefingInventory extends LitElement {
               tabindex=${t === tab ? '0' : '-1'}
               @click=${() => this.select(t)}
             >
-              ${TAB_WORDS[t][2]}<span class="n"
+              ${INVENTORY_COUNT_LABELS[t] ?? TAB_WORDS[t][2]}<span class="n"
                 >${counts[t] == null ? '·' : formatCount(counts[t])}</span
               >
             </button>`

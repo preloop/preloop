@@ -658,7 +658,8 @@ def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
             func.coalesce(r.device, case((local, a.enrollment_hostname))).label(
                 "device"
             ),
-            case((local, func.greatest(a.last_seen_at, r.last_seen_at))).label("seen"),
+            # A configuration report observes discovery, not agent activity.
+            case((local, a.last_seen_at)).label("seen"),
             case((local, cast(a.tags, String))).label("tags"),
             a.id.label("agent_id"),
             r.reports,
