@@ -3,9 +3,8 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import String, and_, case, func, or_, select, true, union_all
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import aliased
 
 from preloop.models import models
 from preloop.models.crud import budget
@@ -118,56 +117,87 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     return facts
 
 
-def tool_status(window: pulse.Window) -> Any:
-    """Classify a held call by its recorded resolution inside this read."""
-    outcome = aliased(models.AuditLog)
-    related = or_(
-        *(
-            func.nullif(AUDIT.details[key].astext, "") == outcome.details[key].astext
-            for key in ("correlation_id", "approval_id")
-        )
+def tool_status(read: Read, window: pulse.Window) -> Any:
+    """Resolve held calls in batches, preserving the latest timestamp/id tie-break.
+
+    Join the three matching paths separately so a held call never needs
+    to scan every later outcome and re-scan creation history per outcome.
+    A creation link may predate the selected window.
+    """
+    within = (
+        AUDIT.account_id == read.account,
+        AUDIT.timestamp >= window.since,
+        AUDIT.timestamp < window.until,
     )
-    # Some clients knew only a correlation id when the call was held.
-    created = aliased(models.AuditLog)
-    linked = (
-        select(created.id)
-        .where(
-            created.account_id == AUDIT.account_id,
-            created.action == "approval_created",
-            created.timestamp < window.until,
-            func.nullif(AUDIT.details["correlation_id"].astext, "")
-            == created.details["correlation_id"].astext,
-            func.nullif(outcome.details["approval_id"].astext, "")
-            == created.details["approval_id"].astext,
-        )
-        .correlate(AUDIT, outcome)
-        .exists()
+    keys = (
+        func.nullif(AUDIT.details["correlation_id"].astext, "").label("cid"),
+        func.nullif(AUDIT.details["approval_id"].astext, "").label("aid"),
+    )
+    held = (
+        select(AUDIT.id, AUDIT.timestamp, *keys)
+        .where(*within, AUDIT.action == "tool_call", AUDIT.status == pulse.HELD_STATUS)
+        .cte()
     )
     status = case(
-        (outcome.action == "approval_denied", "declined"),
-        (outcome.action == "approval_expired", "expired"),
-        else_=outcome.status,
+        (AUDIT.action == "approval_denied", "declined"),
+        (AUDIT.action == "approval_expired", "expired"),
+        else_=AUDIT.status,
     )
-    result = (
-        select(status)
+    outcomes = (
+        select(AUDIT.id, AUDIT.timestamp, status.label("status"), *keys)
         .where(
-            outcome.account_id == AUDIT.account_id,
-            outcome.action.in_(
+            *within,
+            AUDIT.action.in_(
                 ("approval_tool_executed", "approval_denied", "approval_expired")
             ),
-            outcome.timestamp >= AUDIT.timestamp,
-            outcome.timestamp < window.until,
-            or_(related, linked),
         )
-        .order_by(outcome.timestamp.desc(), outcome.id.desc())
-        .correlate(AUDIT)
-        .limit(1)
-        .scalar_subquery()
+        .cte()
     )
+    created = (
+        select(*keys)
+        .where(
+            AUDIT.account_id == read.account,
+            AUDIT.action == "approval_created",
+            AUDIT.timestamp < window.until,
+        )
+        .distinct()
+        .subquery()
+    )
+    linked = (
+        select(created.c.cid, outcomes.c.id, outcomes.c.timestamp, outcomes.c.status)
+        .join(outcomes, created.c.aid == outcomes.c.aid)
+        .cte()
+        .prefix_with("MATERIALIZED")
+    )
+    match = select(
+        held.c.id.label("call_id"),
+        outcomes.c.id,
+        outcomes.c.timestamp,
+        outcomes.c.status,
+    ).where(outcomes.c.timestamp >= held.c.timestamp)
+    matches = union_all(
+        match.where(held.c.cid == outcomes.c.cid),
+        match.where(held.c.aid == outcomes.c.aid),
+        select(held.c.id, linked.c.id, linked.c.timestamp, linked.c.status).where(
+            held.c.cid == linked.c.cid, linked.c.timestamp >= held.c.timestamp
+        ),
+    ).subquery()
+    m = matches.c
+    resolved = (
+        select(m.call_id, m.status)
+        .distinct(m.call_id)
+        .order_by(m.call_id, m.timestamp.desc(), m.id.desc())
+        .subquery()
+    )
+    # This uncorrelated scalar is computed once, even if PostgreSQL estimates
+    # a single match and would otherwise rescan every result per audit row.
+    statuses = select(
+        func.jsonb_object_agg(resolved.c.call_id, resolved.c.status)
+    ).scalar_subquery()
     return case(
         (
             and_(AUDIT.action == "tool_call", AUDIT.status == pulse.HELD_STATUS),
-            func.coalesce(result, AUDIT.status),
+            func.coalesce(statuses.op("->>")(AUDIT.id.cast(String)), AUDIT.status),
         ),
         else_=AUDIT.status,
     )
@@ -179,7 +209,7 @@ def _tools(read: Read, w: pulse.Window) -> dict[str, Any]:
         select(
             bucket.label("at"),
             func.count().label("calls"),
-            func.count().filter(tool_status(w).in_(ERRORS)).label("failed"),
+            func.count().filter(tool_status(read, w).in_(ERRORS)).label("failed"),
         )
         .where(
             AUDIT.account_id == read.account,

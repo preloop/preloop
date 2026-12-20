@@ -346,7 +346,7 @@ def _rows(read: Read, tab: str) -> Any:
                 log.resource_id,
                 func.count().label("calls"),
                 func.count()
-                .filter(tool_status(read.window).in_(ERRORS))
+                .filter(tool_status(read, read.window).in_(ERRORS))
                 .label("failures"),
             )
             .where(

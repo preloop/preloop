@@ -220,7 +220,7 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
     )
     status = case(
         (log.action.in_(("approval_denied", "policy_deny")), "denied"),
-        else_=log.status if personal else tool_status(w),
+        else_=log.status if personal else tool_status(read, w),
     )
     event = select(
         log.id.cast(String).label("id"),

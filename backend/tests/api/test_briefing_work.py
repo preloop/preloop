@@ -438,3 +438,58 @@ def test_bounded_activity_and_delivery(
     outputs = client.get(ROOT + "delivery").json()
     assert outputs["coverage"]["floor"] and outputs["headline"] == 2
     assert outputs["prior"] is None and outputs["details"]["per_output_usd"] is None
+
+
+def test_activity_held_call_resolution(
+    db_session: Session, test_user: models.User, test_viewer_user: models.User
+) -> None:
+    """Merge each call's matches once, preserving time and tenant boundaries."""
+    from preloop.models.crud.briefing_activity import activity
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime.now(UTC)
+    account = test_user.account_id
+    for seconds, action, status, cid, aid in (
+        (90000, "approval_created", "success", "old", "bridge"),
+        (50, "approval_expired", "success", "future", "direct"),
+        (40, "tool_call", "pending_approval", "old", ""),
+        (39, "tool_call", "pending_approval", "same", "direct"),
+        (38, "tool_call", "pending_approval", "future", ""),
+        (37, "tool_call", "pending_approval", "", ""),
+        (30, "approval_denied", "success", "same", "direct"),
+        (20, "approval_tool_executed", "executed", "", "direct"),
+        (10, "approval_denied", "success", "", "bridge"),
+        (5, "approval_expired", "success", "", ""),
+        (0, "approval_expired", "success", "future", ""),
+    ):
+        _audit(
+            db_session,
+            account,
+            action,
+            status,
+            now - timedelta(seconds=seconds),
+            {"correlation_id": cid, "approval_id": aid},
+            cid or "empty",
+        )
+    _audit(
+        db_session,
+        test_viewer_user.account_id,
+        "approval_denied",
+        "success",
+        now - timedelta(seconds=1),
+        {"correlation_id": "future"},
+    )
+    db_session.flush()
+    read = Read(
+        db_session, test_user, "scope", None, {"audit"}, InboxAccess(), "24h", now
+    )
+    result = activity(read, "tool", None, "all")
+    assert result.headline == 4
+    assert result.details["counts"]["errors"] == 1
+    assert {row["subject"]: row["status"] for row in result.items} == {
+        "old": "declined",
+        "same": "executed",
+        "future": "pending_approval",
+        "empty": "pending_approval",
+    }
