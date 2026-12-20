@@ -258,7 +258,7 @@ export class CaseOptimization {
     this.paint();
   }
 
-  private async load(): Promise<void> {
+  private async load(fallback?: AnalysisScope): Promise<void> {
     const cache = currentConsoleSession()?.cache;
     if (!this.active || !cache || cache.disposed || this.blocked) return;
     this.read?.abort();
@@ -287,7 +287,7 @@ export class CaseOptimization {
       const through = initial && !data.active_job && initialThrough(data);
       if (through) {
         this.selection = { ...data.selection, through };
-        return this.load();
+        return this.load(data);
       }
       this.accept(data);
       if (data.active_job) this.poll(data.active_job);
@@ -299,6 +299,10 @@ export class CaseOptimization {
         this.scope = undefined;
         this.selection = undefined;
         this.receipts.clear();
+      } else if (!this.scope && (fallback || hit)) {
+        // Keep the range controls available offline. Never restore on refusal
+        // or after the server invalidates the snapshot.
+        this.accept(fallback ?? hit!.value);
       }
       this.error = errorText(error, 'Couldn’t read the turns to analyze.');
     } finally {

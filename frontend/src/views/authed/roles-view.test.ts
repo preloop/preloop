@@ -244,6 +244,7 @@ describe('roles-view', () => {
       'Manages people and rules. Billing depends on owner rights.'
     );
     expect(all).to.contain('Cannot change rules.');
+    expect(all).to.contain('Member and Approver share the Executor role.');
     expect(all).to.contain(
       'A Member who also decides on held calls routed to them.'
     );

@@ -140,6 +140,61 @@ describe('ConsoleShell', () => {
     invalidateApiCaches();
   });
 
+  it('keeps the deep link after preference failures until Retry succeeds', async () => {
+    const start = location.href;
+    history.replaceState(null, '', '/console/inbox?kind=approvals');
+    resetConsolePreferencesForTest();
+    localStorage.setItem(
+      'preloop.console.frame',
+      JSON.stringify({ owner: membership.id, new: true })
+    );
+    const choice = fetchStub.withArgs('/api/v1/console/me');
+    choice.callsFake(async () => Response.json({}, { status: 503 }));
+    try {
+      const el = await fixture<ConsoleShell>(
+        html`<console-shell></console-shell>`
+      );
+      await waitUntil(() =>
+        el.shadowRoot?.querySelector('permission-denied,console-header')
+      );
+      const notice = el.shadowRoot!.querySelector('permission-denied');
+      expect(el.canRenderChildren()).to.equal(false);
+      expect(notice?.querySelector('a')?.href).to.equal(
+        location.origin + '/console/inbox?kind=approvals&ui=classic'
+      );
+      expect(
+        notice?.querySelector('a')?.hasAttribute('router-ignore')
+      ).to.equal(true);
+      expect(choice.callCount).to.equal(2);
+      choice.callsFake(async () =>
+        Response.json({
+          scope: 'test',
+          revision: '1',
+          new_console: true,
+          revealed: [],
+          sections: {},
+        })
+      );
+      fetchStub.withArgs('/api/v1/console/navigation').callsFake(async () =>
+        Response.json({
+          scope: 'test',
+          permission_revision: 'p1',
+          children: {},
+          exists: {},
+          sections: [],
+        })
+      );
+      notice!.shadowRoot!.querySelector('sl-button')!.click();
+      await waitUntil(() => el.canRenderChildren() && !!getNavigation());
+      expect(location.pathname + location.search).to.equal(
+        '/console/inbox?kind=approvals'
+      );
+    } finally {
+      history.replaceState(null, '', start);
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('clears the document title synchronously when replacing the identity', async () => {
     const el = await fixture<ConsoleShell>(
       html`<console-shell></console-shell>`

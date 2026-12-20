@@ -100,6 +100,44 @@ describe('Needs you and the Inbox badge', () => {
   const label = (el: InboxNeedsYou) =>
     el.shadowRoot!.querySelector('.count')?.textContent ?? '';
 
+  it('names notices separately from Home decisions', async () => {
+    const request: InboxRow = {
+      ...row(1),
+      kind: 'approvals',
+      id: 'approval:one',
+      title: 'Review a refund',
+      detail: 'Amount exceeds the limit',
+      evidence: {
+        request_id: 'one',
+        agent: 'Example agent',
+        tool: 'create_refund',
+        can_approve: true,
+        arguments_complete: true,
+        arguments: { amount: 240 },
+        status: 'pending',
+        votes: [],
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).endsWith('/inbox/count')
+          ? { waiting: 4, decisions: 1, by_kind: { approvals: 1, failures: 3 } }
+          : { items: [request, row(2), row(3), row(4)], next_cursor: null }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el).length > 0);
+    expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
+    const settle = pendingDecision();
+    await el.updateComplete;
+    expect(label(el)).to.equal('No requests need your decision. 3 notices.');
+    settle(true);
+    await el.updateComplete;
+    expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
+  });
+
   it('shows the same scoped count as the badge, through a pending decision', async () => {
     const el = await fixture<InboxNeedsYou>(
       html`<inbox-needs-you></inbox-needs-you>`

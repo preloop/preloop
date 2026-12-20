@@ -238,6 +238,30 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
+  it('opens the first decidable request ahead of eligible notices and incomplete evidence', async () => {
+    counts = { ...counts, waiting: 4, by_kind: { approvals: 3, failures: 1 } };
+    pages = () =>
+      json({
+        items: [
+          failure,
+          approval(1, {
+            evidence: { ...approval(1).evidence, arguments_complete: false },
+          }),
+          approval(2),
+          approval(3),
+        ],
+        next_cursor: null,
+      });
+    const view = await mount();
+    await ready(view);
+    const open = root(view).querySelector('button[aria-expanded=true].row');
+    expect(open?.closest('article')?.dataset.id).to.equal('approval:req-2');
+    expect(
+      root(view).querySelector('[data-id="approval:req-3"] .detail')
+        ?.textContent
+    ).to.include('stripe_create_refund');
+  });
+
   it('counts requests apart from notices and leads with the request (#3355)', async () => {
     counts = {
       waiting: 91,
@@ -278,7 +302,7 @@ describe('Inbox, the routed queue', () => {
     const first = root(view).querySelector('article')!;
     expect(first.dataset.id).to.equal('approval:req-1');
     expect(first.querySelector('.detail')!.textContent).to.equal(
-      'Jane Doe via Example agent · Large refunds: amount exceeds 100'
+      'Jane Doe via Example agent · stripe_create_refund · Large refunds: amount exceeds 100'
     );
     expect(first.querySelector('.row')!.getAttribute('aria-expanded')).to.equal(
       'true'

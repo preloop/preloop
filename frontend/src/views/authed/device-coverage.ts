@@ -280,11 +280,7 @@ const WINDOWS: Record<string, [string, number]> = {
   '72h': ['Last 3 days', 72],
 };
 
-/**
- * Devices in the new console: expected machines against authenticated
- * reports, server paged, with counts from their own reads. Today's roster,
- * settings, map and classic list stay at their paths.
- */
+/** Why a machine has no assignable repair, including any visible findings. */
 export function repairStatus(findings?: number | null): string {
   return (
     'No assignable repair' +
@@ -292,6 +288,11 @@ export function repairStatus(findings?: number | null): string {
   );
 }
 
+/**
+ * Devices in the new console: expected machines against authenticated
+ * reports, server paged, with counts from their own reads. Today's roster,
+ * settings, map and classic list stay at their paths.
+ */
 @customElement('device-coverage')
 export class DeviceCoverage extends LitElement {
   @state() private session: ConsoleSession | null = null;

@@ -17,6 +17,7 @@ import {
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
   INBOX_KINDS,
+  decisionSentence,
   InboxCountEvent,
   routedInboxBadge,
   inboxCountKey,
@@ -219,7 +220,7 @@ export function needsYouLabel(shown: number, total: number): string {
 const UNKNOWN_SHAPES = ['agent', 'agent', 'agent'];
 
 type Page = { rows: InboxRow[]; more: boolean };
-type Badge = Pick<InboxCounts, 'waiting' | 'partial'>;
+type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'>;
 type Slot = InboxRow | { height: number };
 
 /** A measured border box in layout pixels, including at fractional zoom. */
@@ -252,6 +253,7 @@ export class InboxNeedsYou extends LitElement {
   private busy = new Set<string>();
   @state() private shapes: string[] | undefined;
   @state() private total = 0;
+  @state() private decisions?: number;
   @state() private partial = false;
   @state() private loaded = false;
   @state() private failed = false;
@@ -298,6 +300,7 @@ export class InboxNeedsYou extends LitElement {
     this.sizes = undefined;
     this.pageShapes = false;
     this.total = 0;
+    this.decisions = undefined;
     this.loaded = false;
     this.place = undefined;
     this.counted = false;
@@ -322,6 +325,11 @@ export class InboxNeedsYou extends LitElement {
       const routed =
         event instanceof InboxCountEvent && routedInboxBadge(this.cache);
       this.total = routed ? routed.waiting : count;
+      this.decisions = routed
+        ? routed.decisions
+        : event instanceof InboxCountEvent
+          ? event.decisions
+          : undefined;
       this.partial = routed
         ? !!routed.partial
         : event instanceof InboxCountEvent && event.partial;
@@ -1119,6 +1127,7 @@ export class InboxNeedsYou extends LitElement {
     this.refilter(background);
     rows = this.rows;
     this.total = badge.waiting;
+    this.decisions = badge.decisions;
     this.partial = !!badge.partial;
     this.failed = false;
     this.loaded = true;
@@ -1717,7 +1726,14 @@ export class InboxNeedsYou extends LitElement {
           this.failed ||
           (this.policies.visible && !reviews)
         ? `At least ${waiting} waiting`
-        : needsYouLabel(shown || waiting, waiting);
+        : this.decisions !== undefined &&
+            this.decisions >= 0 &&
+            this.decisions <= this.total
+          ? decisionSentence(
+              this.decisions + (reviews?.count ?? 0),
+              this.total - this.decisions
+            )
+          : needsYouLabel(shown || waiting, waiting);
     const newPolicy =
       this.policies.visible &&
       (this.policyHeight === 0 ||

@@ -166,6 +166,18 @@ export interface InboxFilters {
   routed?: boolean;
 }
 
+/** Waiting decisions and notices, counted apart (#3355). */
+export function decisionSentence(decisions: number, notices: number): string {
+  const asked =
+    decisions === 1
+      ? '1 request needs your decision.'
+      : decisions
+        ? `${decisions.toLocaleString()} requests need your decision.`
+        : 'No requests need your decision.';
+  if (!notices) return decisions ? asked : 'Nothing is waiting for you.';
+  return `${asked} ${notices.toLocaleString()} notice${notices === 1 ? '' : 's'}.`;
+}
+
 /** Kinds that someone asked for and this person decides. The rest are notices. */
 export const DECISION_KINDS: ReadonlySet<InboxKind> = new Set([
   'approvals',
@@ -554,6 +566,10 @@ export function routedInboxBadge(
     ...published,
     waiting,
     count: pendingDelta ? undefined : published.count,
+    decisions:
+      published.decisions === undefined
+        ? undefined
+        : Math.max(0, published.decisions + pendingDelta),
   };
 }
 

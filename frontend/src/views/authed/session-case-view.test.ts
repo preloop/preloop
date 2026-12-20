@@ -1427,6 +1427,32 @@ describe('session-case-view', () => {
       );
     });
 
+    for (const status of [0, 403]) {
+      it('handles a failed fitted read with status ' + status, async () => {
+        let first = true;
+        scope = () => {
+          if (first) {
+            first = false;
+            return json({
+              ...data,
+              result: null,
+              result_id: null,
+              too_large: true,
+              fits_through: 40,
+            });
+          }
+          if (status) return json({}, status);
+          throw new TypeError('Failed to fetch');
+        };
+        const el = await mount('?mode=optimize', null, true);
+        await waitUntil(() =>
+          status ? cache.disposed : !!shadow(el, '.analysis [role=alert]')
+        );
+        expect(!!shadow(el, '[data-fit]')).to.equal(status === 0);
+        expect(calls).not.to.include('generate');
+      });
+    }
+
     it('starts on the server fitted range and retains the snapshot', async () => {
       scopeBodies = [];
       scope = () =>

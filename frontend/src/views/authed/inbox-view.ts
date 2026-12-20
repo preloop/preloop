@@ -61,6 +61,8 @@ import {
 } from '../../components/extension-evidence';
 import { skeletonStroke } from '../../components/console-route-skeleton';
 import {
+  decisionSentence,
+  hasDecisionFacts,
   INBOX_CHANGED_EVENT,
   INBOX_KINDS,
   INBOX_RANGES,
@@ -168,7 +170,9 @@ function rowDetail(row: InboxRow): string {
   const evidence = row.evidence as unknown as ApprovalEvidence;
   if (!evidence?.agent) return row.detail;
   const why = row.kind === 'approvals' ? whyHeld(evidence) : '';
-  return [askedBy(evidence), why || row.detail].filter(Boolean).join(' · ');
+  return [askedBy(evidence), evidence.tool, why || row.detail]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** "Rule from this call" on a closed request row, without expanding it. */
@@ -181,18 +185,6 @@ function rowRuleLink(row: InboxRow, picking: boolean): unknown {
         <a href=${rule.href}>${rule.label}</a>
       </div>`
     : nothing;
-}
-
-/** Waiting decisions and notices, counted apart (#3355). */
-export function decisionSentence(decisions: number, notices: number): string {
-  const asked =
-    decisions === 1
-      ? '1 request needs your decision.'
-      : decisions
-        ? `${decisions.toLocaleString()} requests need your decision.`
-        : 'No requests need your decision.';
-  if (!notices) return decisions ? asked : 'Nothing is waiting for you.';
-  return `${asked} ${notices.toLocaleString()} notice${notices === 1 ? '' : 's'}.`;
 }
 
 /** The right-hand fact of a closed row: deadline, age or decision. */
@@ -1427,7 +1419,16 @@ export class InboxView extends LitElement {
       const target = linked
         ? pager.rows.find((row) => row.id === linked)
         : this.filters.state === 'waiting' &&
-          pager.rows.find((row) => row.eligible);
+          (pager.rows.find(
+            (row) =>
+              row.eligible &&
+              row.state === 'waiting' &&
+              (row.kind === 'access' ||
+                ((row.kind === 'approvals' || row.kind === 'questions') &&
+                  !row.evidence?.own &&
+                  hasDecisionFacts(row)))
+          ) ??
+            pager.rows.find((row) => row.eligible));
       if (target || !linked || !pager.hasMore) {
         this.openedFor = key;
         this.returning = false;
