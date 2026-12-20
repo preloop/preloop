@@ -128,6 +128,13 @@ def public_connection(
         "provider": connection.provider,
         "workspace_id": connection.workspace_id,
         "slack_app_id": connection.slack_app_id,
+        "open_dm_url": "https://slack.com/app_redirect?"
+        + urlencode({"app": connection.slack_app_id, "team": connection.workspace_id})
+        if connection.provider == "slack" and connection.slack_app_id
+        else None,
+        "external_user_label": (identity.provider_state or {}).get("handle")
+        if identity
+        else None,
         "name": connection.name,
         "enabled": connection.enabled,
         "default_flow_id": str(connection.default_flow_id)
@@ -200,6 +207,9 @@ def list_connections(
             for item in connections
         ],
         "can_manage": can_manage,
+        "providers_connected": crud_chat.connected_providers(
+            db, current_user.account_id
+        ),
     }
 
 

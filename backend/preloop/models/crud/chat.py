@@ -311,6 +311,17 @@ class CRUDChat:
             db.commit()
         return execution
 
+    def connected_providers(self, db: Session, account_id: uuid.UUID) -> list[str]:
+        """List enabled providers independently of pagination and visibility."""
+        connection = models.ChatConnection
+        return [
+            provider
+            for (provider,) in db.query(connection.provider)
+            .filter_by(account_id=account_id, enabled=True)
+            .distinct()
+            .order_by(connection.provider)
+        ]
+
     def page_connections(
         self,
         db: Session,

@@ -7,6 +7,8 @@ export interface ChatConnection {
   id: string;
   provider: ChatProvider;
   workspace_id: string;
+  open_dm_url?: string | null;
+  external_user_label?: string | null;
   slack_app_id?: string | null;
   name: string;
   enabled: boolean;
@@ -100,9 +102,11 @@ export const countLinkedChatConnections = () =>
   );
 
 export const listChatConnections = () =>
-  chatRequest<{ connections: ChatConnection[]; can_manage: boolean }>(
-    '/connections'
-  );
+  chatRequest<{
+    connections: ChatConnection[];
+    providers_connected?: ChatProvider[];
+    can_manage: boolean;
+  }>('/connections');
 
 export function linkCommand(
   connection: ChatConnection,

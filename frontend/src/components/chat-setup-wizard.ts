@@ -36,7 +36,7 @@ class SlackReplacementRequired extends Error {
 
 @customElement('chat-setup-wizard')
 export class ChatSetupWizard extends LitElement {
-  @state() private provider: ChatProvider | '' = '';
+  @state() provider: ChatProvider | '' = '';
   @state() private draft?: SetupDraft;
   @state() private manual?: SetupDraft;
   @state() private workspaceId = '';

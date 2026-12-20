@@ -458,7 +458,11 @@ async def process_one(db: Session, app: Any) -> bool:
                                 ),
                             },
                         )
-                    reply = "Your Preloop identity is linked."
+                    reply = "Your Preloop user is linked. " + (
+                        "Requests you can decide will arrive here."
+                        if identity.approval_notifications
+                        else "Turn on chat messages in Notifications to get requests here."
+                    )
             else:
                 user = crud_chat.principal(db, connection, row.external_user_id)
                 if user is None:

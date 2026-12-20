@@ -143,6 +143,7 @@ export class ChatConnectionsView extends LitElement {
       filters: { q: this.search.trim() },
       project: (data) => {
         this.canManage = data.can_manage;
+        if (this.canManage && this.connectSlack) this.showForm = true;
         if (!this.canManage) {
           this.choiceRequest++;
           this.presetRequest++;
@@ -289,6 +290,7 @@ export class ChatConnectionsView extends LitElement {
           ) {
             this.updateConnections(result.connections);
             this.canManage = result.can_manage;
+            if (this.canManage && this.connectSlack) this.showForm = true;
           }
         }
       } catch {
@@ -326,6 +328,7 @@ export class ChatConnectionsView extends LitElement {
       if (!this.isConnected || generation !== this.generation) return;
       this.updateConnections(result.connections);
       this.canManage = result.can_manage;
+      if (this.canManage && this.connectSlack) this.showForm = true;
       this.scheduleStatusRefresh();
       if (this.canManage) {
         const flows = await getFlowChoices('chat');
@@ -651,11 +654,16 @@ export class ChatConnectionsView extends LitElement {
     });
   }
 
+  private connectSlack =
+    new URLSearchParams(location.search).get('connect') === 'slack';
+
   private renderForm() {
     return html`<chat-setup-wizard
+      .provider=${this.connectSlack ? 'slack' : ''}
       @chat-connection-created=${(
         event: CustomEvent<ChatConnection & { replaced_connection_id?: string }>
       ) => {
+        this.connectSlack = false;
         const { replaced_connection_id: replacedId, ...connection } =
           event.detail;
         if (this.directory) {
@@ -681,6 +689,7 @@ export class ChatConnectionsView extends LitElement {
         this.showForm = false;
       }}
       @chat-setup-cancel=${() => {
+        this.connectSlack = false;
         this.showForm = false;
       }}
     ></chat-setup-wizard>`;

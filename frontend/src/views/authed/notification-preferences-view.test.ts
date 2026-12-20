@@ -64,6 +64,13 @@ describe('NotificationPreferencesView', () => {
         html`<notification-preferences-view></notification-preferences-view>`
       );
       await waitUntil(() => !!el.shadowRoot!.querySelector('h1'));
+      if (enabled)
+        await waitUntil(() =>
+          el.shadowRoot!.textContent!.includes('Not connected')
+        );
+      expect(el.shadowRoot!.textContent!.includes('Not connected')).to.equal(
+        enabled
+      );
       expect(
         !!el.shadowRoot!.querySelector('a[href="/console/settings/chat"]')
       ).to.equal(enabled);
@@ -119,6 +126,8 @@ describe('NotificationPreferencesView', () => {
       };
       fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
         const url = String(input);
+        if (url.endsWith('/features'))
+          return Response.json({ features: { chat_connections: true } });
         if (url.endsWith('/chat/connections'))
           return Response.json({
             connections: [
@@ -160,7 +169,8 @@ describe('NotificationPreferencesView', () => {
       toggle.dispatchEvent(new CustomEvent('sl-change'));
       await waitUntil(() => root.textContent!.includes('SAMPLE'));
       expect(toggle.checked).to.be.false;
-      expect(root.textContent).to.contain('Check link status');
+      expect(root.querySelector('sl-copy-button')).to.exist;
+      expect(root.textContent).to.contain('Cancel');
     });
   }
 
@@ -168,6 +178,8 @@ describe('NotificationPreferencesView', () => {
     let tested = false;
     fetchStub = sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = String(input);
+      if (url.endsWith('/features'))
+        return Response.json({ features: { chat_connections: true } });
       if (url.endsWith('/chat/connections')) {
         return Response.json({
           connections: [
