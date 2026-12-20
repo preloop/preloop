@@ -1035,7 +1035,8 @@ export class CostView extends AuthedElement {
     try {
       const row = await readRunCase(id, read.signal).refresh;
       if (read.signal.aborted) return;
-      if (row.id !== id) throw new Error('Unexpected run');
+      if (row.id.toLowerCase() !== id.toLowerCase())
+        throw new Error('Unexpected run');
       this.selectedRun = row;
     } catch {
       if (!read.signal.aborted) this.runError = true;

@@ -119,15 +119,20 @@ def group_labels(
     dimension: SpendDimension,
     start: datetime,
     end: datetime,
+    prior_start: datetime | None = None,
     session_scope: ModelSessionScope | None = None,
 ) -> list[tuple[str | None, str | None]]:
-    """Read only current keys and labels needed for the searchable count."""
+    """Read current groups with the same searchable labels as the page.
+
+    Agent names are stored per receipt. Include older names in the maximum
+    when searching, but never count a key with only prior-period receipts.
+    """
     usage = models.ApiUsage
     selection = and_(
         gateway_action_condition(),
         usage.account_id == account_id,
         exclude_customer_overhead_condition(),
-        usage.timestamp >= _naive(start),
+        usage.timestamp >= _naive(prior_start or start),
         usage.timestamp < _naive(end),
     )
     receipts, key, label, joins = _source(
@@ -136,6 +141,8 @@ def group_labels(
     query = db.query(key, label).select_from(receipts)
     for target, condition in joins:
         query = query.outerjoin(target, condition)
+    if prior_start is not None:
+        query = query.having(func.bool_or(usage.timestamp >= _naive(start)))
     with report_memory(db) if dimension in ("flow", "agent") else nullcontext():
         return [(k, v) for k, v in query.filter(selection).group_by(key)]
 

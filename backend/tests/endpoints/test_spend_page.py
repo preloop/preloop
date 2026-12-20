@@ -577,3 +577,28 @@ def test_warning_uses_enforced_counter(
     body = client.get("/api/v1/cost/spend/attention").json()
     assert body["budgets"][0]["spent_usd"] == 8
     assert body["budgets"][0]["level"] == "warning"
+
+
+def test_agent_count_search_matches_renamed_group(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """The displayed name can come from the prior period for the same key."""
+    old = _log(
+        db_session, test_user, when=NOW - timedelta(days=9), cost=2, principal="a1"
+    )
+    old.runtime_principal_name = "Previous label"
+    db_session.commit()
+    _log(db_session, test_user, when=NOW - timedelta(hours=2), cost=1, principal="a1")
+    _log(
+        db_session,
+        test_user,
+        when=NOW - timedelta(days=9),
+        cost=3,
+        principal="prior-only",
+    )
+    for search, expected in (("previous", 1), ("Agent a1", 0), ("", 1)):
+        params = dict(dimension="agent", range="7d", search=search)
+        groups = _groups(client, **params)["groups"]
+        assert len(groups) == expected
+        count = client.get("/api/v1/cost/spend/groups/count", params=params)
+        assert count.json()["count"] == len(groups)

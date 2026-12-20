@@ -6043,7 +6043,8 @@ ${execution.resolved_input_prompt}</pre>
         this.isLoading ||
         this.loadingError ||
         !this.execution ||
-        (!this.runCaseError && this.runCase?.id !== this.execution.id))
+        (!this.runCaseError &&
+          this.runCase?.id.toLowerCase() !== this.execution.id.toLowerCase()))
     ) {
       const missing =
         !this.isLoading &&
@@ -6984,7 +6985,7 @@ ${execution.resolved_input_prompt}</pre>
         ?recordFailed=${this.runCaseError}
         .tabs=${tabs}
         tab=${activeTab}
-        ?loading=${!data && !this.runCaseError}
+        ?loading=${!data && this.runCaseLoading}
         error=${this.runCaseError ? 'Case details could not load.' : ''}
         empty=${
           running && !this.timelineHasEvents()
@@ -7547,7 +7548,7 @@ ${log.payload.content}</pre>
 
   private matchesCase(run: FlowExecution): boolean {
     return (
-      this.runCase?.id === run.id &&
+      this.runCase?.id.toLowerCase() === run.id.toLowerCase() &&
       this.runCase.flow_id === run.flow_id &&
       this.runCase.status === run.status
     );

@@ -1207,6 +1207,18 @@ describe('FlowExecutionView in the new console', () => {
     ).to.equal('/console/flow-conversations/conv-1/talk');
   });
 
+  it('renders a successful mixed-case response and enables run actions', async () => {
+    stubFetch(execution({ id: 'EXEC-1' }), runCase());
+    const { frame, view } = await mount();
+    expect(frame.error).to.equal('');
+    expect(text(frame.shadowRoot)).to.include('Open Spend');
+    expect(
+      view
+        .shadowRoot!.querySelector('work-case > [slot="actions"]')
+        ?.textContent?.trim()
+    ).to.equal('Fix and run again');
+  });
+
   it('requests a failed run case even with a mixed-case route id', async () => {
     stubFetch(execution({ id: 'EXEC-1', status: 'FAILED' }), 500);
     const { frame } = await mount();

@@ -485,6 +485,7 @@ def count_groups(
         account_id=account_id,
         dimension=dimension,
         start=window.start,
+        prior_start=window.prior_start if dimension == "agent" and search else None,
         end=window.end,
         session_scope=session_scope,
     )

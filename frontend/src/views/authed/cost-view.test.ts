@@ -376,7 +376,7 @@ describe('CostView', () => {
   });
 
   it('opens only the selected run from Open Spend', async () => {
-    history.replaceState({}, '', '/console/spend?flow_execution_id=run-1');
+    history.replaceState({}, '', '/console/spend?flow_execution_id=RUN-1');
     const cache = new ConsoleReadCache({
       person: 'self',
       effectivePerson: 'self',
@@ -387,7 +387,7 @@ describe('CostView', () => {
     setConsoleSession({ enabled: true, permissions: null, cache });
     setNewConsoleForTest(true);
     try {
-      fetchStub.withArgs(sinon.match(/cases\/run\/run-1$/)).resolves(
+      fetchStub.withArgs(sinon.match(/cases\/run\/RUN-1$/)).resolves(
         new Response(
           JSON.stringify({
             id: 'run-1',
@@ -414,7 +414,7 @@ describe('CostView', () => {
       expect(
         fetchStub
           .getCalls()
-          .filter((c) => String(c.args[0]).endsWith('/cases/run/run-1'))
+          .filter((c) => String(c.args[0]).endsWith('/cases/run/RUN-1'))
       ).to.have.length(1);
     } finally {
       cache.dispose();
