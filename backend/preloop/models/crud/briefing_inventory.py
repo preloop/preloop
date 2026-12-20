@@ -3,6 +3,7 @@
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     String,
     and_,
     case,
@@ -14,7 +15,7 @@ from sqlalchemy import (
     union_all,
     values,
 )
-from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.models import models
@@ -29,6 +30,7 @@ from preloop.models.crud.console_briefing import Read, Result, StalePageError
 from preloop.models.crud.spend_visibility import (
     _direct,
     ordinary_usage,
+    ordinary_sessions,
     report_sessions,
 )
 from preloop.plugins import account_hooks
@@ -232,7 +234,7 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
     if tab == "flows":
         scope = and_(scope, U.flow_id.is_not(None))
         query = query.where(scope, ordinary_usage(read.account, scope))
-    if tab == "agents":
+    if tab == "agents" and selected is None:
         # Linked receipts have already passed the same direct checks as
         # part of their session's all-age history. Only unlinked rows need
         # a separate decision on their own references.
@@ -289,26 +291,11 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
         if selected is not None:
             authorized = authorized.where(A.id.cast(String).in_(select(selected.c.id)))
         keys = authorized.offset(0).subquery()
-        fallback = U.runtime_principal_id.is_(None)
-        query = query.join(
-            keys,
-            and_(
-                keys.c.fallback == fallback,
-                keys.c.kind == case((fallback, ""), else_=U.runtime_principal_type),
-                keys.c.key
-                == func.coalesce(
-                    U.runtime_principal_id, U.runtime_session_id.cast(String)
-                ),
-            ),
-        )
+        if tab == "agents" and selected is not None:
+            return _agent_totals(read, query, keys)
+        query = query.join(keys, _matches_agent(keys, U))
         identity = (keys.c.id if tab == "agents" else keys.c.owner_user_id).cast(String)
-    query = query.add_columns(
-        identity.label("key"),
-        func.count().label("requests"),
-        func.sum(tokens()).label("tokens"),
-        case((func.bool_and(priced()), func.sum(U.estimated_cost))).label("spend"),
-        func.count().filter(~priced()).label("unpriced"),
-    )
+    query = query.add_columns(identity.label("key"), *_metrics())
     if tab == "agents" and "models" in read.rights:
         query = query.add_columns(
             func.array_agg(
@@ -316,6 +303,72 @@ def _usage(read: Read, tab: str, selected: Any = None) -> Any:
             )[1].label("model")
         )
     return query.group_by(identity).subquery()
+
+
+def _matches_agent(keys: Any, source: Any) -> Any:
+    """Match an explicit principal or the account-local session fallback."""
+    fallback = source.runtime_principal_id.is_(None)
+    return and_(
+        keys.c.fallback == fallback,
+        keys.c.kind == case((fallback, ""), else_=source.runtime_principal_type),
+        keys.c.key
+        == func.coalesce(
+            source.runtime_principal_id, source.runtime_session_id.cast(String)
+        ),
+    )
+
+
+def _metrics() -> tuple[Any, ...]:
+    """The same pricing completeness rules apply to every usage grouping."""
+    return (
+        func.count().label("requests"),
+        func.sum(tokens()).label("tokens"),
+        case((func.bool_and(priced()), func.sum(U.estimated_cost))).label("spend"),
+        func.count().filter(~priced()).label("unpriced"),
+    )
+
+
+def _agent_totals(read: Read, query: Any, keys: Any) -> Any:
+    """Collapse receipts by typed principal and session before authorization."""
+    source = (U.runtime_principal_id, U.runtime_principal_type, U.runtime_session_id)
+    query = query.add_columns(*source, *_metrics()).where(
+        case(
+            (U.runtime_session_id.is_(None), _direct(read.account, U)),
+            else_=True,
+        )
+    )
+    if "models" in read.rights:
+        # Fixed-width UTC timestamps and canonical UUIDs compare in receipt
+        # order under C collation. The unique id breaks ties before the alias,
+        # preserving a missing alias on the latest receipt.
+        latest = array(
+            [
+                func.to_char(U.timestamp, "YYYYMMDDHH24MISSUS"),
+                U.id.cast(String),
+                U.model_alias.cast(String),
+            ]
+        ).collate("C")
+        query = query.add_columns(func.max(latest).label("latest"))
+    grouped = query.group_by(*source).subquery()
+    # Restrict the ancestry check to visible agents represented on this page.
+    groups = (
+        select(grouped, keys.c.id.cast(String).label("key"))
+        .join(keys, _matches_agent(keys, grouped.c))
+        .cte()
+    )
+    g = groups.c
+    sessions = select(g.runtime_session_id).where(g.runtime_session_id.is_not(None))
+    visible = ordinary_sessions(read.account, sessions, report=True, scope_history=True)
+    result = select(
+        g.key,
+        func.sum(g.requests).cast(BigInteger).label("requests"),
+        func.sum(g.tokens).cast(BigInteger).label("tokens"),
+        case((func.sum(g.unpriced) == 0, func.sum(g.spend))).label("spend"),
+        func.sum(g.unpriced).cast(BigInteger).label("unpriced"),
+    ).where(or_(g.runtime_session_id.is_(None), g.runtime_session_id.in_(visible)))
+    if "models" in read.rights:
+        result = result.add_columns(func.max(g.latest)[3].label("model"))
+    return result.group_by(g.key).subquery()
 
 
 def _rows(read: Read, tab: str, selected: Any = None) -> Any:

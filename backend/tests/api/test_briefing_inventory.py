@@ -284,3 +284,81 @@ def test_agent_hidden_fallback_and_older_ancestor_veto(
     (after,) = client.get(url).json()["items"]
     assert after["id"] == str(visible.id)
     assert (after["requests"], after["spend"]) == (1, 1)
+
+
+def test_agent_session_totals_and_latest_visible_model(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A session veto excludes its cost and model without hiding other usage."""
+    _save(client, new_console=True)
+    agent = _seed(db_session, test_user, "agent")
+    at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=5)
+    allowed = _seed(db_session, test_user, "runtime")
+    blocked = _seed(db_session, test_user, "runtime")
+    private = _seed(db_session, test_user, "flow")
+    private.builtin_agent = True
+    old = _seed(db_session, test_user, "paid")
+    old.timestamp = at - timedelta(days=90)
+    old.runtime_session_id = blocked.id
+    old.flow_id = private.id
+    receipts = []
+    for i, session in enumerate((allowed, None, blocked)):
+        row = _seed(db_session, test_user, "paid")
+        row.timestamp = at + timedelta(microseconds=int(i == 2))
+        row.id = UUID(int=100 + i)
+        row.runtime_session_id = session.id if session else None
+        row.runtime_principal_type = "managed_agent"
+        row.runtime_principal_id = str(agent.id)
+        row.estimated_cost = 2**i
+        row.total_tokens = 100 * (2**i)
+        row.model_alias = f"model-{i}"
+        receipts.append(row)
+    db_session.flush()
+    url = URL + "/page?tab=agents&sort=last-active&range=30d"
+    (summary,) = client.get(url).json()["items"]
+    assert (summary["requests"], summary["tokens"], summary["spend"]) == (2, 300, 3)
+    assert (summary["model"], summary["unpriced"]) == ("model-1", 0)
+    receipts[0].estimated_cost = None
+    receipts[1].model_alias = None
+    db_session.flush()
+    (summary,) = client.get(url).json()["items"]
+    assert summary["model"] is None
+    assert summary["spend"] is None
+    assert summary["unpriced"] == 1
+
+
+def test_agent_tied_and_zero_cost_pages(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Identity paging and metric paging report the same visible, priced rows."""
+    _save(client, new_console=True)
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    agents = sorted(
+        (_seed(db_session, test_user, "agent") for _ in range(4)), key=lambda a: a.id
+    )
+    amounts = (0, 0.125, 0.125, 0)
+    for i, agent in enumerate(agents):
+        agent.last_seen_at = at
+        for j in (0, 1):
+            receipt = _seed(db_session, test_user, "paid")
+            receipt.runtime_principal_type = "managed_agent"
+            receipt.runtime_principal_id = str(agent.id)
+            if j:
+                receipt.runtime_session_id = _seed(db_session, test_user, "runtime").id
+            receipt.timestamp = at.replace(tzinfo=None) + timedelta(microseconds=j)
+            receipt.estimated_cost = amounts[i]
+            receipt.model_alias = f"model-{i}-{j}"
+    db_session.flush()
+
+    pages = []
+    for sort, order in (("last-active", [0, 1, 2, 3]), ("spend", [1, 2, 0, 3])):
+        url = URL + f"/page?tab=agents&sort={sort}&direction=desc&limit=2"
+        first = client.get(url).json()
+        last = client.get(url + "&cursor=" + first["next_cursor"]).json()
+        assert not last.get("next_cursor")
+        rows = first["items"] + last["items"]
+        assert [row["id"] for row in rows] == [str(agents[i].id) for i in order]
+        assert [row["spend"] for row in rows] == [2 * amounts[i] for i in order]
+        assert [row["model"] for row in rows] == [f"model-{i}-1" for i in order]
+        pages.append({row["id"]: row for row in rows})
+    assert pages[0] == pages[1]
