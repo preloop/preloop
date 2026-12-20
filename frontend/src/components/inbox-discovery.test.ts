@@ -68,6 +68,27 @@ describe('inbox-discovery', () => {
     });
   }
 
+  it('focuses review first and falls back to details for readers', async () => {
+    const row = discovery({
+      effective_state: 'content_changed',
+      review_id: 'r1',
+      content_hash: 'sha256:one',
+    });
+    const reviewer = await mount(row);
+    expect(reviewer.focusDecision()).to.equal(true);
+    expect(reviewer.shadowRoot!.activeElement).to.equal(
+      reviewer.shadowRoot!.querySelector('.decide a')
+    );
+    scope(['view_agents']);
+    const reader = await mount(row);
+    expect(reader.focusDecision()).to.equal(true);
+    expect(reader.shadowRoot!.activeElement).to.equal(
+      reader.shadowRoot!.querySelector('.links a')
+    );
+    const incomplete = await mount(discovery({ extension_id: '' }));
+    expect(incomplete.focusDecision()).to.equal(false);
+  });
+
   it('routes one encoded identity with the original review and hash', async () => {
     const el = await mount(
       discovery({

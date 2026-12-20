@@ -192,7 +192,9 @@ export class InboxDiscovery extends LitElement {
   }
 
   focusDecision(options?: FocusOptions): boolean {
-    const target = this.renderRoot.querySelector<HTMLElement>('a');
+    const target =
+      this.renderRoot.querySelector<HTMLElement>('.decide a') ??
+      this.renderRoot.querySelector<HTMLElement>('a');
     target?.focus(options);
     return Boolean(target);
   }
