@@ -1238,3 +1238,92 @@ def test_project_session_scope(
         ).json()
     assert data["sessions"] == "counted" and data["total"] == 1
     assert data["rows"][0]["key"] == shares[0]["key"]
+    assert data["period_total"] == 2 and data["no_pull_request"]["amount"] == 0
+
+
+def test_project_period(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Project shares include its unlinked runs and exclude other repositories."""
+    tracker = _tracker(db_session, test_user, "github")
+    selected = _project(db_session, tracker, "selected")
+    other = _project(db_session, tracker, "other")
+    flow = models.Flow(
+        account_id=test_user.account_id,
+        name="Build",
+        agent_config={},
+        prompt_template="Build",
+    )
+    db_session.add(flow)
+    db_session.flush()
+    for project, amount, number in [
+        (other, 100, 1),
+        (selected, 50, 2),
+        (selected, 10, None),
+    ]:
+        run = _attempt(db_session, str(flow.id))
+        _usage(db_session, test_user, run, amount)
+        db_session.add(
+            models.IssueCostExecution(
+                account_id=test_user.account_id,
+                execution_id=run.id,
+                flow_id=flow.id,
+                project_id=project.id,
+                pr_key=f"https://example.com/{project.slug}/pull/{number}"
+                if number
+                else None,
+                link="unassigned",
+                status=run.status,
+                start_time=run.start_time,
+                estimated_cost=amount,
+                request_count=1,
+            )
+        )
+    db_session.flush()
+    data = client.get(
+        "/api/v1/cost/pull-requests",
+        params={"project_id": str(selected.id), "range": "30d"},
+    ).json()
+    assert data["period_total"] == 60
+    assert data["no_pull_request"]["amount"] == 10
+    assert data["total"] == 1 and data["rows"][0]["share"] == pytest.approx(5 / 6)
+
+
+def test_gitlab_receipt(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An API base and a web URL identify the same self-hosted merge request."""
+    tracker = _tracker(db_session, test_user, "gitlab")
+    tracker.url = "https://gitlab.example.com/team/api/v4/"
+    project = _project(db_session, tracker)
+    key = f"https://gitlab.example.com/team/{project.slug}/-/merge_requests/7"
+    flow = models.Flow(
+        account_id=test_user.account_id,
+        name="Reviewer",
+        agent_config={},
+        prompt_template="Review",
+        trigger_event_source=str(tracker.id),
+    )
+    db_session.add(flow)
+    db_session.flush()
+    for pr_key in (key, None):
+        run = _attempt(db_session, str(flow.id))
+        if pr_key is None:
+            _post(db_session, test_user, run, 7, tracker, project, provider="gitlab")
+        db_session.add(
+            models.IssueCostExecution(
+                account_id=test_user.account_id,
+                execution_id=run.id,
+                flow_id=flow.id,
+                project_id=project.id,
+                pr_key=pr_key,
+                link="unassigned",
+                status=run.status,
+                start_time=run.start_time,
+                estimated_cost=2,
+                request_count=1,
+            )
+        )
+    db_session.flush()
+    data = client.get("/api/v1/cost/pull-request", params={"run": str(run.id)}).json()
+    assert data["key"] == key and data["amount"] == 4

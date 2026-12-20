@@ -27,9 +27,9 @@ class Part:
 
     amount: float | None = None
     count: int = 0
-    requests: int = 0
-    missing: int = 0
-    subscriptions: int = 0
+    requests: float = 0
+    missing: float = 0
+    subscriptions: float = 0
     equivalent: float = 0
     incomplete: bool = False
     unmetered: bool = False
@@ -173,7 +173,7 @@ def _read(
     keys: list[str] | None = None,
     project_ids: list[UUID] | None = None,
     detail: bool = False,
-) -> tuple[list[Unit], dict[str, Any]]:
+) -> tuple[list[Unit], dict[str, Any], float]:
     rows = crud.facts(
         db,
         account_id,
@@ -185,8 +185,10 @@ def _read(
         project_ids=project_ids,
     )
     units: dict[str, Unit] = {}
+    unlinked = 0.0
     for r in rows:
         if not r.key:
+            unlinked += float(r.estimated_cost or 0)
             continue
         unit = units.get(r.key)
         if unit is None:
@@ -276,13 +278,17 @@ def _read(
         if pending
         else None
     )
-    return list(units.values()), dict(
-        sessions="counted" if shares is not None else "left_out",
-        counted_since=since,
-        backfilling=pending,
-        per_review=reviews(
-            [r for r in rows if r.review and getattr(r, "current", False)], window
+    return (
+        list(units.values()),
+        dict(
+            sessions="counted" if shares is not None else "left_out",
+            counted_since=since,
+            backfilling=pending,
+            per_review=reviews(
+                [r for r in rows if r.review and getattr(r, "current", False)], window
+            ),
         ),
+        unlinked,
     )
 
 
@@ -352,7 +358,7 @@ def summary(
             per_review=reviews(rows, window),
             per_run=average([attempt(r) for r in rows]),
         )
-    units, meta = _read(
+    units, meta, _ = _read(
         db, account_id, window, lifetime=basis == "merged", project_ids=project_ids
     )
     selected = (
@@ -377,7 +383,7 @@ def snapshot(
     db: Session, account_id: UUID, keys: list[str], end: datetime
 ) -> dict[str, Any]:
     """Freeze each shipped change once at the report boundary."""
-    units, meta = _read(
+    units, meta, _ = _read(
         db, account_id, Window(end - timedelta(days=90), end), lifetime=True, keys=keys
     )
     return dict(
@@ -409,7 +415,7 @@ def one(
         key, review = matches[0].key, matches[0].review
     if not key:
         return None
-    units, meta = _read(
+    units, meta, _ = _read(
         db,
         account_id,
         Window(end - timedelta(days=90), end),
@@ -435,7 +441,7 @@ def one(
         older_sessions=bool(u.first and u.first < end - timedelta(days=90)),
     )
     if window:
-        period, _ = _read(db, account_id, window, keys=[key])
+        period, _, _ = _read(db, account_id, window, keys=[key])
         result["amount_in_window"] = period[0].total.amount if period else None
     return result
 
@@ -454,8 +460,15 @@ def rows(
     project_ids: list[UUID] | None = None,
 ) -> dict[str, Any]:
     """Page and filter after accounting for every named contribution."""
-    units, meta = _read(db, account_id, window, project_ids=project_ids)
-    residual = max(0, period_total - sum(u.total.amount or 0 for u in units))
+    units, meta, unlinked = _read(db, account_id, window, project_ids=project_ids)
+    linked = sum(u.total.amount or 0 for u in units)
+    if project_ids is not None:
+        # Project scope comes from terminal facts and repository session
+        # shares. Account-wide ledger spend would include unrelated work.
+        residual = unlinked
+        period_total = linked + residual
+    else:
+        residual = max(0, period_total - linked)
 
     def share(value: float | None) -> float | None:
         """Fraction of the whole period."""

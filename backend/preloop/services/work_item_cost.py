@@ -532,9 +532,9 @@ def session_shares(
             )
             if amount is not None:
                 part["amount"] = (part["amount"] or 0) + float(amount) * share
-            part["requests"] += row["request_count"]
-            part["missing"] += row.get("unpriced_requests", 0)
+            part["requests"] += row["request_count"] * share
+            part["missing"] += row.get("unpriced_requests", 0) * share
             part["partial"] |= row["partial"] or amount is None
-            part["subscriptions"] += row.get("subscription_requests", 0)
+            part["subscriptions"] += row.get("subscription_requests", 0) * share
             part["equivalent"] += float(row.get("api_equivalent_cost") or 0) * share
     return list(result.values())

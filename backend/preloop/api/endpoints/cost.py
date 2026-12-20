@@ -1313,8 +1313,12 @@ def pull_request_page(
     from preloop.models.crud import spend_groups
 
     window = _pull_window(db, account, range_, month, start, end)
-    days = spend_groups.daily_spend(
-        db, account_id=str(account.id), start=window.start, end=window.end
+    days = (
+        {}
+        if project_id is not None
+        else spend_groups.daily_spend(
+            db, account_id=str(account.id), start=window.start, end=window.end
+        )
     )
     return pull_request_cost.rows(
         db,

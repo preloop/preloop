@@ -180,6 +180,11 @@ def facts(
         (rec.provider == "bitbucket", "https://bitbucket.org"),
         else_=func.rtrim(tracker.url, "/"),
     )
+    # A GitLab tracker can point at the API under a custom web root.
+    base = case(
+        (rec.provider == "gitlab", func.regexp_replace(base, r"/api/v4$", "")),
+        else_=base,
+    )
     segment = case(
         (rec.provider == "gitlab", "/-/merge_requests/"),
         (rec.provider == "bitbucket", "/pull-requests/"),
@@ -261,11 +266,14 @@ def facts(
         q = q.where(f.execution_id == run_id)
     if keys is not None:
         q = q.where(
-            or_(f.pr_key.in_(keys), and_(f.pr_key.is_(None), fallback.in_(keys)))
+            or_(
+                f.pr_key.in_(keys),
+                and_(func.nullif(f.pr_key, "").is_(None), fallback.in_(keys)),
+            )
         )
     if flow_id:
         q = q.where(f.flow_id == flow_id)
-    elif not run_id:
+    elif not run_id and project_ids is None:
         q = q.where(or_(f.pr_key.is_not(None), posted))
     if project_ids is not None:
         q = q.where(f.project_id.in_(project_ids))

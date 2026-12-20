@@ -90,7 +90,7 @@ def test_permissions(client: TestClient, route: str, right: str) -> None:
         assert response.status_code == 403
 
 
-def test_split() -> None:
+def test_split(db_session: Session, test_user: models.User) -> None:
     """Two distinct targets divide the session even with repeated calls."""
     from types import SimpleNamespace
     from preloop.services.work_item_cost import session_shares
@@ -119,18 +119,38 @@ def test_split() -> None:
                 dict(
                     runtime_session_id=sid,
                     estimated_cost=2,
-                    request_count=1,
+                    request_count=3,
+                    unpriced_requests=1,
+                    subscription_requests=1,
+                    api_equivalent_cost=2,
                     currency="USD",
+                    partial=True,
+                ),
+                dict(
+                    runtime_session_id=sid,
+                    estimated_cost=2,
+                    request_count=1,
                     partial=False,
-                )
-            ]
-            * 2,
+                ),
+            ],
         ),
     ):
         result = session_shares(
             Session(), uuid4(), datetime.now(UTC), datetime.now(UTC)
         )
+        from preloop.schemas.pull_request_cost import Window
+
+        now = datetime.now(UTC)
+        args = (db_session, test_user.account_id, Window(now - timedelta(days=1), now))
+        page = cost.rows(*args, period_total=4)
+        summary = cost.summary(*args, basis="spend")
     assert result and [r["amount"] for r in result] == [2, 2]
+    assert [r["requests"] for r in result] == [2, 2]
+    assert page["total"] == 2
+    for row in page["rows"]:
+        assert row["unpriced_requests"] == 0.5
+        assert row["covered"] == {"requests": 0.5, "api_equivalent": 1}
+    assert summary["covered"] == {"requests": 1, "api_equivalent": 2}
 
 
 def test_delivery_window(client: TestClient) -> None:
