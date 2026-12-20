@@ -483,6 +483,9 @@ class CRUDIssueCost:
         )
         updatable = {key: statement.excluded[key] for key in values if key != "id"}
         updatable["updated_at"] = func.now()
+        updatable["is_review"] = func.coalesce(
+            models.IssueCostExecution.is_review, statement.excluded.is_review
+        )
         db.execute(
             statement.on_conflict_do_update(
                 index_elements=[models.IssueCostExecution.execution_id],

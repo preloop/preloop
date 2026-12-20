@@ -334,17 +334,11 @@ def work_page(
     result = page(_work(report, body), cursor, limit)
     items = result["items"]
     result["cost_withheld"] = not permitted(db, user, "view_cost")
+    if body.section == "shipped" and not permitted(db, user, "view_projects"):
+        result["items"] = [{"id": item["id"]} for item in items]
+        return result
     if result["cost_withheld"]:
         result["items"] = without_report_usage(items)
-    elif body.section == "shipped" and not permitted(db, user, "view_projects"):
-        result["items"] = [
-            {
-                k: v
-                for k, v in item.items()
-                if k not in ("ref", "title", "project", "url", "runs", "parts")
-            }
-            for item in items
-        ]
     elif body.section == "shipped":
         owner = own_work_user_id(db, user)
         snapshot = report.get("pull_request_cost")
@@ -364,7 +358,6 @@ def work_page(
                         unpriced=match.get("unpriced_requests", 0),
                         sessions=snapshot.get("sessions"),
                     )
-            return result
         if owner is not None:
             for item in items:
                 item.pop("cost_usd", None)
@@ -374,13 +367,14 @@ def work_page(
         end = delivery_report_views._parse_time(window.get("to"))
         keys = [normalize_pr_url(i.get("url")) for i in items if i.get("url")]
         if keys and start and end:
-            costs = ledger.contributions(
-                db, user.account_id, keys, start, end, own_work_user_id(db, user)
-            )
+            costs = ledger.contributions(db, user.account_id, keys, start, end, owner)
             for item in items:
                 runs = costs.get(normalize_pr_url(item.get("url")), [])
                 if runs:
                     item["runs"] = runs
+                    if isinstance(snapshot, dict) and owner is None:
+                        # Keep the week's case links beside the frozen lifetime parts.
+                        continue
                     item["unpriced"] = sum(r["unpriced"] for r in runs)
                     prices = [r["cost_usd"] for r in runs if r["cost_usd"] is not None]
                     item["cost_usd"] = sum(prices) if prices else None

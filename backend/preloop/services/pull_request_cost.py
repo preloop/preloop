@@ -138,13 +138,19 @@ class Unit:
         self.parts[kind].add(part)
         self.total.add(part)
 
+    @staticmethod
+    def repository(key: str) -> str:
+        """Strip the provider-specific suffix without dropping nested groups."""
+        path = urlsplit(key).path.strip("/").split("/")
+        return "/".join(path[:-2]).removesuffix("/-")
+
     def data(self) -> dict[str, Any]:
         """Return the public identity and priced coverage."""
         path = urlsplit(self.key).path.strip("/").split("/")
         return dict(
             key=self.key,
             url=self.key,
-            repository="/".join(path[:-2]).removesuffix("/-"),
+            repository=self.repository(self.key),
             number=path[-1],
             title=self.title,
             state=self.state,
@@ -209,15 +215,34 @@ def _read(
             )
     start = window.end - timedelta(days=90) if lifetime else window.start
     try:
-        with db.begin_nested():
+        with crud.optional_read(db):
             shares = work_item_cost.session_shares(db, account_id, start, window.end)
     except (SQLAlchemyError, ValueError, TimeoutError):
         logger.warning("Session shares unavailable")
         shares = None
-    if project_ids is not None:
-        # A session link alone does not establish a project boundary.
-        shares = None
-    sessions = [s for s in shares or [] if keys is None or s["key"] in keys]
+    wanted = set(keys) if keys is not None else None
+    sessions = [s for s in shares or [] if wanted is None or s["key"] in wanted]
+    if sessions and project_ids is not None:
+        from preloop.services.review_checks import repository_name
+
+        origins = set()
+        for project, url, kind in crud.project_repositories(
+            db, account_id, project_ids
+        ):
+            host = urlsplit(url or "").netloc.lower()
+            if host in ("", "api.github.com", "api.bitbucket.org"):
+                host = {
+                    "github": "github.com",
+                    "gitlab": "gitlab.com",
+                    "bitbucket": "bitbucket.org",
+                }.get(getattr(kind, "value", kind), "")
+            if host:
+                origins.add((host, repository_name(project)))
+        sessions = [
+            s
+            for s in sessions
+            if (urlsplit(s["key"]).netloc.lower(), Unit.repository(s["key"])) in origins
+        ]
     missing = {s["key"] for s in sessions} - units.keys()
     for key, title, state, merged in crud.metadata(db, account_id, list(missing)):
         units[key] = Unit(

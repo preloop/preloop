@@ -118,12 +118,13 @@ def test_split() -> None:
             return_value=[
                 dict(
                     runtime_session_id=sid,
-                    estimated_cost=4,
+                    estimated_cost=2,
                     request_count=1,
                     currency="USD",
                     partial=False,
                 )
-            ],
+            ]
+            * 2,
         ),
     ):
         result = session_shares(
@@ -152,3 +153,83 @@ def test_freeze_at_week_end(db_session: Session, test_user: models.User) -> None
     with patch.object(cost, "snapshot", side_effect=TimeoutError):
         freeze_cost(db_session, test_user.account_id, report)
     assert "pull_request_cost" not in report
+
+
+def test_backfill_and_period_totals(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Reconcile across periods and preserve pending, partial and subscription states."""
+    from preloop.models.crud import pull_request_cost as facts
+    from preloop.schemas.pull_request_cost import Window
+
+    now = datetime.now(UTC)
+    window = Window(now - timedelta(days=1), now)
+    uid = test_user.account_id
+    key = "https://github.com/example/api/pull/42"
+    flow = models.Flow(
+        account_id=uid, name="Build", agent_config={}, prompt_template="Build"
+    )
+    db_session.add(flow)
+    db_session.add(
+        models.IssueCostPullRequest(
+            account_id=uid,
+            pr_key=key,
+            title="Release",
+            state="merged",
+            merged_at=now - timedelta(hours=1),
+        )
+    )
+    db_session.flush()
+    for hours in [48, 2]:
+        at = now - timedelta(hours=hours)
+        run = models.FlowExecution(
+            flow_id=flow.id, status="SUCCEEDED", start_time=at.replace(tzinfo=None)
+        )
+        db_session.add(run)
+        db_session.flush()
+        db_session.add(
+            models.IssueCostExecution(
+                account_id=uid,
+                flow_id=flow.id,
+                execution_id=run.id,
+                pr_key=key,
+                link="ambiguous",
+                status=run.status,
+                start_time=at,
+                estimated_cost=2,
+            )
+        )
+        for price, source in [(2, "catalog"), (0, "subscription"), (None, "unpriced")]:
+            db_session.add(
+                models.ApiUsage(
+                    account_id=uid,
+                    flow_execution_id=run.id,
+                    action_type="model_gateway",
+                    estimated_cost=price,
+                    cost_source=source,
+                    endpoint="/v1/responses",
+                    method="POST",
+                    status_code=200,
+                    duration=0.1,
+                    meta_data={"api_equivalent_cost": 3}
+                    if source == "subscription"
+                    else {},
+                )
+            )
+    db_session.flush()
+    args = (db_session, uid)
+    pending = cost.rows(*args, window, period_total=7)
+    assert pending["backfilling"] and pending["rows"][0]["status"] == "Partial"
+    facts.backfill(db_session)
+    page = cost.rows(*args, window, period_total=7, state="merged", search="release")
+    assert page["total"] == 1 and not page["backfilling"]
+    assert page["no_pull_request"]["amount"] == 5
+    assert page["rows"][0]["covered"] == {"requests": 1, "api_equivalent": 3}
+    assert page["rows"][0]["amount"] == 2
+    assert not cost.rows(*args, window, period_total=7, state="open")["rows"]
+    detail = cost.one(*args, run_id=run.id, window=window)
+    assert detail and detail["amount"] == 4 and detail["amount_in_window"] == 2
+    assert detail["unpriced_requests"] == 2 and detail["status"] == "Partial"
+    metric = cost.summary(*args, window)["per_pull_request"]
+    assert metric["subtotal"] == 4 and metric["counted"] == 0 and metric["of"] == 1
+    assert cost.snapshot(*args, [key], now)["rows"][0]["amount"] == 4

@@ -1459,11 +1459,13 @@ export class SpendConsole extends LitElement {
     if (this.selection.dimension === 'pull_request') {
       const { month, range } = this.selection;
       const link = new URLSearchParams(location.search);
+      const gap = this.attention.value?.price_gaps[0];
       const period = new URLSearchParams();
       for (const field of ['start', 'end', 'project_id'])
         for (const v of link.getAll(field)) period.append(field, v);
       const week = period.has('start') && period.has('end');
       return html`${week ? html`<p>Pull requests from ${period.get('start')?.slice(0, 10)} until ${period.get('end')?.slice(0, 10)}.</p>` : nothing}<pull-request-spend
+          .fixHref=${gap?.fix_href ? fixPriceHref(gap, location.pathname + location.search) : ''}
           .period=${week ? period.toString() : month ? 'month=' + month : 'range=' + (range ?? 'period')}
           .query=${this.selection.search}
         ></pull-request-spend>`;

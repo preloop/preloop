@@ -258,7 +258,14 @@ describe('Hosted review setup', () => {
         sizes: { small: 0.03, typical: 0.09, large: 0.24 },
         limit_usd: 50,
         samples: 0,
-        basis: 'From a reference review.',
+        currency: 'USD',
+        rate: {
+          input_per_1m: 0.15,
+          output_per_1m: 0.6,
+          cached_input_per_1m: 0.015,
+        },
+        basis:
+          'From a reference review at this model’s prices. No reviews have run in this account yet.',
       },
     });
     const root = await setup();

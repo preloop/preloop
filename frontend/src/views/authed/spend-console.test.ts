@@ -3,7 +3,10 @@ import sinon from 'sinon';
 
 import './spend-console';
 import { ConsoleReadCache } from '../../console-read-cache';
-import { setConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  setConsoleSession,
+} from '../../console-session';
 import { forgetPriceGapTargets } from '../../components/price-gap-fix';
 import {
   type SpendConsole,
@@ -266,14 +269,14 @@ describe('spend-console', () => {
       amount: 0.11,
       state: 'merged',
       status: 'Estimated',
-      share: 0.1,
+      share: 0.11 / 1284,
       covered: { requests: 0 },
     };
     routes['/cost/pull-requests'] = () =>
       json({
         rows: [{ ...row, key: key + '1', number: '421' }],
         total: 1,
-        no_pull_request: { amount: 4 },
+        no_pull_request: { amount: 1283.89, share: 1283.89 / 1284 },
         sessions: 'left_out',
       });
     routes['/cost/pull-requests/summary'] = () =>
@@ -296,7 +299,22 @@ describe('spend-console', () => {
         ...row,
         amount_in_window: null,
         parts: { review: part, runs: { count: 0 }, sessions: { count: 0 } },
-        contributors: [],
+        contributors: [
+          {
+            kind: 'run',
+            id: 'run-1',
+            flow: 'Reviewer',
+            amount: 0.07,
+            posted: true,
+          },
+          {
+            kind: 'run',
+            id: 'run-2',
+            flow: 'Reviewer',
+            amount: 0.04,
+            status: 'FAILED',
+          },
+        ],
         sessions: 'left_out',
       });
     const el = await fixture<SpendConsole>(
@@ -324,6 +342,37 @@ describe('spend-console', () => {
       '50'
     );
     expect(calls('/cost/spend/groups')).to.have.length(0);
+  });
+
+  it('reads anonymous totals without requesting names after losing project access', async () => {
+    const session = currentConsoleSession()!;
+    setConsoleSession({ ...session, permissions: ['view_cost'] });
+    history.replaceState(
+      {},
+      '',
+      '/console/spend?group=pull_request&pr=private'
+    );
+    routes['/cost/pull-requests/summary'] = () =>
+      json({
+        per_pull_request: {
+          counted: 3,
+          of: 4,
+          mean: null,
+          subtotal: 9.8,
+          reason: 'too_few',
+        },
+        open: { count: 0 },
+        closed: { count: 0 },
+      });
+    const el = await fixture<SpendConsole>(
+      html`<spend-console></spend-console>`
+    );
+    const root = () =>
+      el.shadowRoot!.querySelector('pull-request-spend')?.shadowRoot;
+    await waitUntil(() => root()?.textContent?.includes('$9.80'));
+    expect(root()!.textContent).to.contain('Pull request names need access');
+    expect(calls('/cost/pull-requests')).to.have.length(0);
+    expect(calls('/cost/pull-request')).to.have.length(0);
   });
 
   it('reads series, notice, groups and count independently', async () => {

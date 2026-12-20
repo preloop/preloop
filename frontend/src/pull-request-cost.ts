@@ -85,7 +85,8 @@ export function exclusions(a: Average) {
   return left.length ? `${a.of - a.counted} left out: ${left.join(', ')}.` : '';
 }
 export function subtotal(a: Average, unit: string) {
-  return `No average${a.reason === 'too_few' ? ' yet' : ''}: ${a.counted} of ${a.of} ${unit} are priced.${a.subtotal == null ? '' : ' Known total ' + estimated(a.subtotal) + '.'}`;
+  if (!a.of) return `No ${unit} with agent work in this period.`;
+  return `No average${a.reason === 'too_few' ? ' yet' : ''}: ${a.counted} of ${a.of} ${unit} are priced.${a.reason === 'low_coverage' ? ' At least 80% must be priced.' : a.reason === 'too_few' ? ' At least five must be priced.' : ''}${a.subtotal == null ? '' : ' Known total ' + estimated(a.subtotal) + '.'}`;
 }
 export function caveats(v: Coverage) {
   return html`${v.sessions === 'left_out' ? html`<p>Agent sessions are not in these figures. Choose a shorter period.</p>` : nothing}

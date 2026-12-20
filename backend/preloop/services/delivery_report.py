@@ -2611,6 +2611,7 @@ def freeze_cost(db: Any, account_id: Any, report: Dict[str, Any]) -> Dict[str, A
     import logging
     from fastapi.encoders import jsonable_encoder
     from preloop.services.flow_pr_binding import normalize_pr_url
+    from preloop.models.crud.pull_request_cost import optional_read
     from preloop.services.pull_request_cost import snapshot
 
     report.pop("pull_request_cost", None)
@@ -2624,7 +2625,7 @@ def freeze_cost(db: Any, account_id: Any, report: Dict[str, Any]) -> Dict[str, A
                 for change in report.get("shipped", [])
                 if (key := normalize_pr_url(change.get("url")))
             ]
-            with db.begin_nested():
+            with optional_read(db):
                 report["pull_request_cost"] = jsonable_encoder(
                     snapshot(db, account_id, keys, end)
                 )

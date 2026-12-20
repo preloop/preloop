@@ -925,6 +925,15 @@ describe('FlowView in the new console', () => {
       left_out: { partial: 2 },
     };
     fetch = stubApi({
+      flow: {
+        ...FLOW,
+        execution_stats: {
+          ...FLOW.execution_stats,
+          total_execs: 12,
+          runs: 12,
+          estimated_cost: 0.81,
+        },
+      },
       cost: async () =>
         json({
           days: 30,
@@ -939,7 +948,7 @@ describe('FlowView in the new console', () => {
               ...average,
               no_review: { attempts: 1, amount: 0.13 },
             },
-            per_run: average,
+            per_run: { ...average, of: 12, counted: 10 },
           },
         }),
     });
@@ -954,6 +963,26 @@ describe('FlowView in the new console', () => {
       'Attempts that posted no review: 1'
     );
     expect(text(q(card, 'section'))).to.include('Cost per run');
+  });
+
+  it('shows the run mean above the tabs for a non-reviewer', async () => {
+    fetch = stubApi({
+      flow: { ...FLOW, git_clone_config: null },
+      cost: async () =>
+        json({
+          days: 30,
+          attempts: 6,
+          cost: 1.5,
+          complete: true,
+          summary: { per_run: { mean: 0.25, counted: 6, of: 6 } },
+        }),
+    });
+    const el = await mount('?tab=cost');
+    await waitUntil(() => text(q(el, '.flow-facts')).includes('$0.25'));
+    expect(text(q(el, '.flow-facts'))).to.include('Cost per run');
+    const card = q(el, 'review-cost')!;
+    await waitUntil(() => text(q(card, 'section')).includes('$0.25'));
+    expect(text(q(card, 'section'))).not.to.include('Cost per review');
   });
 
   it('shows a priced range for flows without a required-publication flag', async () => {

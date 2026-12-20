@@ -10,6 +10,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import styles from '../styles/console-styles.css?inline';
 import { replaceListFilters } from '../utils/list-filter-url';
 import { currentConsoleSession } from '../console-session';
+import { sessionHref } from '../utils/session-window';
 import { hasPermission } from '../permissions';
 import { consoleHref } from '../console-route-aliases';
 import { read, formatShare, SpendReadError } from '../spend-api';
@@ -181,6 +182,7 @@ export class PullRequestSpend extends LitElement {
   ];
   @property() period = '';
   @property() query = '';
+  @property() fixHref = '';
   @state() private summary?: CostSummary;
   @state() private page?: PullPage;
   @state() private detail?: PullDetail;
@@ -283,7 +285,12 @@ export class PullRequestSpend extends LitElement {
       </div>
       <div class="facts">
         ${[
-          ['Review, each', s.per_review?.mean],
+          [
+            s.per_review?.of
+              ? `Review, each · ${s.per_review.counted} of ${s.per_review.of}`
+              : 'Review, each',
+            s.per_review?.mean,
+          ],
           ['Median', a.median],
           ['9 in 10 under', a.p90],
         ].map(
@@ -295,11 +302,30 @@ export class PullRequestSpend extends LitElement {
         ${[s.open, s.closed].map((p, i) => html`<span>${i ? 'Closed without merge' : 'Still open'}<b>${partCost(p)} · ${p.count}</b></span>`)}
       </div>
       <div class="note">
+        ${this.fixHref && (a.left_out?.unpriced || a.left_out?.partial) ? html`<a href=${this.fixHref}>Set price</a> · ` : nothing}
         Each merged pull request counts once, with retries and work up to the
         end of the period. Pull requests without agent work are excluded.
         ${caveats(s)}
       </div>
     </section>`;
+  }
+  private contributor(c: PullDetail['contributors'][number], number: string) {
+    const permissions = currentConsoleSession()?.permissions;
+    if (c.kind === 'run') {
+      const label = `${c.flow} · ${c.posted ? 'Posted a review' : c.status}`;
+      return hasPermission(permissions, 'view_flows')
+        ? html`<a
+            href=${consoleHref('/console/runs/' + encodeURIComponent(c.id))}
+            >${label}</a
+          >`
+        : label;
+    }
+    const others = c.shared_with?.map((k) =>
+      k.includes('/') ? '#' + k.split('/').pop() : k
+    );
+    return html`${hasPermission(permissions, 'view_runtime_sessions') ? html`<a href=${sessionHref(c.id)}>Agent session</a>` : 'Agent session'}
+    ${others?.length ? ' · named #' + number + ' and ' + others.join(', ') : ''}
+    ${c.share === 0.5 ? ' · half counted to each' : c.share && c.share < 1 ? ' · ' + formatShare(c.share) + ' counted here' : ''}`;
   }
   private breakdown() {
     const d = this.detail;
@@ -318,7 +344,7 @@ export class PullRequestSpend extends LitElement {
           >Sessions<b>${d.sessions === 'left_out' ? 'Not counted' : partCost(d.parts.sessions)}</b>${d.older_sessions ? 'Last 90 days' : ''}</span
         ><span>All time<b>${estimated(d.amount)}</b></span>
       </div>
-      ${d.contributors.map((c) => html`<div class="contributor"><span class="grow">${c.kind === 'run' ? html`<a href=${consoleHref('/console/runs/' + encodeURIComponent(c.id))}>${c.flow} · ${c.posted ? 'Posted a review' : c.status}</a>` : html`Agent session ${c.shared_with?.length ? '· named #' + d.number + ' and ' + c.shared_with.map((k) => '#' + k.split('/').pop()).join(', ') : ''} ${c.share === 0.5 ? '· half counted to each' : c.share && c.share < 1 ? '· ' + formatShare(c.share) + ' counted here' : ''}`}</span>${estimated(c.amount)}</div>`)}
+      ${d.contributors.map((c) => html`<div class="contributor"><span class="grow">${this.contributor(c, d.number)}</span>${estimated(c.amount)}</div>`)}
       ${d.contributors_more ? html`<p>${d.contributors_more} more contributors included.</p>` : nothing}${caveats(d)}`;
   }
   private table() {
@@ -437,7 +463,7 @@ export class PullRequestSpend extends LitElement {
               <option value="merged_at">Merge date</option>
             </select>
             <span class="grow meta"
-              >${p ? `${p.total ? this.offset + 1 : 0} to ${this.offset + p.rows.length} of ${p.total} pull requests` : ''}</span
+              >${p ? `${p.total ? this.offset + 1 : 0} to ${this.offset + p.rows.length} of ${p.total} ${p.total === 1 ? 'pull request' : 'pull requests'}` : ''}</span
             >
             <button
               ?disabled=${!this.offset}

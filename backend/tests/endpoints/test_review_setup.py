@@ -658,6 +658,7 @@ def test_cost_needs_worker_proof_and_full_case_coverage(
     _finish_runs(db_session, flow_id)
     missing = client.get(url).json()
     assert missing["unmetered_cases"] == 1
+    assert missing["cost"] is None
     assert missing["per_review"] is None and not missing["complete"]
     _usage(db_session, test_user, run, 0)
     db_session.flush()
@@ -738,7 +739,7 @@ def test_cost_scopes_metering_dates_currency_and_bounded_receipts(
     month = client.get(url + "30").json()
     assert month["posted"] == month["attempts"] == 2
     assert month["per_review"] is None and month["unpriced_cases"] == 1
-    assert month["cost"] == pytest.approx(0.00002, abs=0.00005)
+    assert month["cost"] == pytest.approx(0.00002)
     full = client.get(url + "90").json()
     assert full["posted"] == 2 and "posts_truncated" not in full
     assert full["latest_posted"] is not None
@@ -1208,3 +1209,32 @@ def test_non_review_cost(
     body = client.get(f"/api/v1/flows/{flow.id}/review-cost").json()
     assert body["summary"]["per_run"]["mean"] == pytest.approx(0.12)
     assert "per_review" not in body["summary"]
+
+
+def test_project_session_scope(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A schedule includes session-only work on its own repository and tracker."""
+    from unittest.mock import patch
+
+    tracker = _tracker(db_session, test_user, "github")
+    project = _project(db_session, tracker)
+    shares = [
+        dict(
+            key=f"https://{host}/{project.slug}/pull/7",
+            id=str(uuid.uuid4()),
+            amount=2,
+            requests=1,
+            missing=0,
+            subscriptions=0,
+            equivalent=0,
+            partial=False,
+        )
+        for host in ("example.com", "other.example.com")
+    ]
+    with patch("preloop.services.work_item_cost.session_shares", return_value=shares):
+        data = client.get(
+            "/api/v1/cost/pull-requests", params={"project_id": str(project.id)}
+        ).json()
+    assert data["sessions"] == "counted" and data["total"] == 1
+    assert data["rows"][0]["key"] == shares[0]["key"]

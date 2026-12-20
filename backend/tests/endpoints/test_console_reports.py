@@ -403,7 +403,9 @@ def test_cross_project_title(
     assert result.status_code == 403
 
 
+@pytest.mark.parametrize("with_cost", [True, False])
 def test_failed_email_is_not_replayed(
+    with_cost: bool,
     client: TestClient,
     reader: models.User,
     db_session: Session,
@@ -429,6 +431,21 @@ def test_failed_email_is_not_replayed(
     _flow(db_session, reader.account_id, report=True)
     crud.crud_user.update(db_session, db_obj=reader, obj_in={"email_verified": True})
     monkeypatch.setattr(schedule, "email_is_configured", lambda: True)
+    from preloop.services import pull_request_cost
+
+    snapshot = dict(
+        per_pull_request=dict(shown=True, counted=5, of=6, mean=1.25, subtotal=6.25),
+        rows=[],
+    )
+    monkeypatch.setattr(pull_request_cost, "snapshot", Mock(return_value=snapshot))
+    original = schedule.permitted
+    monkeypatch.setattr(
+        schedule,
+        "permitted",
+        lambda db, user, action, *args: (
+            with_cost if action == "view_cost" else original(db, user, action, *args)
+        ),
+    )
     mail = Mock(return_value=False)
     monkeypatch.setattr(schedule, "send_email", mail)
     draft = schedule.ScheduleDraft(
@@ -442,6 +459,12 @@ def test_failed_email_is_not_replayed(
     receipt = client.get(BASE + "/schedules").json()["receipts"][0]
     assert receipt["email"] == "failed" and receipt["status"] == "delivered"
     mail.assert_called_once()
+    assert (
+        "Cost per pull request: $1.25 est. (5 of 6)." in mail.call_args.args[2]
+    ) == with_cost
+    snapshot["per_pull_request"]["mean"] = 100
+    saved = client.post(BASE + "/page", json={}).json()["items"][0]
+    assert saved["cost"]["per_pull_request"] == 1.25
     assert (
         client.post(BASE + "/count", json={"state": "Delivered"}).json()["matched"] == 1
     )

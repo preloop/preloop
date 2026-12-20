@@ -1,5 +1,7 @@
 """Tenant-scoped execution facts for cost per pull request."""
 
+from contextlib import contextmanager
+from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -138,13 +140,27 @@ def facts(
         Scalar columns only, without prompts, events or model requests.
     """
     f, p, r, flow = Fact, Pull, models.ReviewPublicationReceipt, models.Flow
+    run = models.FlowExecution
+    publication = run.result["review_publication"]
+    confirmed = and_(
+        publication["status"].as_string() == "published",
+        publication["receipt_id"].as_string() == cast(r.id, String),
+    )
     receipts = (
-        select(r.execution_id, r.repository, r.pull_request, r.provider, r.created_at)
+        select(
+            r.execution_id,
+            r.repository,
+            r.pull_request,
+            r.provider,
+            r.created_at,
+            confirmed.label("confirmed"),
+        )
+        .join(run, run.id == r.execution_id)
         .where(
             r.account_id == account_id, func.length(func.trim(r.provider_review_id)) > 0
         )
         .distinct(r.execution_id)
-        .order_by(r.execution_id, r.created_at, r.id)
+        .order_by(r.execution_id, confirmed.desc().nullslast(), r.created_at, r.id)
         .subquery()
     )
     rec = receipts.c
@@ -173,19 +189,45 @@ def facts(
     fallback = base + "/" + rec.repository + segment + rec.pull_request
     key = func.coalesce(func.nullif(f.pr_key, ""), fallback)
     posted = rec.execution_id.is_not(None)
+    # The legacy fact stores four decimal places. Only a rounded zero with
+    # a priced non-subscription request needs the higher precision ledger.
+    u = models.ApiUsage
+    exact_zero = (
+        select(coverage_columns(u)[-1])
+        .where(
+            u.account_id == account_id,
+            u.flow_execution_id == f.execution_id,
+            or_(u.flow_id.is_(None), u.flow_id == f.flow_id),
+            u.action_type.in_(["model_request", "model_gateway"]),
+            exclude_customer_overhead_condition(),
+        )
+        .correlate(f)
+        .scalar_subquery()
+    )
+    amount = case(
+        (f.request_count == 0, None),
+        (
+            and_(
+                f.estimated_cost == 0,
+                f.request_count > f.subscription_requests + f.unpriced_requests,
+            ),
+            func.coalesce(exact_zero, f.estimated_cost),
+        ),
+        else_=f.estimated_cost,
+    )
     q = (
         select(
             f.execution_id,
             f.flow_id,
             f.status,
             f.start_time,
-            f.estimated_cost,
+            amount.label("estimated_cost"),
             f.request_count,
             f.unpriced_requests,
             f.subscription_requests,
             f.api_equivalent_cost,
             func.coalesce(f.is_review, posted).label("review"),
-            posted.label("posted"),
+            func.coalesce(rec.confirmed, False).label("posted"),
             rec.created_at.label("posted_at"),
             flow.name,
             key.label("key"),
@@ -279,3 +321,26 @@ def metadata(db: Session, account_id: UUID, keys: list[str]) -> list[Any]:
         if keys
         else []
     )
+
+
+def project_repositories(
+    db: Session, account_id: UUID, project_ids: list[UUID]
+) -> list[Any]:
+    """Resolve the schedule's repositories and tracker origins in this tenant."""
+    p, o, t = models.Project, models.Organization, models.Tracker
+    return list(
+        db.execute(
+            select(p, t.url, t.tracker_type)
+            .select_from(p)
+            .join(o, p.organization_id == o.id)
+            .join(t, t.id == o.tracker_id)
+            .where(t.account_id == account_id, p.id.in_(project_ids))
+        )
+    )
+
+
+@contextmanager
+def optional_read(db: Session) -> Iterator[None]:
+    """Roll back an optional cost read independently of its enclosing report."""
+    with db.begin_nested():
+        yield

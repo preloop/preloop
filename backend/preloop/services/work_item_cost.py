@@ -502,7 +502,9 @@ def session_shares(
     )
     if len(usage) >= USAGE_SLICE_LIMIT:
         return None
-    result = []
+    # The usage reader groups by model and principal. A session crossing
+    # either boundary is still a single contributor to a given pull request.
+    result: dict[tuple[uuid.UUID, str], dict[str, Any]] = {}
     for row in usage:
         sid = row["runtime_session_id"]
         items = targets[sid]
@@ -513,18 +515,26 @@ def session_shares(
         for kind, key in items:
             if kind != "pull_request" or not key.startswith(("https://", "http://")):
                 continue
-            result.append(
+            part = result.setdefault(
+                (sid, key),
                 dict(
                     key=key,
                     id=str(sid),
                     share=share,
                     shared_with=sorted(k for _, k in items if k != key),
-                    amount=float(amount) * share if amount is not None else None,
-                    requests=row["request_count"],
-                    missing=row.get("unpriced_requests", 0),
-                    partial=row["partial"],
-                    subscriptions=row.get("subscription_requests", 0),
-                    equivalent=float(row.get("api_equivalent_cost") or 0) * share,
-                )
+                    amount=None,
+                    requests=0,
+                    missing=0,
+                    partial=False,
+                    subscriptions=0,
+                    equivalent=0.0,
+                ),
             )
-    return result
+            if amount is not None:
+                part["amount"] = (part["amount"] or 0) + float(amount) * share
+            part["requests"] += row["request_count"]
+            part["missing"] += row.get("unpriced_requests", 0)
+            part["partial"] |= row["partial"] or amount is None
+            part["subscriptions"] += row.get("subscription_requests", 0)
+            part["equivalent"] += float(row.get("api_equivalent_cost") or 0) * share
+    return list(result.values())
