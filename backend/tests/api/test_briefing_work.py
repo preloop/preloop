@@ -574,3 +574,81 @@ def test_activity_preview_keeps_ties_and_full_counts(
     assert first.next_cursor is not None
     errors = briefing_activity.activity(read, None, None, "errors")
     assert [row["status"] for row in errors.items] == ["failed"]
+
+
+def test_account_tool_buckets(
+    db_session: Session, test_user: models.User, test_viewer_user: models.User
+) -> None:
+    """Count each event once, classifying held outcomes at the call's time."""
+    from preloop.models.crud.briefing_activity import activity
+    from preloop.models.crud.briefing_traffic import gateway
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    for hours, action, status, key in (
+        (96, "tool_call", "pending_approval", "ok"),
+        (96, "tool_call", "pending_approval", "deny"),
+        (96, "tool_call", "pending_approval", "open"),
+        (72, "approval_tool_executed", "success", "ok"),
+        (72, "approval_denied", "success", "deny"),
+        (24, "tool_call", "FAILED", ""),
+        (24, "tool_call", "succeeded", ""),
+        (0, "tool_call", "failed", ""),
+    ):
+        _audit(
+            db_session,
+            test_user.account_id,
+            action,
+            status,
+            now - timedelta(hours=hours),
+            {"correlation_id": key},
+            "create_issue",
+        )
+    _audit(
+        db_session,
+        test_viewer_user.account_id,
+        "tool_call",
+        "failed",
+        now - timedelta(hours=12),
+    )
+    db_session.flush()
+    read = Read(
+        db_session,
+        test_user,
+        "scope",
+        None,
+        {"audit"},
+        InboxAccess(),
+        "30d",
+        now,
+        limit=1,
+    )
+    result = activity(read, None, None, "all")
+    assert result.details["counts"]["audit"] == 7
+    histogram = result.details["histogram"]
+    assert histogram["calls"][-4:] == [3, 0, None, 2]
+    assert histogram["errors"][-4:] == [1, 0, None, 1]
+    assert histogram["work"][-4:] == [1, 0, None, 1]
+    assert histogram["total"][-4:] == [3, 2, None, 2]
+    assert result.next_cursor
+    page = Read(
+        db_session,
+        test_user,
+        "scope",
+        None,
+        {"audit"},
+        InboxAccess(),
+        "30d",
+        now,
+        limit=1,
+        cursor=result.next_cursor,
+    )
+    following = activity(page, None, None, "all")
+    assert following.details == result.details
+    assert following.items[0]["id"] != result.items[0]["id"]
+    plane = gateway(read).details["planes"]["tool"]
+    assert plane["requests_series"][-4:] == [3, None, None, 2]
+    assert plane["requests"] == 5
+    # Gateway counts the declined call but does not classify uppercase FAILED.
+    assert plane["failed"] == 1

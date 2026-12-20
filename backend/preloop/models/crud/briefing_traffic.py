@@ -127,7 +127,7 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     return facts
 
 
-def tool_status(read: Read, window: pulse.Window) -> Any:
+def _held_outcomes(read: Read, window: pulse.Window) -> tuple[Any, Any]:
     """Resolve held calls in batches, preserving the latest timestamp/id tie-break.
 
     Join the three matching paths separately so a held call never needs
@@ -144,7 +144,7 @@ def tool_status(read: Read, window: pulse.Window) -> Any:
         func.nullif(AUDIT.details["approval_id"].astext, "").label("aid"),
     )
     held = (
-        select(AUDIT.id, AUDIT.timestamp, *keys)
+        select(AUDIT.id, AUDIT.timestamp, AUDIT.resource_id, *keys)
         .where(*within, AUDIT.action == "tool_call", AUDIT.status == pulse.HELD_STATUS)
         .cte()
     )
@@ -208,6 +208,12 @@ def tool_status(read: Read, window: pulse.Window) -> Any:
         .order_by(m.call_id, m.timestamp.desc(), m.id.desc())
         .subquery()
     )
+    return held, resolved
+
+
+def tool_status(read: Read, window: pulse.Window) -> Any:
+    """Resolve held calls for event lists without multiplying rows."""
+    _, resolved = _held_outcomes(read, window)
     # This uncorrelated scalar is computed once, even if PostgreSQL estimates
     # a single match and would otherwise rescan every result per audit row.
     statuses = select(
@@ -222,26 +228,51 @@ def tool_status(read: Read, window: pulse.Window) -> Any:
     )
 
 
+def tool_buckets(
+    read: Read, w: pulse.Window, errors: tuple[str, ...], *, include_work: bool
+) -> Any:
+    """Read ordinary calls from the covering index and resolve only held calls."""
+    within = (
+        AUDIT.account_id == read.account,
+        # Keep the partial index available to a generic plan.
+        AUDIT.action == literal_column("'tool_call'"),
+        AUDIT.timestamp >= w.since,
+        AUDIT.timestamp < w.until,
+    )
+    ordinary = select(AUDIT.timestamp, AUDIT.resource_id, AUDIT.status).where(
+        *within, AUDIT.status != pulse.HELD_STATUS
+    )
+    held, resolved = _held_outcomes(read, w)
+    outcomes = select(
+        held.c.timestamp,
+        held.c.resource_id,
+        func.coalesce(resolved.c.status, pulse.HELD_STATUS),
+    ).outerjoin(resolved, held.c.id == resolved.c.call_id)
+    calls = union_all(ordinary, outcomes).subquery()
+    bucket = func.date_trunc(w.granularity, calls.c.timestamp)
+    counts = select(
+        bucket.label("at"),
+        func.count().label("calls"),
+        func.count().filter(calls.c.status.in_(errors)).label("errors"),
+    ).group_by(bucket)
+    if include_work:
+        counts = counts.add_columns(
+            func.count()
+            .filter(
+                calls.c.status.in_(("executed", "success", "succeeded")),
+                calls.c.resource_id.in_(pulse.WORK_TOOLS),
+            )
+            .label("work")
+        )
+    return counts
+
+
 def _tools(read: Read, w: pulse.Window) -> dict[str, Any]:
-    bucket = func.date_trunc(w.granularity, AUDIT.timestamp)
-    rows = read.db.execute(
-        select(
-            bucket.label("at"),
-            func.count().label("calls"),
-            func.count().filter(tool_status(read, w).in_(ERRORS)).label("failed"),
-        )
-        .where(
-            AUDIT.account_id == read.account,
-            AUDIT.action == "tool_call",
-            AUDIT.timestamp >= w.since,
-            AUDIT.timestamp < w.until,
-        )
-        .group_by(bucket)
-    ).all()
+    rows = read.db.execute(tool_buckets(read, w, ERRORS, include_work=False)).all()
     found = {row.at: row.calls for row in rows}
     return {
         "requests": sum(row.calls for row in rows),
-        "failed": sum(row.failed for row in rows),
+        "failed": sum(row.errors for row in rows),
         "requests_series": [found.get(t) for t in w.starts],
     }
 

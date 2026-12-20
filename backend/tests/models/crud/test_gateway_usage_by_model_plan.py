@@ -29,6 +29,7 @@ from preloop.models.crud.base import CRUDBase
 COVERING = ("ix_api_usage_customer_totals", "ix_api_usage_customer_model_totals")
 FLOW_INDEX = "ix_api_usage_customer_flow_totals"
 SESSION_INDEX = "ix_api_usage_runtime_session_id"
+VISIBILITY_INDEX = "ix_api_usage_session_visibility"
 ACCOUNT = "00000000-0000-0000-0000-0000000000a1"
 MODELS = [f"00000000-0000-0000-0000-0000000000b{n}" for n in range(3)]
 
@@ -200,6 +201,12 @@ def _assert_history_scan(history: dict[str, Any]) -> None:
     predicates = history.get("Filter", "") + history.get("Index Cond", "")
     assert "account_id =" in predicates, history
 
+    if history.get("Index Name") == VISIBILITY_INDEX:
+        # The partial index itself excludes null sessions. PostgreSQL need
+        # not repeat that predicate in Filter or Index Cond.
+        assert history["Node Type"] in ("Index Scan", "Index Only Scan")
+        assert "account_id =" in history["Index Cond"]
+        return
     if history["Node Type"] == "Bitmap Heap Scan":
         # PostgreSQL builds the bitmap from the index condition and rechecks
         # lossy pages at the heap. Subplans cannot prove either condition.
@@ -296,6 +303,19 @@ def test_reserved_history_requires_its_own_session_predicate() -> None:
         "Index Cond": "(runtime_session_id IS NOT NULL)",
     }
     _assert_history_scan({**history, **index, "Node Type": "Index Scan"})
+
+    covered = {
+        "Parent Relationship": "SubPlan",
+        "Node Type": "Index Only Scan",
+        "Index Name": VISIBILITY_INDEX,
+        "Index Cond": "(account_id = $1)",
+        "Actual Loops": 0,
+    }
+    _assert_history_scan(covered)
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**covered, "Index Name": SESSION_INDEX})
+    with pytest.raises(AssertionError):
+        _assert_history_scan({**covered, "Index Cond": ""})
 
     child = {**index, "Node Type": "Bitmap Index Scan", "Parent Relationship": "Outer"}
     bitmap = {
