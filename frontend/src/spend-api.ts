@@ -236,7 +236,7 @@ function selection(params: URLSearchParams, value: SpendSelection): void {
   else if (value.range) params.set('range', value.range);
 }
 
-async function read<T>(
+export async function read<T>(
   path: string,
   params: URLSearchParams,
   signal?: AbortSignal

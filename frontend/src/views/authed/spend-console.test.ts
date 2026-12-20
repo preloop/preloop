@@ -251,6 +251,81 @@ describe('spend-console', () => {
   const text = (element: SpendConsole): string =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 
+  it('opens a linked pull request outside the period and groups on the server', async () => {
+    const key = 'https://github.com/example/api/pull/42';
+    history.replaceState(
+      {},
+      '',
+      '/console/spend?group=pull_request&pr=' + encodeURIComponent(key)
+    );
+    const part = { count: 2, amount: 0.11 };
+    const row = {
+      key,
+      repository: 'example/api',
+      number: '42',
+      amount: 0.11,
+      state: 'merged',
+      status: 'Estimated',
+      share: 0.1,
+      covered: { requests: 0 },
+    };
+    routes['/cost/pull-requests'] = () =>
+      json({
+        rows: [{ ...row, key: key + '1', number: '421' }],
+        total: 1,
+        no_pull_request: { amount: 4 },
+        sessions: 'left_out',
+      });
+    routes['/cost/pull-requests/summary'] = () =>
+      json({
+        per_pull_request: {
+          mean: 1.84,
+          counted: 8,
+          of: 10,
+          median: 1,
+          p90: 3,
+          left_out: { partial: 2 },
+        },
+        per_review: { mean: 0.11 },
+        open: { count: 1, amount: 2 },
+        closed: { count: 2, amount: 3 },
+        sessions: 'left_out',
+      });
+    routes['/cost/pull-request'] = () =>
+      json({
+        ...row,
+        amount_in_window: null,
+        parts: { review: part, runs: { count: 0 }, sessions: { count: 0 } },
+        contributors: [],
+        sessions: 'left_out',
+      });
+    const el = await fixture<SpendConsole>(
+      html`<spend-console></spend-console>`
+    );
+    await waitUntil(() =>
+      el.shadowRoot!.querySelector('select[aria-label="Group by"]')
+    );
+    const root = () =>
+      el.shadowRoot!.querySelector('pull-request-spend')?.shadowRoot;
+    await waitUntil(() =>
+      root()?.textContent?.includes('No spend on this pull request')
+    );
+    for (const word of [
+      'No pull request',
+      'Other runs',
+      'Sessions',
+      'All time',
+      '$1.84',
+      'From 8 of 10',
+      'Agent sessions are not in these figures',
+    ])
+      expect(root()!.textContent).to.contain(word);
+    expect(calls('/cost/pull-requests')[0].searchParams.get('limit')).to.equal(
+      '50'
+    );
+    expect(calls('/cost/spend/groups')).to.have.length(0);
+  });
+
   it('reads series, notice, groups and count independently', async () => {
     await mount();
     for (const path of [
