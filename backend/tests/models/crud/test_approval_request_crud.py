@@ -145,7 +145,9 @@ def test_get_multi_by_execution_with_status(crud_approval_request, mock_db_sessi
     assert len(result) == 1
 
 
-def test_expire_stale_pending_marks_expired(crud_approval_request, mock_db_session):
+def test_expire_stale_pending_marks_expired(
+    crud_approval_request: CRUDApprovalRequest, mock_db_session: MagicMock
+) -> None:
     """Test stale pending approval requests are marked expired."""
     now = datetime.utcnow()
     account_id = str(uuid4())
@@ -155,15 +157,22 @@ def test_expire_stale_pending_marks_expired(crud_approval_request, mock_db_sessi
     mock_db_session.query.return_value = mock_query
     mock_query.filter.return_value = mock_query
     mock_query.update.return_value = 2
-    mock_query.all.return_value = [(account_id,)]
+    from preloop.models.crud import crud_chat
+
+    rows = [ApprovalRequest(id=uuid4(), tool_args={}) for _ in range(2)]
+    mock_query.all.side_effect = [[(account_id,)], rows]
     mock_query.first.return_value = None
 
-    result = crud_approval_request.expire_stale_pending(
-        mock_db_session,
-        account_id=account_id,
-        execution_id=execution_id,
-        now=now,
-    )
+    with patch.object(crud_chat, "wake_approval_copies") as wake:
+        result = crud_approval_request.expire_stale_pending(
+            mock_db_session,
+            account_id=account_id,
+            execution_id=execution_id,
+            now=now,
+        )
+        wake.assert_called_once_with(
+            mock_db_session, account_id, [row.id for row in rows]
+        )
 
     assert result == 2
     mock_query.update.assert_called_once_with(
