@@ -164,6 +164,9 @@ describe('NotificationPreferencesView', () => {
             disabled: 'This chat connection is disabled.',
           }[state]!;
           await waitUntil(() => root.textContent!.includes(expected));
+          if (state === 'off')
+            expect(root.querySelector('[data-testid="stagger-email-toggle"]'))
+              .to.exist;
           if (state === 'blocked')
             expect(
               Array.from(root.querySelectorAll('sl-switch')).find((s) =>

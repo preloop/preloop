@@ -3626,14 +3626,11 @@ class ApprovalService:
     ) -> Dict[str, Any]:
         """Send notifications for an approval request based on user preferences.
 
-        Notification channels are determined by each user's notification
-        preferences, not by the workflow. Private chat is queued before push
-        goes out. Email
-        for dual-channel users with ``stagger_email`` enabled is delayed
-        until the request is still pending after
-        ``APPROVAL_EMAIL_STAGGER_SECONDS``. Email-only users and users with
-        stagger off still get email immediately. If push is unavailable,
-        email falls back to immediate for every email-enabled approver.
+        Queue private chat before push. With stagger_email enabled, a queued
+        private message or successful push delays email until the request has
+        waited APPROVAL_EMAIL_STAGGER_SECONDS. When push is unavailable, only
+        users with queued private chat and stagger_email keep this delay.
+        Email goes out immediately for everyone else who has email enabled.
 
         For webhook-based policies (slack, mattermost, webhook), those are
         sent as configured in the workflow since they are not per-user.

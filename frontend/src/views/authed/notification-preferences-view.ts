@@ -1322,7 +1322,11 @@ export class NotificationPreferencesView extends AuthedElement {
         this.preferences?.enable_mobile_push) ||
         (this.chatAvailable &&
           (this.chatPager?.rows ?? this.chatConnections).some(
-            (c) => c.enabled && c.linked && c.approval_notifications
+            (c) =>
+              c.enabled &&
+              c.linked &&
+              (c.approval_notifications ||
+                (c.provider === 'slack' && this.canDecide))
           )))
     );
   }

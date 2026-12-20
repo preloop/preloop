@@ -984,3 +984,27 @@ def test_quorum_and_automatic_outcomes() -> None:
     assert "Approved automatically at the deadline" in str(
         approval_message(request, uuid4(), [])
     )
+
+
+def test_park_expiry_wakes_chat(fixture_db: SimpleNamespace) -> None:
+    """A parked expiry commits the outcome and both due times together."""
+    from preloop.services.approval_park import _mark_expired
+    from tests.services.test_personal_chat_approvals import default_request
+
+    f = fixture_db
+    request = default_request(f)
+    copies = [
+        crud_chat.receive(
+            f.db,
+            connection=f.connection,
+            external_user_id=target,
+            event_id=f"approval:{request.id}:{target}",
+            payload={"slack_approval": str(request.id)},
+            next_attempt_at=datetime.utcnow() + timedelta(minutes=1),
+        )
+        for target in ("channel", "member")
+    ]
+    _mark_expired(f.db, [request.id], datetime.utcnow())
+    f.db.expire_all()
+    assert request.status == "expired"
+    assert all(row.next_attempt_at <= datetime.utcnow() for row in copies)
