@@ -2395,7 +2395,7 @@ export class ApprovalsView extends AuthedElement {
       withoutApprovalMetadata(request.tool_args ?? {});
     const isNew = waiting && this.newIds.includes(request.id);
     const ruleHref = !this.isQuestion(request)
-      ? approvalRuleHref(request)
+      ? approvalRuleHref(request, isNewConsole() ? undefined : 'none')
       : null;
     return html`
       <div

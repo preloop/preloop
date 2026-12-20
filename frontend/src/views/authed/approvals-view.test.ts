@@ -336,6 +336,18 @@ describe('ApprovalsView', () => {
     return element;
   }
 
+  it('starts rule drafts from the Classic list with unchecked arguments', async () => {
+    const element = await renderList([
+      baseRequest({ id: 'example-call', tool_args: { project: 'example' } }),
+    ]);
+    const link = element.shadowRoot!.querySelector(
+      'a[href*="from_approval=example-call"]'
+    );
+    expect(link?.getAttribute('href')).to.equal(
+      '/console/rule-editor?from_approval=example-call&select_arguments=none'
+    );
+  });
+
   it('refreshes missed requests without a socket event and stops on disconnect', async () => {
     const clock = sinon.useFakeTimers({
       toFake: ['setInterval', 'clearInterval'],
