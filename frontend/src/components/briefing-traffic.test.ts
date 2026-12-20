@@ -150,8 +150,7 @@ describe('Home Usage and Gateway bodies', () => {
     );
     const root = el.shadowRoot!;
     const text = () => root.textContent!.replace(/\s+/g, ' ');
-    expect(text()).to.include('Too little traffic to chart');
-    expect(root.querySelector('figure')).to.equal(null);
+    expect(root.querySelectorAll('figure rect')).to.have.length(4);
     expect(text().match(/compared separately/g)).to.have.length(1);
     expect(text().match(/Spend not recorded yet/g)).to.have.length(1);
     for (const word of [
@@ -176,7 +175,7 @@ describe('Home Usage and Gateway bodies', () => {
       { series: [0, 0, null, 0, 0, 0] }
     );
     await el.updateComplete;
-    expect(root.querySelectorAll('polyline')).to.have.length(2);
+    expect(root.querySelectorAll('figure rect')).to.have.length(5);
     const budgetRows = root.querySelectorAll('ul.budgets > li');
     expect(budgetRows[0].textContent).to.include('$0.00 est. spent');
     expect(budgetRows[1].textContent).to.include('Spend not recorded yet');
@@ -292,6 +291,46 @@ describe('Home Usage and Gateway bodies', () => {
     expect(root.textContent).to.contain('1 rate-limited request');
     expect(root.textContent).not.to.match(/sk-|key_[a-z0-9]/i);
   });
+  it('marks incomplete dollars, keeps unknown gaps and switches units', async () => {
+    const current = {
+      ...facts,
+      unpriced: 4,
+      dollars_series: [null, null, null, 3],
+      partial_dollars_series: [0, 2, null, null],
+      tokens_series: [12, 4, 9, 0],
+    };
+    const el = await fixture<BriefingUsage>(
+      html`<briefing-usage
+        .data=${usage({ current }, { coverage: { unpriced: 4 } })}
+      ></briefing-usage>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.querySelectorAll('figure rect')).to.have.length(3);
+    expect(root.querySelectorAll('rect.partial')).to.have.length(2);
+    expect(root.querySelector('rect.partial title')?.textContent).to.include(
+      '$0.00'
+    );
+    expect(root.querySelector('figure')?.textContent).to.include(
+      'Known prices only'
+    );
+    el.unit = 'tokens';
+    await el.updateComplete;
+    expect(root.querySelectorAll('figure rect')).to.have.length(4);
+    expect(root.querySelector('rect.partial')).to.equal(null);
+    expect(
+      root.querySelector('figure svg')?.getAttribute('aria-label')
+    ).to.include('Tokens');
+  });
+
+  it('does not chart all-unknown prices as zero', async () => {
+    const current = { ...facts, dollars: null, dollars_series: [null, null] };
+    const el = await fixture<BriefingUsage>(
+      html`<briefing-usage .data=${usage({ current })}></briefing-usage>`
+    );
+    expect(el.shadowRoot!.querySelector('figure')).to.equal(null);
+    expect(el.shadowRoot!.textContent).to.include('No prices available');
+  });
+
   it('uses the selected unit series while the unit read is pending', async () => {
     const current = { ...facts, tokens_series: [12, 23, 0, 0, 2] };
     const el = await fixture<BriefingUsage>(

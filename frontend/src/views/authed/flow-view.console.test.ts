@@ -2821,6 +2821,10 @@ describe('FlowView flow editors', () => {
           prompt_template: 'Review carefully.',
         });
         await waitUntil(() => el['editReview']);
+        const saving = sinon.spy(
+          el as unknown as { saveEdit(): Promise<void> },
+          'saveEdit'
+        );
         q(el, '[data-testid=edit-save]')!.click();
         await waitUntil(() => previews === 2);
         if (change === 'edit regrant') {
@@ -2839,7 +2843,7 @@ describe('FlowView flow editors', () => {
             cache,
           });
         finish(json(REVIEW));
-        await nextFrame();
+        await saving.firstCall.returnValue;
         expect(
           fetch.getCalls().filter(({ args }) => args[1]?.method === 'PUT')
         ).to.have.length(change === 'same reader' ? 1 : 0);

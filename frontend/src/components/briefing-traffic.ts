@@ -1,4 +1,4 @@
-import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import { css, html, svg, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type {
   BriefingSection,
@@ -19,47 +19,91 @@ import {
 } from '../utils/briefing-format';
 import { formatCount, formatCountExact } from '../utils/count-format';
 import { formatUsd, formatUsdExact } from '../utils/money';
-import {
-  briefingBodyStyles,
-  TREND_HEIGHT,
-  TREND_WIDTH,
-  trendMarks,
-} from './briefing-trend';
+import { briefingBodyStyles } from './briefing-trend';
 
 const DOCS_ORIGIN = 'https://docs.preloop.ai';
 
-/** Keep the graph in the selected unit while the new read settles. */
+/** Complete measurements take precedence over a marked, priced subtotal. */
 export function usageSeries(
   data: BriefingSection<UsageDetails>,
   unit: UsageUnit
 ) {
-  return data.unit === unit
-    ? data.series
-    : data.details.current?.[
-        unit === 'tokens' ? 'tokens_series' : 'dollars_series'
-      ];
+  const current = data.details.current;
+  const selected = data.unit === unit ? data.series : undefined;
+  if (unit === 'tokens') return current?.tokens_series ?? selected;
+  const complete = current?.dollars_series ?? selected;
+  return (
+    current?.partial_dollars_series?.map((part, i) => complete?.[i] ?? part) ??
+    complete
+  );
 }
 
-/** A larger static line for an expanded section, with its range under it. */
-function renderSeries(
-  series: readonly (number | null)[] | undefined,
-  label: string,
-  since: string
+/** Never describe a change in pricing coverage as a change in spend. */
+export function usageChartLabel(
+  data: BriefingSection<UsageDetails>,
+  unit: UsageUnit
 ) {
-  const marks = trendMarks(series);
+  if (unit === 'dollars' && data.coverage.unpriced)
+    return `Estimated spend over ${RANGE_LABEL[data.range]}, known prices only`;
+  return trendLabel(
+    unit === 'tokens' ? 'Tokens' : 'Estimated spend',
+    usageSeries(data, unit),
+    data.range
+  );
+}
 
+/** Independent bars leave missing measurements blank and measured zero visible. */
+function renderSeries(
+  data: BriefingSection<UsageDetails>,
+  series: readonly (number | null)[],
+  unit: UsageUnit
+) {
+  const partial =
+    unit === 'dollars'
+      ? data.details.current?.partial_dollars_series
+      : undefined;
+  const scale = Math.max(...series.map((value) => value ?? 0)) || 1;
+  const date = new Intl.DateTimeFormat(undefined, {
+    timeZone: 'UTC',
+    month: 'short',
+    ...(data.range === '1y' ? { year: 'numeric' } : { day: 'numeric' }),
+    ...(data.range === '24h' ? { hour: 'numeric', minute: '2-digit' } : {}),
+  });
+  const labels = series.map((value, i) => {
+    const time = data.buckets[i]
+      ? date.format(new Date(data.buckets[i]))
+      : String(i + 1);
+    const amount =
+      value == null
+        ? 'No data'
+        : unit === 'tokens'
+          ? formatCountExact(value)
+          : formatUsdExact(value);
+    return `${time} · ${amount}${partial?.[i] != null ? ' · Known prices only' : ''}`;
+  });
   return html`<figure class="series">
     <svg
-      viewBox="0 0 ${TREND_WIDTH} ${TREND_HEIGHT}"
+      viewBox="0 0 ${series.length * 10} 60"
       preserveAspectRatio="none"
       role="img"
-      aria-label=${label}
+      aria-label=${usageChartLabel(data, unit)}
     >
-      ${marks}
+      <desc>${labels.join(', ')}</desc>
+      ${series.map((value, i) => {
+        if (value == null) return nothing;
+        const height = Math.max(value === 0 ? 1 : 2, (value / scale) * 58);
+        return svg`<rect class=${partial?.[i] != null ? 'partial' : 'complete'}
+          x=${10 * i + 1} y=${60 - height} width="8" height=${height}>
+          <title>${labels[i]}</title>
+        </rect>`;
+      })}
     </svg>
     <figcaption class="meta">
-      <span>${new Date(since).toLocaleDateString()}</span><span>Now</span>
+      <span>${date.format(new Date(data.since))} UTC</span>
+      <span>Now</span>
     </figcaption>
+    ${partial ? html`<div class="meta key">Known prices only for outlined bars</div>` : nothing}
+    ${series.includes(null) ? html`<div class="meta">Gaps indicate unavailable data</div>` : nothing}
   </figure>`;
 }
 
@@ -71,11 +115,23 @@ const seriesStyles = css`
   figure.series svg {
     display: block;
     inline-size: 100%;
-    block-size: 3.5rem;
+    block-size: 5rem;
     color: var(--sl-color-primary-500);
+    fill: currentColor;
+    border-bottom: 1px solid var(--sl-color-neutral-300);
+  }
+  figure.series rect.partial {
+    fill-opacity: 0.3;
     stroke: currentColor;
-    stroke-width: 1.5;
-    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  figure.series .key::before {
+    content: '';
+    display: inline-block;
+    width: 0.65em;
+    height: 0.65em;
+    border: 1px solid var(--sl-color-primary-500);
+    margin-inline-end: 0.4em;
   }
   figure.series figcaption {
     display: flex;
@@ -241,7 +297,7 @@ export class BriefingUsage extends LitElement {
     const separate = budgets.filter((b) => !b.matches_range);
     const sharedMissing =
       budgets.length > 1 && budgets.every((b) => b.spend == null);
-    const chart = (series?.filter((v) => v != null).length ?? 0) >= 5;
+    const chart = series?.some((v) => v != null);
     return html`<div class="grid">
       <div class="left">
         <div class="bar">
@@ -265,7 +321,7 @@ export class BriefingUsage extends LitElement {
             ${current?.requests ? plural(current.requests, 'request') : 'No model traffic'}
             ${current?.requests && d.source === 'model_gateway' ? '· Model gateway' : nothing}</span
           >
-          ${current?.requests && !chart ? html`<span class="meta sparse">Too little traffic to chart</span>` : nothing}
+          ${current?.requests && !chart ? html`<span class="meta sparse">${this.unit === 'tokens' ? 'No token counts available' : 'No prices available'}</span>` : nothing}
         </div>
         ${
           current?.requests
@@ -342,16 +398,8 @@ export class BriefingUsage extends LitElement {
       </div>
       <div>
         ${
-          current?.requests && chart
-            ? renderSeries(
-                series,
-                trendLabel(
-                  this.unit === 'tokens' ? 'Tokens' : 'Estimated spend',
-                  series,
-                  data.range
-                ),
-                data.since
-              )
+          current?.requests && chart && series
+            ? renderSeries(data, series, this.unit)
             : nothing
         }
         ${data.coverage.budgets === 'unavailable' ? html`<p class="note">Budgets could not load.</p>` : nothing}

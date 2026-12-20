@@ -88,6 +88,8 @@ export interface UsageFacts {
   tokens: number | null;
   dollars: number | null;
   dollars_series?: (number | null)[];
+  /** Priced subtotal only where a bucket also has unpriced requests. */
+  partial_dollars_series?: (number | null)[];
   tokens_series?: (number | null)[];
   requests_series?: (number | null)[];
 }
