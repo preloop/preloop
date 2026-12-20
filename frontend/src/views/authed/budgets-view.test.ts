@@ -202,6 +202,8 @@ describe('Budget periods and delivery', () => {
           .shadowRoot!.querySelector('details summary')
           ?.textContent?.includes('Forecast')
       );
+      expect(el.shadowRoot!.textContent).to.contain('$8.52');
+      expect(el.shadowRoot!.textContent).not.to.contain('$8.517207');
       const summary = el.shadowRoot!.querySelector('details summary')!;
       const text = summary.textContent!.replace(/\s+/g, ' ');
       expect(text).to.contain('Forecast · $17.03 est.');

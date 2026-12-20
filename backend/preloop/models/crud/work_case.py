@@ -21,8 +21,10 @@ from sqlalchemy import (
     cast,
     func,
     literal,
+    literal_column,
     or_,
     select,
+    union,
 )
 from sqlalchemy.orm import Session, load_only
 
@@ -390,38 +392,67 @@ class CRUDWorkCase:
         subject = str(subject_id)
         if kind == "approval":
             names: list[Any] = [
-                AuditLog.details["approval_id"].astext == subject,
+                AuditLog.details.op("->>")(literal_column("'approval_id'")) == subject,
                 (AuditLog.resource_type.in_(("approval", "approval_request")))
                 & (AuditLog.resource_id == subject),
             ]
             if correlation_id:
                 names.append(
-                    AuditLog.details["correlation_id"].astext == correlation_id
+                    AuditLog.details.op("->>")(literal_column("'correlation_id'"))
+                    == correlation_id
                 )
         elif kind == "session":
             names = [
                 (AuditLog.resource_type == "runtime_session")
                 & (AuditLog.resource_id == subject),
-                AuditLog.details["runtime_session_id"].astext == subject,
-                AuditLog.details["session_id"].astext == subject,
+                AuditLog.details.op("->>")(literal_column("'runtime_session_id'"))
+                == subject,
+                AuditLog.details.op("->>")(literal_column("'session_id'")) == subject,
             ]
             if correlation_id:
                 # A hosted thread is also named by its conversation.
                 names.append(
-                    AuditLog.details["conversation_id"].astext == correlation_id
+                    AuditLog.details.op("->>")(literal_column("'conversation_id'"))
+                    == correlation_id
                 )
         else:
             names = [
                 (AuditLog.resource_type == "flow_execution")
                 & (AuditLog.resource_id == subject),
-                AuditLog.details["flow_execution_id"].astext == subject,
+                AuditLog.details.op("->>")(literal_column("'flow_execution_id'"))
+                == subject,
             ]
-        return (
-            db.query(AuditLog)
-            .filter(AuditLog.account_id == account_id, or_(*names))
-            .order_by(AuditLog.timestamp.desc(), AuditLog.id.desc())
-            .limit(limit + 1)
-            .all()
+
+        # A combined OR with a small LIMIT can scan the entire time index
+        # on a miss. Each identifier has its own lookup. UNION deduplicates
+        # rows that name the same case in both the payload and resource.
+        def matches(predicate: Any) -> Any:
+            """Take at most one page per lookup before merging identifiers."""
+            lookup = select(AuditLog.id, AuditLog.timestamp).where(
+                AuditLog.account_id == account_id, predicate
+            )
+            if kind == "approval":
+                # The existing approval and correlation indexes have no time
+                # suffix. Finish the equality lookup before ordering its hits.
+                hits = lookup.offset(0).subquery()
+                return (
+                    select(hits)
+                    .order_by(hits.c.timestamp.desc(), hits.c.id.desc())
+                    .limit(limit + 1)
+                )
+            return lookup.order_by(AuditLog.timestamp.desc(), AuditLog.id.desc()).limit(
+                limit + 1
+            )
+
+        keys = union(*(matches(predicate) for predicate in names)).subquery()
+        return list(
+            db.scalars(
+                select(AuditLog)
+                .join(keys, keys.c.id == AuditLog.id)
+                .where(AuditLog.account_id == account_id)
+                .order_by(keys.c.timestamp.desc(), keys.c.id.desc())
+                .limit(limit + 1)
+            )
         )
 
     def users(

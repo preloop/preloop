@@ -480,15 +480,23 @@ def count_groups(
     search: Optional[str],
 ) -> SpendGroupCount:
     """Count the groups of the same selection, as its own read."""
-    groups, _, _ = _groups(
+    labels = crud.group_labels(
         db,
         account_id=account_id,
         dimension=dimension,
-        window=window,
-        search=search,
+        start=window.start,
+        prior_start=window.prior_start if dimension == "agent" and search else None,
+        end=window.end,
         session_scope=session_scope,
     )
-    return SpendGroupCount(dimension=dimension, count=len(groups))
+    needle = (search or "").casefold()
+    count = sum(
+        needle
+        in (label or (_UNASSIGNED[dimension] if key is None else str(key))).casefold()
+        or needle in (key or "").casefold()
+        for key, label in labels
+    )
+    return SpendGroupCount(dimension=dimension, count=count)
 
 
 def list_work(

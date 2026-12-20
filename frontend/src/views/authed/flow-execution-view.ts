@@ -1364,6 +1364,7 @@ export class FlowExecutionView extends LitElement {
   @state() private runCaseError = false;
   @state() private repairOpen = false;
   private trackerReturn = '';
+  @state() private runCaseLoading = false;
   private runCaseKey = '';
   private runCaseAbort?: AbortController;
 
@@ -1706,6 +1707,7 @@ export class FlowExecutionView extends LitElement {
       this.runCaseAbort?.abort();
       this.runCase = null;
       this.runCaseKey = '';
+      this.runCaseLoading = false;
       this.runCaseError = false;
       this.repairOpen = false;
       this.trackerReturn = '';
@@ -2231,6 +2233,7 @@ export class FlowExecutionView extends LitElement {
   /** Only a fresh detail under the new grant may release the local mask. */
   private acceptDetail(row: FlowExecution): void {
     this.setExecution(row);
+    this.loadRunCase();
     if (this.awaitingUsage && this.showCost)
       this.investigationRevision = this.usageRevision;
     this.awaitingUsage = false;
@@ -6047,7 +6050,8 @@ ${execution.resolved_input_prompt}</pre>
         this.isLoading ||
         this.loadingError ||
         !this.execution ||
-        (!this.runCaseError && this.runCase?.id !== this.execution.id))
+        (!this.runCaseError &&
+          this.runCase?.id.toLowerCase() !== this.execution.id.toLowerCase()))
     ) {
       const missing =
         !this.isLoading &&
@@ -6348,7 +6352,11 @@ ${execution.resolved_input_prompt}</pre>
   /** New console: read the run case beside the run; reuse a cached answer. */
   private loadRunCase(force = false): void {
     const execution = this.execution;
-    if (!isNewConsole() || !execution || execution.id !== this.executionId)
+    if (
+      !isNewConsole() ||
+      !execution ||
+      execution.id.toLowerCase() !== this.executionId?.toLowerCase()
+    )
       return;
     const key = `${execution.id}:${execution.status}:${execution.tool_calls_count ?? 0}:${isManualRepair(execution)}`;
     if (!force && key === this.runCaseKey) return;
@@ -6358,14 +6366,16 @@ ${execution.resolved_input_prompt}</pre>
       this.repairOpen = false;
     }
     this.runCaseKey = key;
+    this.runCaseLoading = true;
     this.runCaseError = false;
     this.runCaseAbort?.abort();
     const controller = (this.runCaseAbort = new AbortController());
-    const id = execution.id;
+    const id = this.executionId;
     let read: ReturnType<typeof readRunCase>;
     try {
       read = readRunCase(id, controller.signal);
     } catch {
+      this.runCaseLoading = false;
       this.runCaseError = true;
       return;
     }
@@ -6373,11 +6383,11 @@ ${execution.resolved_input_prompt}</pre>
       !controller.signal.aborted &&
       this.isConnected &&
       this.executionId === id &&
-      this.execution?.id === id &&
+      this.execution?.id === execution.id &&
       this.execution.flow_id === execution.flow_id &&
       this.execution.status === execution.status;
     const matches = (value: RunCase) =>
-      value.id === id &&
+      value.id.toLowerCase() === id.toLowerCase() &&
       value.flow_id === execution.flow_id &&
       value.status === execution.status;
     if (!force && read.hit && matches(read.hit.value))
@@ -6385,6 +6395,7 @@ ${execution.resolved_input_prompt}</pre>
     read.refresh.then(
       async (value) => {
         if (!current()) return;
+        this.runCaseLoading = false;
         if (!matches(value)) {
           this.runCase = null;
           this.runCaseError = true;
@@ -6426,6 +6437,7 @@ ${execution.resolved_input_prompt}</pre>
       },
       (error: unknown) => {
         if (!current()) return;
+        this.runCaseLoading = false;
         this.runCaseError = true;
         if (
           error instanceof CaseReadError &&
@@ -6980,7 +6992,7 @@ ${execution.resolved_input_prompt}</pre>
         ?recordFailed=${this.runCaseError}
         .tabs=${tabs}
         tab=${activeTab}
-        ?loading=${!data && !this.runCaseError}
+        ?loading=${!data && this.runCaseLoading}
         error=${this.runCaseError ? 'Case details could not load.' : ''}
         empty=${
           running && !this.timelineHasEvents()
@@ -7543,7 +7555,7 @@ ${log.payload.content}</pre>
 
   private matchesCase(run: FlowExecution): boolean {
     return (
-      this.runCase?.id === run.id &&
+      this.runCase?.id.toLowerCase() === run.id.toLowerCase() &&
       this.runCase.flow_id === run.flow_id &&
       this.runCase.status === run.status
     );

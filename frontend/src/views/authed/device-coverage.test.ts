@@ -267,6 +267,8 @@ describe('Devices coverage (new console)', () => {
     const root = await mount();
     await waitUntil(() => root.querySelector('[data-testid=coverage-compare]'));
     await waitUntil(() => skeletonText(root).includes('29 of 30'));
+    expect(api.callsTo('/api/v1/agents/directory')).to.have.length(0);
+    expect(api.callsTo('/api/v1/agents/discovery-summary')).to.have.length(1);
     // The comparison line, then the details that fold on narrow screens.
     const compare = [...root.querySelectorAll('.compare')]
       .map((p) => p.textContent)

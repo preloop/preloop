@@ -172,6 +172,25 @@ describe('ApprovalView in the new console', () => {
     localStorage.clear();
   });
 
+  it('shows the request heading while case evidence is pending', async () => {
+    stubFetch(request(), caseOf());
+    fetchStub
+      .withArgs(sinon.match(/cases\/approval\/req-1$/))
+      .returns(new Promise(() => undefined));
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).endsWith('/cases/approval/req-1'))
+    );
+    await view.updateComplete;
+    const frame = view.shadowRoot!.querySelector('work-case')!;
+    expect(frame.heading).to.include(request().tool_name);
+    expect(frame.loading).to.equal(true);
+  });
+
   it('reads the held call as a case with one chip, the chain and Approve as primary', async () => {
     stubFetch(request(), caseOf());
     const { view, frame } = await mount();

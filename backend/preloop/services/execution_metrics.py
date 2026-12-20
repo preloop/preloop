@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
 from preloop.models import models
-from preloop.services.model_pricing import estimate_ai_model_usage_cost
 
 logger = logging.getLogger(__name__)
 
@@ -762,6 +761,7 @@ class ExecutionMetricsService:
         if not ai_model:
             return (0.0, False)
 
+        from preloop.services.model_pricing import estimate_ai_model_usage_cost
         from preloop.services.pricing_overrides import resolve_pricing_override
 
         pricing_override = None
