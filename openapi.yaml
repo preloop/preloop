@@ -67,6 +67,13 @@ paths:
           type: boolean
           default: false
           title: Attributed Flows Only
+      - name: defer_agent_estimates
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Defer Agent Estimates
       responses:
         '200':
           description: Successful Response
@@ -8235,7 +8242,11 @@ paths:
 
         With attributed_flows_only, omit only the unassigned flow group.
 
-        Account totals still include every eligible request.'
+        Account totals still include every eligible request.
+
+        With defer_agent_estimates, the agents breakdown returns subscription
+
+        counts in place of API-equivalent estimates. Metered spend is unchanged.'
       operationId: get_account_gateway_usage_summary_api_v1_account_gateway_usage_summary_get
       security:
       - bearerAuth: []
@@ -8348,6 +8359,13 @@ paths:
           type: boolean
           default: false
           title: Attributed Flows Only
+      - name: defer_agent_estimates
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Defer Agent Estimates
       responses:
         '200':
           description: Successful Response
@@ -82958,6 +82976,13 @@ components:
             format: date-time
           - type: 'null'
           title: Last Request At
+        deferred_subscription_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Deferred Subscription Requests
+          description: Only when defer_agent_estimates=true. Subscription request
+            count in place of subscription_usage.
         subscription_usage:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'

@@ -822,6 +822,11 @@ class GatewayUsageByAgent(BaseModel):
     token_usage: GatewayTokenUsage
     estimated_cost: float = 0.0
     last_request_at: Optional[datetime] = None
+    deferred_subscription_requests: Optional[int] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Only when defer_agent_estimates=true. Subscription request count in place of subscription_usage.",
+    )
     subscription_usage: Optional[SubscriptionUsageSummary] = Field(
         None,
         description=(

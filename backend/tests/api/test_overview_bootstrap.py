@@ -461,3 +461,22 @@ def test_inventory_flow_selector_only_changes_the_flow_read() -> None:
         path + "&attributed_flows_only=true" if "breakdown=flows" in path else path
         for path in original
     ]
+
+
+def test_inventory_estimates_are_deferred_only_on_request() -> None:
+    """The previous bundle still gets one matching full agent read."""
+    args = (
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, tzinfo=timezone.utc),
+    )
+    previous = overview_reads(*args, attributed_flows_only=True)
+    lean = overview_reads(*args, attributed_flows_only=True, defer_agent_estimates=True)
+    assert sum(path.endswith("breakdown=agents") for path in previous) == 1
+    assert lean == [
+        path + "&defer_agent_estimates=true"
+        if path.endswith("breakdown=agents")
+        else path
+        for path in previous
+    ]

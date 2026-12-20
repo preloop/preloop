@@ -1194,6 +1194,7 @@ def _usage_aggregates_for_principals(
     include_subscription_usage: bool = True,
     use_stored_totals: bool = False,
     include_latest_model: bool = True,
+    defer_agent_estimates: bool = False,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Return principal-scoped usage totals for many agents in few queries.
 
@@ -1209,6 +1210,8 @@ def _usage_aggregates_for_principals(
             Disable for list reads to avoid parsing historical request metadata.
         use_stored_totals: Use complete stored counters for an all-time list.
         include_latest_model: Resolve the latest model for windowed reads.
+        defer_agent_estimates: Inventory only. Count subscription traffic
+            without computing the price or internal unpriced counter.
 
     Returns:
         Mapping from principal tuple to the same aggregate shape produced by
@@ -1237,7 +1240,12 @@ def _usage_aggregates_for_principals(
             and (upper is None or (started_at is not None and started_at <= upper))
         )
 
-    if use_stored_totals and start_date is None and end_date is None:
+    if (
+        use_stored_totals
+        and not defer_agent_estimates
+        and start_date is None
+        and end_date is None
+    ):
         return _read_stored_usage(
             db,
             account_id=account_id,
@@ -1291,7 +1299,16 @@ def _usage_aggregates_for_principals(
         *_principal_usage_filter(),
         ApiUsage.cost_source == literal_column("'subscription'"),
     ]
-    if include_subscription_usage:
+    if defer_agent_estimates:
+        # The Inventory needs only the presence of a tooltip. The partial
+        # index can count these rows without reading pricing metadata.
+        include_subscription_usage = False
+        subscription = (
+            select(func.count().label("deferred_subscription_requests"))
+            .where(*subscription_filters)
+            .lateral("principal_subscription_counts")
+        )
+    elif include_subscription_usage:
         priced = (
             _subscription_rows()
             .where(*subscription_filters)
@@ -1319,10 +1336,19 @@ def _usage_aggregates_for_principals(
         principal_rows.c.principal_id,
         totals,
         subscription,
-        (totals.c.null_cost_requests - subscription.c.covered_null_cost).label(
-            "unpriced_requests"
-        ),
     )
+    if defer_agent_estimates:
+        # This counter is internal and omitted from usage_by_agent. Keep
+        # unknown coverage explicit until the full price pass.
+        usage_query = usage_query.add_columns(
+            totals.c.null_cost_requests.label("unpriced_unknown")
+        )
+    else:
+        usage_query = usage_query.add_columns(
+            (totals.c.null_cost_requests - subscription.c.covered_null_cost).label(
+                "unpriced_requests"
+            )
+        )
     usage_from = principal_rows.join(totals, true()).join(subscription, true())
     if include_latest_model:
         # Recency includes internal calls; the model comes from the agent's own calls.
@@ -1355,7 +1381,11 @@ def _usage_aggregates_for_principals(
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
         results[key]["last_request_at"] = row.last_request_at
-        if include_subscription_usage:
+        if defer_agent_estimates:
+            results[key]["deferred_subscription_requests"] = (
+                row.deferred_subscription_requests
+            )
+        elif include_subscription_usage:
             _add_subscription(results[key], row)
 
     # Rows in the agent's own sessions written under another principal (a
@@ -1372,11 +1402,18 @@ def _usage_aggregates_for_principals(
             ("owned_session_id", "owner_type", "owner_id"),
             "agent_owned_sessions",
         )
+        session_columns = _usage_total_columns()
+        if defer_agent_estimates:
+            session_columns.append(
+                func.count()
+                .filter(ApiUsage.cost_source == "subscription")
+                .label("deferred_subscription_requests")
+            )
         session_rows = db.execute(
             select(
                 owned.c.owner_type,
                 owned.c.owner_id,
-                *_usage_total_columns(),
+                *session_columns,
                 func.max(ApiUsage.timestamp).label("last_request_at"),
             )
             .select_from(
@@ -1399,6 +1436,10 @@ def _usage_aggregates_for_principals(
             if key not in results or not int(row.request_count or 0):
                 continue
             _add_usage_totals(results[key], row)
+            if defer_agent_estimates:
+                results[key]["deferred_subscription_requests"] += (
+                    row.deferred_subscription_requests
+                )
             current = results[key]["last_request_at"]
             if current is None or (
                 row.last_request_at is not None and row.last_request_at > current
@@ -3097,6 +3138,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         include_latest_model: bool = True,
+        defer_agent_estimates: bool = False,
     ) -> list[dict[str, Any]]:
         """Return every own agent's usage in a window, by the agent rule.
 
@@ -3111,6 +3153,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             start_date: Inclusive lower bound on the usage timestamp.
             end_date: Inclusive upper bound on the usage timestamp.
             include_latest_model: Resolve the latest model for windowed reads.
+            defer_agent_estimates: Count subscriptions without pricing them.
 
         Returns:
             One dict per agent with traffic: ``agent_id`` plus the aggregate.
@@ -3133,6 +3176,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             start_date=start_date,
             end_date=end_date,
             include_latest_model=include_latest_model,
+            defer_agent_estimates=defer_agent_estimates,
             use_stored_totals=(
                 start_date is None and end_date is None and _stored_totals_ready(db)
             ),

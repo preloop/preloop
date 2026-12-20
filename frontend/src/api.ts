@@ -1781,6 +1781,7 @@ export async function getAccountGatewayUsageSummary(
     )[];
     sessionPage?: SessionPage;
     attributedFlowsOnly?: boolean;
+    deferAgentEstimates?: boolean;
   } = {}
 ): Promise<AccountGatewayUsageSummaryResponse> {
   const query = new URLSearchParams(
@@ -1789,6 +1790,7 @@ export async function getAccountGatewayUsageSummary(
   for (const section of params.breakdowns || [])
     query.append('breakdown', section);
   if (params.attributedFlowsOnly) query.set('attributed_flows_only', 'true');
+  if (params.deferAgentEstimates) query.set('defer_agent_estimates', 'true');
   appendSessionPage(query, params.sessionPage);
   const queryString = query.size ? `?${query.toString()}` : '';
   const response = await fetchWithAuth(

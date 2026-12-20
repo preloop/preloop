@@ -1164,3 +1164,52 @@ def test_subscription_numeric_filter_preserves_metadata_types_and_attribution(
     for statement, _ in statements:
         assert statement.count("jsonb_path_query_first(") == 1
         assert "jsonb_typeof(" not in statement
+
+
+def test_inventory_can_defer_pricing_without_changing_agent_totals(
+    db_session: Session, fleet: dict[str, Any], test_user: Any
+) -> None:
+    """Count direct and session subscriptions without reading their metadata."""
+    agent = fleet["a"]
+    for principal_id, days in ((agent.session_source_id, 1), (None, 2), (None, 60)):
+        _subscription_usage(
+            db_session,
+            test_user,
+            session=fleet["run_colon"],
+            principal_id=principal_id,
+            api_equivalent=0.25,
+            days_ago=days,
+        )
+    service = ModelGatewayUsageService(db_session)
+    args: dict[str, Any] = dict(
+        account=db_session.get(models.Account, test_user.account_id),
+        start_date=NOW - timedelta(days=30),
+        end_date=NOW,
+        breakdowns={"agents"},
+    )
+    full = service.get_account_summary(**args)
+    with _statements(db_session) as queries:
+        lean = service.get_account_summary(**args, defer_agent_estimates=True)
+    assert not any("jsonb_path_query_first" in q for q in queries)
+    assert len(lean.usage_by_agent) == len(full.usage_by_agent)
+    by_id = {row.agent_id: row for row in full.usage_by_agent}
+    for row in lean.usage_by_agent:
+        original = by_id[row.agent_id].model_dump()
+        assert "deferred_subscription_requests" not in original
+        block = original.pop("subscription_usage")
+        assert row.subscription_usage is None
+        assert row.deferred_subscription_requests == (
+            block["request_count"] if block else 0
+        )
+        assert (
+            row.model_dump(
+                exclude={"subscription_usage", "deferred_subscription_requests"}
+            )
+            == original
+        )
+    assert (
+        next(
+            row for row in lean.usage_by_agent if row.agent_id == str(agent.id)
+        ).deferred_subscription_requests
+        == 2
+    )

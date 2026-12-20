@@ -363,7 +363,7 @@ type OverviewInventoryUsage = Pick<
 
 type OverviewAgentUsage = Pick<
   AccountGatewayUsageSummaryResponse,
-  'usage_by_agent'
+  'usage_by_agent' | 'period_start' | 'period_end'
 >;
 
 interface OverviewSnapshots {
@@ -695,6 +695,8 @@ export class DashboardView extends AuthedElement {
     null;
   // Provenance belongs to the detailed reads, not the lightweight summary
   // whose period metadata advances independently on realtime refreshes.
+  @state() private estimateRequest?: OverviewAgentUsage;
+  @state() private estimateFailed?: OverviewAgentUsage;
   @state() private gatewayAgentUsage: {
     range: string;
     data: OverviewAgentUsage;
@@ -2006,6 +2008,9 @@ export class DashboardView extends AuthedElement {
       this.ownerEmail = '';
       ++this.ownerRequest;
       this.snapshots = {};
+      this.gatewayAgentUsage = null;
+      this.estimateFailed = this.estimateRequest = undefined;
+      this.fetchingAgentUsage = false;
       this.resetAttention();
       ++this.modelUsageRequest;
       ++this.modelBreakdownRequest;
@@ -2028,8 +2033,14 @@ export class DashboardView extends AuthedElement {
       void this.restoreOverviewSnapshots();
       const scope = this.snapshotScope;
       void scope.then((identity) => {
-        if (identity && this.isConnected && this.snapshotScope === scope)
+        if (identity && this.isConnected && this.snapshotScope === scope) {
           void this.fetchModelUsage(this.getGatewayStartDate());
+          if (!this.briefing || !this.stepsOnly)
+            void this.fetchAgentUsage(
+              this.getGatewayStartDate(),
+              this.gatewayTimeRange
+            );
+        }
       });
     });
     void this.fetchDashboardData();
@@ -4280,8 +4291,10 @@ export class DashboardView extends AuthedElement {
     range: string
   ): Promise<void> {
     const revision = this.rangeRevision;
+    const scope = this.snapshotScope;
     const isCurrent = () =>
       this.isConnected &&
+      scope === this.snapshotScope &&
       revision === this.rangeRevision &&
       range === this.gatewayTimeRange;
     this.fetchingAgentUsage = true;
@@ -4290,9 +4303,11 @@ export class DashboardView extends AuthedElement {
         startDate: gatewayStartDate,
         includeBreakdown: true,
         breakdowns: ['agents'],
+        deferAgentEstimates: true,
       });
       if (!detailed || !isCurrent()) return;
-      const data = { usage_by_agent: detailed.usage_by_agent };
+      const { usage_by_agent, period_start, period_end } = detailed;
+      const data = { usage_by_agent, period_start, period_end };
       this.gatewayAgentUsage = { range, data };
       this.saveSnapshot('agentUsage', data, range, gatewayStartDate);
       markOverviewTiming('overview-inventory-agent-usage-ready');
@@ -4307,7 +4322,71 @@ export class DashboardView extends AuthedElement {
       }
       console.error('Failed to load agent usage for the Inventory', error);
     } finally {
-      if (revision === this.rangeRevision) this.fetchingAgentUsage = false;
+      if (isCurrent()) this.fetchingAgentUsage = false;
+    }
+  }
+
+  // One explicit disclosure fills both tabs for this exact server window.
+  private async loadAgentEstimates(): Promise<void> {
+    const data = this.inventoryAgentUsage;
+    if (
+      !data ||
+      this.fetchingAgentUsage ||
+      this.estimateRequest === data ||
+      !data.period_start ||
+      !data.period_end
+    )
+      return;
+    const range = this.gatewayTimeRange;
+    const start = this.getGatewayStartDate();
+    const scope = this.snapshotScope;
+    const revision = this.rangeRevision;
+    const reader = getConsoleReaderIdentity();
+    const current = () =>
+      this.isConnected &&
+      revision === this.rangeRevision &&
+      scope === this.snapshotScope &&
+      reader === getConsoleReaderIdentity() &&
+      data === this.inventoryAgentUsage &&
+      this.estimateRequest === data;
+    this.estimateFailed = undefined;
+    this.estimateRequest = data;
+    try {
+      const { period_start, period_end, usage_by_agent } =
+        await getAccountGatewayUsageSummary({
+          startDate: data.period_start,
+          endDate: data.period_end,
+          includeBreakdown: true,
+          breakdowns: ['agents'],
+        });
+      if (!current()) return;
+      // A rolling history limit may have advanced. Use all the new row
+      // values together, never a new estimate on a wider cached total.
+      if (
+        !(Date.parse(period_start) >= Date.parse(data.period_start)) ||
+        period_end !== data.period_end
+      ) {
+        this.gatewayAgentUsage = null;
+        this.saveSnapshot('agentUsage', null, range, start);
+        return;
+      }
+      if (period_start !== data.period_start)
+        this.saveSnapshot('agentUsage', null, range, start);
+      this.gatewayAgentUsage = {
+        range,
+        data: { period_start, period_end, usage_by_agent },
+      };
+    } catch (error) {
+      if (!current()) return;
+      if (
+        overviewSnapshotDenied(error) ||
+        !hasPermission(this.permissions, 'view_cost')
+      ) {
+        this.gatewayAgentUsage = null;
+        this.saveSnapshot('agentUsage', null, range, start);
+      } else this.estimateFailed = data;
+    } finally {
+      if (this.estimateRequest === data) this.estimateRequest = undefined;
     }
   }
 
@@ -5536,6 +5615,12 @@ export class DashboardView extends AuthedElement {
 
   private get inventoryAgentRows(): InventoryAgentRow[] {
     const totals = agentUsageById(this.inventoryAgentUsage);
+    const deferred = new Map(
+      this.inventoryAgentUsage?.usage_by_agent?.map((row) => [
+        row.agent_id,
+        row.deferred_subscription_requests,
+      ])
+    );
     return this.inventoryAgentIdentities.map((agent) => {
       const usage = totals.get(agent.id);
       return {
@@ -5544,8 +5629,11 @@ export class DashboardView extends AuthedElement {
         tokens: usage?.tokens ?? 0,
         tokenUsage: usage?.tokenUsage ?? null,
         cost: usage?.cost ?? 0,
-        withoutSubscriptions: usage?.withoutSubscriptions ?? null,
-        subscriptionRequests: usage?.subscriptionRequests ?? 0,
+        withoutSubscriptions: deferred.get(agent.id)
+          ? null
+          : (usage?.withoutSubscriptions ?? null),
+        subscriptionRequests:
+          deferred.get(agent.id) || usage?.subscriptionRequests || 0,
       };
     });
   }
@@ -5820,8 +5908,11 @@ export class DashboardView extends AuthedElement {
         tokens: owned.tokens,
         tokenUsage: owned.tokenUsage,
         cost: owned.cost,
-        withoutSubscriptions: owned.withoutSubscriptions,
-        subscriptionRequests: owned.subscription?.request_count ?? 0,
+        withoutSubscriptions: owned.deferredRequests
+          ? null
+          : owned.withoutSubscriptions,
+        subscriptionRequests:
+          owned.deferredRequests ?? owned.subscription?.request_count ?? 0,
       };
     });
   }
@@ -5901,6 +5992,7 @@ export class DashboardView extends AuthedElement {
    * stat strip now label its tabs, and the page range drives every column.
    */
   private renderInventoryCard() {
+    const source = this.inventoryAgentUsage;
     return html`
       <inventory-card
         ?refreshing=${this.inventorySnapshotRefreshing}
@@ -5929,6 +6021,26 @@ export class DashboardView extends AuthedElement {
         .loadingTools=${this.fetchingTools && this.snapshots.tools === undefined}
         .loadingUsers=${this.fetchingUsers && this.snapshots.users === undefined}
         .loadingDevices=${this.fetchingDevices && this.snapshots.devices === undefined}
+        .deferredEstimate=${
+          source?.usage_by_agent?.some(
+            (row) => row.deferred_subscription_requests
+          )
+            ? {
+                source,
+                state: this.fetchingAgentUsage
+                  ? 'refreshing'
+                  : this.estimateRequest === source
+                    ? 'loading'
+                    : this.estimateFailed === source
+                      ? 'failed'
+                      : 'idle',
+                load: () => {
+                  if (source === this.inventoryAgentUsage)
+                    void this.loadAgentEstimates();
+                },
+              }
+            : undefined
+        }
         .usageAvailable=${!!this.inventoryAgentUsage}
         .flowToolUsageAvailable=${!!this.inventoryGatewayUsage}
         .modelUsageAvailable=${this.modelUsageRange === this.gatewayTimeRange || this.snapshots.modelUsage !== undefined}

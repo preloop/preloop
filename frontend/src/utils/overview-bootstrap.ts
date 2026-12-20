@@ -88,7 +88,9 @@ export function beginOverviewLoad(
       new URLSearchParams({
         ...params,
         phase,
-        ...(phase === 'full' ? { attributed_flows_only: 'true' } : {}),
+        ...(phase === 'full'
+          ? { attributed_flows_only: 'true', defer_agent_estimates: 'true' }
+          : {}),
       })
   );
   return active;
@@ -121,17 +123,28 @@ function createLoad(endpoint: string): OverviewLoad {
       // unrelated ordinary reads from canceled snapshot reads.
       let input = key(url);
       if (!manifestKeys.has(input)) {
-        // Older servers already return every flow, including the unassigned
-        // bucket. Reuse that input only when every other selector matches.
+        // Older servers already compute the full breakdown. Join that
+        // read only when every selector except the optional hint matches.
         const legacy = new URL(url, window.location.origin);
         if (
           legacy.pathname !==
-            REST_API_PREFIX + '/account/gateway-usage/summary' ||
-          legacy.searchParams.get('attributed_flows_only') !== 'true' ||
-          !legacy.searchParams.getAll('breakdown').includes('flows')
+          REST_API_PREFIX + '/account/gateway-usage/summary'
         )
           return null;
-        legacy.searchParams.delete('attributed_flows_only');
+        const params = legacy.searchParams;
+        const sections = params.getAll('breakdown');
+        if (
+          params.get('defer_agent_estimates') === 'true' &&
+          sections.length === 1 &&
+          sections[0] === 'agents'
+        )
+          params.delete('defer_agent_estimates');
+        else if (
+          params.get('attributed_flows_only') === 'true' &&
+          sections.includes('flows')
+        )
+          params.delete('attributed_flows_only');
+        else return null;
         input = key(legacy.href);
         if (!manifestKeys.has(input)) return null;
       }

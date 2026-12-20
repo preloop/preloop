@@ -2985,6 +2985,222 @@ describe('DashboardView', () => {
       );
     });
 
+    async function deferredSpend() {
+      agentsResponse.items[0].owner_user_id = 'user-1';
+      gatewaySummaryResponse.usage_by_agent[0].deferred_subscription_requests = 10;
+      gatewaySummaryResponse.usage_by_agent[0].estimated_cost = 0.34;
+      gatewaySummaryResponse.period_end = '2026-03-31T00:00:00.123456Z';
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector(
+        'inventory-card'
+      ) as any;
+      await inventory.updateComplete;
+      const tooltip = inventory.shadowRoot.querySelector(
+        'td[data-label="Spend"] sl-tooltip'
+      );
+      const detail = fetchStub.withArgs(
+        sinon.match(
+          (url: string) =>
+            url.includes('breakdown=agents') &&
+            !url.includes('defer_agent_estimates=true')
+        )
+      );
+      const priced = () =>
+        new Response(
+          JSON.stringify({
+            ...gatewaySummaryResponse,
+            usage_by_agent: [
+              {
+                ...gatewaySummaryResponse.usage_by_agent[0],
+                deferred_subscription_requests: undefined,
+                subscription_usage: {
+                  request_count: 10,
+                  api_equivalent_cost: 2,
+                  covered_requests: 10,
+                },
+              },
+            ],
+          })
+        );
+      return { element, tooltip, detail, priced };
+    }
+
+    it('defers Inventory pricing until focus and shares the dated result with Users', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      element['accountUsers'] = [
+        { id: 'user-1', username: 'ada', is_active: true, roles: [] },
+      ] as any;
+      expect(element['inventoryUserRows'][0]).to.include({
+        subscriptionRequests: 10,
+        cost: 0.34,
+        withoutSubscriptions: null,
+      });
+      expect(detail.callCount).to.equal(0);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      const button = tooltip.querySelector('button');
+      try {
+        button.focus();
+        await waitUntil(() => detail.called);
+        expect(button.getAttribute('aria-label')).to.include(
+          'Loading estimate'
+        );
+        const params = new URL(detail.firstCall.args[0], location.href)
+          .searchParams;
+        expect(params.get('start_date')).to.equal(
+          gatewaySummaryResponse.period_start
+        );
+        expect(params.get('end_date')).to.equal(
+          gatewaySummaryResponse.period_end
+        );
+        tooltip.dispatchEvent(new CustomEvent('sl-show'));
+        release();
+        await waitUntil(() =>
+          button.title.includes('$2.34 without subscriptions')
+        );
+        expect(button.getAttribute('aria-label')).to.equal(button.title);
+        expect(tooltip.querySelector('button')).to.equal(button);
+        expect(
+          element['inventoryUserRows'][0].withoutSubscriptions?.text
+        ).to.equal('$2.34');
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+        );
+        await waitUntil(() => !tooltip.open);
+        expect(detail.callCount).to.equal(1);
+      } finally {
+        release();
+      }
+    });
+
+    for (const [covered, figure] of [
+      [4, '≥ $2.34 without subscriptions'],
+      [0, 'Unknown without subscriptions'],
+    ] as const) {
+      it(`keeps Inventory coverage explicit with ${covered} priced requests`, async () => {
+        const { element, tooltip, detail, priced } = await deferredSpend();
+        const data = await priced().json();
+        data.usage_by_agent[0].subscription_usage.covered_requests = covered;
+        detail.resolves(new Response(JSON.stringify(data)));
+        const button = tooltip.querySelector('button');
+        button.click();
+        await waitUntil(() => button.title.includes(figure));
+        expect(button.getAttribute('aria-label')).to.include(figure);
+        expect(element['inventoryAgentRows'][0].cost).to.equal(0.34);
+      });
+    }
+
+    it('waits for the refreshed Inventory before pricing an open tooltip', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      agentUsageGate = new Promise<void>((resolve) => (release = resolve));
+      gatewaySummaryResponse.period_end = '2026-03-31T12:00:00Z';
+      detail.callsFake(async () => priced());
+      try {
+        const refreshed = element['fetchAgentUsage'](
+          element['getGatewayStartDate'](),
+          element['gatewayTimeRange']
+        );
+        await element.updateComplete;
+        await tooltip.show();
+        expect(detail.called).to.be.false;
+        release();
+        await refreshed;
+        await waitUntil(() => detail.called);
+        expect(
+          new URL(detail.firstCall.args[0], location.href).searchParams.get(
+            'end_date'
+          )
+        ).to.equal(gatewaySummaryResponse.period_end);
+        expect(detail.callCount).to.equal(1);
+      } finally {
+        release();
+      }
+    });
+
+    it('retries Inventory pricing on another tap and clears spend on denial', async () => {
+      const { element, tooltip, detail } = await deferredSpend();
+      detail.onFirstCall().resolves(new Response('{}', { status: 500 }));
+      detail.onSecondCall().resolves(
+        new Response(
+          JSON.stringify({
+            detail: { code: 'analytics_history_unavailable' },
+          }),
+          { status: 403 }
+        )
+      );
+      const button = tooltip.querySelector('button');
+      button.click();
+      await waitUntil(() => button.title.includes('Reopen to retry'));
+      expect(element['inventoryAgentRows'][0].cost).to.equal(0.34);
+      await tooltip.hide();
+      button.click();
+      await waitUntil(() => !element['inventoryAgentUsage']);
+      expect(detail.callCount).to.equal(2);
+      expect(element['snapshots'].agentUsage).to.be.undefined;
+    });
+
+    it('updates both Inventory figures when a rolling plan cutoff advances', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      const narrowed = await priced().json();
+      narrowed.period_start = '2026-03-02T00:00:00Z';
+      narrowed.usage_by_agent[0].estimated_cost = 0.1;
+      detail.resolves(new Response(JSON.stringify(narrowed)));
+      tooltip.querySelector('button').click();
+      await waitUntil(() => element['inventoryAgentRows'][0].cost === 0.1);
+      expect(
+        element['inventoryAgentRows'][0].withoutSubscriptions?.text
+      ).to.equal('$2.10');
+    });
+
+    it('drops pending Inventory pricing on a login change', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      try {
+        tooltip.querySelector('button').click();
+        await waitUntil(() => detail.called);
+        profileAccount = 'different-account';
+        localStorage.setItem('accessToken', 'other-reader');
+        invalidateApiCaches();
+        release();
+        await element['snapshotScope'];
+        await element.updateComplete;
+        expect(element['inventoryAgentUsage']).to.be.undefined;
+      } finally {
+        release();
+      }
+    });
+
+    it('discards late Inventory estimates after a range change', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      try {
+        tooltip.querySelector('button').click();
+        await waitUntil(() => detail.called);
+        ++element['rangeRevision'];
+        release();
+        await waitUntil(() => !element['estimateRequest']);
+        expect(element['inventoryAgentRows'][0].withoutSubscriptions).to.be
+          .null;
+      } finally {
+        release();
+      }
+    });
+
     it('keeps model counts but no legacy spend without the current grant', async () => {
       mePermissions = ['view_ai_models'];
       const element = await mountLoaded();

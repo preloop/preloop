@@ -62,6 +62,23 @@ describe('Overview response stream', () => {
     expect(await load.read(linked, 'tenant-b')).to.be.null;
   });
 
+  it('joins the previous agent read even when the response arrives late', async () => {
+    expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
+      'defer_agent_estimates=true'
+    );
+    const url =
+      '/api/v1/account/gateway-usage/summary?start_date=2026-03-01&include_breakdown=true&breakdown=agents';
+    const lean = url + '&defer_agent_estimates=true';
+    send({ paths: [url] });
+    const joined = load.read(lean, 'tenant-a');
+    expect(await load.read(lean + '&end_date=2026-04-01', 'tenant-a')).to.be
+      .null;
+    expect(await load.read(lean, 'tenant-b')).to.be.null;
+    send({ url, status: 200, body: '{}', headers: {} });
+    expect((await joined)?.status).to.equal(200);
+    expect((window.fetch as sinon.SinonStub).callCount).to.equal(1);
+  });
+
   it('delivers ready fields before slow inputs and preserves denial responses', async () => {
     send({ paths: ['/api/v1/agents?limit=100', '/api/v1/users'] });
     const ready = load.read('/api/v1/agents?limit=100', 'tenant-a');
