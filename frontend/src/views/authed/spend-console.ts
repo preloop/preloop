@@ -848,6 +848,7 @@ export class SpendConsole extends LitElement {
   }
 
   private onPeriod(event: Event): void {
+    replaceListFilters({ start: null, end: null, project_id: null });
     const value = (event.target as HTMLSelectElement).value;
     if (value.startsWith('month:'))
       this.update_({ month: value.slice(6), range: undefined });
@@ -859,7 +860,13 @@ export class SpendConsole extends LitElement {
     const dimension = (event.target as HTMLSelectElement).value as
       SpendDimension | 'pull_request';
     this.update_({ dimension, search: '' });
-    if (dimension !== 'pull_request') replaceListFilters({ pr: null });
+    if (dimension !== 'pull_request')
+      replaceListFilters({
+        pr: null,
+        start: null,
+        end: null,
+        project_id: null,
+      });
     this.loadGroups();
   }
 
@@ -1451,10 +1458,15 @@ export class SpendConsole extends LitElement {
   private renderGroups() {
     if (this.selection.dimension === 'pull_request') {
       const { month, range } = this.selection;
-      return html`<pull-request-spend
-        .period=${month ? 'month=' + month : 'range=' + (range ?? 'period')}
-        .query=${this.selection.search}
-      ></pull-request-spend>`;
+      const link = new URLSearchParams(location.search);
+      const period = new URLSearchParams();
+      for (const field of ['start', 'end', 'project_id'])
+        for (const v of link.getAll(field)) period.append(field, v);
+      const week = period.has('start') && period.has('end');
+      return html`${week ? html`<p>Pull requests from ${period.get('start')?.slice(0, 10)} until ${period.get('end')?.slice(0, 10)}.</p>` : nothing}<pull-request-spend
+          .period=${week ? period.toString() : month ? 'month=' + month : 'range=' + (range ?? 'period')}
+          .query=${this.selection.search}
+        ></pull-request-spend>`;
     }
     const region = this.groups;
     const info = this.dimensionInfo();

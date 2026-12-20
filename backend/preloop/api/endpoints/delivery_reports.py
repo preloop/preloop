@@ -135,6 +135,7 @@ def schedule_status(
             {
                 "id": s.id,
                 "revision": s.revision,
+                "project_id": s.project_id,
                 "next_at": s.next_at,
                 "last_success": successes.get(s.id),
                 **{
@@ -206,6 +207,15 @@ def week_page(
         row["cost_withheld"] = not cost
         if not cost:
             row.pop("cost_usd", None)
+        elif isinstance(report.get("pull_request_cost"), dict) and (
+            metric := report["pull_request_cost"].get("per_pull_request")
+        ):
+            row["cost"] = {
+                k: metric.get(k) for k in ("counted", "of", "shown", "subtotal")
+            }
+            row["cost"]["per_pull_request"] = metric.get("mean")
+            row["cost"]["sessions"] = report["pull_request_cost"].get("sessions")
+            row["cost_per_pr"] = metric.get("mean")
         else:
             shipped = report.get("shipped") or []
             prices = [
@@ -326,7 +336,39 @@ def work_page(
     result["cost_withheld"] = not permitted(db, user, "view_cost")
     if result["cost_withheld"]:
         result["items"] = without_report_usage(items)
+    elif body.section == "shipped" and not permitted(db, user, "view_projects"):
+        result["items"] = [
+            {
+                k: v
+                for k, v in item.items()
+                if k not in ("ref", "title", "project", "url", "runs", "parts")
+            }
+            for item in items
+        ]
     elif body.section == "shipped":
+        owner = own_work_user_id(db, user)
+        snapshot = report.get("pull_request_cost")
+        if isinstance(snapshot, dict) and owner is None:
+            costs_by_key = {
+                r["key"]: r
+                for r in snapshot.get("rows", [])
+                if isinstance(r, dict) and r.get("key")
+            }
+            for item in items:
+                item.pop("cost_usd", None)
+                if match := costs_by_key.get(normalize_pr_url(item.get("url"))):
+                    item.update(
+                        cost_usd=match["amount"],
+                        parts=match["parts"],
+                        cost_status=match["status"],
+                        unpriced=match.get("unpriced_requests", 0),
+                        sessions=snapshot.get("sessions"),
+                    )
+            return result
+        if owner is not None:
+            for item in items:
+                item.pop("cost_usd", None)
+                item.pop("runs", None)
         window = report.get("window") or {}
         start = delivery_report_views._parse_time(window.get("from"))
         end = delivery_report_views._parse_time(window.get("to"))
@@ -372,6 +414,21 @@ def week_summary(
             "delta",
         )
     }
+    if permitted(db, user, "view_cost") and isinstance(
+        detail.report.get("pull_request_cost"), dict
+    ):
+        data["report"]["pull_request_cost"] = {
+            k: v
+            for k, v in detail.report["pull_request_cost"].items()
+            if k
+            in (
+                "per_pull_request",
+                "covered",
+                "sessions",
+                "backfilling",
+                "counted_since",
+            )
+        }
     data["sections"] = {
         key: len(detail.report.get(key) or [])
         for key in (
@@ -426,6 +483,11 @@ def get_delivery_report(
         detail.cost_usd = None
         detail.cost_withheld = True
         detail.report = without_result_usage(detail.report, delivery_report=True)
+    if (
+        not permitted(db, current_user, "view_projects")
+        or own_work_user_id(db, current_user) is not None
+    ):
+        detail.report.pop("pull_request_cost", None)
     return detail
 
 

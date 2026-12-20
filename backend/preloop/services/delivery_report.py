@@ -2175,6 +2175,7 @@ def finalize_delivery_report(
     if not isinstance(report, Mapping):
         report = {"status": "error", "reason": "result was not a report object"}
     out: Dict[str, Any] = dict(report)
+    out.pop("pull_request_cost", None)
     out["schema"] = REPORT_SCHEMA
     for key in ("shipped", "closed_issues", "open_past_window", "follow_ups"):
         if not isinstance(out.get(key), list):
@@ -2596,6 +2597,42 @@ def _with_seed(
     return data
 
 
+def freeze_cost(db: Any, account_id: Any, report: Dict[str, Any]) -> Dict[str, Any]:
+    """Freeze shipped work at period end without failing the report on read errors.
+
+    Args:
+        db: Finalizer session.
+        account_id: Owning account.
+        report: Platform-finalized document.
+
+    Returns:
+        The same document, with a snapshot only when the read succeeded.
+    """
+    import logging
+    from fastapi.encoders import jsonable_encoder
+    from preloop.services.flow_pr_binding import normalize_pr_url
+    from preloop.services.pull_request_cost import snapshot
+
+    report.pop("pull_request_cost", None)
+    if not account_id or report.get("status") == "error":
+        return report
+    try:
+        end = _parse_time((report.get("window") or {}).get("to"))
+        if end:
+            keys = [
+                key
+                for change in report.get("shipped", [])
+                if (key := normalize_pr_url(change.get("url")))
+            ]
+            with db.begin_nested():
+                report["pull_request_cost"] = jsonable_encoder(
+                    snapshot(db, account_id, keys, end)
+                )
+    except Exception:
+        logging.getLogger(__name__).warning("Could not snapshot delivered work")
+    return report
+
+
 def finalize_for_execution(
     db: Any,
     *,
@@ -2665,7 +2702,7 @@ def finalize_for_execution(
         reference = report_reference(flow, execution)
         if reference:
             result["reviewer_week"] = reference
-    return finalize_delivery_report(
+    report = finalize_delivery_report(
         result,
         previous=previous,
         merge_audits=audits,
@@ -2674,6 +2711,7 @@ def finalize_for_execution(
         limit_usd=limits.max_usd,
         assessment=assessment,
     )
+    return freeze_cost(db, account_id, report)
 
 
 # ---------------------------------------------------------------------------
@@ -2920,7 +2958,7 @@ def deterministic_report(
         if in_scope(str(issue.get("project") or ""))
     ]
     audits = load_merge_audits(db, account_id=account_id, window=dict(window))["audits"]
-    return assemble_report(
+    report = assemble_report(
         window=window,
         pull_requests=prs,
         issues=issues,
@@ -2931,6 +2969,7 @@ def deterministic_report(
         assessment=run.decision,
         now=end,
     )
+    return freeze_cost(db, account_id, report)
 
 
 def sync_report_flows(

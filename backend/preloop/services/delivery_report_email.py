@@ -98,8 +98,20 @@ def _needs_line(item: Mapping[str, Any]) -> str:
     return f"Open {item.get('age_days')} days: {_label(item)}"
 
 
+def cost_line(report: Mapping[str, Any]) -> str:
+    """Format the stored average only for an authorized, individual recipient."""
+    snapshot = report.get("pull_request_cost") or {}
+    metric = snapshot.get("per_pull_request") or {}
+    if not metric.get("shown") or metric.get("mean") is None:
+        return ""
+    amount = metric["mean"]
+    value = f"${amount:.4f}" if 0 < amount < 0.01 else f"${amount:.2f}"
+    note = " Sessions not counted." if snapshot.get("sessions") == "left_out" else ""
+    return f"Cost per pull request: {value} est. ({metric['counted']} of {metric['of']}).{note}"
+
+
 def render_email(
-    report: Mapping[str, Any], *, link: str, opt_out: str
+    report: Mapping[str, Any], *, link: str, opt_out: str, include_cost: bool = False
 ) -> tuple[str, str, str]:
     """The subject, plain text and HTML of one report email.
 
@@ -107,6 +119,7 @@ def render_email(
         report: The finalized report document.
         link: The report page.
         opt_out: The recipient's opt-out link.
+        include_cost: Whether this individual may see cost.
 
     Returns:
         ``(subject, text, html)``.
@@ -116,7 +129,10 @@ def render_email(
     shipped = [c for c in report.get("shipped") or [] if isinstance(c, Mapping)]
     summary = report.get("summary") or {}
 
-    text: List[str] = [subject, "", *_summary_lines(summary), "", "Needs you:"]
+    lines = list(_summary_lines(summary))
+    if include_cost and (line := cost_line(report)):
+        lines.insert(1, line)
+    text: List[str] = [subject, "", *lines, "", "Needs you:"]
     for item in needs[:EMAIL_ITEMS]:
         text.append(f"- {_needs_line(item)}")
     if not needs:
@@ -148,9 +164,7 @@ def render_email(
         return "<ul>" + "".join(f"<li>{row}</li>" for row in rows) + "</ul>"
 
     summary_html = "".join(
-        f"<p>{esc(line.removeprefix('- '))}</p>"
-        for line in _summary_lines(summary)
-        if line
+        f"<p>{esc(line.removeprefix('- '))}</p>" for line in lines if line
     )
     needs_html = [esc(_needs_line(i)) for i in needs[:EMAIL_ITEMS]]
     shipped_html = []
@@ -256,7 +270,14 @@ async def distribute_report(
                 f'<p><a href="{html.escape(unsubscribe, quote=True)}">Stop these emails</a></p>'
             )
         else:
-            subject, text, body = render_email(report, link=link, opt_out=unsubscribe)
+            from preloop.services.work_selection import holds_permission
+
+            include = bool(report.get("pull_request_cost")) and holds_permission(
+                db, user, "view_cost"
+            )
+            subject, text, body = render_email(
+                report, link=link, opt_out=unsubscribe, include_cost=include
+            )
         try:
             delivered = await asyncio.to_thread(
                 send_email,

@@ -130,3 +130,25 @@ def test_split() -> None:
             Session(), uuid4(), datetime.now(UTC), datetime.now(UTC)
         )
     assert result and [r["amount"] for r in result] == [2, 2]
+
+
+def test_delivery_window(client: TestClient) -> None:
+    """The live card and list share an explicit report window."""
+    params = {"start": "2026-01-01T00:00:00Z", "end": "2026-01-08T00:00:00Z"}
+    for suffix in ("", "/summary"):
+        path = "/api/v1/cost/pull-requests" + suffix
+        response = client.get(path, params=params)
+        assert response.json()["window"]["start"].startswith("2026-01-01")
+        assert client.get(path, params={**params, "range": "30d"}).status_code == 422
+
+
+def test_freeze_at_week_end(db_session: Session, test_user: models.User) -> None:
+    """A missing cost source never invalidates the report or leaves stale prices."""
+    from preloop.services.delivery_report import freeze_cost
+
+    report = {"window": {"to": "2026-01-08T00:00:00Z"}, "shipped": []}
+    freeze_cost(db_session, test_user.account_id, report)
+    assert report["pull_request_cost"]["per_pull_request"]["reason"] == "none"
+    with patch.object(cost, "snapshot", side_effect=TimeoutError):
+        freeze_cost(db_session, test_user.account_id, report)
+    assert "pull_request_cost" not in report

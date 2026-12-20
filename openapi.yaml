@@ -32968,6 +32968,24 @@ paths:
           description: One month, YYYY-MM.
           title: Month
         description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
       - name: state
         in: query
         required: false
@@ -33186,6 +33204,24 @@ paths:
             format: uuid
           - type: 'null'
           title: Run
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
       - name: range
         in: query
         required: false

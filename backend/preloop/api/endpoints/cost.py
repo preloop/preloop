@@ -53,6 +53,7 @@ from preloop.schemas.cost_analytics import (
     SubscriptionUsageSummary,
     UnpricedModelUsage,
 )
+from preloop.schemas.pull_request_cost import Window
 from preloop.schemas.gateway_usage import UsageBreakdown, GatewayTokenUsage
 from preloop.services import key_reveal
 from preloop.services.analytics_history import restrict_history_window
@@ -1257,6 +1258,36 @@ def _pull_account(
     return get_account_or_404(db, user)
 
 
+def _pull_window(
+    db: Session,
+    account: models.Account,
+    range_: SpendRange | None,
+    month: str | None,
+    start: datetime | None,
+    end: datetime | None,
+) -> Window:
+    """Resolve the same half-open period on list, summary and detail."""
+    if start or end:
+        if (
+            not start
+            or not end
+            or range_
+            or month
+            or not start.tzinfo
+            or not end.tzinfo
+            or end <= start
+            or end - start > timedelta(days=366)
+        ):
+            raise HTTPException(
+                422, "Choose one period or a start and end with time zones."
+            )
+        window = Window(start, end)
+    else:
+        period = _spend_window(db, account, range_, month)
+        window = Window(period.start, period.end)
+    return window
+
+
 @router.get("/pull-requests")
 @heavy_route
 @require_permission("view_cost")
@@ -1264,6 +1295,8 @@ def pull_request_page(
     response: Response,
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
+    start: datetime | None = None,
+    end: datetime | None = None,
     state: Literal["merged", "open", "closed"] | None = None,
     search: str = Query("", max_length=256),
     sort: Literal["amount", "merged_at"] = "amount",
@@ -1275,22 +1308,25 @@ def pull_request_page(
 ) -> dict[str, Any]:
     """Page period spend by pull request and reconcile it to Spend."""
     from preloop.services import pull_request_cost
-    from preloop.schemas.pull_request_cost import Window
 
     account = _pull_account(db, current_user, response, names=True)
-    window = _spend_window(db, account, range_, month)
-    series = work_cost.build_series(db, account_id=str(account.id), window=window)
+    from preloop.models.crud import spend_groups
+
+    window = _pull_window(db, account, range_, month, start, end)
+    days = spend_groups.daily_spend(
+        db, account_id=str(account.id), start=window.start, end=window.end
+    )
     return pull_request_cost.rows(
         db,
         account.id,
-        Window(window.start, window.end),
+        window,
         state=state,
         search=search,
         sort=sort,
         limit=limit,
         offset=offset,
         project_ids=project_id,
-        period_total=series.total,
+        period_total=sum(day["amount"] for day in days.values()),
     )
 
 
@@ -1311,26 +1347,9 @@ def pull_request_summary(
 ) -> dict[str, Any]:
     """Return anonymous coverage and distribution statistics for one window."""
     from preloop.services import pull_request_cost
-    from preloop.schemas.pull_request_cost import Window
 
     account = _pull_account(db, current_user, response, names=False)
-    if start or end:
-        if (
-            not start
-            or not end
-            or range_
-            or month
-            or not start.tzinfo
-            or not end.tzinfo
-            or end <= start
-        ):
-            raise HTTPException(
-                422, "Choose one period or a start and end with time zones."
-            )
-        window = Window(start, end)
-    else:
-        period = _spend_window(db, account, range_, month)
-        window = Window(period.start, period.end)
+    window = _pull_window(db, account, range_, month, start, end)
     return pull_request_cost.summary(
         db, account.id, window, basis=basis, flow_id=flow_id, project_ids=project_id
     )
@@ -1343,6 +1362,8 @@ def pull_request_detail(
     response: Response,
     key: str | None = Query(None, max_length=1000),
     run: UUID | None = None,
+    start: datetime | None = None,
+    end: datetime | None = None,
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
     db: Session = Depends(get_db_session),
@@ -1350,18 +1371,21 @@ def pull_request_detail(
 ) -> dict[str, Any]:
     """Resolve a pull request by canonical key or contributing run."""
     from preloop.services import pull_request_cost
-    from preloop.schemas.pull_request_cost import Window
 
     account = _pull_account(db, current_user, response, names=True)
     if bool(key) == bool(run):
         raise HTTPException(422, "Supply one key or run.")
-    period = _spend_window(db, account, range_, month) if range_ or month else None
+    period = (
+        _pull_window(db, account, range_, month, start, end)
+        if range_ or month or start or end
+        else None
+    )
     result = pull_request_cost.one(
         db,
         account.id,
         key=key,
         run_id=run,
-        window=Window(period.start, period.end) if period else None,
+        window=period,
     )
     if not result:
         raise HTTPException(404, "No pull request found.")

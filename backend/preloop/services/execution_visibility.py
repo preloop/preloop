@@ -227,6 +227,8 @@ def _result_value(value: Any, field: str) -> Any:
         return value
     public: dict[str, Any] = {}
     for key, item in value.items():
+        if not field and key == "pull_request_cost":
+            continue
         if not field and key == "cost" and isinstance(item, str):
             # Preserve a text label, but never a string-encoded price.
             try:
@@ -265,6 +267,7 @@ _REPORT_FIELDS = {
     "unpriced",
     "runs",
     "reviewer_week",
+    "pull_request_cost",
     "report_markdown",
 }
 _REPORT_METERING = _RESULT_METERING | _BUDGET_AMOUNTS | _REPORT_FIELDS
