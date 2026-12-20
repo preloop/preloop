@@ -158,7 +158,9 @@ async def _personal_approval_due(
                 config,
                 row.payload.get("delivery_address") or row.payload,
                 row.provider_message_id,
-                "This Preloop request is no longer available to you.",
+                "This request is no longer available to you."
+                if connection.provider == "slack"
+                else "This Preloop request is no longer available to you.",
             )
         except ChatProviderRetryError:
             raise
@@ -458,7 +460,11 @@ async def process_one(db: Session, app: Any) -> bool:
                                 ),
                             },
                         )
-                    reply = "Your Preloop identity is linked."
+                    reply = "Your Preloop user is linked. " + (
+                        "Requests you can decide will arrive here."
+                        if identity.approval_notifications
+                        else "Turn on chat messages in Notifications to get requests here."
+                    )
             else:
                 user = crud_chat.principal(db, connection, row.external_user_id)
                 if user is None:
@@ -909,6 +915,7 @@ def enqueue_approval_notifications(
     """Hook called by existing approval notification service after recipients resolve."""
     count = 0
     with get_session_factory()() as db:
+        posted_in: dict[UUID, str] = {}
         workflow_dm_connection = None
         if destination:
             connection = crud_chat.connections.get(
@@ -916,6 +923,10 @@ def enqueue_approval_notifications(
             )
             if connection and connection.enabled and connection.provider == "slack":
                 if channel := destination.get("channel_id"):
+                    if channel_name := destination.get("channel_name"):
+                        posted_in[connection.id] = (
+                            "Also posted in #" + channel_name.lstrip("#")
+                        )
                     crud_chat.receive(
                         db,
                         connection=connection,
@@ -969,7 +980,15 @@ def enqueue_approval_notifications(
                     "actor_id": str(user_id),
                     "personal_approval": True,
                     "workflow_dm": workflow_dm,
-                    "chat_recipient_context": _other_recipients(labels, user_id),
+                    "chat_recipient_context": " · ".join(
+                        filter(
+                            None,
+                            [
+                                _other_recipients(labels, user_id),
+                                posted_in.get(connection.id),
+                            ],
+                        )
+                    ),
                 },
             )
             if queued_recipients is not None:

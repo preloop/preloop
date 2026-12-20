@@ -758,6 +758,8 @@
   slack_channels_api_v1_chat_connections__connection_id__slack_channels_get
 - P POST /api/v1/chat/connections/{connection_id}/slack-link
   accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+- P POST /api/v1/chat/connections/{connection_id}/slack-link/preview
+  preview_slack_link_api_v1_chat_connections__connection_id__slack_link_preview_post
 - P POST /api/v1/chat/connections/{connection_id}/test-approval
   send_test_approval_api_v1_chat_connections__connection_id__test_approval_post
 - P POST /api/v1/chat/ingress/{connection_id}

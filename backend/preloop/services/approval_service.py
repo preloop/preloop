@@ -1263,6 +1263,16 @@ class ApprovalService:
             self.db, request_id=request_id
         )
 
+    async def _wake_chat_copies(self, request: ApprovalRequest) -> None:
+        """Reconcile every waiting delivery when this transaction commits."""
+        from preloop.models.crud import crud_chat
+
+        await self.db.run_sync(
+            lambda db: crud_chat.wake_approval_copies(
+                db, request.account_id, [request.id]
+            )
+        )
+
     async def update_approval_request(
         self,
         request_id: uuid.UUID,
@@ -1303,6 +1313,7 @@ class ApprovalService:
             setattr(approval_request, field, value)
 
         if str(getattr(approval_request, "status", "")) in self._TERMINAL_STATUSES:
+            await self._wake_chat_copies(approval_request)
             # A sealed original (reference-only, original_until_decided) is
             # deleted in the same transaction as the decision; the reference
             # record is what remains on the row.
@@ -2121,6 +2132,7 @@ class ApprovalService:
                         db, approval_request, result_fields
                     )
                 )
+            await self._wake_chat_copies(approval_request)
             await self.db.commit()
             await self.db.refresh(approval_request)
 
@@ -2343,6 +2355,7 @@ class ApprovalService:
                         db, approval_request, result_fields
                     )
                 )
+            await self._wake_chat_copies(approval_request)
             await self.db.commit()
             await self.db.refresh(approval_request)
 
@@ -3613,14 +3626,11 @@ class ApprovalService:
     ) -> Dict[str, Any]:
         """Send notifications for an approval request based on user preferences.
 
-        Notification channels are determined by each user's notification
-        preferences, not by the workflow. Private chat is queued before push
-        goes out. Email
-        for dual-channel users with ``stagger_email`` enabled is delayed
-        until the request is still pending after
-        ``APPROVAL_EMAIL_STAGGER_SECONDS``. Email-only users and users with
-        stagger off still get email immediately. If push is unavailable,
-        email falls back to immediate for every email-enabled approver.
+        Queue private chat before push. With stagger_email enabled, a queued
+        private message or successful push delays email until the request has
+        waited APPROVAL_EMAIL_STAGGER_SECONDS. When push is unavailable, only
+        users with queued private chat and stagger_email keep this delay.
+        Email goes out immediately for everyone else who has email enabled.
 
         For webhook-based policies (slack, mattermost, webhook), those are
         sent as configured in the workflow since they are not per-user.
@@ -3737,6 +3747,7 @@ class ApprovalService:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(f"Failed to resolve approver list for audit: {exc}")
 
+        queued_recipients: set[uuid.UUID] = set()
         try:
             from preloop.services.chat_worker import enqueue_approval_notifications
 
@@ -3746,15 +3757,13 @@ class ApprovalService:
             destination = (
                 configs.get("slack_bot") if isinstance(configs, dict) else None
             )
-            routing = {}
-            queued_recipients: set[uuid.UUID] = set()
+            routing: Dict[str, Any] = {"queued_recipients": queued_recipients}
             if (
                 recipient_user_ids is None
                 and not approval_workflow.approver_user_ids
                 and not approval_workflow.approver_team_ids
             ):
                 routing["include_workspace_approvers"] = True
-                routing["queued_recipients"] = queued_recipients
             if destination and not request_too_old:
                 routing["destination"] = destination
             await self._end_read_transaction()
@@ -3779,7 +3788,9 @@ class ApprovalService:
             return {**results, "skipped": True, "reason": "request_too_old"}
 
         await self._end_read_transaction()
-        partition = await self._partition_approvers_for_stagger(approver_user_ids)
+        partition = await self._partition_approvers_for_stagger(
+            approver_user_ids, queued_recipients
+        )
 
         # Push first so watch/mobile get the head start.
         try:
@@ -3805,9 +3816,13 @@ class ApprovalService:
         )
 
         if push_unavailable:
-            # Never degrade delivery when push cannot work.
-            immediate_email_ids = list(partition["all_email"])
-            delayed_email_ids: List[uuid.UUID] = []
+            delayed_email_ids = [
+                uid for uid in partition["both_stagger"] if uid in queued_recipients
+            ]
+            deferred = set(delayed_email_ids)
+            immediate_email_ids = [
+                uid for uid in partition["all_email"] if uid not in deferred
+            ]
         else:
             immediate_email_ids = list(partition["email_only"]) + list(
                 partition["both_immediate"]
@@ -3941,12 +3956,15 @@ class ApprovalService:
         return results
 
     async def _partition_approvers_for_stagger(
-        self, approver_user_ids: List[uuid.UUID]
+        self,
+        approver_user_ids: List[uuid.UUID],
+        queued_recipients: set[uuid.UUID] | None = None,
     ) -> Dict[str, List[uuid.UUID]]:
         """Partition approvers by email/push eligibility and stagger preference.
 
         Args:
             approver_user_ids: Approver user IDs to classify.
+            queued_recipients: Users with a private chat copy in the queue.
 
         Returns:
             Dict with keys ``push_capable``, ``email_only``, ``both_stagger``,
@@ -3982,7 +4000,9 @@ class ApprovalService:
                         push_capable.append(user_id)
                     if has_email:
                         all_email.append(user_id)
-                        if has_push:
+                        if has_push or (
+                            queued_recipients and user_id in queued_recipients
+                        ):
                             if stagger_on:
                                 both_stagger.append(user_id)
                             else:
