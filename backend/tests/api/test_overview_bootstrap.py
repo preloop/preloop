@@ -480,3 +480,216 @@ def test_inventory_estimates_are_deferred_only_on_request() -> None:
         else path
         for path in previous
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["shell", "bootstrap"])
+async def test_outer_checkout_released_before_first_read(route: str) -> None:
+    """A stream waiting for child requests must not hold its own connection."""
+    from preloop.models.db.session import get_db_session
+
+    app = FastAPI()
+    session = Mock()
+    observed = []
+
+    def authenticated(db: object = Depends(get_db_session)) -> SimpleNamespace:
+        assert db is session
+        return SimpleNamespace(is_superuser=False)
+
+    app.dependency_overrides[get_db_session] = lambda: session
+    app.dependency_overrides[get_current_active_user] = authenticated
+    app.dependency_overrides[price_overrides_readable] = lambda: True
+    app.include_router(router, prefix="/api/v1")
+
+    @app.get("/api/v1/{path:path}")
+    async def nested(path: str) -> None:
+        observed.append(session.close.called)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://local"
+    ) as client:
+        response = await client.get(f"/api/v1/overview/{route}", params=PARAMS)
+    assert response.status_code == 200
+    assert observed and all(observed)
+
+
+@pytest.mark.asyncio
+async def test_bounded_burst_returns_each_manifest_and_prioritizes_shell() -> None:
+    """Bulk work beyond the former 15-stream cliff waits without holding a slot."""
+    from preloop.api.endpoints.overview import stream_reads
+
+    app = FastAPI()
+    release = asyncio.Event()
+    entered = asyncio.Event()
+    starts: list[int] = []
+
+    @app.get("/bulk/{stream}/{item}")
+    async def bulk(stream: int, item: int) -> None:
+        starts.append(stream)
+        if len(starts) == 3:
+            entered.set()
+        await release.wait()
+
+    @app.get("/shell")
+    async def shell() -> None:
+        return None
+
+    request = Request(
+        {
+            "type": "http",
+            "app": app,
+            "headers": [],
+            "scheme": "http",
+            "path": "/",
+            "server": ("localhost", 80),
+        }
+    )
+
+    async def consume(paths: list[str], shell: bool = False) -> list[int]:
+        iterator = stream_reads(request, paths, shell=shell).body_iterator
+        lines = [json.loads(line) async for line in iterator]
+        assert lines[0]["paths"] == paths
+        assert sorted(line["url"] for line in lines[1:]) == sorted(paths)
+        return [line["status"] for line in lines[1:]]
+
+    tasks = [
+        asyncio.create_task(consume([f"/bulk/{index}/{i}" for i in range(4)]))
+        for index in range(24)
+    ]
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert await asyncio.wait_for(consume(["/shell"], shell=True), 2) == [200]
+        assert app.state.overview_pending_reads <= 60
+    finally:
+        release.set()
+        results = await asyncio.gather(*tasks)
+    assert results == [[200] * 4] * 24
+    assert app.state.overview_pending_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_admission_is_fifo_bounded_and_cancel_safe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Queued streams use no read slot and cannot exceed the queue or deadline."""
+    from preloop.api.endpoints import overview
+
+    monkeypatch.setattr(overview, "MAX_ACTIVE_STREAMS_PER_LANE", 1)
+    monkeypatch.setattr(overview, "MAX_STREAMS_PER_LANE", 3)
+    app = FastAPI()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[str] = []
+
+    @app.get("/{label}")
+    async def hold(label: str) -> None:
+        calls.append(label)
+        entered.set()
+        await release.wait()
+
+    request = Request(
+        {
+            "type": "http",
+            "app": app,
+            "headers": [],
+            "scheme": "http",
+            "path": "/",
+            "server": ("localhost", 80),
+        }
+    )
+
+    async def read(label: str) -> int:
+        response = overview.stream_reads(request, [f"/{label}"])
+        lines = [json.loads(line) async for line in response.body_iterator]
+        assert len(lines) == 2
+        return lines[1]["status"]
+
+    first = asyncio.create_task(read("first"))
+    await asyncio.wait_for(entered.wait(), 2)
+    second = asyncio.create_task(read("second"))
+    canceled = asyncio.create_task(read("canceled"))
+    await asyncio.sleep(0)
+    try:
+        assert app.state.overview_pending_reads == 1
+        assert await asyncio.wait_for(read("excess"), 1) == 503
+        canceled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await canceled
+        assert app.state.overview_bulk_lane.outstanding == 2
+        with monkeypatch.context() as override:
+            override.setattr(overview, "READ_DEADLINE_SECONDS", 0.01)
+            assert await asyncio.wait_for(read("expired"), 1) == 503
+        assert app.state.overview_bulk_lane.outstanding == 2
+        assert calls == ["first"]
+        third = asyncio.create_task(read("third"))
+    finally:
+        release.set()
+        assert await first == 200
+        assert await second == 200
+    assert await third == 200
+    assert calls == ["first", "second", "third"]
+    assert app.state.overview_bulk_lane.outstanding == 0
+    assert app.state.overview_pending_reads == 0
+
+
+@pytest.mark.asyncio
+async def test_authentication_bound_precedes_db_checkout_and_reserves_shell() -> None:
+    """A login burst cannot exhaust the worker pool before stream admission."""
+    from preloop.models.db.session import get_db_session
+
+    app = FastAPI()
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+    active = 0
+    peak = 0
+
+    async def session() -> Mock:
+        nonlocal active, peak
+        active += 1
+        peak = max(active, peak)
+        if active == 4:
+            entered.set()
+
+        def release() -> None:
+            nonlocal active
+            active -= 1
+
+        return Mock(close=release)
+
+    async def identity(
+        request: Request, db: object = Depends(get_db_session)
+    ) -> SimpleNamespace:
+        if request.url.path.endswith("bootstrap"):
+            await gate.wait()
+        return SimpleNamespace(is_superuser=False)
+
+    app.dependency_overrides[get_db_session] = session
+    app.dependency_overrides[get_current_active_user] = identity
+    app.dependency_overrides[price_overrides_readable] = lambda: True
+    app.include_router(router, prefix="/api/v1")
+
+    @app.get("/api/v1/{path:path}")
+    async def child(path: str) -> None:
+        return None
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://local"
+    ) as client:
+        requests = [
+            asyncio.create_task(
+                client.get(
+                    "/api/v1/overview/bootstrap", params={**PARAMS, "phase": "gateway"}
+                )
+            )
+            for _ in range(12)
+        ]
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            result = await asyncio.wait_for(client.get("/api/v1/overview/shell"), 2)
+            assert result.status_code == 200
+        finally:
+            gate.set()
+            responses = await asyncio.gather(*requests)
+    assert all(r.status_code == 200 for r in responses)
+    assert peak == 5
+    assert active == 0
