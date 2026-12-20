@@ -33,6 +33,7 @@ def overview_reads(
     now: datetime,
     phase: Literal["full", "gateway"] = "full",
     price_overrides: bool = True,
+    attributed_flows_only: bool = False,
 ) -> list[str]:
     """Build only the reads used by Overview; callers cannot supply paths.
 
@@ -42,6 +43,7 @@ def overview_reads(
         prior_end: Prior window end, ISO.
         now: Current time.
         phase: ``full`` or ``gateway``.
+        attributed_flows_only: Omit the unassigned flow group in Inventory.
         price_overrides: False when the account's plan has no custom model
             prices; the read would only answer 402.
 
@@ -116,6 +118,7 @@ def overview_reads(
             start_date=start_date,
             include_breakdown="true",
             breakdown=["models", "flows", "tool_invocations", "days"],
+            **({"attributed_flows_only": "true"} if attributed_flows_only else {}),
         ),
         url(
             summary,
@@ -182,6 +185,7 @@ async def overview_bootstrap(
     now: datetime,
     phase: Literal["full", "gateway"] = "full",
     price_overrides: bool = Depends(price_overrides_readable),
+    attributed_flows_only: bool = False,
 ) -> StreamingResponse:
     """Stream independently authorized results, with no cross-request cache.
 
@@ -200,6 +204,7 @@ async def overview_bootstrap(
         now,
         phase,
         price_overrides=price_overrides,
+        attributed_flows_only=attributed_flows_only,
     )
     return stream_reads(request, paths)
 

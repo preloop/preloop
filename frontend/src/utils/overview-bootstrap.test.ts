@@ -46,6 +46,22 @@ describe('Overview response stream', () => {
     sinon.restore();
   });
 
+  it('matches an older flow manifest only for the same dates, selector and reader', async () => {
+    expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
+      'attributed_flows_only=true'
+    );
+    const url =
+      '/api/v1/account/gateway-usage/summary?start_date=2026-03-01&include_breakdown=true&breakdown=models&breakdown=flows';
+    const linked = url + '&attributed_flows_only=true';
+    send({ paths: [url] });
+    send({ url, status: 403, body: '{}', headers: {} });
+    expect((await load.read(linked, 'tenant-a'))?.status).to.equal(403);
+    expect(await load.read(linked + '&end_date=2026-04-01', 'tenant-a')).to.be
+      .null;
+    expect(await load.read(linked + '&breakdown=days', 'tenant-a')).to.be.null;
+    expect(await load.read(linked, 'tenant-b')).to.be.null;
+  });
+
   it('delivers ready fields before slow inputs and preserves denial responses', async () => {
     send({ paths: ['/api/v1/agents?limit=100', '/api/v1/users'] });
     const ready = load.read('/api/v1/agents?limit=100', 'tenant-a');

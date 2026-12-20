@@ -3309,6 +3309,35 @@ describe('DashboardView', () => {
       ).to.contain('$0.00');
     });
 
+    it('requests only attributable flows and ignores a legacy unassigned bucket', async () => {
+      gatewaySummaryResponse.usage_by_flow = [
+        { flow_id: null, estimated_cost: 300 },
+        {
+          flow_id: 'flow-1',
+          estimated_cost: 2.5,
+          token_usage: { total_tokens: 100 },
+        },
+      ];
+      const element = await mountLoaded();
+      const urls = fetchStub
+        .getCalls()
+        .map((call) => String(call.args[0]))
+        .filter((url) => url.includes('attributed_flows_only=true'));
+      expect(urls).to.have.length(1);
+      expect(urls[0]).to.include('breakdown=flows');
+      expect(element['inventoryFlowRows']).to.have.length(1);
+      expect(element['inventoryFlowRows'][0]).to.include({
+        id: 'flow-1',
+        cost: 2.5,
+      });
+      expect(element['inventoryFlowRows'][0].tokenUsage?.total_tokens).to.equal(
+        100
+      );
+      expect(element['gatewaySummary']?.estimated_cost).to.equal(
+        gatewaySummaryResponse.estimated_cost
+      );
+    });
+
     it('counts flow runs in the range the $ est. column already covers', async () => {
       // Two runs of the same flow: one this morning, one last quarter. The
       // spend column is range-scoped, so the run counts beside it must be.

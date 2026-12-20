@@ -445,3 +445,19 @@ async def test_shell_can_start_while_bootstraps_are_blocked(busy: bool) -> None:
     assert app.state.overview_pending_reads == 0
     assert app.state.overview_read_slots._value == 4
     assert app.state.overview_bulk_slots._value == 3
+
+
+def test_inventory_flow_selector_only_changes_the_flow_read() -> None:
+    """A Classic flow list can omit the unassigned bucket without changing other reads."""
+    args = (
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, tzinfo=timezone.utc),
+    )
+    original = overview_reads(*args)
+    selected = overview_reads(*args, attributed_flows_only=True)
+    assert selected == [
+        path + "&attributed_flows_only=true" if "breakdown=flows" in path else path
+        for path in original
+    ]

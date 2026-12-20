@@ -1212,3 +1212,38 @@ def test_search_lookahead_limits_history_to_ordered_candidates(
         session_scope=ModelSessionScope(allowed=False),
     )
     assert denied["items"] == [] and not denied["has_more"]
+
+
+def test_inventory_flow_selection_keeps_all_age_vetoes(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Only the unattributed group is omitted, including for mixed sessions."""
+    db = db_session
+    account = history["account"]
+    service = ModelGatewayUsageService(db)
+    args: dict[str, Any] = dict(
+        account=account, start_date=START, end_date=END, breakdowns={"flows"}
+    )
+    plain = history["plain"].id
+    _usage(
+        db, account.id, 5, flow_id=history["visible"].flow_id, runtime_session_id=plain
+    )
+    full = service.get_account_summary(**args)
+    assert any(row.flow_id is None for row in full.usage_by_flow)
+    linked = service.get_account_summary(**args, attributed_flows_only=True)
+    assert linked.usage_by_flow == [row for row in full.usage_by_flow if row.flow_id]
+    assert [row.request_count for row in linked.usage_by_flow] == [2]
+    assert linked.model_dump(exclude={"usage_by_flow"}) == full.model_dump(
+        exclude={"usage_by_flow"}
+    )
+
+    # No flow_id and outside the report, but still a veto for a named flow.
+    _usage(
+        db,
+        account.id,
+        120,
+        flow_execution_id=history["hidden"].id,
+        runtime_session_id=plain,
+    )
+    restricted = service.get_account_summary(**args, attributed_flows_only=True)
+    assert [row.request_count for row in restricted.usage_by_flow] == [1]

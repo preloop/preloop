@@ -1640,8 +1640,13 @@ def get_account_gateway_usage_summary(
     session_offset: int = Query(
         0, ge=0, description="Sessions to skip when session_limit is set."
     ),
+    attributed_flows_only: bool = False,
 ) -> AccountGatewayUsageSummaryResponse:
-    """Get account-scoped model gateway usage summary."""
+    """Get account-scoped model gateway usage summary.
+
+    With attributed_flows_only, omit only the unassigned flow group.
+    Account totals still include every eligible request.
+    """
     sections: set[str] | None = set(breakdown) if isinstance(breakdown, list) else None
     session_scope = gateway_usage_scope(
         db,
@@ -1660,6 +1665,7 @@ def get_account_gateway_usage_summary(
         session_scope=session_scope,
         session_limit=session_limit,
         session_offset=session_offset,
+        attributed_flows_only=attributed_flows_only,
     )
 
 

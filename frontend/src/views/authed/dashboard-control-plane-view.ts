@@ -4218,6 +4218,7 @@ export class DashboardView extends AuthedElement {
         includeBreakdown: true,
         // Include only the sections read by the Usage card and Inventory.
         breakdowns: ['models', 'flows', 'tool_invocations', 'days'],
+        attributedFlowsOnly: true,
       });
       if (
         !detailed ||

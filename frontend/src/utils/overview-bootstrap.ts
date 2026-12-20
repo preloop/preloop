@@ -85,7 +85,11 @@ export function beginOverviewLoad(
   active = createLoad(
     REST_API_PREFIX +
       '/overview/bootstrap?' +
-      new URLSearchParams({ ...params, phase })
+      new URLSearchParams({
+        ...params,
+        phase,
+        ...(phase === 'full' ? { attributed_flows_only: 'true' } : {}),
+      })
   );
   return active;
 }
@@ -115,11 +119,26 @@ function createLoad(endpoint: string): OverviewLoad {
       // Only inputs declared by this stream belong to its cancellation scope.
       // Keep keys (not response data) after close so pending callers can tell
       // unrelated ordinary reads from canceled snapshot reads.
-      if (!manifestKeys.has(key(url))) return null;
+      let input = key(url);
+      if (!manifestKeys.has(input)) {
+        // Older servers already return every flow, including the unassigned
+        // bucket. Reuse that input only when every other selector matches.
+        const legacy = new URL(url, window.location.origin);
+        if (
+          legacy.pathname !==
+            REST_API_PREFIX + '/account/gateway-usage/summary' ||
+          legacy.searchParams.get('attributed_flows_only') !== 'true' ||
+          !legacy.searchParams.getAll('breakdown').includes('flows')
+        )
+          return null;
+        legacy.searchParams.delete('attributed_flows_only');
+        input = key(legacy.href);
+        if (!manifestKeys.has(input)) return null;
+      }
       if (closed || callerToken !== localStorage.getItem('accessToken')) {
         throw new DOMException('Overview load canceled', 'AbortError');
       }
-      const result = responses.get(key(url)) ?? (await pending.get(key(url)));
+      const result = responses.get(input) ?? (await pending.get(input));
       if (closed || token !== localStorage.getItem('accessToken')) {
         throw new DOMException('Overview load canceled', 'AbortError');
       }

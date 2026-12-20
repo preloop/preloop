@@ -271,6 +271,7 @@ class ModelGatewayUsageService:
         session_limit: Optional[int] = None,
         session_offset: int = 0,
         session_scope: ModelSessionScope | None = None,
+        attributed_flows_only: bool = False,
     ) -> AccountGatewayUsageSummaryResponse:
         """Totals and the selected breakdowns of the account's gateway usage.
 
@@ -330,6 +331,7 @@ class ModelGatewayUsageService:
                 session_limit=session_limit,
                 session_offset=session_offset,
                 session_scope=session_scope,
+                attributed_flows_only=attributed_flows_only,
             ),
         )
 
@@ -345,6 +347,7 @@ class ModelGatewayUsageService:
         session_limit: Optional[int],
         session_offset: int,
         session_scope: ModelSessionScope | None = None,
+        attributed_flows_only: bool = False,
     ) -> dict[str, Any]:
         """Read selected groups for an already history-restricted window."""
         # None preserves the historical full response. An explicit selection
@@ -375,6 +378,7 @@ class ModelGatewayUsageService:
                 start_date=start_date,
                 end_date=end_date,
                 runtime_principal_id=runtime_principal_id,
+                attributed_flows_only=attributed_flows_only,
                 # These are full per-flow totals for Cost and Inventory,
                 # including flows outside the recent-session/top-flow lists.
                 limit=None,

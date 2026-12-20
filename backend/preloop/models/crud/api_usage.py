@@ -2954,11 +2954,13 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         end_date: Optional[datetime] = None,
         runtime_principal_id: Optional[str] = None,
         limit: Optional[int] = 20,
+        attributed_flows_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """Group gateway usage by flow.
 
         Pass ``limit=None`` for complete account totals; the default only
         returns the busiest flows and is appropriate for top-flow lists.
+        With attributed_flows_only, omit the unassigned group.
         """
 
         from .spend_visibility import ordinary_usage as identifiable_usage
@@ -2970,6 +2972,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.account_id == account_id,
             exclude_customer_overhead_condition(),
         ]
+        if attributed_flows_only:
+            # Inventory has no unassigned row. Narrow only the candidates,
+            # never the all-age evidence used to authorize their sessions.
+            window.append(ApiUsage.flow_id.is_not(None))
         if start_date:
             window.append(ApiUsage.timestamp >= start_date)
         if end_date:

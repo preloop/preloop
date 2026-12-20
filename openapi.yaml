@@ -60,6 +60,13 @@ paths:
           type: string
           default: full
           title: Phase
+      - name: attributed_flows_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Attributed Flows Only
       responses:
         '200':
           description: Successful Response
@@ -8223,7 +8230,12 @@ paths:
       tags:
       - Account
       summary: Get Account Gateway Usage Summary
-      description: Get account-scoped model gateway usage summary.
+      description: 'Get account-scoped model gateway usage summary.
+
+
+        With attributed_flows_only, omit only the unassigned flow group.
+
+        Account totals still include every eligible request.'
       operationId: get_account_gateway_usage_summary_api_v1_account_gateway_usage_summary_get
       security:
       - bearerAuth: []
@@ -8329,6 +8341,13 @@ paths:
           default: 0
           title: Session Offset
         description: Sessions to skip when session_limit is set.
+      - name: attributed_flows_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Attributed Flows Only
       responses:
         '200':
           description: Successful Response
