@@ -559,7 +559,7 @@ def last_assignment(row: models.ConsolePlanStep) -> dict[str, Any] | None:
     """
     for entry in reversed(row.history or []):
         if entry.get("action") in ASSIGNMENTS:
-            return entry
+            return dict(entry)
     return None
 
 

@@ -121,6 +121,33 @@ def merge(
     return list_outcomes(db, user.account_id)
 
 
+def remove(db: Session, account_id: UUID, choice: str) -> models.ConsoleOutcome | None:
+    """Stop tracking one outcome. Setup and plan step rows stay untouched.
+
+    Choosing it again later brings back the same step owners, skip reasons
+    and history, because only the choice is removed.
+
+    Args:
+        db: Active session; the caller locked the selection first.
+        account_id: The account.
+        choice: The outcome to stop tracking.
+
+    Returns:
+        The removed row, or ``None`` when it was not chosen.
+    """
+    row = db.scalar(
+        select(models.ConsoleOutcome).where(
+            models.ConsoleOutcome.account_id == account_id,
+            models.ConsoleOutcome.choice == choice,
+        )
+    )
+    if row is None:
+        return None
+    db.delete(row)
+    db.flush()
+    return row
+
+
 def remove_all(db: Session, account_id: UUID) -> None:
     """Forget the selection (account reset only). Setup stays untouched.
 

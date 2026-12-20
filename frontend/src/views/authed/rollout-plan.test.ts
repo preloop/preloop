@@ -116,6 +116,18 @@ describe('Rollout plan', () => {
     expect(document.title).to.match(/^Rollout plan( · .+)?$/);
   });
 
+  it('offers editors Choose outcomes and Stop tracking, members neither', async () => {
+    const view = await mount();
+    const items = [
+      ...view.shadowRoot!.querySelectorAll('.more sl-menu-item'),
+    ].map((item) => item.textContent!.trim());
+    expect(items).to.deep.equal(['Choose outcomes', 'Stop tracking']);
+    body = plan(steps(), { can_edit: false });
+    invalidateApiCaches();
+    const member = await mount();
+    expect(member.shadowRoot!.querySelector('.more')).to.be.null;
+  });
+
   it('shows the server invitation status when the invitation expires', async () => {
     body!.team!.steps[1].invitation = {
       id: 'invite',

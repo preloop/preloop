@@ -8,7 +8,7 @@ Home for an invited member; Briefing for everyone else.
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -218,6 +218,43 @@ def merge_outcomes(
                 },
                 commit=False,
             )
+    db.commit()
+    return _read(db, user)
+
+
+@router.delete("/outcomes/{choice}")
+def stop_tracking(
+    choice: Choice,
+    revision: str = Query(..., max_length=64),
+    user: models.User = Depends(get_current_active_user),
+    _operator: Any = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> ConsoleOutcomes:
+    """Remove one chosen outcome. Nothing that was set up changes.
+
+    Conditional on the selection revision the editor saw. The plan's step
+    rows stay, so choosing the outcome again brings back owners, skip
+    reasons and history.
+    """
+    if not can_edit_outcomes(db, user):
+        raise HTTPException(403, "Only an admin can change account setup.")
+    current = outcomes.lock_selection(db, user.account_id)
+    if revision != outcomes.revision(current, user.account_id):
+        raise HTTPException(409, "Your plan changed. Review it again.")
+    removed = outcomes.remove(db, user.account_id, choice)
+    if removed is None:
+        raise HTTPException(404, "This outcome is not chosen.")
+    crud_audit_log.log_action(
+        db,
+        account_id=user.account_id,
+        user_id=user.id,
+        action="console_outcome_removed",
+        resource_type="console_outcome",
+        resource_id=choice,
+        status="success",
+        details={"targets": dict(removed.targets or {})},
+        commit=False,
+    )
     db.commit()
     return _read(db, user)
 

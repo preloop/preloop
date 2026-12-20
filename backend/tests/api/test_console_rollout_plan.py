@@ -1191,3 +1191,137 @@ def test_member_without_steps_sees_none(
     client.put(OUTCOMES, json={"choices": ["team"]})
     as_member(member(db_session, test_user.account_id))
     assert client.get(PLAN).json()["team"]["steps"] == []
+
+
+# --------------------------------------------------------------------------
+# Stop tracking
+# --------------------------------------------------------------------------
+
+
+def stop(client: TestClient, choice: str, revision: str | None = None) -> Any:
+    """Stop tracking one outcome with the current or a given revision."""
+    if revision is None:
+        revision = client.get(OUTCOMES).json()["revision"]
+    return client.delete(f"{OUTCOMES}/{choice}", params={"revision": revision})
+
+
+def snapshot(db: Session, account_id: Any) -> dict[str, Any]:
+    """Every setup row stopping must leave alone, by id and update time."""
+    db.expire_all()
+    tables = {
+        "members": models.User,
+        "invitations": models.UserInvitation,
+        "agents": models.ManagedAgent,
+        "flows": models.Flow,
+        "trackers": models.Tracker,
+        "rules": models.ToolAccessRule,
+        "budgets": models.BudgetPolicy,
+        "steps": models.ConsolePlanStep,
+    }
+    return {
+        name: sorted(
+            (str(row.id), str(getattr(row, "updated_at", None)))
+            for row in db.query(model).filter(model.account_id == account_id)
+        )
+        for name, model in tables.items()
+    }
+
+
+def test_stop_tracking_removes_only_the_choice(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 8, 9 and 14."""
+    account = test_user.account_id
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, account, "Priya Example")
+    invitation(db_session, test_user)
+    tracker(db_session, test_user)
+    report_flow(db_session, test_user)
+    hand(client, "agents", priya)
+    before = snapshot(db_session, account)
+    revision = client.get(OUTCOMES).json()["revision"]
+    response = stop(client, "team", revision)
+    assert response.status_code == 200, response.text
+    assert response.json()["choices"] == []
+    assert response.json()["plan"] is False
+    assert client.get(PLAN).json()["team"] is None
+    assert snapshot(db_session, account) == before
+    events = [
+        (e.action, e.resource_id, e.user_id)
+        for e in audit_events(db_session, account)
+        if e.action == "console_outcome_removed"
+    ]
+    assert events == [("console_outcome_removed", "team", test_user.id)]
+
+
+def test_stop_tracking_refuses_stale_missing_and_unpermitted(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_member: Any,
+) -> None:
+    """Acceptance 10 and 11; none of them writes an event."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    stale = stop(client, "team", "0" * 64)
+    assert stale.status_code == 409
+    assert stale.json()["detail"] == "Your plan changed. Review it again."
+    assert stop(client, "review").status_code == 404
+    revision = client.get(OUTCOMES).json()["revision"]
+    as_member(member(db_session, test_user.account_id))
+    refused = stop(client, "team", revision)
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "Only an admin can change account setup."
+    actions = [e.action for e in audit_events(db_session, test_user.account_id)]
+    assert "console_outcome_removed" not in actions
+
+
+def test_stopping_clears_handed_steps_from_the_inbox(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 12."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    hand(client, "presets", priya)
+    assert inbox_count(db_session, priya) == 1
+    assert stop(client, "team").status_code == 200
+    assert inbox(db_session, priya) == []
+    assert inbox_count(db_session, priya) == 0
+
+
+def test_choosing_again_brings_back_owners_skips_and_history(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 13."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    body = hand(client, "agents", priya)
+    skipped = client.patch(
+        f"{PLAN}/steps/reports",
+        json={
+            "action": "skip",
+            "revision": step(body, "reports")["revision"],
+            "reason": "After the pilot",
+        },
+    ).json()
+    before = {s["key"]: s for s in skipped["team"]["steps"]}
+    stored = {
+        r.step_key: list(r.history)
+        for r in db_session.query(models.ConsolePlanStep).filter_by(
+            account_id=test_user.account_id
+        )
+    }
+    assert stop(client, "team").status_code == 200
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    after = {s["key"]: s for s in client.get(PLAN).json()["team"]["steps"]}
+    assert after["agents"]["owner"] == before["agents"]["owner"]
+    assert after["reports"]["skipped"]["reason"] == "After the pilot"
+    assert after["reports"]["state"] == "skipped"
+    db_session.expire_all()
+    again = {
+        r.step_key: list(r.history)
+        for r in db_session.query(models.ConsolePlanStep).filter_by(
+            account_id=test_user.account_id
+        )
+    }
+    assert again == stored
+    assert len(inbox(db_session, priya)) == 1

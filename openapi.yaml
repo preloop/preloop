@@ -25629,6 +25629,62 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/outcomes/{choice}:
+    delete:
+      tags:
+      - Console
+      summary: Stop Tracking
+      description: 'Remove one chosen outcome. Nothing that was set up changes.
+
+
+        Conditional on the selection revision the editor saw. The plan''s step
+
+        rows stay, so choosing the outcome again brings back owners, skip
+
+        reasons and history.'
+      operationId: stop_tracking_api_v1_console_outcomes__choice__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: choice
+        in: path
+        required: true
+        schema:
+          enum:
+          - approve
+          - review
+          - govern
+          - automate
+          - team
+          type: string
+          title: Choice
+      - name: revision
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+          title: Revision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleOutcomes'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/outcomes/dismiss:
     post:
       tags:

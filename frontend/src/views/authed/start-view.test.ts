@@ -779,6 +779,80 @@ describe('Start: What should Preloop do first?', () => {
       expect(link.getAttribute('href')).to.equal('/console/plan');
     });
 
+    describe('Stop tracking', () => {
+      let remove: () => Response;
+      const chosen = () =>
+        outcomes({
+          choices: [
+            {
+              choice: 'team',
+              chosen_at: '2026-12-16T00:00:00Z',
+              chosen_by_you: true,
+            },
+          ],
+          landing: 'briefing',
+          plan: true,
+          revision: 'rev-1',
+        });
+      const dialog = (view: StartView) =>
+        root(view).querySelector('outcome-stop')!.shadowRoot!;
+      const open = async (): Promise<StartView> => {
+        read = chosen();
+        const view = await mount();
+        root(view)
+          .querySelector<HTMLElement>('[data-outcome="team"] .links .stop')!
+          .click();
+        await waitUntil(() => dialog(view).querySelector('sl-dialog[open]'));
+        return view;
+      };
+
+      beforeEach(() => {
+        remove = () => json(outcomes({ landing: 'briefing' }));
+        fetchStub.callsFake(async (input, init) => {
+          const url = new URL(String(input), location.origin);
+          const method = init?.method ?? 'GET';
+          sent.push({ method, path: url.pathname + url.search });
+          if (method === 'DELETE') return remove();
+          if (url.pathname.endsWith('/console/outcomes')) return json(read);
+          if (url.pathname.endsWith('/console/plan/preview')) return preview();
+          return json({});
+        });
+      });
+
+      it('says what stays and removes only that choice at the read revision', async () => {
+        const view = await open();
+        const text = dialog(view).textContent!.replace(/\s+/g, ' ');
+        expect(text).to.contain('Nothing you set up changes.');
+        expect(text).to.contain('You can choose it again on this page.');
+        read = outcomes({ landing: 'briefing' });
+        dialog(view)
+          .querySelector<HTMLElement>('sl-button[variant="danger"]')!
+          .click();
+        await waitUntil(() => sent.some((r) => r.method === 'DELETE'));
+        expect(sent.find((r) => r.method === 'DELETE')!.path).to.match(
+          /\/console\/outcomes\/team\?revision=rev-1$/
+        );
+        await waitUntil(
+          () =>
+            root(view)
+              .querySelector('[data-outcome="team"] .chip')
+              ?.textContent?.trim() !== 'Already chosen'
+        );
+      });
+
+      it('says the plan changed when the revision is stale', async () => {
+        remove = () => json({ detail: 'x' }, 409);
+        const view = await open();
+        dialog(view)
+          .querySelector<HTMLElement>('sl-button[variant="danger"]')!
+          .click();
+        await waitUntil(() => dialog(view).querySelector('[role="alert"]'));
+        expect(
+          dialog(view).querySelector('[role="alert"]')!.textContent
+        ).to.equal('Your plan changed. Review it again.');
+      });
+    });
+
     it('says the check failed, retries, and still lets Continue save', async () => {
       preview = () => json({ detail: 'x' }, 500);
       const view = await mount();

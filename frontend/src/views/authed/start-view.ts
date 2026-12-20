@@ -17,6 +17,7 @@ import {
   PREVIEW_GIVE_UP_MS,
   readPlanPreview,
   type ConsoleOutcomes,
+  type ConsolePlan,
   type OutcomeChoice,
   type PlanPreview,
   type PlanStep,
@@ -25,7 +26,9 @@ import {
   getConsolePreferences,
   isNewConsole,
   loadNavigation,
+  preparedConsoleFrame,
 } from '../../utils/console-preferences';
+import '../../components/outcome-stop';
 import { pageTitle } from '../../utils/page-title';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import {
@@ -140,6 +143,7 @@ export class StartView extends LitElement {
   @state() private reloadStart?: () => void;
   @state() private preview?: PlanPreview;
   @state() private previewFailed = false;
+  @state() private stopping?: OutcomeChoice;
   private previewAbort?: AbortController;
   private abort = new AbortController();
   private unwatch?: () => void;
@@ -682,7 +686,56 @@ export class StartView extends LitElement {
           ? html`<a href="/console/plan">Open plan</a>`
           : html`<a href=${'/console?outcome=' + choice}>Open on Home</a>`
       }
+      <button
+        type="button"
+        class="stop"
+        @click=${this.scoped(() => (this.stopping = choice))}
+      >
+        Stop tracking
+      </button>
     </div>`;
+  }
+
+  /** Handed steps that leave an Inbox if stopping this ends the plan. */
+  private handedLost(choice: OutcomeChoice): number {
+    const left = (this.outcomes?.choices ?? [])
+      .map((c) => c.choice)
+      .filter((c) => c !== choice);
+    if (left.includes('team') || left.length > 1) return 0;
+    const plan = currentConsoleSession()?.cache.peek<ConsolePlan>({
+      resource: 'console.plan',
+    })?.value;
+    return (plan?.team?.steps ?? []).filter(
+      (s) =>
+        s.assigned &&
+        !s.assigned.to_you &&
+        s.state !== 'done' &&
+        s.state !== 'skipped'
+    ).length;
+  }
+
+  private stopped(saved: ConsoleOutcomes): void {
+    const choice = this.stopping;
+    this.stopping = undefined;
+    this.outcomes = saved;
+    void loadNavigation().catch(() => undefined);
+    announcePlanChange(currentConsoleSession()?.cache);
+    void this.loadPreview();
+    void this.updateComplete.then(() =>
+      this.renderRoot
+        .querySelector<HTMLElement>(`button.card[data-choice="${choice}"]`)
+        ?.focus()
+    );
+  }
+
+  private closeStop(): void {
+    const choice = this.stopping;
+    this.stopping = undefined;
+    void this.updateComplete.then(() =>
+      this.renderRoot
+        .querySelector<HTMLElement>(`[data-outcome="${choice}"] .stop`)
+        ?.focus()
+    );
   }
 
   private renderCard(card: (typeof OUTCOME_CARDS)[number]): unknown {
@@ -810,7 +863,18 @@ export class StartView extends LitElement {
                 >
                   Search help
                 </button>
-              </div>`
+              </div>
+              <outcome-stop
+                .choice=${this.stopping}
+                .revision=${this.outcomes?.revision ?? ''}
+                .account=${preparedConsoleFrame()?.accountName ?? ''}
+                .handed=${this.stopping ? this.handedLost(this.stopping) : 0}
+                ?open=${!!this.stopping}
+                @outcome-stopped=${(e: CustomEvent<ConsoleOutcomes>) =>
+                  this.stopped(e.detail)}
+                @outcome-stop-close=${this.closeStop}
+                @outcome-stop-stale=${this.scoped(() => void this.read())}
+              ></outcome-stop>`
       }
     </div>`;
   }

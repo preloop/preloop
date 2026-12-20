@@ -228,6 +228,22 @@ export function mergeOutcomes(
   });
 }
 
+/**
+ * Stop tracking one outcome. Conditional on the selection revision; 409
+ * means another editor changed the choices. Nothing set up changes.
+ */
+export function stopTracking(
+  choice: OutcomeChoice,
+  revision: string,
+  signal?: AbortSignal
+): Promise<ConsoleOutcomes> {
+  const params = new URLSearchParams({ revision });
+  return call(`/outcomes/${encodeURIComponent(choice)}?${params}`, {
+    method: 'DELETE',
+    signal,
+  });
+}
+
 /** Search only the resources the current editor may use. */
 export function findTargets(
   outcome: OutcomeRail['outcome'],
