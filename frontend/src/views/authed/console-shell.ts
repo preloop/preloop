@@ -297,6 +297,7 @@ export class ConsoleShell extends LitElement {
   @state()
   private _profileUnavailable = false;
   @state() private _profileDenied = false;
+  @state() private _choiceUnavailable = false;
 
   @state()
   private _isSuperuser = false;
@@ -1182,9 +1183,10 @@ export class ConsoleShell extends LitElement {
     }
     const recovering = this._profileUnavailable && !this.firstElementChild;
     this._profileDenied = data.profileDenied;
+    this._choiceUnavailable = !!data.choiceUnavailable;
     // The verified reader outlives a missing choice or a disposed cache.
     // Each attempt owns its callback, so an earlier read cannot reattach.
-    if (profile || hasCurrentConsoleLogin()) {
+    if (!data.choiceUnavailable && (profile || hasCurrentConsoleLogin())) {
       this._unsubscribeProfile = onUserProfileRead((next) => {
         if (current()) this._reconcileProfile(next);
       });
@@ -2886,6 +2888,20 @@ export class ConsoleShell extends LitElement {
     if (!this._permissionsLoaded && !this._featuresLoaded)
       return html`<route-loading standalone aria-busy="true"></route-loading>`;
     if (this._profileUnavailable && !this._profile) {
+      if (this._choiceUnavailable) {
+        const classic = new URL(location.href);
+        classic.searchParams.set('ui', 'classic');
+        return html`<permission-denied
+          standalone
+          focus-heading
+          title="Console preference unavailable"
+          message="We couldn’t load your console choice. Try again or open Classic for this visit."
+          .retry=${this._retryProfile}
+          ><a href=${classic.href} slot="recovery" router-ignore
+            >Open the classic console</a
+          ></permission-denied
+        >`;
+      }
       if (
         this._newFrame &&
         this._finishRevision &&

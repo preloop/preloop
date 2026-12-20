@@ -138,6 +138,7 @@ export class PermissionDenied extends LitElement {
                   ${isNewConsole() ? 'Go Home' : 'Back to Overview'}
                 </sl-button>`
           }
+          <slot name="recovery"></slot>
         </div>
       </div>
     `;

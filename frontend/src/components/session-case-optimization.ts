@@ -104,6 +104,20 @@ const reasons: Record<string, string> = {
   model_empty_response: 'The model returned no usable suggestions.',
 };
 
+export function initialThrough(
+  scope: Pick<AnalysisScope, 'too_large' | 'fits_through'> & {
+    selection: Pick<AnalysisSelection, 'first' | 'through'>;
+  }
+): number | undefined {
+  const fit = scope.fits_through;
+  return scope.too_large &&
+    fit != null &&
+    fit >= scope.selection.first &&
+    (scope.selection.through == null || fit < scope.selection.through)
+    ? fit
+    : undefined;
+}
+
 export class CaseOptimization {
   private id = '';
   private active = false;
@@ -244,12 +258,13 @@ export class CaseOptimization {
     this.paint();
   }
 
-  private async load(): Promise<void> {
+  private async load(fallback?: AnalysisScope): Promise<void> {
     const cache = currentConsoleSession()?.cache;
     if (!this.active || !cache || cache.disposed || this.blocked) return;
     this.read?.abort();
     const read = (this.read = new AbortController());
     const id = this.id;
+    const initial = !this.selection;
     const selection = this.selection ?? {};
     this.pending = true;
     this.error = '';
@@ -261,7 +276,7 @@ export class CaseOptimization {
       (signal) => sessionAnalysis(id, 'scope', selection, signal),
       read.signal
     );
-    if (hit && !this.scope) {
+    if (hit && !this.scope && !(initial && initialThrough(hit.value))) {
       this.accept(hit.value);
       this.busy = false;
     }
@@ -269,6 +284,11 @@ export class CaseOptimization {
     try {
       const data = await refresh;
       if (read.signal.aborted) return;
+      const through = initial && !data.active_job && initialThrough(data);
+      if (through) {
+        this.selection = { ...data.selection, through };
+        return this.load(data);
+      }
       this.accept(data);
       if (data.active_job) this.poll(data.active_job);
     } catch (error) {
@@ -279,6 +299,10 @@ export class CaseOptimization {
         this.scope = undefined;
         this.selection = undefined;
         this.receipts.clear();
+      } else if (!this.scope && (fallback || hit)) {
+        // Keep the range controls available offline. Never restore on refusal
+        // or after the server invalidates the snapshot.
+        this.accept(fallback ?? hit!.value);
       }
       this.error = errorText(error, 'Couldn’t read the turns to analyze.');
     } finally {

@@ -100,6 +100,7 @@ const FRAME_CHOICE_RETRY_MS = 300;
 /** The last verified frame per person on this browser. Never an authority. */
 export const CONSOLE_FRAME_HINT_KEY = 'preloop.console.frame';
 let frameOwner: string | undefined;
+let choiceUnavailable = false;
 let framesReady = false;
 let preferences = defaults;
 const optimistic = new Set<ConsolePreferenceUpdate>();
@@ -197,6 +198,7 @@ function clearNavigation(): void {
 }
 
 function reset(change: PreferenceChange = 'reset'): void {
+  choiceUnavailable = false;
   prepared = undefined;
   identity.abort();
   identity = new AbortController();
@@ -215,6 +217,7 @@ function reset(change: PreferenceChange = 'reset'): void {
 interface ConsoleFrame {
   profile: UserProfile | null;
   profileDenied: boolean;
+  choiceUnavailable?: boolean;
   features: FeaturesResponse | null;
   accountName: string;
   memberships?: Membership[] | null;
@@ -240,6 +243,14 @@ async function readFrame(): Promise<ConsoleFrame> {
   beginOverviewShell();
   frameOwner = profile.id || undefined;
   await setConsoleFramesAvailable(true);
+  if (choiceUnavailable)
+    return {
+      profile: null,
+      profileDenied: false,
+      choiceUnavailable: true,
+      features,
+      accountName: '',
+    };
   if (signal.aborted || !isNewConsole())
     return { profile, profileDenied, features, accountName: '' };
 
@@ -392,7 +403,8 @@ export function loadConsolePreferences(
   // Bound boot and Classic invalidations. Only a mounted new frame can
   // retain its verified choice through a transient refresh failure.
   const needsChoice = !prepared || !isNewConsole();
-  const patient = needsChoice && lastFrameWasNew();
+  const patient = needsChoice && !comparison && lastFrameWasNew();
+  choiceUnavailable = false;
   let timer: number | undefined;
   const choice = patient
     ? readChoiceWithRetry(signal)
@@ -400,9 +412,9 @@ export function loadConsolePreferences(
   const result = needsChoice
     ? Promise.race([
         choice,
-        new Promise<null>((resolve) => {
+        new Promise<never>((_, reject) => {
           timer = window.setTimeout(
-            () => resolve(null),
+            () => reject(new Error('Console preference read timed out.')),
             patient ? FRAME_CHOICE_PATIENCE_MS : FRAME_CHOICE_TIMEOUT_MS
           );
         }),
@@ -419,6 +431,7 @@ export function loadConsolePreferences(
         (data.new_console !== null && typeof data.new_console !== 'boolean')
       ) {
         reset('preferences');
+        choiceUnavailable = patient && data !== null;
         return;
       }
       // Remember the first scope even across an unavailable preference read.
@@ -449,8 +462,11 @@ export function loadConsolePreferences(
       } else if (
         needsChoice ||
         (error instanceof ApiError && error.status === 403)
-      )
+      ) {
         reset('preferences');
+        choiceUnavailable =
+          patient && !(error instanceof ApiError && error.status === 403);
+      }
     })
     .finally(() => {
       window.clearTimeout(timer);

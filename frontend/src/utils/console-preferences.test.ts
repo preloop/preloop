@@ -231,18 +231,35 @@ describe('console preferences', () => {
         expect(isNewConsole()).to.be.true;
       });
 
-      it('still needs the server: two failures start Classic', async () => {
+      it('offers retry after two failures without routing to Classic', async () => {
         hint('member', true);
         fetch.withArgs(me).callsFake(async () => json({}, 503));
-        await prepareConsoleFrame();
+        const failed = await prepareConsoleFrame();
+        expect(failed?.choiceUnavailable).to.equal(true);
+        expect(failed?.profile).to.equal(null);
         expect(fetch.withArgs(me).callCount).to.equal(2);
         expect(isNewConsole()).to.be.false;
       });
 
+      for (const status of [404, 405]) {
+        it(
+          'keeps Classic for an unsupported preference endpoint ' + status,
+          async () => {
+            hint('member', true);
+            fetch.withArgs(me).callsFake(async () => json({}, status));
+            const frame = await prepareConsoleFrame();
+            expect(frame?.profile?.id).to.equal('member');
+            expect(frame?.choiceUnavailable).not.to.equal(true);
+            expect(fetch.withArgs(me).calledOnce).to.be.true;
+            expect(isNewConsole()).to.be.false;
+          }
+        );
+      }
       it('never retries a denial', async () => {
         hint('member', true);
         fetch.withArgs(me).callsFake(async () => json({}, 403));
-        await prepareConsoleFrame();
+        const denied = await prepareConsoleFrame();
+        expect(denied?.choiceUnavailable).not.to.equal(true);
         expect(fetch.withArgs(me).calledOnce).to.be.true;
         expect(isNewConsole()).to.be.false;
       });

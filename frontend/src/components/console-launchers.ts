@@ -129,6 +129,25 @@ export function docsResult(match: DocsMatch): FindResult {
   };
 }
 
+export function resultDetail(
+  row: Pick<FindResult, 'href' | 'label' | 'detail' | 'excerpt'>
+): string {
+  const text = [row.label, row.detail, row.href].join(' ');
+  if (/\/guide\/approvals\/teams(?:[./?#]|$)/.test(row.href))
+    return 'Account teams · ' + row.detail;
+  if (
+    /microsoft[ -]teams|#teams-setup/i.test(text) ||
+    /microsoft teams/i.test(row.excerpt ?? '')
+  )
+    return 'Microsoft Teams · Chat integration · ' + row.detail;
+  if (
+    /^\/console\/(people|settings)\/teams(?:[/?#]|$)/.test(row.href) ||
+    /(?:manage|account|user) teams/i.test(text)
+  )
+    return 'Account teams · ' + row.detail;
+  return row.detail;
+}
+
 export interface FindGroup {
   label: string;
   results: FindResult[];
@@ -1711,7 +1730,9 @@ export class ConsoleFindDialog extends LitElement {
                                 ></sl-icon>
                                 <span class="grow"
                                   ><span class="label">${result.label}</span
-                                  ><span class="meta">${result.detail}</span>${
+                                  ><span class="meta"
+                                    >${resultDetail(result)}</span
+                                  >${
                                     result.excerpt
                                       ? html`<span class="meta excerpt"
                                           >${result.excerpt}</span
@@ -1850,7 +1871,7 @@ export class ConsoleFindDialog extends LitElement {
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">
-                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}${active ? ', ' + active.detail : ''}` : ''}
+                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}${active ? ', ' + resultDetail(active) : ''}` : ''}
                   </div>
                 </div>
                 <footer>
