@@ -117,8 +117,9 @@ export function mergeTurns(
 }
 
 interface Recording {
-  answer: string;
-  tools: SessionTool[];
+  replies: Map<string, { at: number; text: string }>;
+  tools: Map<string, SessionTool>;
+  lastEventId: string | null;
 }
 
 @customElement('session-live-transcript')
@@ -635,7 +636,9 @@ export class SessionLiveTranscript extends LitElement {
           limit: 50,
           history: 'delta',
           historyWindow: 40,
-          around,
+          // A prompt can precede the final response by hundreds of calls.
+          around:
+            this.turns.find((t) => t.id === around)?.last_gateway_id ?? around,
           signal: this.reads?.signal,
         }
       );
@@ -651,7 +654,7 @@ export class SessionLiveTranscript extends LitElement {
       const recordings = new Map(
         [...this.recordings].filter(([id]) => mounted.has(id))
       );
-      const page = new Map<string, Recording>();
+
       const at = (timestamp: string | null) => {
         if (!timestamp) return;
         const turn = turns.find(
@@ -664,27 +667,62 @@ export class SessionLiveTranscript extends LitElement {
         )
           return;
         if (this.nextAfter && !turn.next_timestamp && turn === turns[0]) return;
-        if (!page.has(turn.id)) page.set(turn.id, { answer: '', tools: [] });
-        return page.get(turn.id);
-      };
-      for (const event of [...logs].sort(
-        (a, b) => Date.parse(a.timestamp ?? '') - Date.parse(b.timestamp ?? '')
-      )) {
-        const recording = at(event.timestamp);
-        if (!recording) continue;
-        for (const message of getGatewayEventPreviewMessages(event)) {
-          if (
-            message.role === 'assistant' &&
-            message.source !== 'request' &&
-            !message.redacted &&
-            message.text
-          )
-            recording.answer += (recording.answer ? '\n\n' : '') + message.text;
+        let recording = recordings.get(turn.id);
+        if (!recording) {
+          recording = {
+            replies: new Map(),
+            tools: new Map(),
+            lastEventId: null,
+          };
+          recordings.set(turn.id, recording);
         }
+        return { turn, recording };
+      };
+      for (const event of logs) {
+        const match = at(event.timestamp);
+        if (!match || !event.timestamp) continue;
+        const { turn, recording } = match;
+        if (event.id === turn.last_gateway_id) recording.lastEventId = event.id;
+        const text = getGatewayEventPreviewMessages(event)
+          .filter(
+            (message) =>
+              message.role === 'assistant' &&
+              message.source !== 'request' &&
+              !message.redacted &&
+              message.text
+          )
+          .map((message) => message.text)
+          .join('\n\n');
+        if (text)
+          recording.replies.set(event.id, {
+            at: Date.parse(event.timestamp),
+            text,
+          });
       }
-      for (const tool of sessionTools(logs))
-        at(tool.timestamp)?.tools.push(tool);
-      for (const [id, recording] of page) recordings.set(id, recording);
+      for (const tool of sessionTools(logs)) {
+        const tools = at(tool.timestamp)?.recording.tools;
+        if (!tools) continue;
+        const previous = tools.get(tool.id);
+        // A page may contain only one half of a call/result pair.
+        tools.set(
+          tool.id,
+          previous
+            ? {
+                ...previous,
+                ...tool,
+                name: tool.name === 'Unknown tool' ? previous.name : tool.name,
+                arguments: tool.arguments ?? previous.arguments,
+                result: tool.result ?? previous.result,
+                phase:
+                  tool.result === undefined && previous.result !== undefined
+                    ? previous.phase
+                    : tool.phase,
+                redacted: tool.redacted || previous.redacted,
+                truncated: tool.truncated || previous.truncated,
+              }
+            : tool
+        );
+      }
       this.recordings = recordings;
       if (this.following) this.settle(() => this.toBottom());
     } catch {
@@ -694,8 +732,13 @@ export class SessionLiveTranscript extends LitElement {
 
   private renderTurn(turn: ReaderTurn): unknown {
     const recording = this.recordings.get(turn.id);
-    const answer = turn.answer || recording?.answer;
-    const tools = [...(recording?.tools ?? [])];
+    const answer =
+      turn.answer ||
+      [...(recording?.replies.values() ?? [])]
+        .sort((a, b) => a.at - b.at)
+        .map((reply) => reply.text)
+        .join('\n\n');
+    const tools = [...(recording?.tools.values() ?? [])];
     return html`<li
       class="row"
       data-turn=${turn.id}
@@ -731,7 +774,7 @@ export class SessionLiveTranscript extends LitElement {
               : html`<details>
                   <summary>${tool.name ?? 'Tool call'}</summary>
                   No recording is linked to this decision.
-                  <button @click=${() => void this.loadRecordings(turn.id)}>
+                  <button @click=${() => void this.loadRecordings(tool.id)}>
                     Check recording
                   </button>
                 </details>`
@@ -747,7 +790,7 @@ export class SessionLiveTranscript extends LitElement {
             </p>`
           : nothing
       }
-      ${!answer && !recording && this.sessionId && turn.model ? html`<button @click=${() => void this.loadRecordings(turn.id)}>Load recorded reply</button>` : nothing}
+      ${!turn.answer && this.sessionId && (turn.last_gateway_id ? recording?.lastEventId !== turn.last_gateway_id : !answer && !recording && turn.model) ? html`<button @click=${() => void this.loadRecordings(turn.id)}>Load recorded reply</button>` : nothing}
       ${
         answer
           ? html`<div class="head" style="margin-top:6px">
@@ -836,7 +879,7 @@ export class SessionLiveTranscript extends LitElement {
                 ? html`<p class="notice">
                     This session has no recorded turns yet.
                   </p>`
-                : html`${this.turns.every((t) => !t.answer && !this.recordings.get(t.id)?.answer) ? html`<p class="missing">No reply text is available for these turns.</p>` : nothing}
+                : html`${this.turns.every((t) => !t.answer && !this.recordings.get(t.id)?.replies.size) ? html`<p class="missing">No reply text is available for these turns.</p>` : nothing}
                     <ol>
                       ${repeat(
                         this.turns,

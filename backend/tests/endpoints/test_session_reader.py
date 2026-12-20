@@ -516,6 +516,7 @@ def test_model_metering_focus_and_deleted_anchor(
         and turn["total_tokens"] == 127
         and turn["estimated_cost"] == 3
     )
+    assert turn["last_gateway_id"] == str(rows[2].id)
     assert not page["cost_withheld"]
     assert turn["currency"] == "USD" and turn["unpriced_requests"] == 0
     from preloop.models.crud.base import CRUDBase

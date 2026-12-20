@@ -2049,6 +2049,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                     )
                 )
             elif item.role == "model":
+                turn.last_gateway_id = item.id
                 turn.model = item.model
                 turn.total_tokens = (
                     int(item.tokens) if item.tokens is not None else None

@@ -91,6 +91,7 @@ export interface SessionPage {
 }
 
 export interface ReaderTurn {
+  last_gateway_id?: string | null;
   next_timestamp?: string | null;
   currency?: string | null;
   unpriced_requests?: number | null;

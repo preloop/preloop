@@ -158,6 +158,7 @@ class Turn(BaseModel):
 
     id: UUID
     timestamp: datetime
+    last_gateway_id: UUID | None = None
     next_timestamp: datetime | None = None
     prompt: str | None = None
     answer: str | None = None

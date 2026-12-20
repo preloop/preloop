@@ -113797,6 +113797,12 @@ components:
           type: string
           format: date-time
           title: Timestamp
+        last_gateway_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Last Gateway Id
         next_timestamp:
           anyOf:
           - type: string
