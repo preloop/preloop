@@ -20,7 +20,9 @@ The web dashboard always shows pending requests in real time regardless of chann
 
 ### Email and Push Interplay
 
-Mobile push and opted-in private chat delivery start as soon as the approval is ready for a human. When both email and push are enabled, **Quiet duplicate alerts** delays email for 60 seconds after a successful push and skips it if the request closes first. Email goes out immediately if push is unavailable or the member has turned off the delay.
+Mobile push and opted-in private chat delivery start as soon as the approval is ready for a human. With email and **Quiet duplicate alerts** on, a successful push or a queued private chat message delays email by 60 seconds. If the request closes first, the email is skipped. A queued chat message counts even if push is unavailable or the chat worker fails. A channel post alone never delays email. Turn off **Quiet duplicate alerts** for immediate email.
+
+In **Settings → Notifications**, look for **Slack**. If it says **Not connected**, an administrator can select **Connect Slack** to open setup. If it says **Not delivering**, check worker readiness and the latest failure in Chat. [Link Slack and send a test](slack.md#link-your-account-and-send-a-test).
 
 ---
 

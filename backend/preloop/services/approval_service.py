@@ -3750,6 +3750,7 @@ class ApprovalService:
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug(f"Failed to resolve approver list for audit: {exc}")
 
+        queued_recipients: set[uuid.UUID] = set()
         try:
             from preloop.services.chat_worker import enqueue_approval_notifications
 
@@ -3759,15 +3760,13 @@ class ApprovalService:
             destination = (
                 configs.get("slack_bot") if isinstance(configs, dict) else None
             )
-            routing = {}
-            queued_recipients: set[uuid.UUID] = set()
+            routing: Dict[str, Any] = {"queued_recipients": queued_recipients}
             if (
                 recipient_user_ids is None
                 and not approval_workflow.approver_user_ids
                 and not approval_workflow.approver_team_ids
             ):
                 routing["include_workspace_approvers"] = True
-                routing["queued_recipients"] = queued_recipients
             if destination and not request_too_old:
                 routing["destination"] = destination
             await self._end_read_transaction()
@@ -3792,7 +3791,9 @@ class ApprovalService:
             return {**results, "skipped": True, "reason": "request_too_old"}
 
         await self._end_read_transaction()
-        partition = await self._partition_approvers_for_stagger(approver_user_ids)
+        partition = await self._partition_approvers_for_stagger(
+            approver_user_ids, queued_recipients
+        )
 
         # Push first so watch/mobile get the head start.
         try:
@@ -3818,9 +3819,13 @@ class ApprovalService:
         )
 
         if push_unavailable:
-            # Never degrade delivery when push cannot work.
-            immediate_email_ids = list(partition["all_email"])
-            delayed_email_ids: List[uuid.UUID] = []
+            delayed_email_ids = [
+                uid for uid in partition["both_stagger"] if uid in queued_recipients
+            ]
+            deferred = set(delayed_email_ids)
+            immediate_email_ids = [
+                uid for uid in partition["all_email"] if uid not in deferred
+            ]
         else:
             immediate_email_ids = list(partition["email_only"]) + list(
                 partition["both_immediate"]
@@ -3954,12 +3959,15 @@ class ApprovalService:
         return results
 
     async def _partition_approvers_for_stagger(
-        self, approver_user_ids: List[uuid.UUID]
+        self,
+        approver_user_ids: List[uuid.UUID],
+        queued_recipients: set[uuid.UUID] | None = None,
     ) -> Dict[str, List[uuid.UUID]]:
         """Partition approvers by email/push eligibility and stagger preference.
 
         Args:
             approver_user_ids: Approver user IDs to classify.
+            queued_recipients: Users with a private chat copy in the queue.
 
         Returns:
             Dict with keys ``push_capable``, ``email_only``, ``both_stagger``,
@@ -3995,7 +4003,9 @@ class ApprovalService:
                         push_capable.append(user_id)
                     if has_email:
                         all_email.append(user_id)
-                        if has_push:
+                        if has_push or (
+                            queued_recipients and user_id in queued_recipients
+                        ):
                             if stagger_on:
                                 both_stagger.append(user_id)
                             else:

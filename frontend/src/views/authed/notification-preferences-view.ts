@@ -92,6 +92,7 @@ export class NotificationPreferencesView extends AuthedElement {
   @state() private chatError = '';
   @state() private chatTesting = new Set<string>();
   @state() private chatTestResults: Record<string, string> = {};
+  @state() private loadingChat = false;
   @state() private slackMissing = false;
   @state() private manageChat = false;
   @state() private canDecide = true;
@@ -509,7 +510,12 @@ export class NotificationPreferencesView extends AuthedElement {
     void loadCapabilities().then((capabilities) => {
       if (generation !== this.generation) return;
       this.chatAvailable = capabilities.has('chat_connections');
-      if (this.chatAvailable) void this.loadChatConnections();
+      if (this.chatAvailable) {
+        this.loadingChat = true;
+        void this.loadChatConnections().finally(() => {
+          if (generation === this.generation) this.loadingChat = false;
+        });
+      }
     });
 
     // Connect to WebSocket for real-time device registration updates
@@ -905,7 +911,6 @@ export class NotificationPreferencesView extends AuthedElement {
         this.clearChatLink();
       return;
     }
-    if (isNewConsole()) return;
     try {
       const result = await listChatConnections();
       if (generation !== this.generation) return;
@@ -938,7 +943,6 @@ export class NotificationPreferencesView extends AuthedElement {
       );
       if (generation !== this.generation) return;
       this.clearChatLink();
-      toggle.checked = result.enabled;
       this.expiredLink = '';
       if (result.link) {
         let polling = false;
@@ -1119,7 +1123,7 @@ export class NotificationPreferencesView extends AuthedElement {
       <div class="preference-label" style="min-width:0;overflow-wrap:anywhere">
         <sl-switch
           class="preference-switch"
-          ?checked=${connection.approval_notifications}
+          ?checked=${connection.linked && connection.approval_notifications}
           ?disabled=${this.isSaving || !connection.enabled || blocked || !!code}
           @sl-change=${(event: Event) => this.toggleChat(connection, event.target as HTMLInputElement)}
         >
@@ -1309,7 +1313,12 @@ export class NotificationPreferencesView extends AuthedElement {
   private get showStaggerToggle(): boolean {
     return Boolean(
       (this.pending.enable_email ?? this.preferences?.enable_email) &&
-      (this.pending.enable_mobile_push ?? this.preferences?.enable_mobile_push)
+      ((this.pending.enable_mobile_push ??
+        this.preferences?.enable_mobile_push) ||
+        (this.chatAvailable &&
+          (this.chatPager?.rows ?? this.chatConnections).some(
+            (c) => c.enabled && c.linked && c.approval_notifications
+          )))
     );
   }
 
@@ -1483,9 +1492,10 @@ export class NotificationPreferencesView extends AuthedElement {
             </div>
           </div>
 
+          ${this.loadingChat ? html`<sl-skeleton style="display:block;height:84px" aria-label="Loading chat connections"></sl-skeleton>` : nothing}
           ${this.chatAvailable && this.slackMissing ? this.renderSlackSetup() : nothing}
           ${
-            isNewConsole() && this.chatAvailable
+            isNewConsole() && this.chatAvailable && this.chatPager
               ? html`<p>
                     <a href="/console/settings/integrations/chat"
                       >Link an identity in Chat</a
@@ -1512,7 +1522,7 @@ export class NotificationPreferencesView extends AuthedElement {
             </div>
           </div>
 
-          ${isNewConsole() ? '' : this.chatConnections.map((connection) => this.renderChatPreference(connection))}
+          ${!this.chatAvailable || this.chatPager ? nothing : this.chatConnections.map((connection) => this.renderChatPreference(connection))}
           ${
             this.chatError
               ? html`<div role="alert">
@@ -1542,8 +1552,8 @@ export class NotificationPreferencesView extends AuthedElement {
                         >Quiet duplicate alerts</sl-switch
                       >
                       <div class="preference-description">
-                        When push is enabled, delay email until an approval has
-                        waited a minute.
+                        When push or a chat message is on, delay email until an
+                        approval has waited a minute.
                       </div>
                     </div>
                   </div>

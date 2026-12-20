@@ -168,6 +168,7 @@ async def test_slack_button_to_console_audit(
             "api_key_id": key.id,
             "requester_session_digest": None,
             "rule_context": {
+                "requester_user_id": str(f.user.id),
                 "rule_name": "Review larger batches",
                 "expression": "args.count > 1",
             },
@@ -200,6 +201,7 @@ async def test_slack_button_to_console_audit(
         in message["blocks"][0]["text"]["text"]
     )
     assert "keep-private" not in str(message)
+    assert "count: 2" not in message["text"]
     assert "<!date^" in str(message) and "{ago}" in str(message)
     if with_dm:
         await process_one(f.db, real_app)
@@ -210,6 +212,8 @@ async def test_slack_button_to_console_audit(
         assert calls[-1][1]["channel"] == "DEXAMPLE"
         # Click the button from the private message that the member received.
         dm_message = calls[-1][1]
+        assert f.user.username in str(dm_message["blocks"])
+        assert f.user.username not in str(message["blocks"])
         calls.clear()
     deliveries = [
         event.detail
@@ -312,6 +316,18 @@ async def test_slack_button_to_console_audit(
         assert method == "views.open"
         assert "keep-private" not in str(modal)
         assert "x" * 1240 in str(modal)
+        denied = {
+            "type": "view_submission",
+            "user": {"id": "UUNLINKED"},
+            "view": {**modal["view"], "id": "VDENIED", "state": {"values": {}}},
+        }
+        assert (await callback(denied)).status_code == 200
+        method, response = calls.pop()
+        assert (
+            method == "chat.postEphemeral"
+            and "eligible" in response["text"]
+            and not request.responses
+        )
         submission = {
             "type": "view_submission",
             "user": click["user"],
@@ -495,6 +511,7 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
     message, _ = approval_message(approval, uuid4(), [])
     body = str(message["blocks"])
     assert "Asked by Claude Code" in body
+    assert "Example member" not in str(message)
     assert body.count("amount 80.00 (sent as 8000 cents)") == 1
     assert "omit me" not in body
 
@@ -571,6 +588,18 @@ async def test_slack_channels_and_link_routes(
         assert (await client.get(base + "/slack-channels")).status_code == 403
         assert channels.await_count == 3
 
+        crud_chat.connections.update(
+            f.db, db_obj=f.connection, obj_in={"slack_app_id": "AEXAMPLE"}
+        )
+        for suffix in ("", "?limit=1"):
+            listing = (await client.get("/api/v1/chat/connections" + suffix)).json()
+            assert listing["providers_connected"] == ["slack"]
+            assert (
+                listing["connections"][0]["open_dm_url"]
+                == "https://slack.com/app_redirect?app=AEXAMPLE&team=team-test"
+            )
+        count = (await client.get("/api/v1/chat/connections?count_only=true")).json()
+        assert "providers_connected" not in count
         crud_chat.identities.delete(f.db, id=f.identity.id)
         proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER", "@member")
         body = {"slack_user_id": "UMEMBER", "proof": proof}
@@ -607,9 +636,25 @@ async def test_slack_channels_and_link_routes(
             assert event.details["method"] == "slack_offer"
             assert event.details["chat_member_id"] == "UMEMBER"
             assert proof not in str(event.details)
+        stale = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
+        offer = crud_chat.slack_offer(f.db, f.connection, f.user, stale, "UMEMBER")
+        crud_chat.work.update(
+            f.db,
+            db_obj=offer,
+            obj_in={"next_attempt_at": datetime.utcnow() - timedelta(seconds=1)},
+        )
+        for path in (preview, base + "/slack-link"):
+            assert (
+                await client.post(path, json={**body, "proof": stale})
+            ).status_code == 409
+        fresh = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
         crud_chat.connections.update(
             f.db, db_obj=f.connection, obj_in={"enabled": False}
         )
+        for path in (preview, base + "/slack-link"):
+            assert (
+                await client.post(path, json={**body, "proof": fresh})
+            ).status_code == 409
         assert (await client.get(base + "/slack-channels")).status_code == 404
 
 

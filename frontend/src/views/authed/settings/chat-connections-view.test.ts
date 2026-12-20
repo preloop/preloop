@@ -521,6 +521,19 @@ describe('Chat connections', () => {
     expect(el.shadowRoot!.querySelector('.link-code')).to.exist;
     await waitUntil(() => !el.shadowRoot!.querySelector('.link-code'));
   });
+  it('cancels the Slack link without consuming the offer', async () => {
+    history.replaceState(null, '', '#slack-link=c-1.UMEMBER.example-proof');
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('sl-dialog sl-checkbox')
+    );
+    el.shadowRoot!.querySelector<HTMLElement>('sl-dialog [autofocus]')!.click();
+    await waitUntil(() => !location.hash);
+    expect(linked).to.equal(false);
+    expect(
+      stub.getCalls().some((c) => String(c.args[0]).endsWith('/slack-link'))
+    ).to.equal(false);
+  });
   it('consumes the Slack link offer once, including after unlinking', async () => {
     const original = location.href;
     try {
@@ -530,7 +543,9 @@ describe('Chat connections', () => {
         el.shadowRoot!.textContent!.includes('Anyone using this Slack account')
       );
       expect(linked).to.equal(false);
-      expect(el.shadowRoot!.textContent).to.include('@member');
+      expect(
+        el.shadowRoot!.querySelector('sl-dialog')!.getAttribute('label')
+      ).to.include('@member');
       const offer = Array.from(
         el.shadowRoot!.querySelectorAll('sl-button')
       ).find((button) => button.textContent?.includes('Link Slack account'))!;
