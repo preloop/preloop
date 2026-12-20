@@ -52,11 +52,13 @@ KINDS = (
     "assignments",
 )
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
+# Requests a person asked for (approvals, questions, access) come before
+# every notice, so an approver lands on what needs their decision (#3355).
 PRIORITY = {
     "approvals": 0,
     "questions": 0,
-    "limits_hard": 1,
-    "access": 2,
+    "access": 1,
+    "limits_hard": 2,
     "discoveries": 3,
     "failures": 4,
     "limits": 5,

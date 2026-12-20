@@ -44,7 +44,14 @@ import '../../components/inbox-summary';
 import { resetInboxStats } from '../../components/inbox-summary';
 import '../../components/spend-outlier-settings-dialog.ts';
 import '../../components/inbox-decision';
-import { decisionChip, timeLeft } from '../../components/inbox-decision';
+import {
+  askedBy,
+  decisionChip,
+  ruleLink,
+  timeLeft,
+  whyHeld,
+  type ApprovalEvidence,
+} from '../../components/inbox-decision';
 import '../../components/inbox-discovery';
 import '../../components/extension-bulk-review';
 import {
@@ -153,6 +160,39 @@ function rowSource(
       return { matched, total: matched };
     },
   };
+}
+
+/** The second line: for a request, who asked and why it was held. */
+function rowDetail(row: InboxRow): string {
+  if (row.kind !== 'approvals' && row.kind !== 'questions') return row.detail;
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (!evidence?.agent) return row.detail;
+  const why = row.kind === 'approvals' ? whyHeld(evidence) : '';
+  return [askedBy(evidence), why || row.detail].filter(Boolean).join(' · ');
+}
+
+/** "Rule from this call" on a closed request row, without expanding it. */
+function rowRuleLink(row: InboxRow, picking: boolean): unknown {
+  if (row.kind !== 'approvals') return nothing;
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  const rule = evidence?.request_id ? ruleLink(evidence) : null;
+  return rule
+    ? html`<div class=${picking ? 'row-rule picking' : 'row-rule'}>
+        <a href=${rule.href}>${rule.label}</a>
+      </div>`
+    : nothing;
+}
+
+/** Waiting decisions and notices, counted apart (#3355). */
+export function decisionSentence(decisions: number, notices: number): string {
+  const asked =
+    decisions === 1
+      ? '1 request needs your decision.'
+      : decisions
+        ? `${decisions.toLocaleString()} requests need your decision.`
+        : 'No requests need your decision.';
+  if (!notices) return decisions ? asked : 'Nothing is waiting for you.';
+  return `${asked} ${notices.toLocaleString()} notice${notices === 1 ? '' : 's'}.`;
 }
 
 /** The right-hand fact of a closed row: deadline, age or decision. */
@@ -759,6 +799,17 @@ export class InboxView extends LitElement {
         flex: 1 1 auto;
         min-width: 0;
       }
+      /* Under the closed row, aligned with its title: icon plus gap. */
+      .row-rule {
+        padding: 0 0 var(--sl-spacing-x-small)
+          calc(20px + var(--sl-spacing-small));
+        font-size: var(--console-text-meta);
+      }
+      .row-rule.picking {
+        padding-left: calc(
+          20px + var(--sl-spacing-x-small) + 20px + var(--sl-spacing-small)
+        );
+      }
       .pick {
         flex: 0 0 20px;
         display: inline-flex;
@@ -1265,7 +1316,8 @@ export class InboxView extends LitElement {
       next.status === this.filters.status &&
       next.tool === this.filters.tool &&
       next.q === this.filters.q &&
-      next.range === this.filters.range;
+      next.range === this.filters.range &&
+      !!next.routed === !!this.filters.routed;
     this.filters = next;
     if (push) {
       this.lastLinked = null;
@@ -1300,6 +1352,7 @@ export class InboxView extends LitElement {
           q: next.q,
           status: next.status ?? '',
           tool: next.tool ?? '',
+          routed: next.routed ? 'me' : '',
         },
         range: next.range,
         sort: next.state === 'decided' ? 'decided_at.desc' : 'urgency',
@@ -1991,6 +2044,14 @@ export class InboxView extends LitElement {
     }
     if (kind === 'approvals' && !waiting && !q)
       return 'No approvals to decide.';
+    if (this.filters.routed) {
+      const routed = counts.routed_to_me ?? 0;
+      return routed
+        ? `${routed.toLocaleString()} routed to you by name.`
+        : 'Nothing is routed to you by name.';
+    }
+    if (!kind && !q && counts.decisions !== undefined)
+      return decisionSentence(counts.decisions, waiting - counts.decisions);
     return waiting
       ? `${waiting.toLocaleString()} waiting for you.`
       : kind || q
@@ -2077,20 +2138,31 @@ export class InboxView extends LitElement {
   }
 
   private renderTabs(): unknown {
-    const { state: current } = this.filters;
-    const tab = (value: 'waiting' | 'decided', label: string) =>
-      html`<a
-        href=${inboxHref({ ...this.filters, state: value })}
-        aria-current=${current === value ? 'page' : 'false'}
+    const { state: current, routed } = this.filters;
+    const tab = (value: 'waiting' | 'decided', label: string, toMe = false) => {
+      const next: InboxFilters = {
+        ...this.filters,
+        state: value,
+        routed: toMe || undefined,
+        ...(toMe && { kind: null }),
+      };
+      const here = current === value && !!routed === toMe;
+      return html`<a
+        href=${inboxHref(next)}
+        aria-current=${here ? 'page' : 'false'}
         @click=${(event: MouseEvent) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey) return;
           event.preventDefault();
-          this.set('state', value);
+          this.apply(next, true);
         }}
         >${label}</a
       >`;
+    };
+    const toMe = this.counts?.routed_to_me;
     return html`<nav class="tabs" aria-label="Inbox">
-      ${tab('waiting', 'Waiting')} ${tab('decided', 'Decided')}
+      ${tab('waiting', 'Waiting')}
+      ${tab('waiting', toMe ? `Routed to me (${toMe.toLocaleString()})` : 'Routed to me', true)}
+      ${tab('decided', 'Decided')}
     </nav>`;
   }
 
@@ -2370,7 +2442,7 @@ export class InboxView extends LitElement {
                   >`
                 : nothing
             }<span class="title">${row.title}</span><br />
-            <span class="detail">${row.detail}</span>
+            <span class="detail">${rowDetail(row)}</span>
           </span>
           <span class="meta">${rowMeta(row)}</span>
           <sl-icon
@@ -2380,6 +2452,7 @@ export class InboxView extends LitElement {
           ></sl-icon>
         </button>
       </div>
+      ${open ? nothing : rowRuleLink(row, this.selecting)}
       ${open ? html`<div class="body" id=${bodyId}>${this.renderBody(row)}</div>` : nothing}
     </article>`;
   }
