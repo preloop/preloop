@@ -157,7 +157,14 @@ async def test_slack_button_to_console_audit(
             "account_id": f.account.id,
             "approval_workflow_id": workflow.id,
             "tool_name": "sample_tool",
-            "tool_args": {"count": 2, "body": "keep-private"},
+            "tool_args": {
+                "count": 2,
+                **(
+                    {"body": "keep-private", "details": "x" * 1240}
+                    if required == 2
+                    else {}
+                ),
+            },
             "api_key_id": key.id,
             "requester_session_digest": None,
             "rule_context": {
@@ -214,8 +221,9 @@ async def test_slack_button_to_console_audit(
     assert deliveries == ["Notification via Slack channel (sent)"] + (
         ["Notification via Slack DM to member@example.com (sent)"] if with_dm else []
     )
+    button_action = "review" if required == 2 else decision
     button = next(
-        b for b in message["blocks"][-1]["elements"] if b["action_id"] == decision
+        b for b in message["blocks"][-1]["elements"] if b["action_id"] == button_action
     )
     url = f"/api/v1/chat/ingress/{f.connection.id}"
 
@@ -261,6 +269,11 @@ async def test_slack_button_to_console_audit(
             "message_ts": "1720000000.123456",
         },
     }
+    for mismatch in ({"channel_id": "OTHER"}, {"message_ts": "0.0"}):
+        assert (
+            await callback({**click, "container": {**click["container"], **mismatch}})
+        ).status_code == 400
+        assert not calls and not request.responses
     assert (await callback({**click, "user": {"id": "UUNLINKED"}})).status_code == 200
     method, prompt = calls.pop()
     assert method == "chat.postEphemeral" and prompt["user"] == "UUNLINKED"
@@ -294,6 +307,17 @@ async def test_slack_button_to_console_audit(
     f.db.refresh(f.connection)
     assert f.connection.slack_app_id == "AEXAMPLE"
     submission = click
+    if button_action == "review":
+        method, modal = calls.pop()
+        assert method == "views.open"
+        assert "keep-private" not in str(modal)
+        assert "x" * 1240 in str(modal)
+        submission = {
+            "type": "view_submission",
+            "user": click["user"],
+            "view": {**modal["view"], "id": "VREVIEW", "state": {"values": {}}},
+        }
+        assert (await callback(submission)).status_code == 200
     if decision == "decline":
         method, modal = calls.pop()
         assert method == "views.open" and modal["view"]["blocks"][0]["optional"]
@@ -441,11 +465,12 @@ def test_display_arguments_independently_of_condition() -> None:
         },
     )
     message, _ = approval_message(request, uuid4(), [])
-    text = message["text"]
-    assert "title: example phrase" in text
+    assert "unpublished note" not in message["text"]
+    text = str(message["blocks"])
+    assert "title · compared by the rule: example phrase" in text
     assert "3" in text
     assert "unpublished note" in text and "internal memo" not in text
-    assert 'items: [{"count":3,' in text
+    assert 'items · compared by the rule: [{"count":3,' in text
 
 
 def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
@@ -464,8 +489,8 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
         approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
     )
     message, _ = approval_message(approval, uuid4(), [])
-    body = message["text"]
-    assert "Agent: Claude Code, signed in as Example member" in body
+    body = str(message["blocks"])
+    assert "Asked by Claude Code" in body
     assert body.count("amount 80.00 (sent as 8000 cents)") == 1
     assert "omit me" not in body
 
@@ -829,3 +854,40 @@ def test_shared_workflow_receipts_follow_management_and_view_permission(
 
     monkeypatch.setattr(approval_requests, "check_global_approval_permission", deny)
     assert rows(mine)[0]["decision"] is None
+
+
+@pytest.mark.parametrize("size", [40, 300, 1240, 41000])
+def test_review_limits(size: int) -> None:
+    """Keep long arguments out of banners and require a complete review."""
+    from preloop.services.slack_approvals import approval_message, review_modal
+
+    request = models.ApprovalRequest(
+        id=uuid4(),
+        tool_name="refund",
+        status="pending",
+        tool_args={"other": "z" * size, "currency": "EUR", "amount": 42},
+        rule_context={
+            "referenced_args": ["amount", "currency"],
+            "rule_name": "Check",
+            "expression": "amount > 10",
+        },
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(request, uuid4(), [], requester="Reviewer")
+    blocks = str(message["blocks"])
+    assert "Asked by Reviewer" in message["text"] and "EUR" not in message["text"]
+    assert blocks.index("amount") < blocks.index("currency") < blocks.index("other")
+    assert blocks.count("compared by the rule") == 2
+    assert ("Review and approve" in blocks) == (size > 300)
+    if size == 1240:
+        assert "z" * 300 + "… (1,240 characters)" in blocks
+    request.tool_args["note_body"] = "private value"
+    modal = review_modal(request, "receipt", None, None)
+    assert ("submit" in modal) == (size < 40000)
+    assert "private value" not in str(modal) and "private value" not in str(
+        approval_message(request, uuid4(), [])
+    )
+    if size < 40000:
+        assert "Not shown in Slack" in str(modal)
+    else:
+        assert "Open case to decide" in str(modal)
