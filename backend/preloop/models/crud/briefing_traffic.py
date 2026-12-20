@@ -157,6 +157,15 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
             else None
             for t in w.starts
         ]
+    # Match the known-price headline without presenting a mixed bucket as
+    # a complete measurement. Empty and entirely unpriced buckets stay gaps.
+    partial = {
+        row["bucket"]: row["dollars"]
+        for row in rows
+        if row["unpriced"] and row["dollars"] is not None
+    }
+    if partial:
+        facts["partial_dollars_series"] = [partial.get(t) for t in w.starts]
     return facts
 
 

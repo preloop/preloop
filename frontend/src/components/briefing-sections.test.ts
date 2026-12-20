@@ -771,7 +771,6 @@ describe('Home Briefing sections', () => {
     const graph = row.querySelector('briefing-usage')!.shadowRoot!;
     expect(row.querySelectorAll('svg circle')).to.have.length(2);
     expect(row.querySelector('svg polyline')).to.equal(null);
-    expect(!!graph.querySelector('svg')).to.equal(false);
-    expect(graph.textContent).to.include('Too little traffic to chart');
+    expect(graph.querySelectorAll('figure rect')).to.have.length(2);
   });
 });

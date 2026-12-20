@@ -306,3 +306,16 @@ def test_model_buckets_cover_only_the_requested_interval(
         "dollars_series": [0, None, *empty, 2.5],
         "tokens_series": [11, None, *empty, 7],
     }
+
+    # Keep partial prices separate from complete buckets, even at zero.
+    mixed = _seed(db_session, test_user, "paid")
+    mixed.timestamp = edge.timestamp
+    mixed.estimated_cost = 1.25
+    unknown = _seed(db_session, test_user, "paid")
+    unknown.timestamp = first.timestamp
+    unknown.estimated_cost = None
+    db_session.flush()
+    partial = _models(read, window)
+    assert partial["dollars"] == 3.75
+    assert partial["dollars_series"] == [None, None, *empty, 2.5]
+    assert partial["partial_dollars_series"] == [0, 1.25, *empty, None]

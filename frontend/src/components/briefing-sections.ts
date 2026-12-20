@@ -47,7 +47,7 @@ import { warmDestination } from '../router';
 import './budget-limits-dialog';
 import './briefing-compliance';
 import './briefing-inventory';
-import { usageSeries } from './briefing-traffic';
+import { usageSeries, usageChartLabel } from './briefing-traffic';
 import { renderTrend, trendStyles } from './briefing-trend';
 import './briefing-work';
 
@@ -899,7 +899,7 @@ export class BriefingSections extends LitElement {
             text.sub ? html`<span class="sub">${text.sub}</span>` : nothing
           }</span
         >
-        ${renderTrend(series, trendLabel(measure, series, read.range))}
+        ${renderTrend(series, id === 'usage' ? usageChartLabel(read as BriefingSection<UsageDetails>, this.unit) : trendLabel(measure, series, read.range))}
         <span class="sentence">${text.sentence}</span>
         <span class="chevron" aria-hidden="true">›</span>
       </button>
