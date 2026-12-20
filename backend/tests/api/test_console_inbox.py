@@ -704,3 +704,131 @@ def test_agent_session_and_validation_changes_restore_problem(
     )
     assert updated["scope"] == body["scope"] == client.get(COUNT).json()["scope"]
     assert client.get(INBOX + "/dismissed").json()["scope"] == body["scope"]
+
+
+def person(db: Session, user: models.User, name: str) -> models.User:
+    """Add another member of the same account with a display name."""
+    handle = uuid4().hex[:8]
+    row = models.User(
+        account_id=user.account_id,
+        username=f"member-{handle}",
+        email=f"member-{handle}@example.com",
+        full_name=name,
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def notice(minutes_ago: int) -> crud.InboxEntry:
+    """A plugin notice older than any request, as a large account has many."""
+    now = datetime.now(UTC)
+    return crud.InboxEntry(
+        id=f"discovery:{uuid4().hex}",
+        kind="discoveries",
+        priority=crud.PRIORITY["discoveries"],
+        deadline=None,
+        requested=now - timedelta(minutes=minutes_ago),
+        revision="1",
+        eligible=True,
+        title="A plugin changed outside its pin",
+        detail="Example plugin",
+    )
+
+
+def test_decisions_come_first_and_are_counted_apart_from_notices(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ninety older notices never push a request off the first page (#3355)."""
+    notices = [notice(600 + n) for n in range(90)]
+    monkeypatch.setattr(crud, "_grouped", lambda *_a, **_k: list(notices))
+    held = request(db_session, test_user, workflow(db_session, test_user))
+    items = page(db_session, test_user, limit=50)
+    assert items[0]["evidence"]["request_id"] == str(held.id)
+    assert [i["kind"] for i in items[1:]] == ["discoveries"] * 49
+    counts = crud.read_counts(db_session, test_user, EVERYTHING)
+    assert counts["decisions"] == 1
+    assert counts["waiting"] == 91
+    assert counts["by_kind"]["discoveries"] == 90
+
+
+def test_routed_to_me_keeps_only_requests_that_name_me(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Named person or team, escalated to me; not unnamed, not notices (#3355)."""
+    monkeypatch.setattr(crud, "_grouped", lambda *_a, **_k: [notice(5)])
+    team = models.Team(account_id=test_user.account_id, name=f"Ops {uuid4().hex}")
+    db_session.add(team)
+    db_session.flush()
+    db_session.add(models.TeamMembership(team_id=team.id, user_id=test_user.id))
+    db_session.flush()
+    named = request(
+        db_session, test_user, workflow(db_session, test_user, users=[test_user.id])
+    )
+    teamed = request(
+        db_session, test_user, workflow(db_session, test_user, teams=[team.id])
+    )
+    unnamed = request(db_session, test_user, workflow(db_session, test_user))
+    escalation = workflow(db_session, test_user, users=[uuid4()])
+    escalation.escalation_user_ids = [test_user.id]
+    db_session.flush()
+    waiting_escalation = request(db_session, test_user, escalation)
+    escalated = request(
+        db_session, test_user, escalation, escalation_triggered_at=utcnow()
+    )
+    everything = set(ids(page(db_session, test_user)))
+    assert str(unnamed.id) in everything
+    mine = page(db_session, test_user, routed_to_me=True)
+    assert {i["kind"] for i in mine} == {"approvals"}
+    assert set(ids(mine)) == {str(named.id), str(teamed.id), str(escalated.id)}
+    assert str(waiting_escalation.id) not in everything
+    counts = crud.read_counts(db_session, test_user, EVERYTHING)
+    assert counts["routed_to_me"] == 3
+    # Narrowing never widens: without the right to decide nothing is routed.
+    readonly = crud.InboxAccess(view_approvals=True)
+    assert page(db_session, test_user, access=readonly, routed_to_me=True) == []
+    assert crud.read_counts(db_session, test_user, readonly)["routed_to_me"] == 0
+
+
+def test_a_request_names_the_person_who_asked(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The row says which person's credential asked, beside the agent (#3355)."""
+    asker = person(db_session, test_user, "Jane Doe")
+    key = models.ApiKey(
+        account_id=test_user.account_id,
+        user_id=asker.id,
+        name="laptop",
+        key_hash=uuid4().hex,
+    )
+    db_session.add(key)
+    db_session.flush()
+    flow = workflow(db_session, test_user)
+    held = request(
+        db_session,
+        test_user,
+        flow,
+        api_key_id=key.id,
+        rule_context={
+            "rule_name": "Large refunds",
+            "explanation": "amount 24000 exceeds 10000",
+        },
+    )
+    anonymous = request(db_session, test_user, flow)
+    rows = {i["evidence"]["request_id"]: i for i in page(db_session, test_user)}
+    evidence = rows[str(held.id)]["evidence"]
+    assert evidence["requester"] == "Jane Doe"
+    assert evidence["rule_name"] == "Large refunds"
+    assert evidence["why"] == "amount 24000 exceeds 10000"
+    assert rows[str(anonymous.id)]["evidence"]["requester"] is None
+
+
+def test_api_routed_to_me_filter(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The page accepts routed=me and rejects any other value."""
+    request(db_session, test_user, workflow(db_session, test_user))
+    assert client.get(INBOX, params={"routed": "me"}).status_code == 200
+    assert client.get(INBOX, params={"routed": "team"}).status_code == 422
+    body = client.get(COUNT).json()
+    assert {"decisions", "routed_to_me"} <= set(body)

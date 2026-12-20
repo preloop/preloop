@@ -128,6 +128,10 @@ export interface InboxCounts {
   next_expiry?: string | null;
   partial?: boolean;
   waiting: number;
+  /** The part of `waiting` a person asked for: approvals, questions, access. */
+  decisions?: number;
+  /** Waiting approvals and questions whose rule names this person. */
+  routed_to_me?: number;
   decided: number;
   mine: number;
   mine_by_kind?: Partial<Record<InboxKind, number>>;
@@ -158,7 +162,16 @@ export interface InboxFilters {
   range: InboxRange;
   status?: string;
   tool?: string;
+  /** Only requests whose rule names this person (`?routed=me`). */
+  routed?: boolean;
 }
+
+/** Kinds that someone asked for and this person decides. The rest are notices. */
+export const DECISION_KINDS: ReadonlySet<InboxKind> = new Set([
+  'approvals',
+  'questions',
+  'access',
+]);
 
 const INBOX = REST_API_PREFIX + '/console/inbox';
 const KIND_KEYS = new Set<string>(INBOX_KINDS.map(([kind]) => kind));
@@ -217,6 +230,7 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
           : null,
     q: inboxSearch(params.get('q') ?? ''),
     range: range && INBOX_RANGES.includes(range) ? range : '30d',
+    ...(!decided && params.get('routed') === 'me' && { routed: true }),
   };
 }
 
@@ -233,6 +247,7 @@ export function inboxHref(filters: Partial<InboxFilters>): string {
   if (filters.q) params.set('q', filters.q);
   if (filters.range && filters.range !== '30d')
     params.set('range', filters.range);
+  if (filters.routed && filters.state !== 'decided') params.set('routed', 'me');
   const path =
     filters.kind === 'approvals'
       ? '/console/inbox/approvals'
@@ -254,6 +269,7 @@ function query(
   }
   if (filters.q) params.set('q', filters.q);
   if (filters.range) params.set('range', filters.range);
+  if (filters.routed && filters.state !== 'decided') params.set('routed', 'me');
   return params.toString();
 }
 
@@ -369,6 +385,7 @@ export function matchedCount(
   filters: InboxFilters
 ): number {
   if (filters.state === 'decided') return counts.decided;
+  if (filters.routed) return counts.routed_to_me ?? 0;
   if (filters.kind)
     return (
       (counts.by_kind[filters.kind] ?? 0) +
@@ -435,7 +452,9 @@ let generation = 0;
 export class InboxCountEvent extends CustomEvent<number> {
   constructor(
     count: number,
-    readonly partial: boolean
+    readonly partial: boolean,
+    /** The decisions within `count`, when the server reports them. */
+    readonly decisions?: number
   ) {
     super(INBOX_COUNT_EVENT, { detail: count });
   }
@@ -443,7 +462,7 @@ export class InboxCountEvent extends CustomEvent<number> {
 
 type BadgeSnapshot = Pick<
   InboxCounts,
-  'waiting' | 'partial' | 'count' | 'scope' | 'next_expiry'
+  'waiting' | 'partial' | 'count' | 'scope' | 'next_expiry' | 'decisions'
 >;
 let published: BadgeSnapshot | undefined;
 let pendingDelta = 0;
@@ -473,16 +492,30 @@ function bindCount(): number {
 }
 
 function publish(snapshot: BadgeSnapshot): void {
-  const { waiting, count, scope, partial, next_expiry } = snapshot;
+  const { waiting, count, scope, partial, next_expiry, decisions } = snapshot;
   if (!Number.isSafeInteger(waiting) || waiting < 0) return;
-  published = { waiting, count, scope, partial, next_expiry };
+  published = { waiting, count, scope, partial, next_expiry, decisions };
   const badge = inboxBadge(boundCache);
   window.dispatchEvent(
     new InboxCountEvent(
       badge?.waiting ?? Math.max(0, waiting + pendingDelta),
-      !!(badge?.partial ?? partial)
+      !!(badge?.partial ?? partial),
+      inboxDecisions()
     )
   );
+}
+
+/**
+ * Waiting decisions (approvals, questions, access requests) for the
+ * navigation badge, so notices never inflate it. Undefined when the server
+ * does not report the split.
+ */
+export function inboxDecisions(): number | undefined {
+  const decisions = published?.decisions;
+  if (decisions === undefined || !Number.isSafeInteger(decisions)) return;
+  // Pending policy reviews are decisions too, as in inboxBadge().
+  const preview = policyPreview(boundCache)?.count ?? 0;
+  return Math.max(0, decisions + pendingDelta) + preview;
 }
 
 /** The last waiting count published to the badge, if any. */
@@ -582,6 +615,10 @@ export function pendingDecision(): (refused: boolean) => void {
           ...published,
           count: undefined,
           waiting: Math.max(0, published.waiting - 1),
+          decisions:
+            published.decisions === undefined
+              ? undefined
+              : Math.max(0, published.decisions - 1),
         };
       boundCache?.invalidate(
         'console.inbox',

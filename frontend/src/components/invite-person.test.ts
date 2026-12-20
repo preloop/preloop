@@ -143,6 +143,10 @@ function stubApi(
         approval_route: null,
       });
     }
+    if (url.endsWith('/tools/summary'))
+      return json([{ name: 'reply', server: 'Helpdesk', source_id: 'srv-2' }]);
+    if (url.endsWith('/mcp-servers'))
+      return json([{ id: 'srv-2', name: 'Helpdesk' }]);
     if (url.endsWith('/auth/users/me')) return json(profile);
     if (url.includes('/features'))
       return json({
@@ -641,6 +645,68 @@ describe('invite-person', () => {
     expect(root(el).textContent).to.contain('Awaiting acceptance');
     // Delivery is never reported as verified access.
     expect(root(el).textContent).to.contain('Delivery is not access');
+  });
+
+  it('creates a tool set in place and returns with it selected (#3356)', async () => {
+    localStorage.setItem('accessToken', 'test');
+    const writes = stubApi();
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Step 2 of 4');
+    root(el).querySelector<HTMLElement>('[data-create-set]')!.click();
+    await waitUntil(
+      () => root(el).querySelector('tool-sets-panel'),
+      'the tool set editor opens inside the invite'
+    );
+    const editor = root(el).querySelector('tool-sets-panel');
+    expect(editor!.hasAttribute('create-only')).to.be.true;
+    expect(root(el).textContent).to.contain('Step 2 of 4');
+    const created = {
+      ...sets[0],
+      id: 'set-helpdesk',
+      name: 'Helpdesk replies',
+      slug: 'helpdesk-replies',
+      members: [{ mcp_server_id: 'srv-2', tool_name: 'reply' }],
+      rules: [],
+    };
+    editor!.dispatchEvent(
+      new CustomEvent('tool-set-created', { detail: created })
+    );
+    await el.updateComplete;
+    expect(root(el).querySelector('tool-sets-panel')).not.to.exist;
+    const chosen = [
+      ...root(el).querySelectorAll<HTMLLabelElement>('label.choice'),
+    ].find((label) => label.textContent!.includes('Helpdesk replies'))!;
+    expect(chosen.querySelector('input')!.checked).to.be.true;
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Step 3 of 4');
+    await waitUntil(() => !primary(el).hasAttribute('disabled'));
+    primary(el).click();
+    await waitUntil(() => root(el).textContent!.includes('Step 4 of 4'));
+    const sent = writes.find((w) => w.url.endsWith('/reviewed/create'))!;
+    expect((sent.body as { tool_set_id: string }).tool_set_id).to.equal(
+      'set-helpdesk'
+    );
+  });
+
+  it('keeps the draft when the in-place tool set is cancelled (#3356)', async () => {
+    localStorage.setItem('accessToken', 'test');
+    stubApi();
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    root(el).querySelector<HTMLElement>('[data-create-set]')!.click();
+    await waitUntil(() => root(el).querySelector('tool-sets-panel'));
+    const editor = root(el).querySelector('tool-sets-panel');
+    editor!.dispatchEvent(new CustomEvent('tool-set-cancel'));
+    await waitUntil(() => !root(el).querySelector('tool-sets-panel'));
+    expect(el['toolSet']).to.equal('set-support');
+    expect(el['email']).to.equal('invite@example.com');
   });
 
   it('lets a delegated inviter send a plain invitation without planning tools', async () => {

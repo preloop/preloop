@@ -7,6 +7,7 @@ import {
 import { Router, flattenRoutes, type Route } from './router';
 import {
   CONSOLE_ROUTE_ALIASES,
+  consoleHref,
   legacyConsolePath,
   directoryAliasTarget,
   withConsoleAliases,
@@ -152,6 +153,42 @@ describe('console route aliases', () => {
       expect(router.location!.pathname).to.equal(legacy.url);
     });
   }
+
+  it('gives every Classic path a new-console destination (#3358)', async () => {
+    // Leaves that only the old frame shows. A person on New must never land
+    // on one from a bookmark, an email link or an old in-app link.
+    const classicOnly = new Set(['dashboard-view', 'classic-roles-view']);
+    signInForTest();
+    const api = mockApi({
+      profile: { id: 'u-1', account_id: 'a-1', permissions: ['*'] },
+    });
+    setNewConsoleForTest(true);
+    try {
+      const paths = flattenRoutes(consoleChildRoutes())
+        .filter((route) => !route.chain.some((r) => r.path === '(.*)'))
+        .filter((route) => !route.chain.at(-1)?.children?.length)
+        .map((route) => route.chain.map((r) => r.path).join('/'))
+        .map((path) => path.replace(/^\/+|\/+(?=\/)/g, ''));
+      expect(paths.length).to.be.greaterThan(40);
+      for (const path of new Set(paths)) {
+        const { url } = sample(path);
+        const target = consoleHref(url);
+        await router.render(target);
+        const at = router.location!;
+        expect(leaf().localName, `${url} -> ${at.pathname}`).not.to.be.oneOf([
+          ...classicOnly,
+        ]);
+        expect(
+          at.pathname === '/console/runtime-sessions' &&
+            at.searchParams.has('sessionId'),
+          `${url} opens the Classic session reader`
+        ).to.be.false;
+      }
+    } finally {
+      api.restore();
+      resetConsolePreferencesForTest();
+    }
+  });
 
   it('maps every new path back to the page it mounts', () => {
     for (const alias of CONSOLE_ROUTE_ALIASES) {
