@@ -16,6 +16,14 @@ if TYPE_CHECKING:
     from .user import User
 
 
+#: Rows that share a timeline line with others. Keep in step with
+#: ``audit_events._linked`` so the planner can prove the partial index.
+LINKED_PREDICATE = (
+    "change_id IS NOT NULL OR (details ->> 'approval_id') IS NOT NULL "
+    "OR (details ->> 'correlation_id') IS NOT NULL"
+)
+
+
 class AuditLog(Base):
     """Audit log model for tracking security-sensitive operations.
 
@@ -59,6 +67,16 @@ class AuditLog(Base):
             }.items()
         ),
         Index("ix_audit_log_account_time_id", "account_id", "timestamp", "id"),
+        # The few rows a timeline groups with others (a change, an approval or
+        # a call), by time. A busy day has tens of thousands of unlinked rows;
+        # without it every timeline page reads each of them to find these.
+        Index(
+            "ix_audit_log_linked_time",
+            "account_id",
+            "timestamp",
+            "id",
+            postgresql_where=text(LINKED_PREDICATE),
+        ),
         *(
             Index(
                 f"ix_audit_log_{field}",

@@ -211,7 +211,7 @@ def _events(
     )
     # An unlinked row has no approval, so it never has a decider or decision.
     if linked_only or filters.get("decider") or filters.get("decision"):
-        query = query.where(~_standalone())
+        query = query.where(_linked())
     if filters.get("q") or filters.get("actor"):
         query = query.outerjoin(
             actor, and_(actor.id == Log.user_id, actor.account_id == account_id)
@@ -444,6 +444,29 @@ def _standalone() -> Any:
     )
 
 
+def _linked() -> Any:
+    """The complement of :func:`_standalone`, as ``ix_audit_log_linked_time``.
+
+    Spelled exactly as the partial index predicate, so PostgreSQL reads only
+    these rows from the index instead of every row of the window.
+    """
+    return or_(
+        Log.change_id.is_not(None),
+        _text("approval_id").is_not(None),
+        _text("correlation_id").is_not(None),
+    )
+
+
+def _window(filters: dict[str, Any]) -> list[Any]:
+    """Return the timestamp bounds of a selection as naive UTC conditions."""
+    bounds = []
+    if start := filters.get("start"):
+        bounds.append(Log.timestamp >= start.astimezone(UTC).replace(tzinfo=None))
+    if end := filters.get("end"):
+        bounds.append(Log.timestamp < end.astimezone(UTC).replace(tzinfo=None))
+    return bounds
+
+
 def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
     """Read unlinked rows in index order for the common timeline filters."""
     query = select(
@@ -470,6 +493,69 @@ def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
     return query.subquery()
 
 
+def _splits(filters: dict[str, Any]) -> bool:
+    """Whether unlinked rows can be read on their own, in index order."""
+    return (
+        all(
+            key in {"start", "end", "order", "agent", "outcome_match"} or not value
+            for key, value in filters.items()
+        )
+        and filters.get("min_cost") is None
+        and filters.get("max_cost") is None
+    )
+
+
+def count_groups(
+    db: Session,
+    account_id: UUID,
+    filters: dict[str, Any],
+    *,
+    cap: int | None = None,
+) -> tuple[int, bool]:
+    """Count the timeline lines of a selection.
+
+    Unlinked rows are each their own line. Without filters on their JSON they
+    are counted exactly, as every row of the window less the linked ones, from
+    two indexes. Otherwise each part stops after ``cap`` rows.
+
+    Args:
+        db: Database session.
+        account_id: Account whose audit rows are read.
+        filters: The selection, as for :func:`read`.
+        cap: Most rows a bounded part reads, or None for no bound.
+
+    Returns:
+        The count and whether a bounded part stopped at ``cap``. When it did,
+        the count is ``cap`` and the selection holds more.
+    """
+    split = _splits(filters)
+    events = _events(account_id, filters, linked_only=split)
+    groups = select(events.c.group_id).distinct()
+    if cap is not None:
+        groups = groups.limit(cap + 1)
+    lines = db.scalar(select(func.count()).select_from(groups.subquery())) or 0
+    if cap is not None and lines > cap:
+        return cap, True
+    if not split:
+        return lines, False
+    if filters.get("agent"):
+        # The agent names are in the JSON of each row: read at most a cap.
+        singles = _singletons(account_id, filters)
+        unlinked = select(singles.c.id)
+        if cap is not None:
+            unlinked = unlinked.limit(cap + 1)
+        rest = db.scalar(select(func.count()).select_from(unlinked.subquery())) or 0
+        if cap is not None and rest > cap:
+            return cap, True
+        return lines + rest, False
+    # Every row of the window less the linked ones, from the time index and
+    # the linked index, without reading the JSON of any row.
+    scope = [Log.account_id == account_id, *_window(filters)]
+    every = db.scalar(select(func.count()).where(*scope)) or 0
+    linked = db.scalar(select(func.count()).where(*scope, _linked())) or 0
+    return lines + every - linked, False
+
+
 def read(
     db: Session,
     account_id: UUID,
@@ -484,36 +570,13 @@ def read(
 ) -> Any:
     """Select identifiers before hydrating rows. A cursor never splits a group.
 
-    With ``count`` and a ``cap``, each part stops reading past ``cap`` rows;
-    a result above ``cap`` means "more than ``cap``", not an exact count.
+    With ``count``, return the number of groups, as :func:`count_groups`.
     """
-    split = (
-        not group
-        and not export
-        and all(
-            key in {"start", "end", "order", "agent", "outcome_match"} or not value
-            for key, value in filters.items()
-        )
-        and filters.get("min_cost") is None
-        and filters.get("max_cost") is None
-    )
+    split = not group and not export and _splits(filters)
     events = _events(account_id, filters, group, linked_only=split)
     singles = _singletons(account_id, filters) if split else None
     if count:
-        groups = select(events.c.group_id).distinct()
-        unlinked = select(singles.c.id) if singles is not None else None
-        if cap is not None:
-            groups = groups.limit(cap + 1)
-            unlinked = unlinked.limit(cap + 1) if unlinked is not None else None
-        total = select(func.count()).select_from(groups.subquery())
-        if unlinked is not None:
-            total = select(
-                total.scalar_subquery()
-                + select(func.count())
-                .select_from(unlinked.subquery())
-                .scalar_subquery()
-            )
-        return db.scalar(total)
+        return count_groups(db, account_id, filters, cap=cap)[0]
     rows = events
     if not group and not export:
         rows = (

@@ -2,6 +2,7 @@ import { expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
   ConsolePager,
+  countLabel,
   type CursorPage,
   type ConsoleCount,
 } from './console-paging';
@@ -147,5 +148,33 @@ describe('ConsolePager', () => {
     await pager.loadMore();
     expect(pager.rows).to.deep.equal([{ id: 'new' }]);
     expect(pager.pageFailed).to.be.true;
+  });
+});
+
+describe('countLabel', () => {
+  it('reads an exact count as before', () => {
+    expect(countLabel({ matched: 1234, total: 1234 })).to.equal(
+      '1,234 results'
+    );
+    expect(countLabel({ matched: 45, total: 1234 })).to.equal(
+      '45 of 1,234 results'
+    );
+  });
+
+  it('says "more than" where the server stopped counting', () => {
+    expect(
+      countLabel({
+        matched: 10000,
+        total: 10000,
+        matched_more: true,
+        total_more: true,
+      })
+    ).to.equal('More than 10,000 results');
+    expect(
+      countLabel({ matched: 45, total: 10000, total_more: true })
+    ).to.equal('45 of more than 10,000 results');
+    expect(
+      countLabel({ matched: 10000, total: 10000, total_more: true })
+    ).to.equal('10,000 of more than 10,000 results');
   });
 });

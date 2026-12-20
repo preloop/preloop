@@ -1,10 +1,15 @@
-"""Cover Spend groups from one index and drop two audit indexes nothing fills.
+"""Cover Spend groups and linked audit rows, drop two audit indexes nothing fills.
 
 ``ix_api_usage_spend_groups`` carries every column the Spend groups, their
 counts and the visibility pass read, on the same customer gateway predicate
 as ``ix_api_usage_briefing_traffic``. A large account's month of gateway rows
 lies on about as many heap pages as it has rows, so without it each Spend
 read visits the heap once per receipt.
+
+``ix_audit_log_linked_time`` lists, by time, the audit rows a timeline groups
+with others: those with a change, an approval or a call id. They are a few
+percent of a busy account's rows, and without it every timeline page and
+count reads the JSON of every row in the window to find them.
 
 No writer sets ``details.session_id`` on an audit row, and every writer of
 ``details.conversation_id`` also sets the indexed ``conversation_id``
@@ -22,6 +27,12 @@ down_revision = "20270302_case_reads"
 branch_labels = None
 depends_on = None
 
+LINKED = "ix_audit_log_linked_time"
+LINKED_DEFINITION = (
+    "(account_id, timestamp, id) WHERE change_id IS NOT NULL OR "
+    "(details ->> 'approval_id') IS NOT NULL OR "
+    "(details ->> 'correlation_id') IS NOT NULL"
+)
 INDEX = "ix_api_usage_spend_groups"
 # Snapshot the customer predicate of ix_api_usage_briefing_traffic.
 DEFINITION = (
@@ -45,27 +56,31 @@ def _schema() -> str:
     return bind.dialect.identifier_preparer.quote_schema(schema)
 
 
+def _build(schema: str, name: str, table: str, definition: str) -> None:
+    """Build one index concurrently, replacing only an interrupted build."""
+    valid = op.get_bind().scalar(
+        sa.text(
+            "SELECT indisvalid FROM pg_index "
+            "WHERE indexrelid = to_regclass(:index) "
+            "AND indrelid = to_regclass(:table)"
+        ),
+        {"index": f"{schema}.{name}", "table": f"{schema}.{table}"},
+    )
+    if valid is True:
+        return
+    if valid is False:
+        op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {schema}.{name}")
+    op.execute(f"CREATE INDEX CONCURRENTLY {name} ON {schema}.{table} {definition}")
+
+
 def upgrade() -> None:
     """Build concurrently and replace only an interrupted build on retry."""
     with concurrent_index_ddl(op.get_context()):
         schema = _schema()
         for name in UNUSED:
             op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {schema}.{name}")
-        valid = op.get_bind().scalar(
-            sa.text(
-                "SELECT indisvalid FROM pg_index "
-                "WHERE indexrelid = to_regclass(:index) "
-                "AND indrelid = to_regclass(:table)"
-            ),
-            {"index": f"{schema}.{INDEX}", "table": f"{schema}.api_usage"},
-        )
-        if valid is True:
-            return
-        if valid is False:
-            op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {schema}.{INDEX}")
-        op.execute(
-            f"CREATE INDEX CONCURRENTLY {INDEX} ON {schema}.api_usage {DEFINITION}"
-        )
+        _build(schema, LINKED, "audit_log", LINKED_DEFINITION)
+        _build(schema, INDEX, "api_usage", DEFINITION)
 
 
 def downgrade() -> None:

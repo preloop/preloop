@@ -23355,11 +23355,11 @@ paths:
       description: 'Count groups in the requested interval, before and after filters.
 
 
-        Each count stops at ``audit_events.COUNT_CAP``. Past it the response
+        A count is exact unless a part of it filters on row JSON and passes
 
-        carries the cap and ``matched_more`` or ``total_more``, which the page
+        ``audit_events.COUNT_CAP``; then the response carries the cap and
 
-        shows as "more than", so a busy account still gets a total.'
+        ``matched_more`` or ``total_more``, which the page shows as "more than".'
       operationId: count_events_api_v1_audit_logs_events_count_post
       requestBody:
         content:
