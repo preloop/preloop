@@ -543,17 +543,41 @@ async def test_slack_channels_and_link_routes(
         assert channels.await_count == 3
 
         crud_chat.identities.delete(f.db, id=f.identity.id)
-        proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER")
+        proof = crud_chat.offer_slack_link(f.db, f.connection, "UMEMBER", "@member")
         body = {"slack_user_id": "UMEMBER", "proof": proof}
         assert (
             await client.post(
                 f"/api/v1/chat/connections/{uuid4()}/slack-link", json=body
             )
         ).status_code == 404
+        preview = base + "/slack-link/preview"
+        assert (
+            await client.post(preview, json={**body, "slack_user_id": "OTHER"})
+        ).status_code == 409
+        for _ in range(2):
+            assert (await client.post(preview, json=body)).json()[
+                "slack_user_label"
+            ] == "@member"
+            assert not crud_chat.identity(f.db, f.connection.id, user_id=f.user.id)
+        body["approval_notifications"] = True
         assert (await client.post(base + "/slack-link", json=body)).json() == {
-            "linked": True
+            "linked": True,
+            "external_user_label": "@member",
         }
+        assert (await client.post(preview, json=body)).status_code == 409
+        assert crud_chat.identity(
+            f.db, f.connection.id, user_id=f.user.id
+        ).approval_notifications
         assert (await client.post(base + "/slack-link", json=body)).status_code == 409
+        assert (await client.delete(base + "/identity")).status_code == 204
+        for action in ("chat_identity_linked", "chat_identity_unlinked"):
+            (event,) = crud_audit_log.get_by_account(
+                f.db, account_id=f.account.id, action=action
+            )
+            assert event.user_id == f.user.id
+            assert event.details["method"] == "slack_offer"
+            assert event.details["chat_member_id"] == "UMEMBER"
+            assert proof not in str(event.details)
         crud_chat.connections.update(
             f.db, db_obj=f.connection, obj_in={"enabled": False}
         )

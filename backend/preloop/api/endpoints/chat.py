@@ -378,22 +378,64 @@ class SlackLink(BaseModel):
     proof: str = Field(min_length=40, max_length=64)
 
 
-@router.post("/connections/{connection_id}/slack-link")
-def accept_slack_link(
+class SlackConfirmation(SlackLink):
+    approval_notifications: bool = False
+
+
+@router.post("/connections/{connection_id}/slack-link/preview")
+def preview_slack_link(
     connection_id: UUID,
     payload: SlackLink,
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
-) -> dict[str, bool]:
-    """Consume an ephemeral Slack offer after explicit console confirmation."""
+) -> dict[str, Any]:
+    """Describe the signed offer before the member consents."""
     connection = get_connection(db, connection_id, current_user)
     try:
-        crud_chat.accept_slack_link(
+        offer = crud_chat.slack_offer(
             db, connection, current_user, payload.proof, payload.slack_user_id
         )
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    return {"linked": True}
+    own = crud_chat.identity(db, connection.id, user_id=current_user.id)
+    return {
+        "slack_user_label": offer.payload.get("handle"),
+        "slack_user_id": offer.external_user_id,
+        "workspace_name": connection.name,
+        "workspace_id": connection.workspace_id,
+        "expires_at": offer.next_attempt_at.isoformat() + "Z",
+        "already_linked": (
+            "this" if own.external_user_id == offer.external_user_id else "other"
+        )
+        if own
+        else None,
+    }
+
+
+@router.post("/connections/{connection_id}/slack-link")
+def accept_slack_link(
+    connection_id: UUID,
+    payload: SlackConfirmation,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Consume an ephemeral Slack offer after explicit console confirmation."""
+    connection = get_connection(db, connection_id, current_user)
+    try:
+        identity = crud_chat.accept_slack_link(
+            db,
+            connection,
+            current_user,
+            payload.proof,
+            payload.slack_user_id,
+            payload.approval_notifications,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {
+        "linked": True,
+        "external_user_label": (identity.provider_state or {}).get("handle"),
+    }
 
 
 @router.post("/connections/{connection_id}/link-code")
@@ -519,6 +561,7 @@ def unlink_identity(
             external_user_id=identity.external_user_id,
             owner_user_id=current_user.id,
         )
+        crud_chat.audit_identity(db, connection, identity, linked=False)
         crud_chat.identities.delete(db, id=identity.id)
 
 

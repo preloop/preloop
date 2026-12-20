@@ -611,8 +611,23 @@ def handle_interaction(
         raise ChatProviderError("Invalid Slack action") from exc
     actor = crud_chat.principal(db, connection, user_id)
     request_id = UUID(row.payload["slack_approval"])
-    if actor is None:
-        proof = crud_chat.offer_slack_link(db, connection, user_id)
+    username = interaction["user"].get("username")
+    handle = (
+        "@" + username
+        if isinstance(username, str) and username and len(username) <= 80
+        else None
+    )
+    identity = crud_chat.identity(db, connection.id, external_user_id=user_id)
+    if identity and handle and (identity.provider_state or {}).get("handle") != handle:
+        crud_chat.identities.update(
+            db,
+            db_obj=identity,
+            obj_in={
+                "provider_state": {**(identity.provider_state or {}), "handle": handle}
+            },
+        )
+    if identity is None:
+        proof = crud_chat.offer_slack_link(db, connection, user_id, handle)
         link = console_url(
             f"/console/settings/chat#slack-link={connection.id}.{user_id}.{proof}"
         )
@@ -622,10 +637,12 @@ def handle_interaction(
             "chat.postEphemeral",
             channel=channel,
             user=user_id,
-            text=f"<{link}|Link your Preloop account> and click the button again.",
+            text=f"<{link}|Link your Preloop user> and press the button again.",
         )
-    elif not crud_chat.eligible_approver(db, actor, request_id) or not has_permission(
-        actor, "decide_approvals", db
+    elif (
+        actor is None
+        or not crud_chat.eligible_approver(db, actor, request_id)
+        or not has_permission(actor, "decide_approvals", db)
     ):
         background.add_task(
             _interaction_response,

@@ -172,13 +172,33 @@ export const setChatDefaultFlow = (
     { default_flow_id }
   );
 
-export const confirmSlackLink = (
+export interface SlackPreview {
+  slack_user_label: string | null;
+  slack_user_id: string;
+  workspace_name: string;
+  workspace_id: string;
+  expires_at: string;
+  already_linked: 'this' | 'other' | null;
+}
+export const previewSlackLink = (
   id: string,
   slack_user_id: string,
   proof: string
 ) =>
+  chatRequest<SlackPreview>(
+    `/connections/${encodeURIComponent(id)}/slack-link/preview`,
+    'POST',
+    { proof, slack_user_id }
+  );
+export const confirmSlackLink = (
+  id: string,
+  slack_user_id: string,
+  proof: string,
+  approval_notifications = false
+) =>
   chatRequest(`/connections/${encodeURIComponent(id)}/slack-link`, 'POST', {
     proof,
+    approval_notifications,
     slack_user_id,
   });
 
