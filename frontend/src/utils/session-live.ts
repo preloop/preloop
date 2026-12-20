@@ -43,7 +43,8 @@ const text = (v: unknown): string =>
 /** Only captured structured evidence creates tools. Text equality is never identity. */
 export function sessionTools(
   events: FlowGatewayEvent[],
-  activity: RuntimeSessionActivityItem[] = []
+  activity: RuntimeSessionActivityItem[] = [],
+  options: { useArgumentSummary?: boolean } = {}
 ): SessionTool[] {
   const tools = new Map<string, SessionTool>();
   for (const event of [...events].sort(
@@ -204,7 +205,13 @@ export function sessionTools(
     )
       // A hook row is a policy decision, not an execution lifecycle (#2561).
       tool.decision = status as NativeToolDecision;
-    tool.arguments ??= item.summary || undefined;
+    if (options.useArgumentSummary && m?.origin === 'native_hook') {
+      // The activity summary describes the policy decision, not its inputs.
+      if (typeof m.arguments_summary === 'string' && m.arguments_summary)
+        tool.arguments ??= m.arguments_summary;
+    } else {
+      tool.arguments ??= item.summary || undefined;
+    }
     tool.repositoryArgs = m ?? undefined;
     if (typeof m?.duration_ms === 'number') tool.durationMs = m.duration_ms;
     tools.set(id, tool);

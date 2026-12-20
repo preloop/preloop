@@ -133,6 +133,7 @@ export class ApprovalView extends AuthedElement {
   /** New console only: the case read (routing, votes, receipt, record). */
   @state() private caseData: ApprovalCase | null = null;
   @state() private caseError = false;
+  @state() private caseLoading = false;
   private caseKey = '';
   private caseAbort?: AbortController;
 
@@ -804,6 +805,8 @@ export class ApprovalView extends AuthedElement {
 
   disconnectedCallback() {
     ++this.requestGeneration;
+    this.caseAbort?.abort();
+    this.caseKey = '';
     this.heldContent = null;
     super.disconnectedCallback();
     // Disconnect from WebSocket when view is destroyed
@@ -976,6 +979,11 @@ export class ApprovalView extends AuthedElement {
     this.alwaysAllow = false;
     this.alwaysAllowFlow = false;
     this.nowMs = Date.now();
+    this.caseAbort?.abort();
+    this.caseData = null;
+    this.caseKey = '';
+    this.caseError = false;
+    this.caseLoading = false;
     this.loading = true;
     this.publicOnly = false;
     this.loadFailure = null;
@@ -1006,6 +1014,10 @@ export class ApprovalView extends AuthedElement {
         // in the database long after its expiry. Read the clock here so the
         // page never offers a decision that the backend would reject.
         this.approvalRequest = normalizeApprovalRequest(data);
+        if (isNewConsole()) {
+          this.loadCase();
+          this.loading = false;
+        }
         await Promise.all([this.loadHeldContent(), this.loadHistory()]);
         return;
       }
@@ -1772,21 +1784,13 @@ export class ApprovalView extends AuthedElement {
   }
 
   render() {
-    const waitingForCase =
-      !this.publicOnly &&
-      this.approvalRequest &&
-      !this.caseError &&
-      this.caseData?.id !== this.approvalRequest.id;
-    if (
-      isNewConsole() &&
-      (this.loading || this.loadFailure || waitingForCase)
-    ) {
+    if (isNewConsole() && (this.loading || this.loadFailure)) {
       const failure = this.loadFailure;
       return html`<work-case
         kind="approval"
         crumb="Inbox"
         crumbHref=${consoleHref('/console/approvals')}
-        ?loading=${this.loading || waitingForCase}
+        ?loading=${this.loading}
         noAccess=${
           failure && failure.kind !== 'error'
             ? 'This request is unavailable to you.'
@@ -1853,7 +1857,9 @@ export class ApprovalView extends AuthedElement {
 
     const isQuestion = this.isQuestion;
     const ruleHref =
-      !this.publicOnly && !isQuestion ? approvalRuleHref(request) : null;
+      !this.publicOnly && !isQuestion
+        ? approvalRuleHref(request, isNewConsole() ? undefined : 'none')
+        : null;
 
     const target = approvalTarget(request);
     const modelHold = target?.startsWith('model.');
@@ -2086,6 +2092,7 @@ export class ApprovalView extends AuthedElement {
               <div class="content-section">
                 <approval-rule-context-block
                   .ruleContext=${request.rule_context}
+                  .autoApproved=${autoApproved && !isNewConsole()}
                   .toolName=${request.tool_name}
                 ></approval-rule-context-block>
               </div>
@@ -2333,6 +2340,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     if (!force && key === this.caseKey) return;
     if (this.caseKey && key !== this.caseKey) invalidateCase('approval');
     this.caseKey = key;
+    this.caseLoading = true;
     this.caseError = false;
     this.caseAbort?.abort();
     const controller = (this.caseAbort = new AbortController());
@@ -2341,6 +2349,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     try {
       read = readApprovalCase(id, controller.signal);
     } catch {
+      this.caseLoading = false;
       this.caseError = true;
       return;
     }
@@ -2349,11 +2358,17 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       (value) => {
         if (controller.signal.aborted || this.approvalRequest?.id !== id)
           return;
+        this.caseLoading = false;
+        if (value.id !== id) {
+          this.caseError = true;
+          return;
+        }
         this.caseData = value;
         this.caseError = false;
       },
       () => {
         if (controller.signal.aborted) return;
+        this.caseLoading = false;
         this.caseError = true;
       }
     );

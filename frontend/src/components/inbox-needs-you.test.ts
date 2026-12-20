@@ -399,7 +399,8 @@ describe('Needs you and the Inbox badge', () => {
       const explanation = root
         .querySelector('inbox-decision')!
         .shadowRoot!.querySelector('.consequence')!;
-      expect(explanation.textContent).to.include('Example project '.repeat(10));
+      // Home summarises a long value; the full list is one press away (#3355).
+      expect(explanation.textContent).to.include('the arguments above');
       expect(label(el)).to.equal('3 waiting');
       expect(count.scrollWidth).to.equal(count.clientWidth);
       expect(all.getAttribute('href')).to.equal('/console/inbox');

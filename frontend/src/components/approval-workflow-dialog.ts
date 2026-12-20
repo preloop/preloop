@@ -3,9 +3,11 @@ import {
   send,
   routeText,
   workflowUsage,
+  duration,
   type Destination,
 } from './rule-matches';
 import { currentConsoleSession } from '../console-session';
+import { isNewConsole } from '../utils/console-preferences';
 import { confirmDialog } from './confirm-dialog';
 import './approval-intent-setting';
 import type { IntentViewer } from './approval-intent-setting';
@@ -1361,6 +1363,7 @@ DENY if:
                 aria-label="Timeout in seconds"
                 type="number"
                 min="30"
+                help-text=${isNewConsole() && this._timeoutSeconds > 0 ? `${this._timeoutSeconds} seconds is ${duration(this._timeoutSeconds)}.` : ''}
                 .value=${String(this._timeoutSeconds)}
                 @sl-input=${(e: any) =>
                   (this._timeoutSeconds = this.reviewed

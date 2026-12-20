@@ -2067,7 +2067,7 @@ export class ApprovalsView extends AuthedElement {
                   ? html`${this.historyTotal.toLocaleString()}
                     ${this.historyTotal === 1 ? 'request matches' : 'requests match'}`
                   : html`Showing ${this.filteredRequests.length} requests`
-                : html`${this.waitingRequests.length} waiting`
+                : html`${this.waitingRequests.length} waiting in this view`
             }
           </div>
 
@@ -2236,7 +2236,7 @@ export class ApprovalsView extends AuthedElement {
       capped
         ? html`Last ${count(loaded)} requests`
         : html`${count(loaded)} requests`,
-      html`${count(this.waitingRequests.length)} waiting`,
+      html`${count(this.waitingRequests.length)} waiting in this view`,
       html`${count(
         Math.max(0, stats.approved - (stats.autoApprovedByBypass || 0))
       )}
@@ -2395,7 +2395,7 @@ export class ApprovalsView extends AuthedElement {
       withoutApprovalMetadata(request.tool_args ?? {});
     const isNew = waiting && this.newIds.includes(request.id);
     const ruleHref = !this.isQuestion(request)
-      ? approvalRuleHref(request)
+      ? approvalRuleHref(request, isNewConsole() ? undefined : 'none')
       : null;
     return html`
       <div

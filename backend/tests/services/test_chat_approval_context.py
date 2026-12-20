@@ -102,10 +102,13 @@ def body(provider: str, delivery: str, message: Any) -> str:
             if "text" in block:
                 lines.append(block["text"]["text"])
             fields = iter(block.get("fields", []))
-            lines.extend(
-                f"{label['text']}: {value['text']}"
-                for label, value in zip(fields, fields, strict=False)
-            )
+            if delivery == "bot" and "Asked by " in message["text"]:
+                lines.extend(field["text"] for field in fields)
+            else:
+                lines.extend(
+                    f"{label['text']}: {value['text']}"
+                    for label, value in zip(fields, fields, strict=False)
+                )
             if block["type"] == "context":
                 lines.extend(element["text"] for element in block["elements"])
         return "\n".join(lines)
@@ -183,8 +186,12 @@ async def test_tool_approval_context(
     assert (
         visible.splitlines()[0] == f"Review {mention}agent wants to run update_record"
     )
-    assert "Rule: Sensitive record" in visible
-    assert "Explanation: Changes require a reviewer." in visible
+    if (provider, delivery) == ("slack", "bot"):
+        assert "Rule\nSensitive record" in visible
+        assert "Why\nChanges require a reviewer." in visible
+    else:
+        assert "Rule: Sensitive record" in visible
+        assert "Explanation: Changes require a reviewer." in visible
     assert "record:" in visible and "sample-" in visible and "…" in visible
     assert "REDACTED" in visible
     wire = json.dumps(message, ensure_ascii=False)
@@ -328,11 +335,9 @@ def test_slack_bounds_and_literal_fields() -> None:
     assert len(blocks[0]["text"]["text"].encode("utf-16-le")) <= 300
     assert len(blocks) <= 50
     fields = [b["fields"] for b in blocks if "fields" in b]
-    assert len(fields[0]) == 10
-    assert fields[0][:2] == [
-        {"type": "plain_text", "text": "id"},
-        {"type": "plain_text", "text": "<!channel>"},
-    ]
+    assert fields == [[{"type": "plain_text", "text": "id: <!channel>"}]]
+    assert sum("2,000 characters" in str(block) for block in blocks) == 7
+    assert blocks[-1]["elements"][0]["action_id"] == "review"
     assert all(len(group) <= 10 for group in fields)
     assert all(
         len(f["text"].encode("utf-16-le")) <= 4000 for group in fields for f in group
@@ -342,7 +347,7 @@ def test_slack_bounds_and_literal_fields() -> None:
         for b in blocks
         if "text" in b
     )
-    assert "More arguments" in str(blocks)
+    assert "53 more arguments" in str(blocks)
     assert "<!date^" in str(blocks)
     deadline = next(b for b in blocks if "<!date^" in str(b))
     assert deadline["elements"][0] == {
@@ -434,7 +439,10 @@ async def test_intent_before_arguments(
         monkeypatch,
     )
     text = body(provider, delivery, payload)
-    assert text.index("Check remaining capacity") < text.index("west")
+    if (provider, delivery) == ("slack", "bot"):
+        assert text.index("west") < text.index("Check remaining capacity")
+    else:
+        assert text.index("Check remaining capacity") < text.index("west")
 
 
 def test_sql_statements_before_query() -> None:

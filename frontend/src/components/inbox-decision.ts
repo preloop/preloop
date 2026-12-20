@@ -32,12 +32,17 @@ interface Vote {
 export interface ApprovalEvidence {
   request_id: string;
   agent: string;
+  /** The person whose credential made the call, when one did. */
+  requester?: string | null;
   tool: string;
   server?: string | null;
   arguments: Record<string, unknown>;
   reasoning?: string | null;
   inspection?: Inspection;
   rule?: string | null;
+  rule_name?: string | null;
+  /** The rule's own explanation of why this call matched. */
+  why?: string | null;
   compared?: unknown;
   workflow?: string | null;
   timeout_decision?: string | null;
@@ -137,6 +142,76 @@ export function argumentLine(args: Record<string, unknown>): string {
     .join(' · ');
 }
 
+/** Who asked: the person and the agent they used, or the agent alone. */
+export function askedBy(evidence: ApprovalEvidence): string {
+  const person = evidence.requester?.trim();
+  return person ? `${person} via ${evidence.agent}` : evidence.agent;
+}
+
+/** The rule that held the call and why it applies, in one line. */
+export function whyHeld(evidence: ApprovalEvidence): string {
+  const compared =
+    typeof evidence.compared === 'string'
+      ? evidence.compared
+      : evidence.compared
+        ? JSON.stringify(evidence.compared)
+        : '';
+  const name = evidence.rule_name || evidence.rule || evidence.workflow || '';
+  const why = evidence.why || compared;
+  if (name && why) return `${name}: ${why}`;
+  return name || why;
+}
+
+/** How many arguments Home shows before it summarises the rest. */
+export const HOME_ARGUMENTS = 3;
+/** The longest single value Home shows before it shortens it. */
+const HOME_VALUE_LENGTH = 60;
+
+/**
+ * The first few arguments, each shortened, and how many were left out. Home
+ * uses it so one request with forty arguments does not fill the briefing.
+ */
+export function argumentSummary(
+  args: Record<string, unknown>,
+  limit = HOME_ARGUMENTS
+): { line: string; hidden: number; shortened: boolean } {
+  const entries = Object.entries(args ?? {}).filter(
+    ([, value]) => value !== null && value !== undefined && value !== ''
+  );
+  let shortened = false;
+  const line = entries
+    .slice(0, limit)
+    .map(([key, value]) => {
+      let text =
+        typeof value === 'object' ? JSON.stringify(value) : String(value);
+      if (text.length > HOME_VALUE_LENGTH) {
+        text = text.slice(0, HOME_VALUE_LENGTH - 1) + '…';
+        shortened = true;
+      }
+      return `${key}: ${text}`;
+    })
+    .join(' · ');
+  return { line, hidden: Math.max(0, entries.length - limit), shortened };
+}
+
+/** The rule editor link for a call, when this person may draft or propose one. */
+export function ruleLink(
+  evidence: ApprovalEvidence
+): { href: string; label: string } | null {
+  const permissions = currentConsoleSession()?.permissions;
+  const direct = canReviewToolRule(permissions);
+  const suggest =
+    hasPermission(permissions, 'view_approvals') &&
+    hasPermission(permissions, 'decide_approvals');
+  const href = direct || suggest ? ruleFromCallHref(evidence) : null;
+  return href
+    ? {
+        href,
+        label: direct ? 'Rule from this call' : 'Propose a rule from this call',
+      }
+    : null;
+}
+
 /** The server resolves the permitted tool from the id, without original arguments. */
 export function ruleFromCallHref(evidence: ApprovalEvidence): string | null {
   if (
@@ -182,8 +257,16 @@ export class InboxDecision extends LitElement {
   @state() private busy: 'approve' | 'deny' | null = null;
   @state() private message = '';
   @state() private done: boolean | null = null;
+  /** Home: the full argument list was opened (or Approve asked for it). */
+  @state() private allArguments = false;
 
   private releaseScope?: () => void;
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    const before = changed.get('row') as InboxRow | undefined;
+    if (changed.has('row') && before?.id !== this.row?.id)
+      this.allArguments = false;
+  }
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -441,6 +524,12 @@ export class InboxDecision extends LitElement {
       return;
     const id = this.row.id;
     if (approved && evidence.can_approve === false) return;
+    // Never approve from a summary: the first press shows every argument.
+    if (approved && this.summarised(evidence)) {
+      this.allArguments = true;
+      this.message = 'Review every argument, then approve.';
+      return;
+    }
     const reason = (answer?.comment ?? this.reason).trim();
     if (evidence.require_reason && !reason) {
       this.reasonOpen = true;
@@ -489,10 +578,22 @@ export class InboxDecision extends LitElement {
     }
   }
 
+  /** Home with more arguments than fit, and the list not opened yet. */
+  private summarised(evidence: ApprovalEvidence): boolean {
+    if (!this.compact || this.allArguments || evidence.inspection) return false;
+    const summary = argumentSummary(
+      visibleApprovalArguments(evidence.arguments)
+    );
+    return summary.hidden > 0 || summary.shortened;
+  }
+
   private consequence(evidence: ApprovalEvidence): string {
     if (evidence.can_approve === false)
       return 'Another admin must approve desktop control. You can deny it now.';
-    const what = argumentLine(visibleApprovalArguments(evidence.arguments));
+    const args = visibleApprovalArguments(evidence.arguments);
+    const what = this.summarised(evidence)
+      ? 'the arguments above'
+      : argumentLine(args);
     const who = /^an agent$/i.test(evidence.agent)
       ? 'an agent'
       : evidence.agent;
@@ -532,20 +633,14 @@ export class InboxDecision extends LitElement {
   }
 
   private renderFacts(evidence: ApprovalEvidence): unknown {
-    const compared =
-      typeof evidence.compared === 'string'
-        ? evidence.compared
-        : evidence.compared
-          ? JSON.stringify(evidence.compared)
-          : '';
     const facts = visibleApprovalArguments(evidence.arguments);
+    const summary = this.summarised(evidence) ? argumentSummary(facts) : null;
     const args = evidence.inspection ? null : inlineArguments(facts);
+    const why = whyHeld(evidence);
     return html`<dl>
       <div class="fact">
         <dt>Asked by</dt>
-        <dd>
-          ${evidence.agent}${evidence.server ? ` · ${evidence.server}` : ''}
-        </dd>
+        <dd>${askedBy(evidence)}</dd>
       </div>
       <div class="fact">
         <dt>Tool</dt>
@@ -561,26 +656,43 @@ export class InboxDecision extends LitElement {
             </div>`
           : nothing
       }
-      <div class=${args && args.length <= 60 ? 'fact' : 'fact wide'}>
+      <div
+        class=${summary || (args && args.length <= 60) ? 'fact' : 'fact wide'}
+      >
         <dt>Arguments</dt>
         <dd>
           ${
-            args ??
-            html`<approval-request-content
-              outline
-              .inspection=${evidence.inspection}
-              .args=${facts}
-            ></approval-request-content>`
+            summary
+              ? html`${summary.line}${
+                  summary.hidden || summary.shortened
+                    ? html` <button
+                        type="button"
+                        class="link-button"
+                        data-all-arguments
+                        @click=${() => (this.allArguments = true)}
+                      >
+                        ${
+                          summary.hidden
+                            ? `+${summary.hidden} more`
+                            : 'Show in full'
+                        }
+                      </button>`
+                    : nothing
+                }`
+              : (args ??
+                html`<approval-request-content
+                  outline
+                  .inspection=${evidence.inspection}
+                  .args=${facts}
+                ></approval-request-content>`)
           }
         </dd>
       </div>
       ${
-        evidence.rule || evidence.workflow
+        why
           ? html`<div class="fact">
               <dt>Rule</dt>
-              <dd>
-                ${evidence.rule ?? evidence.workflow}${compared ? ` ${compared}` : ''}
-              </dd>
+              <dd>${why}</dd>
             </div>`
           : nothing
       }
@@ -621,12 +733,7 @@ export class InboxDecision extends LitElement {
   }
 
   private renderCaseLinks(evidence: ApprovalEvidence): unknown {
-    const permissions = currentConsoleSession()?.permissions;
-    const direct = canReviewToolRule(permissions);
-    const suggest =
-      hasPermission(permissions, 'view_approvals') &&
-      hasPermission(permissions, 'decide_approvals');
-    const rule = direct || suggest ? ruleFromCallHref(evidence) : null;
+    const rule = ruleLink(evidence);
     const id = encodeURIComponent(evidence.request_id);
     return html`<a
         data-case
@@ -634,7 +741,7 @@ export class InboxDecision extends LitElement {
         href=${`/console/approvals/${id}`}
         >Open case</a
       >
-      ${rule ? html`<a href=${rule}>${direct ? 'Rule from this call' : 'Propose a rule from this call'}</a>` : nothing}
+      ${rule ? html`<a href=${rule.href}>${rule.label}</a>` : nothing}
       <a href=${`/console/audit?approval_id=${id}`}>Audit log</a>
       ${
         evidence.runtime_session_id
@@ -730,10 +837,15 @@ export class InboxDecision extends LitElement {
       href=${`/console/approvals/${encodeURIComponent(evidence.request_id)}`}
       >Open case</a
     >`;
+    const rule = ruleLink(evidence);
+    const draft = rule
+      ? html`<a data-rule href=${rule.href}>${rule.label}</a>`
+      : nothing;
     return this.compact
-      ? html`<span class="links">${open}${this.renderReasonLink(evidence)}</span
+      ? html`<span class="links"
+            >${open}${draft}${this.renderReasonLink(evidence)}</span
           ><span class="decide">${deny}${approve}</span>`
-      : html`${approve}${deny}${open}${this.renderReasonLink(evidence)}`;
+      : html`${approve}${deny}${open}${draft}${this.renderReasonLink(evidence)}`;
   }
 
   render(): unknown {

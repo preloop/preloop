@@ -126,6 +126,7 @@ def _controllers(account: UUID) -> Any:
     return (
         select(
             target.label("target"),
+            command.acked_at,
             command.managed_agent_id,
             case((name == "request_takeover", command.created_by_user_id)).label(
                 "holder"
@@ -153,8 +154,12 @@ def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any
     """Resolve source first, then principal, as in the owner check."""
     keys = _agent_map(scope.account)
     controllers = _controllers(scope.account)
-    # A launcher reporting local mode has already reclaimed the terminal.
-    holder = case((Agent.control_session_mode == "remote", controllers.c.holder))
+    # Match the send fence. Only a newer local heartbeat supersedes a claim.
+    reclaimed = and_(
+        Agent.control_session_mode == "local",
+        Agent.control_last_heartbeat_at > controllers.c.acked_at,
+    )
+    holder = case((reclaimed, None), else_=controllers.c.holder)
     src, principal = keys.alias(), keys.alias()
     last = func.coalesce(Runtime.last_activity_at, Runtime.started_at)
     ended = or_(
@@ -163,10 +168,7 @@ def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any
     state = case(
         (ended, "ended"),
         (
-            or_(
-                Runtime.turn_state.in_(("working", "waiting_for_approval")),
-                last >= snapshot - CRUDRuntimeSession.ACTIVE_WINDOW,
-            ),
+            last >= snapshot - CRUDRuntimeSession.ACTIVE_WINDOW,
             "live",
         ),
         else_="idle",
@@ -233,6 +235,12 @@ def _runtime(scope: ReaderScope, snapshot: datetime, subject: str | None) -> Any
             (Agent.owner_user_id == scope.user).label("owner"),
             holder.label("holder"),
             Runtime.turn_state.label("turn_state"),
+            case(
+                (Runtime.parent_session_id.is_not(None), "subagent"),
+                (closed, "pane_closed"),
+                (and_(native, Runtime.control_owned.is_not(True)), "ownership"),
+                else_="unreachable",
+            ).label("routing_reason"),
         )
         .select_from(Runtime)
         .outerjoin(
@@ -341,7 +349,14 @@ def _hosted(
             case((ended, Thread.updated_at)),
             case(
                 (ended, "ended"),
-                (Thread.state.in_(("starting", "working")), "live"),
+                (
+                    and_(
+                        Thread.state.in_(("starting", "working")),
+                        Thread.updated_at
+                        >= snapshot - CRUDRuntimeSession.ACTIVE_WINDOW,
+                    ),
+                    "live",
+                ),
                 else_="idle",
             ),
             case((flow.builtin_agent, "preloop_agent"), else_="hosted"),
@@ -369,6 +384,7 @@ def _hosted(
             Thread.owner_user_id == scope.user,
             literal(None, type_=Thread.owner_user_id.type),
             Thread.state,
+            literal("conversation"),
         )
         .select_from(Thread)
         .join(flow, and_(Thread.flow_id == flow.id, flow.account_id == scope.account))

@@ -455,6 +455,7 @@ export interface FlowGatewayEvent {
 }
 
 export interface FlowGatewayEventsResponse {
+  cost_withheld?: boolean;
   logs: FlowGatewayEvent[];
   source: 'container' | 'database';
   pagination?: {

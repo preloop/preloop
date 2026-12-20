@@ -137,7 +137,10 @@ async def test_link_and_health(
         assert (await ingress(real_app, f, "link " + code)).status_code == 200
         assert code not in json.dumps(row(f).payload)
         assert await process_one(f.db, real_app)
-        assert delivery.call_args.args[2] == "Your Preloop identity is linked."
+        assert (
+            delivery.call_args.args[2]
+            == "Your Preloop user is linked. Turn on chat messages in Notifications to get requests here."
+        )
         assert delivery.call_args.kwargs["service_url"] == SERVICE
         linked = crud_chat.identity(f.db, f.connection.id, external_user_id=USER)
         assert linked.provider_state == {

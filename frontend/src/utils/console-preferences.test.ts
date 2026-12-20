@@ -86,6 +86,7 @@ describe('console preferences', () => {
     history.replaceState(null, '', start);
     localStorage.removeItem('accessToken');
     localStorage.removeItem('preloop.console.changed');
+    localStorage.removeItem('preloop.console.frame');
   });
 
   describe('frame bootstrap', () => {
@@ -180,6 +181,87 @@ describe('console preferences', () => {
       } finally {
         clock.restore();
       }
+    });
+
+    describe('direct load for someone last on New (#3358)', () => {
+      const hint = (owner: string, on: boolean) =>
+        localStorage.setItem(
+          'preloop.console.frame',
+          JSON.stringify({ owner, new: on })
+        );
+
+      it('waits past the boot deadline for a slow read instead of Classic', async () => {
+        hint('member', true);
+        const held = Promise.withResolvers<Response>();
+        const started = Promise.withResolvers<void>();
+        fetch.withArgs(me).callsFake(() => {
+          started.resolve();
+          return held.promise;
+        });
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        try {
+          const ready = sinon.spy();
+          const frame = prepareConsoleFrame().then(ready);
+          await started.promise;
+          await clock.tickAsync(3000);
+          expect(ready.called).to.be.false;
+          held.resolve(json({ ...initial(), new_console: true }));
+          clock.restore();
+          await frame;
+          expect(isNewConsole()).to.be.true;
+          expect(ready.firstCall.args[0].profile.id).to.equal('member');
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('retries a failed read once and opens New', async () => {
+        hint('member', true);
+        let calls = 0;
+        fetch.withArgs(me).callsFake(async () => {
+          calls++;
+          return calls === 1
+            ? json({}, 503)
+            : json({ ...initial(), new_console: true });
+        });
+        await prepareConsoleFrame();
+        expect(calls).to.equal(2);
+        expect(isNewConsole()).to.be.true;
+      });
+
+      it('still needs the server: two failures start Classic', async () => {
+        hint('member', true);
+        fetch.withArgs(me).callsFake(async () => json({}, 503));
+        await prepareConsoleFrame();
+        expect(fetch.withArgs(me).callCount).to.equal(2);
+        expect(isNewConsole()).to.be.false;
+      });
+
+      it('never retries a denial', async () => {
+        hint('member', true);
+        fetch.withArgs(me).callsFake(async () => json({}, 403));
+        await prepareConsoleFrame();
+        expect(fetch.withArgs(me).calledOnce).to.be.true;
+        expect(isNewConsole()).to.be.false;
+      });
+
+      it('ignores another person’s hint and keeps the short deadline', async () => {
+        hint('someone-else', true);
+        fetch.withArgs(me).callsFake(async () => json({}, 503));
+        await prepareConsoleFrame();
+        expect(fetch.withArgs(me).calledOnce).to.be.true;
+        expect(isNewConsole()).to.be.false;
+      });
+
+      it('records the verified choice for the next load', async () => {
+        server.new_console = true;
+        await prepareConsoleFrame();
+        expect(
+          JSON.parse(localStorage.getItem('preloop.console.frame')!)
+        ).to.deep.equal({ owner: 'member', new: true });
+      });
     });
 
     it('shares one mask even when it finishes before the account label', async () => {

@@ -127,6 +127,11 @@ const WORDS: Record<number, string> = {
   422: 'Check the owner, tools, sign-ins and workflow.',
 };
 
+/** The server's refusal for a caller that is not a browser sign-in. */
+const PERSON_ONLY = 'Sign in to the console to make this change.';
+export const SIGN_IN_REQUIRED =
+  'This step needs a browser sign-in to the console. An API token, a CLI sign-in or acting as another person cannot preview or give agent access.';
+
 async function send<T>(
   path: string,
   init: RequestInit & { signal?: AbortSignal },
@@ -154,7 +159,12 @@ async function send<T>(
     .json()
     .then((body: { detail?: unknown }) => body?.detail)
     .catch(() => undefined);
-  const known = WORDS[response.status];
+  // The server refuses these steps to an API token, a CLI session or an
+  // operator acting as someone: say that, not that permission was lost.
+  const known =
+    response.status === 403 && detail === PERSON_ONLY
+      ? SIGN_IN_REQUIRED
+      : WORDS[response.status];
   const message =
     known ??
     (typeof detail === 'string' && response.status < 500

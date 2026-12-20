@@ -196,6 +196,24 @@ export function findGroups(
 // ---------------------------------------------------------------------------
 // Pages and Add descriptors
 
+/**
+ * Questions people type for a page, so Find offers the console page and not
+ * only documentation (#3357).
+ */
+export const FIND_INTENTS: Readonly<Record<string, readonly string[]>> = {
+  '/console/start': [
+    'start something new',
+    'review pull requests',
+    'what can preloop do',
+  ],
+  '/console/flows': ['review pull requests', 'automate reviews'],
+  '/console/spend': [
+    'cost per pull request',
+    'cost per review',
+    'cost per issue',
+  ],
+};
+
 const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console': ['overview', 'dashboard'],
   '/console?tab=briefing': ['home briefing', 'open briefing'],
@@ -244,6 +262,12 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/settings/personal/notifications': ['notification preferences'],
 };
 
+/** Old names and typed questions for a page, or nothing. */
+function pageAliases(href: string): readonly string[] | undefined {
+  const names = [...(previousNames[href] ?? []), ...(FIND_INTENTS[href] ?? [])];
+  return names.length ? names : undefined;
+}
+
 /** Find's page rows for the permitted tree and foot. */
 export function pageResults(
   tree: readonly NavEntry[],
@@ -266,7 +290,7 @@ export function pageResults(
       }
       rows.set(href, {
         kind: 'page',
-        aliases: previousNames[href],
+        aliases: pageAliases(href),
         id: href,
         label,
         detail,

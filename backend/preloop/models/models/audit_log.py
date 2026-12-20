@@ -42,6 +42,24 @@ class AuditLog(Base):
 
     __tablename__ = "audit_log"
     __table_args__ = (
+        *(
+            Index(
+                name,
+                "account_id",
+                text(f"({expression})"),
+                text("timestamp DESC"),
+                text("id DESC"),
+                postgresql_where=text(f"({expression}) IS NOT NULL"),
+            )
+            for name, expression in {
+                "ix_audit_case_flow_execution_id": "details ->> 'flow_execution_id'",
+                "ix_audit_case_runtime_session_id": "details ->> 'runtime_session_id'",
+                "ix_audit_case_session_id": "details ->> 'session_id'",
+                "ix_audit_case_conversation_id": "details ->> 'conversation_id'",
+                "ix_audit_case_runtime_principal_id": "details ->> 'runtime_principal_id'",
+                "ix_audit_case_server": "COALESCE(details ->> 'mcp_server_id', details -> 'grant' ->> 'server_id', details ->> 'server_id', details -> 'upstream_identity' ->> 'server_id')",
+            }.items()
+        ),
         Index("ix_audit_log_account_time_id", "account_id", "timestamp", "id"),
         *(
             Index(

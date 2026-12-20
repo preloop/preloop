@@ -86,6 +86,7 @@ class SessionControl(BaseModel):
     controller: Literal["you", "other", "local", "unknown"] = "unknown"
     can_release: bool = False
     herdr: bool = False
+    blocked_reason: str | None = None
     offline_reason: str | None = None
     queued_prompts: int = 0
     remaining_turns: int | None = None
@@ -157,6 +158,8 @@ class Turn(BaseModel):
 
     id: UUID
     timestamp: datetime
+    last_gateway_id: UUID | None = None
+    next_timestamp: datetime | None = None
     prompt: str | None = None
     answer: str | None = None
     model: str | None = None

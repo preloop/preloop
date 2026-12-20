@@ -895,6 +895,9 @@ def _mark_expired(db: Any, request_ids: List[uuid.UUID], moment: datetime) -> No
     from preloop.models.models.approval_event import ApprovalEvent
     from preloop.models.models.approval_request import ApprovalRequest
 
+    from preloop.models.crud import crud_chat
+
+    expired: dict[uuid.UUID, list[uuid.UUID]] = {}
     try:
         for request_id in request_ids:
             request = db.get(ApprovalRequest, request_id)
@@ -902,6 +905,7 @@ def _mark_expired(db: Any, request_ids: List[uuid.UUID], moment: datetime) -> No
                 continue
             if getattr(request, "timeout_decision", None) == "approve":
                 continue
+            expired.setdefault(request.account_id, []).append(request.id)
             request.status = "expired"
             request.resolved_at = moment.replace(tzinfo=None)
             db.add(request)
@@ -917,6 +921,8 @@ def _mark_expired(db: Any, request_ids: List[uuid.UUID], moment: datetime) -> No
                     ),
                 )
             )
+        for account_id, ids in expired.items():
+            crud_chat.wake_approval_copies(db, account_id, ids)
         db.commit()
     except Exception:
         logger.error("Could not expire parked approval requests")

@@ -393,6 +393,9 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             from .runtime_session_turn_state import release_approval_wait
 
             pending_rows = pending.all()
+            from .chat import crud_chat
+
+            crud_chat.wake_approval_copies(db, owner, [row.id for row in pending_rows])
             for row in pending_rows:
                 cleaned, removed = strip_sealed_original(
                     getattr(row, "tool_args", None)

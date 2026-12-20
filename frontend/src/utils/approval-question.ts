@@ -106,7 +106,10 @@ function hookRuleTargetIssue(request: ApprovalRequest): string | null {
 }
 
 /** Link only calls whose stored payload contains the original arguments. */
-export function approvalRuleHref(request: ApprovalRequest): string | null {
+export function approvalRuleHref(
+  request: ApprovalRequest,
+  argumentSelection?: 'none'
+): string | null {
   if (
     request.is_question ||
     hookRuleTargetIssue(request) ||
@@ -129,8 +132,9 @@ export function approvalRuleHref(request: ApprovalRequest): string | null {
   const stored = JSON.stringify(request.tool_args);
   if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
     return null;
+  const selection = argumentSelection ? '&select_arguments=none' : '';
   return consoleHref(
-    `/console/rule-editor?from_approval=${encodeURIComponent(request.id)}`
+    `/console/rule-editor?from_approval=${encodeURIComponent(request.id)}${selection}`
   );
 }
 

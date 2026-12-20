@@ -100,6 +100,16 @@ type PreferenceListener = (change: PreferenceChange) => void;
 const listeners = new Set<PreferenceListener>();
 export const CONSOLE_INVALIDATION_KEY = 'preloop.console.changed';
 const FRAME_CHOICE_TIMEOUT_MS = 1000;
+/**
+ * How long a direct load waits for the choice of someone whose last verified
+ * frame on this browser was New. The read is one row; ten seconds covers a
+ * slow server without leaving a hung one on a blank page.
+ */
+const FRAME_CHOICE_PATIENCE_MS = 10_000;
+const FRAME_CHOICE_RETRY_MS = 300;
+/** The last verified frame per person on this browser. Never an authority. */
+export const CONSOLE_FRAME_HINT_KEY = 'preloop.console.frame';
+let frameOwner: string | undefined;
 let framesReady = false;
 let preferences = defaults;
 const optimistic = new Set<ConsolePreferenceUpdate>();
@@ -238,6 +248,7 @@ async function readFrame(): Promise<ConsoleFrame> {
   // The Overview manifest includes private rows. Classic still needs it,
   // but only after verifying membership, alongside the passive choice read.
   beginOverviewShell();
+  frameOwner = profile.id || undefined;
   await setConsoleFramesAvailable(true);
   if (signal.aborted || !isNewConsole())
     return { profile, profileDenied, features, accountName: '' };
@@ -328,7 +339,55 @@ export function setConsoleFramesAvailable(ready: boolean): Promise<void> {
   return ready ? loadConsolePreferences() : Promise.resolve();
 }
 
-/** A missing or unreachable preference service starts in the classic frame. */
+/** Whether this person's last verified frame on this browser was New. */
+function lastFrameWasNew(): boolean {
+  if (!frameOwner) return false;
+  try {
+    const hint = JSON.parse(localStorage.getItem(CONSOLE_FRAME_HINT_KEY) ?? '');
+    return hint?.owner === frameOwner && hint.new === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Record a verified choice so the next direct load knows how long to wait. */
+function rememberFrame(on: boolean | null): void {
+  if (!frameOwner) return;
+  try {
+    const hint = JSON.stringify({ owner: frameOwner, new: on === true });
+    if (localStorage.getItem(CONSOLE_FRAME_HINT_KEY) === hint) return;
+    localStorage.setItem(CONSOLE_FRAME_HINT_KEY, hint);
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** Read the choice, retrying once after a transient failure. */
+async function readChoiceWithRetry(
+  signal: AbortSignal
+): Promise<ConsolePreferences | null> {
+  try {
+    return await fetchConsolePreferences(signal);
+  } catch (error) {
+    if (
+      signal.aborted ||
+      (error instanceof ApiError && [401, 403].includes(error.status))
+    )
+      throw error;
+    await new Promise((resolve) =>
+      window.setTimeout(resolve, FRAME_CHOICE_RETRY_MS)
+    );
+    signal.throwIfAborted();
+    return fetchConsolePreferences(signal);
+  }
+}
+
+/**
+ * A missing or unreachable preference service starts in the classic frame.
+ * Someone whose last verified frame was New gets a longer wait and one retry
+ * first, so a slow or failed read on a direct load does not silently pick
+ * Classic. The hint only buys time: New still needs this read to verify it.
+ */
 export function loadConsolePreferences(
   change: 'preferences' | 'navigation' = 'preferences'
 ): Promise<void> {
@@ -343,15 +402,18 @@ export function loadConsolePreferences(
   // Bound boot and Classic invalidations. Only a mounted new frame can
   // retain its verified choice through a transient refresh failure.
   const needsChoice = !prepared || !isNewConsole();
+  const patient = needsChoice && lastFrameWasNew();
   let timer: number | undefined;
-  const choice = fetchConsolePreferences(signal);
+  const choice = patient
+    ? readChoiceWithRetry(signal)
+    : fetchConsolePreferences(signal);
   const result = needsChoice
     ? Promise.race([
         choice,
         new Promise<null>((resolve) => {
           timer = window.setTimeout(
             () => resolve(null),
-            FRAME_CHOICE_TIMEOUT_MS
+            patient ? FRAME_CHOICE_PATIENCE_MS : FRAME_CHOICE_TIMEOUT_MS
           );
         }),
       ])
@@ -384,6 +446,7 @@ export function loadConsolePreferences(
         initialViews = location.pathname + location.search;
       if (!data.impersonating || preferences.scope !== data.scope)
         preferences = data;
+      if (!data.impersonating) rememberFrame(data.new_console);
       if (!isNewConsole()) clearNavigation();
       stale = false;
       version++;
@@ -614,6 +677,7 @@ export function updateConsolePreferences(
       };
     }
     preferences = saved;
+    if (frame && !impersonating) rememberFrame(saved.new_console);
     if (!isNewConsole()) clearNavigation();
     if (!impersonating) {
       try {
@@ -851,6 +915,7 @@ window.addEventListener('auth-change', (event) => {
   if (isTokenRefresh(event)) return;
   comparison = undefined;
   boot = undefined;
+  frameOwner = undefined;
   reset();
   // The shell will read the next person's choice after verifying membership.
 });
@@ -901,6 +966,7 @@ export function setNewConsoleForTest(on: boolean): void {
 export function resetConsolePreferencesForTest(): void {
   testChoice = null;
   boot = undefined;
+  frameOwner = undefined;
   framesReady = false;
   reset();
 }

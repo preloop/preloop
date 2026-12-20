@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Slack approvals now show the requester in eligible direct messages and
+  offer full review of long arguments. For existing users with Quiet duplicate
+  alerts enabled, a queued private chat approval now delays email by 60 seconds
+  even without push. Email is skipped if the request closes first.
+
 - **Retry run** can retry the latest failed PR repair once after a runtime
   failure or an exhausted turn budget. Preloop checks the current branch,
   commit and feedback first. Automatic turns and spending limits stay in place.

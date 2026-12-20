@@ -1846,6 +1846,13 @@ describe('ApprovalView', () => {
           status: 'approved',
           resolved_at: new Date(Date.now() + 1000).toISOString(),
           auto_approved_reason: 'bypass',
+          rule_context: {
+            source: 'agent_permission_hook',
+            decision: 'require_approval',
+            rule_name: 'Agent permission hook',
+            explanation:
+              "The agent's own permission hook escalated this call for human approval. No Preloop access rule matched this call.",
+          },
         }),
         history: [],
       });
@@ -1868,6 +1875,12 @@ describe('ApprovalView', () => {
       const subtitle = element.shadowRoot!.querySelector('.header p')!;
       expect(subtitle.textContent).to.contain('ran without review');
       expect(subtitle.textContent).to.not.contain('Review');
+      const context = element.shadowRoot!.querySelector(
+        'approval-rule-context-block'
+      )!.shadowRoot!;
+      expect(context.textContent).to.contain('Why approval was requested');
+      expect(context.textContent).to.contain('requested review');
+      expect(context.textContent).not.to.contain('escalated this call');
     });
 
     it('names the standing native setting without a bypass id', async () => {

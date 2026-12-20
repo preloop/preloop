@@ -8,6 +8,7 @@ withheld identities share the ``None`` group so totals still reconcile.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
@@ -15,6 +16,7 @@ from sqlalchemy import String, and_, case, cast, func, or_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.console_read import report_memory
 from preloop.models.crud.api_usage import (
     ModelSessionScope,
     exclude_customer_overhead_condition,
@@ -22,7 +24,7 @@ from preloop.models.crud.api_usage import (
     unpriced_execution_condition,
 )
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
-from preloop.models.crud.spend_visibility import ordinary_usage
+from preloop.models.crud.spend_visibility import ordinary_usage, report_usage
 
 SpendDimension = Literal["person", "agent", "flow", "model"]
 
@@ -40,7 +42,7 @@ def _naive(value: datetime) -> datetime:
 def _key_and_label(
     dimension: SpendDimension,
     account_id: str,
-    selection: Any,
+    identifiable: Any,
     session_scope: ModelSessionScope | None,
 ) -> tuple[Any, Any, list[Any]]:
     """Return the group key, its label expression and outer joins."""
@@ -60,7 +62,7 @@ def _key_and_label(
     if dimension == "agent":
         visible = and_(
             usage.runtime_principal_id.is_not(None),
-            ordinary_usage(account_id, selection),
+            identifiable,
         )
         if session_scope is not None:
             # A legacy execution principal identifies a particular run. Keep
@@ -79,7 +81,7 @@ def _key_and_label(
         )
     if dimension == "flow":
         flow = models.Flow
-        visible = ordinary_usage(account_id, selection)
+        visible = identifiable
         return (
             case((visible, cast(usage.flow_id, String))),
             func.max(case((visible, flow.name))),
@@ -92,6 +94,57 @@ def _key_and_label(
         )
     alias = func.coalesce(usage.model_alias, "unknown")
     return alias, func.max(alias), []
+
+
+def _source(
+    account_id: str,
+    dimension: SpendDimension,
+    selection: Any,
+    session_scope: ModelSessionScope | None,
+) -> tuple[Any, Any, Any, list[Any]]:
+    """Resolve session ancestry once for both the group key and its label."""
+    receipts, visible = (
+        report_usage(account_id, selection)
+        if dimension in ("flow", "agent")
+        else (models.ApiUsage, None)
+    )
+    key, label, joins = _key_and_label(dimension, account_id, visible, session_scope)
+    return receipts, key, label, joins
+
+
+def group_labels(
+    db: Session,
+    *,
+    account_id: str,
+    dimension: SpendDimension,
+    start: datetime,
+    end: datetime,
+    prior_start: datetime | None = None,
+    session_scope: ModelSessionScope | None = None,
+) -> list[tuple[str | None, str | None]]:
+    """Read current groups with the same searchable labels as the page.
+
+    Agent names are stored per receipt. Include older names in the maximum
+    when searching, but never count a key with only prior-period receipts.
+    """
+    usage = models.ApiUsage
+    selection = and_(
+        gateway_action_condition(),
+        usage.account_id == account_id,
+        exclude_customer_overhead_condition(),
+        usage.timestamp >= _naive(prior_start or start),
+        usage.timestamp < _naive(end),
+    )
+    receipts, key, label, joins = _source(
+        account_id, dimension, selection, session_scope
+    )
+    query = db.query(key, label).select_from(receipts)
+    for target, condition in joins:
+        query = query.outerjoin(target, condition)
+    if prior_start is not None:
+        query = query.having(func.bool_or(usage.timestamp >= _naive(start)))
+    with report_memory(db) if dimension in ("flow", "agent") else nullcontext():
+        return [(k, v) for k, v in query.filter(selection).group_by(key)]
 
 
 def spend_groups(
@@ -131,7 +184,9 @@ def spend_groups(
         usage.timestamp >= prior_start,
         usage.timestamp < end,
     )
-    key, label, joins = _key_and_label(dimension, account_id, selection, session_scope)
+    receipts, key, label, joins = _source(
+        account_id, dimension, selection, session_scope
+    )
     current = and_(usage.timestamp >= start, usage.timestamp < end)
     prior = and_(usage.timestamp >= prior_start, usage.timestamp < start)
     unpriced = unpriced_execution_condition()
@@ -150,15 +205,16 @@ def spend_groups(
         func.sum(usage.estimated_cost).filter(prior).label("prior_amount"),
         func.count(usage.id).filter(prior).label("prior_requests"),
         func.count(usage.id).filter(and_(prior, unpriced)).label("prior_unpriced"),
-    )
+    ).select_from(receipts)
     for target, condition in joins:
         query = query.outerjoin(target, condition)
-    rows = (
-        query.filter(selection)
-        .group_by(key)
-        .having(func.count(usage.id).filter(current) > 0)
-        .all()
-    )
+    with report_memory(db) if dimension in ("flow", "agent") else nullcontext():
+        rows = (
+            query.filter(selection)
+            .group_by(key)
+            .having(func.count(usage.id).filter(current) > 0)
+            .all()
+        )
     return [
         {
             "key": row.key,

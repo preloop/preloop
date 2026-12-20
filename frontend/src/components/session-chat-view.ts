@@ -6,6 +6,7 @@ import {
 } from '../utils/recording-cue';
 import { fetchWithAuth } from '../api';
 import { parseUTCDate } from '../utils/date';
+import { isNewConsole } from '../utils/console-preferences';
 import {
   renderSessionApproval,
   renderSessionActivity,
@@ -212,7 +213,9 @@ export class SessionChatView extends LitElement {
     | { type: 'tool'; key: string; tool: SessionTool }
     | { type: 'approval'; key: string; request: ApprovalRequest }
   > {
-    const tools = sessionTools(this.events, this.activity);
+    const tools = sessionTools(this.events, this.activity, {
+      useArgumentSummary: !isNewConsole(),
+    });
     const items: Array<
       | TranscriptItem
       | { type: 'tool'; key: string; tool: SessionTool }

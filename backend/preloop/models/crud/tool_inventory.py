@@ -4,7 +4,17 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, func, literal, or_, select, tuple_
+from sqlalchemy import (
+    String,
+    and_,
+    case,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    tuple_,
+)
 from sqlalchemy.orm import Session, defer
 
 from preloop.models import models
@@ -486,10 +496,14 @@ def recent_calls(
             .exists(),
             log.action.in_(("tool_call", "policy_deny", "policy_require_approval")),
             func.coalesce(
-                details.op("->>")("mcp_server_id"),
-                details.op("->")("grant").op("->>")("server_id"),
-                details.op("->>")("server_id"),
-                details.op("->")("upstream_identity").op("->>")("server_id"),
+                details.op("->>")(literal_column("'mcp_server_id'")),
+                details.op("->")(literal_column("'grant'")).op("->>")(
+                    literal_column("'server_id'")
+                ),
+                details.op("->>")(literal_column("'server_id'")),
+                details.op("->")(literal_column("'upstream_identity'")).op("->>")(
+                    literal_column("'server_id'")
+                ),
             )
             == str(server_id),
         )

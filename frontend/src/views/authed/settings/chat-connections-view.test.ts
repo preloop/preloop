@@ -45,6 +45,15 @@ describe('Chat connections', () => {
           enabled,
           external_user_id: linked ? 'user-1' : null,
         };
+        if (path.endsWith('/slack-link/preview'))
+          return json({
+            slack_user_label: '@member',
+            slack_user_id: 'UMEMBER',
+            workspace_name: 'Sample',
+            workspace_id: 'T1',
+            expires_at: new Date(Date.now() + 60000).toISOString(),
+          });
+        if (path.endsWith('/users/me')) return json({ username: 'Reviewer' });
         if (path.endsWith('/slack-link')) {
           linked = true;
           return json({ linked });
@@ -512,16 +521,34 @@ describe('Chat connections', () => {
     expect(el.shadowRoot!.querySelector('.link-code')).to.exist;
     await waitUntil(() => !el.shadowRoot!.querySelector('.link-code'));
   });
+  it('cancels the Slack link without consuming the offer', async () => {
+    history.replaceState(null, '', '#slack-link=c-1.UMEMBER.example-proof');
+    const el = await view();
+    await waitUntil(
+      () => !!el.shadowRoot!.querySelector('sl-dialog sl-checkbox')
+    );
+    el.shadowRoot!.querySelector<HTMLElement>('sl-dialog [autofocus]')!.click();
+    await waitUntil(() => !location.hash);
+    expect(linked).to.equal(false);
+    expect(
+      stub.getCalls().some((c) => String(c.args[0]).endsWith('/slack-link'))
+    ).to.equal(false);
+  });
   it('consumes the Slack link offer once, including after unlinking', async () => {
     const original = location.href;
     try {
       history.replaceState(null, '', '#slack-link=c-1.UMEMBER.example-proof');
       const el = await view();
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('Anyone using this Slack account')
+      );
+      expect(linked).to.equal(false);
+      expect(
+        el.shadowRoot!.querySelector('sl-dialog')!.getAttribute('label')
+      ).to.include('@member');
       const offer = Array.from(
         el.shadowRoot!.querySelectorAll('sl-button')
-      ).find((button) =>
-        button.textContent?.includes('Link my Preloop account to Slack user')
-      )!;
+      ).find((button) => button.textContent?.includes('Link Slack account'))!;
       offer.click();
       await waitUntil(() => linked && !location.hash);
       const request = stub
@@ -531,14 +558,13 @@ describe('Chat connections', () => {
       expect(JSON.parse(request.args[1].body)).to.deep.equal({
         slack_user_id: 'UMEMBER',
         proof: 'example-proof',
+        approval_notifications: false,
       });
       await waitUntil(
         () => !!el.shadowRoot!.querySelector('[data-action="unlink"]')
       );
       await click(el, 'unlink');
-      expect(el.shadowRoot!.textContent).not.to.include(
-        'Link my Preloop account to Slack user'
-      );
+      expect(el.shadowRoot!.textContent).not.to.include('Link Slack account');
     } finally {
       history.replaceState(null, '', original);
     }

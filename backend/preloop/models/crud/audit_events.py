@@ -95,7 +95,13 @@ def _contains(column: Any, value: str) -> Any:
     return cast(column, String).icontains(value, autoescape=True)
 
 
-def _events(account_id: UUID, filters: dict[str, Any], group: str | None = None) -> Any:
+def _events(
+    account_id: UUID,
+    filters: dict[str, Any],
+    group: str | None = None,
+    *,
+    linked_only: bool = False,
+) -> Any:
     """Return one normalized key per matching audit row or decision."""
     actor = models.User
     vote = _decisions(account_id)
@@ -169,6 +175,8 @@ def _events(account_id: UUID, filters: dict[str, Any], group: str | None = None)
             Approval, and_(Approval.account_id == account_id, Approval.id == links.c.id)
         )
     )
+    if linked_only:
+        query = query.where(~_standalone())
     if filters.get("q") or filters.get("actor"):
         query = query.outerjoin(
             actor, and_(actor.id == Log.user_id, actor.account_id == account_id)
@@ -392,6 +400,41 @@ def _events(account_id: UUID, filters: dict[str, Any], group: str | None = None)
     return union_all(query, decisions).subquery()
 
 
+def _standalone() -> Any:
+    """These keys are unique and cannot have a higher-priority sibling."""
+    return and_(
+        Log.change_id.is_(None),
+        _text("approval_id").is_(None),
+        _text("correlation_id").is_(None),
+    )
+
+
+def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
+    """Read unlinked rows in index order for the common timeline filters."""
+    query = select(
+        Log.id,
+        Log.timestamp.label("stamp"),
+        _group().label("group_id"),
+        literal(False).label("approval"),
+    ).where(Log.account_id == account_id, _standalone())
+    if start := filters.get("start"):
+        query = query.where(Log.timestamp >= start.astimezone(UTC).replace(tzinfo=None))
+    if end := filters.get("end"):
+        query = query.where(Log.timestamp < end.astimezone(UTC).replace(tzinfo=None))
+    if agent := filters.get("agent"):
+        query = query.where(
+            or_(
+                _contains(
+                    func.coalesce(_text("managed_agent_name"), _text("agent_name")),
+                    agent,
+                ),
+                _text("agent_id") == agent,
+                Log.acting_agent_id == agent,
+            )
+        )
+    return query.subquery()
+
+
 def read(
     db: Session,
     account_id: UUID,
@@ -404,15 +447,30 @@ def read(
     export: bool = False,
 ) -> Any:
     """Select identifiers before hydrating rows. A cursor never splits a group."""
-    events = _events(account_id, filters, group)
-    if count:
-        return db.scalar(
-            select(func.count(func.distinct(events.c.group_id))).select_from(events)
+    split = (
+        not group
+        and not export
+        and all(
+            key in {"start", "end", "order", "agent", "outcome_match"} or not value
+            for key, value in filters.items()
         )
+        and filters.get("min_cost") is None
+        and filters.get("max_cost") is None
+    )
+    events = _events(account_id, filters, group, linked_only=split)
+    singles = _singletons(account_id, filters) if split else None
+    if count:
+        total = select(func.count(func.distinct(events.c.group_id))).select_from(events)
+        if singles is not None:
+            total = select(
+                total.scalar_subquery()
+                + select(func.count()).select_from(singles).scalar_subquery()
+            )
+        return db.scalar(total)
     rows = events
     if not group and not export:
         rows = (
-            select(events)
+            select(events.c.id, events.c.stamp, events.c.group_id, events.c.approval)
             .distinct(events.c.group_id)
             .order_by(
                 events.c.group_id,
@@ -422,15 +480,23 @@ def read(
             )
             .subquery()
         )
-    stmt = select(rows)
     ascending = filters.get("order") == "oldest"
-    if before:
-        pair = tuple_(rows.c.stamp, rows.c.id)
-        stmt = stmt.where(pair > before if ascending else pair < before)
-    ordered = [
-        col.asc() if ascending else col.desc() for col in (rows.c.stamp, rows.c.id)
-    ]
-    page = db.execute(stmt.order_by(*ordered).limit(limit)).all()
+
+    def page_of(source: Any) -> Any:
+        """Apply the cursor only after selecting each group's representative."""
+        stmt = select(source)
+        if before:
+            pair = tuple_(source.c.stamp, source.c.id)
+            stmt = stmt.where(pair > before if ascending else pair < before)
+        ordered = [
+            col.asc() if ascending else col.desc()
+            for col in (source.c.stamp, source.c.id)
+        ]
+        return stmt.order_by(*ordered).limit(limit)
+
+    if singles is not None:
+        rows = union_all(page_of(rows), page_of(singles)).subquery()
+    page = db.execute(page_of(rows)).all()
     return hydrate(db, account_id, list(page))
 
 

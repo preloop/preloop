@@ -4,8 +4,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects.postgresql import JSONB
 
-revision = "20270302_console_hidden"
-down_revision = "20270301_fleet_linked"
+revision = "20270303_console_hidden"
+down_revision = "20270302_case_reads"
 branch_labels = None
 depends_on = None
 
