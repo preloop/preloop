@@ -445,6 +445,17 @@ export function deliveryText(
   const floor = data.coverage.floor ? 'At least ' : '';
   if (!data.headline)
     return { headline, sentence: `No outputs in ${RANGE_LABEL[data.range]}.` };
+  const pull = d.per_pull_request_usd;
+  const review = d.per_review_usd;
+  if (pull != null || review != null) {
+    return {
+      headline: floor ? floor + headline.toLowerCase() : headline,
+      sentence:
+        pull == null
+          ? `Reviews cost ${formatUsd(review!)} est. each.`
+          : `Pull requests cost ${formatUsd(pull)} est. each${review == null ? '.' : `, reviews ${formatUsd(review)}.`}`,
+    };
+  }
   if (d.per_output_usd != null) {
     const top = Object.entries(d.counts ?? {}).sort((a, b) => b[1] - a[1])[0];
     const noun =

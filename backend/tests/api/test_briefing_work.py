@@ -743,3 +743,40 @@ def test_account_tool_buckets(
     assert plane["requests"] == 5
     # Gateway counts the declined call but does not classify uppercase FAILED.
     assert plane["failed"] == 1
+
+
+def test_delivery_unit_costs(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both delivery measures gate the average and hide incomplete session spend."""
+    from unittest.mock import patch
+
+    _save(client, new_console=True)
+    data = dict(
+        per_pull_request=dict(mean=1.84, counted=8, of=10),
+        per_review=dict(mean=0.06),
+        sessions="counted",
+    )
+    with patch("preloop.services.pull_request_cost.summary", return_value=data) as cost:
+        for measure in ("recorded", "definition"):
+            path = ROOT + "delivery?measure=" + measure
+            data["sessions"] = "counted"
+            details = client.get(path).json()["details"]
+            assert (
+                details["per_pull_request_usd"] == 1.84
+                and details["counted"] == 8
+                and details["merged"] == 10
+            )
+            data["sessions"] = "left_out"
+            details = client.get(path).json()["details"]
+            assert details["per_pull_request_usd"] is details["counted"] is None
+            assert details["per_review_usd"] == 0.06
+        cost.reset_mock()
+        monkeypatch.setattr(
+            console_navigation, "members_have_full_access", lambda: False
+        )
+        monkeypatch.setattr(
+            console_navigation, "get_user_permissions", lambda *_: ["view_flows"]
+        )
+        assert "per_review_usd" not in client.get(ROOT + "delivery").text
+        cost.assert_not_called()

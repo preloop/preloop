@@ -464,6 +464,29 @@ finalizes it:
 
 ## In the console
 
+In the new console, **Reports > Delivery** shows the newest week's estimated
+cost per merged pull request even if the report failed. Open the **Cost** tab
+of a finished report to compare **Delivered work** with the cost of the
+**Report run** itself. The report saves estimates through the end of its
+window. Later price changes can affect live figures in Spend. Older reports
+keep their original costs. Individual weekly emails can include the average
+when the recipient has cost access.
+
+Choose **Spend > Group by > Pull request** to see spending inside the selected
+period. Open a row for the cost to date, including review attempts, other runs
+and shares of agent sessions. A session that named two work items contributes
+half to each. The total to date includes up to 90 days of sessions. If the
+session data is incomplete the breakdown uses runs alone and says so.
+**No pull request** includes the remaining spend.
+
+The merged average counts each pull request with agent work once, in the
+period it merged, including earlier work. At least five changes and 80% of
+the set must be fully priced. Otherwise check the known total and coverage.
+Partial costs and changes covered entirely by subscriptions are excluded
+from the average. API prices for covered requests are shown separately.
+The Home Delivery row can show both the merged average and the review
+average. It omits the merged average when sessions could not be counted.
+
 **Audit > Delivery reports** (`/console/delivery-reports`) lists every run
 that stored a report: period, projects, shipped changes, closed issues that
 are partial or have an evidence gap, proposals and spend. Open a run for the

@@ -452,6 +452,24 @@ and Preloop posts only the error status, never a passing verdict. Add
 bound to the commit it describes. See
 [Result binding and repository inspection](restricted-ci.md#result-binding-and-repository-inspection).
 
+## Estimating and checking review cost
+
+During setup, select a model to see an estimate per review and the run's
+spending limit. The estimate uses the selected model's rates and recent
+complete attempts on that model when there are at least five. With enough
+history on other models, setup can reprice those attempts instead. The range
+covers the 10th to 90th percentiles. With little history, compare the small,
+typical and large reference changes. Without usable rates the estimate is
+unavailable. The change size affects actual usage, and reviewing updates
+can start a new review on each push.
+
+On the flow, **Cost per review** counts each pull request with a confirmed
+review once in the selected range. Retries on those pull requests count
+toward the cost. Attempts on requests with no confirmed review appear
+separately. Check the coverage beside the mean and open a run to see its
+contribution. [Delivery reports](delivery-report.md#in-the-console) explain
+how review cost fits into the total for a pull request.
+
 ## Current limits
 
 - No tracker-side relation read (GitLab's `/merge_requests/:iid/closes_issues`
