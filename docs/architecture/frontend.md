@@ -301,12 +301,22 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   names and session titles. Selecting a session focuses its title.
   Selecting an action opens its destination for review.
 - `GET /api/v1/console/me` reads the frame choice, the revealed sidebar
-  entries and Show everything. `PATCH /api/v1/console/me` saves sparse
-  changes. Writes made while impersonating are refused, and those changes
+  entries, the entries moved to More (`hidden`) and Show everything.
+  `PATCH /api/v1/console/me` saves sparse changes. **Edit sidebar** in More
+  moves a shown entry to More; Pin brings it back. Home, Inbox and Audit log
+  always stay. Writes made while impersonating are refused, and those changes
   last only for the session.
 - `GET /api/v1/console/navigation` returns the permitted destinations,
-  content indicators and saved account outcomes. The sidebar can reveal a
-  destination for a saved outcome only when the membership can open it.
+  content indicators, saved account outcomes and a `basis`. A person who can
+  set the account up reads `account` evidence; anyone else reads `personal`
+  evidence (their own devices, flows, runs and deliveries) and starts with
+  Agents, Tools and Sessions. The default approval workflow every account
+  gets does not count as rules. The sidebar can reveal a destination for a
+  saved outcome only when the membership can open it. Opening a group's
+  page does not open the group; the open group marks the current sub-page.
+- Settings lists Single sign-on when the plugin is on and the person can
+  manage the account. Find also answers to common names for security
+  settings (SSO, SAML, 2FA, MFA, passkey, API key, token).
 - Start saves choices through `PUT /api/v1/console/outcomes`. Home and
   Rollout plan share `GET /api/v1/console/plan`. A handoff to a new person
   requires a separate invitation and a revision-checked assignment to the

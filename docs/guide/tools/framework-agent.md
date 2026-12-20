@@ -26,10 +26,20 @@ Personal sign-in remains available to eligible members.
 
 The New UI also offers **Agents → Add an agent** for a dedicated tools-only
 key. This separate flow requires permission to manage your own agents and
-to view and manage tools. Review the selected reads, writes and provider
-access before **Create agent and key**. Use the scoped URL on the receipt
-and check the first attributed use there. You can replace a lost key from
-that setup.
+to view and manage tools. Review shows the tool endpoint the agent will use
+and every chosen tool with what will happen to it, before
+**Create agent and key**. The endpoint starts working when you create the
+agent; the key is created then and shown once.
+
+Verify offers two snippets for that endpoint: an MCP client configuration
+and a terminal check that lists the tools. Both read the key from
+`PRELOOP_API_KEY` and never contain it. **First call** shows Connected once a
+request on this key reaches the endpoint (listing tools counts), then each
+tool call that arrives: allowed, held for approval, refused or failed. Only a
+read that runs completes setup. The check reads every 5 seconds for 10
+minutes, then every 30 seconds, and stops after an hour; **Check now** reads
+at once. Closing the dialog keeps the check in the address without the key,
+so you can reopen it, and replace a lost key from there.
 
 ## Register a custom agent
 
