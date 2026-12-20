@@ -1359,7 +1359,7 @@ describe('FlowExecutionView', () => {
         'Model',
         'Tokens',
         '$ est.',
-        'Tools',
+        'Tool calls',
         'Agent',
         'Session',
         'Execution',
