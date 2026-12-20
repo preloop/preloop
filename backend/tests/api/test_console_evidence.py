@@ -25,6 +25,8 @@ from preloop.services import record_signing, retention_export
 from preloop.services.evidence_selection import EvidenceSelection
 
 EVENTS = "/api/v1/audit-logs/events"
+# Counts below the cap are exact.
+EXACT = {"matched_more": False, "total_more": False}
 EXPORT = "/api/v1/retention/evidence"
 NOW = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 START = NOW - timedelta(days=1)
@@ -85,7 +87,7 @@ def test_deep_child_and_cursor(
     assert len({r["id"] for r in page["items"] + second["items"]}) == 56
     assert console.post(
         EVENTS + "/count", json={**WINDOW, "q": "example", "agent": "Example"}
-    ).json() == {"matched": 55, "total": 56}
+    ).json() == {"matched": 55, "total": 56, **EXACT}
     for ref in (str(child.id), "same"):
         group = console.get(EVENTS + "/group", params={"reference": ref}).json()
         assert {r["id"] for r in group["items"]} == {str(child.id), str(first.id)}
@@ -420,7 +422,7 @@ def test_multi_outcome_scope(
     result = console.post(
         EVENTS + "/count", json={**filters, "outcome_match": "any"}
     ).json()
-    assert result == {"matched": 2, "total": 2}
+    assert result == {"matched": 2, "total": 2, **EXACT}
 
 
 @pytest.mark.parametrize("key", ["approval_id", "flow_execution_id"])
@@ -440,6 +442,7 @@ def test_case_filters(
     assert console.post(EVENTS + "/count", json=filters).json() == {
         "matched": 1,
         "total": 2,
+        **EXACT,
     }
     assert (
         console.post(EXPORT + "/preview", json={"events": filters}).json()["manifest"][

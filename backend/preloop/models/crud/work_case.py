@@ -390,6 +390,8 @@ class CRUDWorkCase:
             Audit rows, newest first, at most ``limit + 1``.
         """
         subject = str(subject_id)
+        # Lookups whose index has no time suffix.
+        unordered: list[Any] = []
         if kind == "approval":
             names: list[Any] = [
                 AuditLog.details.op("->>")(literal_column("'approval_id'")) == subject,
@@ -407,14 +409,12 @@ class CRUDWorkCase:
                 & (AuditLog.resource_id == subject),
                 AuditLog.details.op("->>")(literal_column("'runtime_session_id'"))
                 == subject,
-                AuditLog.details.op("->>")(literal_column("'session_id'")) == subject,
             ]
-            if correlation_id:
-                # A hosted thread is also named by its conversation.
-                names.append(
-                    AuditLog.details.op("->>")(literal_column("'conversation_id'"))
-                    == correlation_id
-                )
+            if conversation := _uuid(correlation_id) if correlation_id else None:
+                # A hosted thread is also named by its conversation. Every
+                # writer of that name also sets the indexed column.
+                unordered.append(AuditLog.conversation_id == conversation)
+                names.append(unordered[-1])
         else:
             names = [
                 (AuditLog.resource_type == "flow_execution")
@@ -431,9 +431,9 @@ class CRUDWorkCase:
             lookup = select(AuditLog.id, AuditLog.timestamp).where(
                 AuditLog.account_id == account_id, predicate
             )
-            if kind == "approval":
-                # The existing approval and correlation indexes have no time
-                # suffix. Finish the equality lookup before ordering its hits.
+            if kind == "approval" or any(predicate is u for u in unordered):
+                # The approval, correlation and conversation indexes have no
+                # time suffix. Finish the equality lookup before ordering.
                 hits = lookup.offset(0).subquery()
                 return (
                     select(hits)

@@ -133,6 +133,8 @@ def test_hosted_thread_case_names_the_owner_and_conversation_record(
             user_id=thread.owner_user_id,
             action="flow_conversation_started",
             status="success",
+            # Every writer of a conversation name also sets the column.
+            conversation_id=thread.id,
             details={"conversation_id": str(thread.id)},
             timestamp=datetime.now(UTC).replace(tzinfo=None),
         )

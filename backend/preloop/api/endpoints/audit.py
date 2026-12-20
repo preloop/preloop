@@ -1074,22 +1074,33 @@ def count_events(
     selection: EventSelection,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db),
-) -> dict[str, int]:
-    """Count groups in the requested interval, before and after filters."""
+) -> dict[str, Any]:
+    """Count groups in the requested interval, before and after filters.
+
+    Each count stops at ``audit_events.COUNT_CAP``. Past it the response
+    carries the cap and ``matched_more`` or ``total_more``, which the page
+    shows as "more than", so a busy account still gets a total.
+    """
     base = EventSelection(start=selection.start, end=selection.end)
+    cap = audit_events.COUNT_CAP
     try:
         with console_read.bounded(db, 2000):
             matched = audit_events.read(
-                db, current_user.account_id, selection.model_dump(), count=True
+                db, current_user.account_id, selection.model_dump(), count=True, cap=cap
             )
             total = (
                 matched
                 if selection == base
                 else audit_events.read(
-                    db, current_user.account_id, base.model_dump(), count=True
+                    db, current_user.account_id, base.model_dump(), count=True, cap=cap
                 )
             )
-            return {"matched": matched, "total": total}
+            return {
+                "matched": min(matched, cap),
+                "total": min(total, cap),
+                "matched_more": matched > cap,
+                "total_more": total > cap,
+            }
     except TimeoutError as exc:
         raise HTTPException(504, "Audit read timed out. Retry.") from exc
 
