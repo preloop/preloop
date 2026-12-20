@@ -808,7 +808,10 @@ export class ToolRulePage extends LitElement {
       }
       if (this.pinned) {
         draft.callId = this.pinned.event_id!;
-        draft.fields = defaultFields(this.pinned.arguments);
+        draft.fields =
+          approvalId && params.get('select_arguments') === 'none'
+            ? []
+            : defaultFields(this.pinned.arguments);
         draft.mode = Object.keys(this.pinned.arguments).length
           ? 'call'
           : 'every';

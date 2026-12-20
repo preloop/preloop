@@ -2012,6 +2012,9 @@ describe('ApprovalsView', () => {
       await element.updateComplete;
 
       expect((element as any).selectedIds).to.deep.equal(['ar-1']);
+      expect(
+        element.shadowRoot!.querySelector('.results-count')?.textContent
+      ).to.contain('1 waiting in this view');
     });
 
     it('extends the selection with shift and X and clears it with Escape', async () => {

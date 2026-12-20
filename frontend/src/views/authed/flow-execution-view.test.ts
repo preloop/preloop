@@ -986,6 +986,9 @@ describe('FlowExecutionView', () => {
     const element = await load(FINISHED_EXECUTION.id);
 
     expect((element as any).toolCalls).to.equal(FINISHED_EXECUTION_TOOL_CALLS);
+    // Additional timeline sightings must not inflate the settled rollup.
+    (element as any).toolCalls = FINISHED_EXECUTION_TOOL_CALLS * 2;
+    await element.updateComplete;
     expect((element as any).budgetUsed).to.equal(FINISHED_EXECUTION_COST);
     expect(stripValue(element, 'strip-tools')).to.contain(
       String(FINISHED_EXECUTION_TOOL_CALLS)

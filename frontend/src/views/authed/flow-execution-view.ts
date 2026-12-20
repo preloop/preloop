@@ -3968,6 +3968,13 @@ export class FlowExecutionView extends LitElement {
   }
 
   private getTotalToolCallCount(): number {
+    const execution = this.execution;
+    if (
+      execution &&
+      !RUNNING_STATUSES.has(execution.status) &&
+      typeof execution.tool_calls_count === 'number'
+    )
+      return execution.tool_calls_count;
     const persistedCount = Array.isArray(this.execution?.mcp_usage_logs)
       ? this.execution.mcp_usage_logs.length
       : 0;
@@ -5687,7 +5694,7 @@ ${execution.resolved_input_prompt}</pre>
             : nothing
         }
         <div class="strip-item">
-          <span class="strip-label">Tools</span>
+          <span class="strip-label">Tool calls</span>
           <span class="strip-value" data-testid="strip-tools">
             ${toolCount.toLocaleString()}${
               firstFailure

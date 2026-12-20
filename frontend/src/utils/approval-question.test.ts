@@ -11,6 +11,9 @@ describe('approval rule drafts', () => {
     expect(approvalRuleHref(request)).to.equal(
       '/console/rule-editor?from_approval=sample%2Fcall'
     );
+    expect(approvalRuleHref(request, 'none')).to.equal(
+      '/console/rule-editor?from_approval=sample%2Fcall&select_arguments=none'
+    );
   });
 
   it('drafts an expired native hook call against its recorded tool configuration', () => {
