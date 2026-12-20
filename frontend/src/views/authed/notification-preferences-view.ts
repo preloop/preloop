@@ -1046,7 +1046,12 @@ export class NotificationPreferencesView extends AuthedElement {
     const path = consoleHref('/console/settings/chat');
     return html`<div class="preference-row">
       <div class="preference-label">
-        <sl-switch disabled>Slack <sl-badge>Not connected</sl-badge></sl-switch>
+        <sl-switch disabled
+          >Slack
+          <sl-badge class="chip" variant="neutral" pill
+            >Not connected</sl-badge
+          ></sl-switch
+        >
         <div class="preference-description">
           Slack is not connected for this account.
           ${
@@ -1128,7 +1133,7 @@ export class NotificationPreferencesView extends AuthedElement {
           @sl-change=${(event: Event) => this.toggleChat(connection, event.target as HTMLInputElement)}
         >
           ${label}${slack ? '' : ' approvals'} · ${connection.name}
-          ${slack && chip ? html`<sl-badge>${chip}</sl-badge>` : nothing}
+          ${slack && chip ? html`<sl-badge class="chip" variant="neutral" pill>${chip}</sl-badge>` : nothing}
         </sl-switch>
         <div class="preference-description">
           ${description}

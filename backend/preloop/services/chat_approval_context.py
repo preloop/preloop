@@ -288,7 +288,7 @@ def approval_arguments(request: models.ApprovalRequest) -> list[ApprovalArgument
         or context.get("reference_only")
         or context.get("tool_args_redacted")
     ):
-        return [ApprovalArgument("Arguments", "", False, True)]
+        return [ApprovalArgument("Arguments (reference only)", "", False, True)]
     args = omit_preloop_markers(request.tool_args or {})
     safe = _hide_content(redact_dict(redact_agent_config(args)))
     refs = context.get("referenced_args") or []
